@@ -4,6 +4,21 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 
 ---
 
+## v1.1.0 — 2026-12-08
+
+### Performance Optimizations (Read, Write & Sync)
+
+- **Single-Request Batched Sync (`scripts/google-apps-script/Code.gs`, `src/services/sheetsDatabase.ts`)**
+  - Added a batched `syncAll` action in `Code.gs` returning spreadsheet inspection, `Users`, and `AccessLevelDefaults` in **1 round-trip** instead of 3 sequential calls (with automatic parallel `Promise.all` fallback for older deployments).
+  - Removed `LockService` locking from read-only Apps Script actions (`syncAll`, `inspect`, `readUsers`, `readAccessDefaults`) so reads never queue behind locks.
+  - Switched Google Sheets API v4 reads to `values:batchGet` and cached worksheet tab IDs in memory to eliminate redundant metadata calls on deletes/writes.
+  - Added in-flight sync deduplication and eliminated a duplicate sync trigger when switching Apps Script mode.
+- **Fast Single-Call Writes & Instant State Updates (`src/App.tsx`, `src/services/sheetsDatabase.ts`, `scripts/google-apps-script/Code.gs`)**
+  - Replaced `sheet.appendRow()` in `Code.gs` with direct `getRange(nextRow, ...).setValues(...)` returning the exact `rowIndex`.
+  - `createUser`, `updateUser`, `deleteUser`, `saveAccessDefaults`, and password updates now apply returned records directly to local React state without triggering a slow 3-call full directory reload after every write.
+
+---
+
 ## v1.0.2 — 2026-12-08
 
 ### Fixed

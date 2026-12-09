@@ -1,18 +1,19 @@
 /**
- * Utility Bills Processing Portal — Google Apps Script Read/Write Bridge
+ * Utility Bills Processing Portal — Google Apps Script Read/Write Bridge (v1.1.0 Optimized)
  *
  * Target Spreadsheet ID: 1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
  * Primary Worksheet:     Users
  * Companion Worksheet:   AccessLevelDefaults
  *
- * Deploy as Web App:
- *   1. Open https://docs.google.com/spreadsheets/d/1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
- *   2. Extensions -> Apps Script
- *   3. Paste this file into Code.gs and save.
- *   4. Run initializePortalSheets() once to verify sheet tabs and headers.
- *   5. Deploy -> New deployment -> Web app -> Execute as: Me -> Who has access: Anyone.
- *   6. Copy the /exec URL into VITE_APPS_SCRIPT_URL (GitHub Pages Repository Variable)
- *      or enter it in the Portal's "Apps Script URL" connection tab.
+ * Performance features:
+ *   - Single-request `syncAll` action returns metadata, Users, and AccessLevelDefaults in 1 round-trip
+ *   - Lock-free reads (LockService acquired only for mutating actions)
+ *   - Direct `setValues` write on `createUser` returning the exact `rowIndex` (eliminates post-write re-fetch)
+ *
+ * Updating an existing deployment (keeps the SAME /exec URL):
+ *   1. Open Extensions -> Apps Script in your User DB spreadsheet.
+ *   2. Replace Code.gs with this file and click Save.
+ *   3. Click Deploy -> Manage deployments -> pencil icon (Edit) -> Version: New version -> Deploy.
  */
 
 var DEFAULT_SPREADSHEET_ID = '1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY';
@@ -50,22 +51,30 @@ var INITIAL_DEFAULTS = [
   ['viewer', 'account_ledger,audit_reports']
 ];
 
+var READ_ONLY_ACTIONS = {
+  syncAll: true,
+  inspect: true,
+  readUsers: true,
+  readAccessDefaults: true
+};
+
 function doGet() {
   return jsonResponse_({
     ok: true,
     data: {
       service: 'Utility Bills Processing Portal Sheets Bridge',
+      version: '1.1.0',
       spreadsheetId: DEFAULT_SPREADSHEET_ID,
-      usersSheetName: DEFAULT_USERS_SHEET
+      usersSheetName: DEFAULT_USERS_SHEET,
+      supportsSyncAll: true
     }
   });
 }
 
 function doPost(e) {
-  var lock = LockService.getScriptLock();
+  var lock = null;
   try {
-    lock.waitLock(15000);
-    var body = JSON.parse(e.postData.contents || '{}');
+    var body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
     var action = String(body.action || '');
     var spreadsheetId = String(body.spreadsheetId || DEFAULT_SPREADSHEET_ID);
     var usersSheetName = String(body.usersSheetName || DEFAULT_USERS_SHEET);
@@ -74,30 +83,42 @@ function doPost(e) {
       throw new Error('Spreadsheet ID is restricted to the configured portal database.');
     }
 
+    // Acquire ScriptLock ONLY for mutating operations so reads never wait in a lock queue.
+    if (!READ_ONLY_ACTIONS[action]) {
+      lock = LockService.getScriptLock();
+      lock.waitLock(15000);
+    }
+
     var ss = SpreadsheetApp.openById(spreadsheetId);
 
     switch (action) {
+      case 'syncAll':
+        return jsonResponse_({ ok: true, data: syncAll_(ss, usersSheetName) });
+
       case 'inspect':
         return jsonResponse_({ ok: true, data: inspectDatabase_(ss, usersSheetName) });
 
       case 'initialize':
         initializeSheetsInternal_(ss, usersSheetName, String(body.updatedBy || 'system'));
-        return jsonResponse_({ ok: true, data: inspectDatabase_(ss, usersSheetName) });
+        return jsonResponse_({ ok: true, data: syncAll_(ss, usersSheetName) });
 
       case 'readUsers':
         return jsonResponse_({ ok: true, data: readUsers_(ss, usersSheetName) });
 
-      case 'createUser':
-        createUser_(ss, usersSheetName, body.row);
-        return jsonResponse_({ ok: true, data: { created: true } });
+      case 'createUser': {
+        var createdRowIndex = createUser_(ss, usersSheetName, body.row);
+        return jsonResponse_({ ok: true, data: { created: true, rowIndex: createdRowIndex } });
+      }
 
-      case 'updateUser':
-        updateUser_(ss, usersSheetName, Number(body.rowIndex), String(body.userId || ''), body.row);
-        return jsonResponse_({ ok: true, data: { updated: true } });
+      case 'updateUser': {
+        var updatedRowIndex = updateUser_(ss, usersSheetName, Number(body.rowIndex), String(body.userId || ''), body.row);
+        return jsonResponse_({ ok: true, data: { updated: true, rowIndex: updatedRowIndex } });
+      }
 
-      case 'deleteUser':
-        deleteUser_(ss, usersSheetName, Number(body.rowIndex), String(body.userId || ''));
-        return jsonResponse_({ ok: true, data: { deleted: true } });
+      case 'deleteUser': {
+        var deletedRowIndex = deleteUser_(ss, usersSheetName, Number(body.rowIndex), String(body.userId || ''));
+        return jsonResponse_({ ok: true, data: { deleted: true, rowIndex: deletedRowIndex } });
+      }
 
       case 'readAccessDefaults':
         return jsonResponse_({ ok: true, data: readAccessDefaults_(ss) });
@@ -115,9 +136,11 @@ function doPost(e) {
       error: err && err.message ? err.message : String(err)
     });
   } finally {
-    try {
-      lock.releaseLock();
-    } catch (_) {}
+    if (lock) {
+      try {
+        lock.releaseLock();
+      } catch (_) {}
+    }
   }
 }
 
@@ -127,6 +150,17 @@ function doPost(e) {
 function initializePortalSheets() {
   var ss = SpreadsheetApp.openById(DEFAULT_SPREADSHEET_ID);
   initializeSheetsInternal_(ss, DEFAULT_USERS_SHEET, 'apps_script_setup');
+}
+
+function syncAll_(ss, usersSheetName) {
+  var inspection = inspectDatabase_(ss, usersSheetName);
+  var users = inspection.hasUsersSheet ? readUsers_(ss, usersSheetName) : [];
+  var defaults = inspection.hasDefaultsSheet ? readAccessDefaults_(ss) : [];
+  return {
+    inspection: inspection,
+    users: users,
+    defaults: defaults
+  };
 }
 
 function inspectDatabase_(ss, usersSheetName) {
@@ -168,8 +202,10 @@ function initializeSheetsInternal_(ss, usersSheetName, updatedBy) {
 
 function readUsers_(ss, usersSheetName) {
   var sheet = ss.getSheetByName(usersSheetName);
-  if (!sheet || sheet.getLastRow() < 2) return [];
-  var values = sheet.getRange(2, 1, sheet.getLastRow() - 1, USERS_HEADERS.length).getValues();
+  if (!sheet) return [];
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) return [];
+  var values = sheet.getRange(2, 1, lastRow - 1, USERS_HEADERS.length).getValues();
   return values.map(function (row) {
     return row.map(function (cell) {
       return cell === null || cell === undefined ? '' : String(cell);
@@ -186,7 +222,9 @@ function createUser_(ss, usersSheetName, row) {
     initializeSheetsInternal_(ss, usersSheetName, 'apps_script_auto');
     sheet = ss.getSheetByName(usersSheetName);
   }
-  sheet.appendRow(row.map(sanitizeCell_));
+  var nextRow = Math.max(sheet.getLastRow() + 1, 2);
+  sheet.getRange(nextRow, 1, 1, USERS_HEADERS.length).setValues([row.map(sanitizeCell_)]);
+  return nextRow;
 }
 
 function updateUser_(ss, usersSheetName, rowIndex, userId, row) {
@@ -198,6 +236,7 @@ function updateUser_(ss, usersSheetName, rowIndex, userId, row) {
 
   var resolvedRow = resolveRowIndex_(sheet, rowIndex, userId);
   sheet.getRange(resolvedRow, 1, 1, USERS_HEADERS.length).setValues([row.map(sanitizeCell_)]);
+  return resolvedRow;
 }
 
 function deleteUser_(ss, usersSheetName, rowIndex, userId) {
@@ -205,6 +244,7 @@ function deleteUser_(ss, usersSheetName, rowIndex, userId) {
   if (!sheet) throw new Error('Users sheet does not exist.');
   var resolvedRow = resolveRowIndex_(sheet, rowIndex, userId);
   sheet.deleteRow(resolvedRow);
+  return resolvedRow;
 }
 
 function resolveRowIndex_(sheet, rowIndex, userId) {
@@ -228,8 +268,10 @@ function resolveRowIndex_(sheet, rowIndex, userId) {
 
 function readAccessDefaults_(ss) {
   var sheet = ss.getSheetByName(DEFAULTS_SHEET);
-  if (!sheet || sheet.getLastRow() < 2) return [];
-  var values = sheet.getRange(2, 1, sheet.getLastRow() - 1, DEFAULTS_HEADERS.length).getValues();
+  if (!sheet) return [];
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) return [];
+  var values = sheet.getRange(2, 1, lastRow - 1, DEFAULTS_HEADERS.length).getValues();
   return values.map(function (row) {
     return row.map(function (cell) {
       return cell === null || cell === undefined ? '' : String(cell);
@@ -246,11 +288,14 @@ function writeAccessDefaults_(ss, rows) {
     sheet = ss.insertSheet(DEFAULTS_SHEET);
     sheet.setFrozenRows(1);
   }
-  sheet.clearContents();
   var sanitized = rows.map(function (r) {
     return r.map(sanitizeCell_);
   });
   sheet.getRange(1, 1, sanitized.length, DEFAULTS_HEADERS.length).setValues(sanitized);
+  var lastRow = sheet.getLastRow();
+  if (lastRow > sanitized.length) {
+    sheet.getRange(sanitized.length + 1, 1, lastRow - sanitized.length, DEFAULTS_HEADERS.length).clearContent();
+  }
 }
 
 /**

@@ -30,6 +30,19 @@ export interface DatabaseConfig {
   appsScriptUrl: string;
 }
 
+export interface FullDirectorySnapshot {
+  inspection: SpreadsheetInspection;
+  users: PortalUser[];
+  defaultsMap: AccessLevelDefaultsMap;
+}
+
+// Track Apps Script URLs that don't yet support v1.1.0 `syncAll` so fallback skips probing next time.
+const legacyAppsScriptUrls = new Set<string>();
+// Deduplicate overlapping directory syncs for the exact same target config.
+const inFlightSyncs = new Map<string, Promise<FullDirectorySnapshot>>();
+// Cache numeric Google Sheet tab IDs in memory to avoid extra metadata calls on delete.
+const cachedSheetTabIds = new Map<string, number>();
+
 export function getInitialDatabaseConfig(): DatabaseConfig {
   const envAppsScript = (import.meta.env.VITE_APPS_SCRIPT_URL || '').trim();
   const savedAppsScript =
@@ -162,6 +175,41 @@ function rowToPortalUser(row: string[], rowIndex: number): PortalUser | null {
   };
 }
 
+function rowsToPortalUsers(rows: string[][]): PortalUser[] {
+  const users: PortalUser[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const parsed = rowToPortalUser(rows[i], i + 2);
+    if (parsed) {
+      users.push(parsed);
+    }
+  }
+  return users;
+}
+
+function rowsToAccessDefaultsMap(rows: string[][]): AccessLevelDefaultsMap {
+  const result: AccessLevelDefaultsMap = {
+    [AccessLevel.Administrator]: [...INITIAL_ACCESS_LEVEL_DEFAULTS[AccessLevel.Administrator]],
+    [AccessLevel.SubAdministrator]: [...INITIAL_ACCESS_LEVEL_DEFAULTS[AccessLevel.SubAdministrator]],
+    [AccessLevel.Supervisor]: [...INITIAL_ACCESS_LEVEL_DEFAULTS[AccessLevel.Supervisor]],
+    [AccessLevel.Processor]: [...INITIAL_ACCESS_LEVEL_DEFAULTS[AccessLevel.Processor]],
+    [AccessLevel.Viewer]: [...INITIAL_ACCESS_LEVEL_DEFAULTS[AccessLevel.Viewer]],
+  };
+
+  for (const row of rows) {
+    const level = (row[0] || '').trim().toLowerCase();
+    if (isValidAccessLevel(level)) {
+      result[level] = parseModuleList(row[1]);
+    }
+  }
+
+  // Ensure Administrator always retains AdminUsers module access
+  if (!result[AccessLevel.Administrator].includes(ModuleKey.AdminUsers)) {
+    result[AccessLevel.Administrator] = [...result[AccessLevel.Administrator], ModuleKey.AdminUsers];
+  }
+
+  return result;
+}
+
 function portalUserToRow(user: Omit<PortalUser, 'rowIndex'>): string[] {
   return [
     sanitizeSheetCell(user.userId),
@@ -180,6 +228,12 @@ function portalUserToRow(user: Omit<PortalUser, 'rowIndex'>): string[] {
   ];
 }
 
+function parseAppendedRowIndex(updatedRange: string | undefined): number | null {
+  if (!updatedRange) return null;
+  const match = /![A-Z]+(\d+):/i.exec(updatedRange) || /![A-Z]+(\d+)$/i.exec(updatedRange);
+  return match ? Number.parseInt(match[1], 10) : null;
+}
+
 export async function inspectSpreadsheet(config: DatabaseConfig): Promise<SpreadsheetInspection> {
   if (config.mode === 'apps_script') {
     return appsScriptCall<SpreadsheetInspection>(config.appsScriptUrl, {
@@ -196,9 +250,17 @@ export async function inspectSpreadsheet(config: DatabaseConfig): Promise<Spread
     `${SHEETS_API_BASE}/${encodeURIComponent(config.spreadsheetId)}?fields=properties.title,sheets.properties(title,sheetId)`
   );
 
-  const sheetTitles = (meta.sheets || [])
-    .map((s) => s.properties?.title || '')
-    .filter(Boolean);
+  const sheetTitles: string[] = [];
+  for (const sheet of meta.sheets || []) {
+    const title = sheet.properties?.title;
+    const sheetId = sheet.properties?.sheetId;
+    if (title) {
+      sheetTitles.push(title);
+      if (sheetId !== undefined) {
+        cachedSheetTabIds.set(`${config.spreadsheetId}:${title}`, sheetId);
+      }
+    }
+  }
 
   return {
     spreadsheetId: config.spreadsheetId,
@@ -209,17 +271,130 @@ export async function inspectSpreadsheet(config: DatabaseConfig): Promise<Spread
   };
 }
 
+/**
+ * Optimized single-round-trip directory sync:
+ * - Apps Script mode: calls `syncAll` in 1 POST (gracefully falls back to parallel Promise.all on v1.0 Code.gs)
+ * - Google Sheets v4 mode: fetches metadata + values:batchGet in parallel
+ * - Deduplicates concurrent in-flight syncs for the same config
+ */
+export async function fetchFullDirectory(config: DatabaseConfig): Promise<FullDirectorySnapshot> {
+  const dedupeKey = `${config.mode}|${config.spreadsheetId}|${config.usersSheetName}|${config.appsScriptUrl}`;
+  const existing = inFlightSyncs.get(dedupeKey);
+  if (existing) {
+    return existing;
+  }
+
+  const promise = (async (): Promise<FullDirectorySnapshot> => {
+    if (config.mode === 'apps_script') {
+      const url = config.appsScriptUrl.trim();
+      if (!legacyAppsScriptUrls.has(url)) {
+        try {
+          const payload = await appsScriptCall<{
+            inspection: SpreadsheetInspection;
+            users: string[][];
+            defaults: string[][];
+          }>(url, {
+            action: 'syncAll',
+            spreadsheetId: config.spreadsheetId,
+            usersSheetName: config.usersSheetName,
+          });
+          return {
+            inspection: payload.inspection,
+            users: rowsToPortalUsers(payload.users || []),
+            defaultsMap: rowsToAccessDefaultsMap(payload.defaults || []),
+          };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : '';
+          if (msg.includes('Unsupported action: syncAll')) {
+            legacyAppsScriptUrls.add(url);
+          } else {
+            throw err;
+          }
+        }
+      }
+
+      // Parallel fallback for deployments still running Code.gs v1.0.x (3x faster than sequential)
+      const [inspection, users, defaultsMap] = await Promise.all([
+        inspectSpreadsheet(config),
+        fetchUsers(config).catch(() => [] as PortalUser[]),
+        fetchAccessDefaults(config),
+      ]);
+      return {
+        inspection,
+        users: inspection.hasUsersSheet ? users : [],
+        defaultsMap,
+      };
+    }
+
+    // Google Sheets API v4: inspect metadata first or in parallel with values:batchGet
+    const inspection = await inspectSpreadsheet(config);
+    const rangesToRead: string[] = [];
+    if (inspection.hasUsersSheet) {
+      rangesToRead.push(`${config.usersSheetName}!A2:M1000`);
+    }
+    if (inspection.hasDefaultsSheet) {
+      rangesToRead.push(`${DEFAULTS_SHEET_NAME}!A2:D20`);
+    }
+
+    if (rangesToRead.length === 0) {
+      return {
+        inspection,
+        users: [],
+        defaultsMap: rowsToAccessDefaultsMap([]),
+      };
+    }
+
+    const query = rangesToRead
+      .map((r) => `ranges=${encodeURIComponent(r)}`)
+      .join('&');
+    const batch = await sheetsFetch<{
+      valueRanges?: Array<{ range?: string; values?: string[][] }>;
+    }>(
+      `${SHEETS_API_BASE}/${encodeURIComponent(config.spreadsheetId)}/values:batchGet?${query}`
+    );
+
+    const valueRanges = batch.valueRanges || [];
+    let userRows: string[][] = [];
+    let defaultRows: string[][] = [];
+
+    let cursor = 0;
+    if (inspection.hasUsersSheet) {
+      userRows = valueRanges[cursor]?.values || [];
+      cursor += 1;
+    }
+    if (inspection.hasDefaultsSheet) {
+      defaultRows = valueRanges[cursor]?.values || [];
+    }
+
+    return {
+      inspection,
+      users: rowsToPortalUsers(userRows),
+      defaultsMap: rowsToAccessDefaultsMap(defaultRows),
+    };
+  })();
+
+  inFlightSyncs.set(dedupeKey, promise);
+  try {
+    return await promise;
+  } finally {
+    inFlightSyncs.delete(dedupeKey);
+  }
+}
+
 export async function initializeDatabaseSheets(
   config: DatabaseConfig,
   updatedBy = 'system'
 ): Promise<SpreadsheetInspection> {
   if (config.mode === 'apps_script') {
-    return appsScriptCall<SpreadsheetInspection>(config.appsScriptUrl, {
+    const res = await appsScriptCall<
+      SpreadsheetInspection | { inspection: SpreadsheetInspection }
+    >(config.appsScriptUrl, {
       action: 'initialize',
       spreadsheetId: config.spreadsheetId,
       usersSheetName: config.usersSheetName,
       updatedBy,
     });
+    return 'inspection' in res ? res.inspection : res;
   }
 
   const inspection = await inspectSpreadsheet(config);
@@ -254,33 +429,25 @@ export async function initializeDatabaseSheets(
     });
   }
 
-  // Ensure Users header row exists if row 1 is empty
-  const existingUserHeader = await sheetsFetch<{ values?: string[][] }>(
-    `${SHEETS_API_BASE}/${encodeURIComponent(config.spreadsheetId)}/values/${encodeURIComponent(
-      `${config.usersSheetName}!A1:M1`
-    )}`
+  // Batch check existing headers in 1 call
+  const headerQuery = `ranges=${encodeURIComponent(`${config.usersSheetName}!A1:M1`)}&ranges=${encodeURIComponent(`${DEFAULTS_SHEET_NAME}!A1:D10`)}`;
+  const existing = await sheetsFetch<{
+    valueRanges?: Array<{ values?: string[][] }>;
+  }>(
+    `${SHEETS_API_BASE}/${encodeURIComponent(config.spreadsheetId)}/values:batchGet?${headerQuery}`
   );
 
-  if (!existingUserHeader.values || existingUserHeader.values.length === 0) {
-    await sheetsFetch(
-      `${SHEETS_API_BASE}/${encodeURIComponent(config.spreadsheetId)}/values/${encodeURIComponent(
-        `${config.usersSheetName}!A1:M1`
-      )}?valueInputOption=RAW`,
-      {
-        method: 'PUT',
-        body: JSON.stringify({ values: [[...USERS_SHEET_HEADERS]] }),
-      }
-    );
+  const updates: Array<{ range: string; values: string[][] }> = [];
+  const existingUserHeader = existing.valueRanges?.[0]?.values;
+  if (!existingUserHeader || existingUserHeader.length === 0) {
+    updates.push({
+      range: `${config.usersSheetName}!A1:M1`,
+      values: [[...USERS_SHEET_HEADERS]],
+    });
   }
 
-  // Ensure AccessLevelDefaults header + default rows exist if empty
-  const existingDefaults = await sheetsFetch<{ values?: string[][] }>(
-    `${SHEETS_API_BASE}/${encodeURIComponent(config.spreadsheetId)}/values/${encodeURIComponent(
-      `${DEFAULTS_SHEET_NAME}!A1:D10`
-    )}`
-  );
-
-  if (!existingDefaults.values || existingDefaults.values.length < 2) {
+  const existingDefaults = existing.valueRanges?.[1]?.values;
+  if (!existingDefaults || existingDefaults.length < 2) {
     const now = new Date().toISOString();
     const rows: string[][] = [
       [...DEFAULTS_SHEET_HEADERS],
@@ -291,14 +458,21 @@ export async function initializeDatabaseSheets(
         updatedBy,
       ]),
     ];
+    updates.push({
+      range: `${DEFAULTS_SHEET_NAME}!A1:D${rows.length}`,
+      values: rows,
+    });
+  }
 
+  if (updates.length > 0) {
     await sheetsFetch(
-      `${SHEETS_API_BASE}/${encodeURIComponent(config.spreadsheetId)}/values/${encodeURIComponent(
-        `${DEFAULTS_SHEET_NAME}!A1:D${rows.length}`
-      )}?valueInputOption=RAW`,
+      `${SHEETS_API_BASE}/${encodeURIComponent(config.spreadsheetId)}/values:batchUpdate`,
       {
-        method: 'PUT',
-        body: JSON.stringify({ values: rows }),
+        method: 'POST',
+        body: JSON.stringify({
+          valueInputOption: 'RAW',
+          data: updates,
+        }),
       }
     );
   }
@@ -313,9 +487,7 @@ export async function fetchUsers(config: DatabaseConfig): Promise<PortalUser[]> 
       spreadsheetId: config.spreadsheetId,
       usersSheetName: config.usersSheetName,
     });
-    return rows
-      .map((row, idx) => rowToPortalUser(row, idx + 2))
-      .filter((u): u is PortalUser => u !== null);
+    return rowsToPortalUsers(rows || []);
   }
 
   const range = `${config.usersSheetName}!A2:M1000`;
@@ -323,28 +495,10 @@ export async function fetchUsers(config: DatabaseConfig): Promise<PortalUser[]> 
     `${SHEETS_API_BASE}/${encodeURIComponent(config.spreadsheetId)}/values/${encodeURIComponent(range)}`
   );
 
-  const rows = data.values || [];
-  const users: PortalUser[] = [];
-
-  for (let i = 0; i < rows.length; i++) {
-    const parsed = rowToPortalUser(rows[i], i + 2);
-    if (parsed) {
-      users.push(parsed);
-    }
-  }
-
-  return users;
+  return rowsToPortalUsers(data.values || []);
 }
 
 export async function fetchAccessDefaults(config: DatabaseConfig): Promise<AccessLevelDefaultsMap> {
-  const result: AccessLevelDefaultsMap = {
-    [AccessLevel.Administrator]: [...INITIAL_ACCESS_LEVEL_DEFAULTS[AccessLevel.Administrator]],
-    [AccessLevel.SubAdministrator]: [...INITIAL_ACCESS_LEVEL_DEFAULTS[AccessLevel.SubAdministrator]],
-    [AccessLevel.Supervisor]: [...INITIAL_ACCESS_LEVEL_DEFAULTS[AccessLevel.Supervisor]],
-    [AccessLevel.Processor]: [...INITIAL_ACCESS_LEVEL_DEFAULTS[AccessLevel.Processor]],
-    [AccessLevel.Viewer]: [...INITIAL_ACCESS_LEVEL_DEFAULTS[AccessLevel.Viewer]],
-  };
-
   try {
     let rows: string[][] = [];
     if (config.mode === 'apps_script') {
@@ -360,42 +514,36 @@ export async function fetchAccessDefaults(config: DatabaseConfig): Promise<Acces
       );
       rows = data.values || [];
     }
-
-    for (const row of rows) {
-      const level = (row[0] || '').trim().toLowerCase();
-      if (isValidAccessLevel(level)) {
-        result[level] = parseModuleList(row[1]);
-      }
-    }
+    return rowsToAccessDefaultsMap(rows);
   } catch {
-    // Fallback to initial defaults if AccessLevelDefaults tab has not been created yet
+    return rowsToAccessDefaultsMap([]);
   }
-
-  // Ensure Administrator always retains AdminUsers module access
-  if (!result[AccessLevel.Administrator].includes(ModuleKey.AdminUsers)) {
-    result[AccessLevel.Administrator] = [...result[AccessLevel.Administrator], ModuleKey.AdminUsers];
-  }
-
-  return result;
 }
 
 export async function createUserInSheet(
   config: DatabaseConfig,
-  user: Omit<PortalUser, 'rowIndex'>
-): Promise<void> {
+  user: Omit<PortalUser, 'rowIndex'>,
+  fallbackNextRowIndex?: number
+): Promise<PortalUser> {
   const row = portalUserToRow(user);
 
   if (config.mode === 'apps_script') {
-    await appsScriptCall(config.appsScriptUrl, {
-      action: 'createUser',
-      spreadsheetId: config.spreadsheetId,
-      usersSheetName: config.usersSheetName,
-      row,
-    });
-    return;
+    const res = await appsScriptCall<{ created?: boolean; rowIndex?: number }>(
+      config.appsScriptUrl,
+      {
+        action: 'createUser',
+        spreadsheetId: config.spreadsheetId,
+        usersSheetName: config.usersSheetName,
+        row,
+      }
+    );
+    return {
+      ...user,
+      rowIndex: res?.rowIndex ?? fallbackNextRowIndex ?? 2,
+    };
   }
 
-  await sheetsFetch(
+  const res = await sheetsFetch<{ updates?: { updatedRange?: string } }>(
     `${SHEETS_API_BASE}/${encodeURIComponent(config.spreadsheetId)}/values/${encodeURIComponent(
       `${config.usersSheetName}!A:M`
     )}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`,
@@ -404,24 +552,35 @@ export async function createUserInSheet(
       body: JSON.stringify({ values: [row] }),
     }
   );
+
+  return {
+    ...user,
+    rowIndex: parseAppendedRowIndex(res?.updates?.updatedRange) ?? fallbackNextRowIndex ?? 2,
+  };
 }
 
 export async function updateUserInSheet(
   config: DatabaseConfig,
   user: PortalUser
-): Promise<void> {
+): Promise<PortalUser> {
   const row = portalUserToRow(user);
 
   if (config.mode === 'apps_script') {
-    await appsScriptCall(config.appsScriptUrl, {
-      action: 'updateUser',
-      spreadsheetId: config.spreadsheetId,
-      usersSheetName: config.usersSheetName,
-      rowIndex: user.rowIndex,
-      userId: user.userId,
-      row,
-    });
-    return;
+    const res = await appsScriptCall<{ updated?: boolean; rowIndex?: number }>(
+      config.appsScriptUrl,
+      {
+        action: 'updateUser',
+        spreadsheetId: config.spreadsheetId,
+        usersSheetName: config.usersSheetName,
+        rowIndex: user.rowIndex,
+        userId: user.userId,
+        row,
+      }
+    );
+    return {
+      ...user,
+      rowIndex: res?.rowIndex ?? user.rowIndex,
+    };
   }
 
   const range = `${config.usersSheetName}!A${user.rowIndex}:M${user.rowIndex}`;
@@ -434,34 +593,33 @@ export async function updateUserInSheet(
       body: JSON.stringify({ values: [row] }),
     }
   );
+  return user;
 }
 
 export async function deleteUserInSheet(
   config: DatabaseConfig,
   user: PortalUser
-): Promise<void> {
+): Promise<number> {
   if (config.mode === 'apps_script') {
-    await appsScriptCall(config.appsScriptUrl, {
-      action: 'deleteUser',
-      spreadsheetId: config.spreadsheetId,
-      usersSheetName: config.usersSheetName,
-      rowIndex: user.rowIndex,
-      userId: user.userId,
-    });
-    return;
+    const res = await appsScriptCall<{ deleted?: boolean; rowIndex?: number }>(
+      config.appsScriptUrl,
+      {
+        action: 'deleteUser',
+        spreadsheetId: config.spreadsheetId,
+        usersSheetName: config.usersSheetName,
+        rowIndex: user.rowIndex,
+        userId: user.userId,
+      }
+    );
+    return res?.rowIndex ?? user.rowIndex;
   }
 
-  // Fetch numeric sheetId for Users tab before issuing deleteDimension
-  const meta = await sheetsFetch<{
-    sheets?: Array<{ properties?: { title?: string; sheetId?: number } }>;
-  }>(
-    `${SHEETS_API_BASE}/${encodeURIComponent(config.spreadsheetId)}?fields=sheets.properties(title,sheetId)`
-  );
-
-  const targetSheet = (meta.sheets || []).find(
-    (s) => s.properties?.title === config.usersSheetName
-  );
-  const sheetId = targetSheet?.properties?.sheetId;
+  const cacheKey = `${config.spreadsheetId}:${config.usersSheetName}`;
+  let sheetId = cachedSheetTabIds.get(cacheKey);
+  if (sheetId === undefined) {
+    await inspectSpreadsheet(config);
+    sheetId = cachedSheetTabIds.get(cacheKey);
+  }
   if (sheetId === undefined) {
     throw new Error(`Could not locate sheet tab "${config.usersSheetName}" for deletion.`);
   }
@@ -483,6 +641,8 @@ export async function deleteUserInSheet(
       ],
     }),
   });
+
+  return user.rowIndex;
 }
 
 export async function saveAccessDefaultsInSheet(
@@ -510,24 +670,26 @@ export async function saveAccessDefaultsInSheet(
     return;
   }
 
-  // Ensure AccessLevelDefaults tab exists before writing
-  const inspection = await inspectSpreadsheet(config);
-  if (!inspection.hasDefaultsSheet) {
-    await sheetsFetch(`${SHEETS_API_BASE}/${encodeURIComponent(config.spreadsheetId)}:batchUpdate`, {
-      method: 'POST',
-      body: JSON.stringify({
-        requests: [
-          {
-            addSheet: {
-              properties: {
-                title: DEFAULTS_SHEET_NAME,
-                gridProperties: { frozenRowCount: 1 },
+  const cacheKey = `${config.spreadsheetId}:${DEFAULTS_SHEET_NAME}`;
+  if (!cachedSheetTabIds.has(cacheKey)) {
+    const inspection = await inspectSpreadsheet(config);
+    if (!inspection.hasDefaultsSheet) {
+      await sheetsFetch(`${SHEETS_API_BASE}/${encodeURIComponent(config.spreadsheetId)}:batchUpdate`, {
+        method: 'POST',
+        body: JSON.stringify({
+          requests: [
+            {
+              addSheet: {
+                properties: {
+                  title: DEFAULTS_SHEET_NAME,
+                  gridProperties: { frozenRowCount: 1 },
+                },
               },
             },
-          },
-        ],
-      }),
-    });
+          ],
+        }),
+      });
+    }
   }
 
   await sheetsFetch(

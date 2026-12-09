@@ -1,15 +1,15 @@
 {
-  "schemaVersion": "1.1.0",
+  "schemaVersion": "1.2.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "syncedFrom": "Google AI Studio",
   "lastUpdated": "2026-12-08",
-  "status": "phase_1_production_hardened",
+  "status": "phase_1_live_and_optimized",
   "github": {
     "repositoryCreated": true,
     "syncedWithAiStudio": true,
     "pagesWorkflowConfigured": true,
-    "nextAction": "Enable GitHub Pages (Source: GitHub Actions), set VITE_APPS_SCRIPT_URL Actions Variable, and push v1.0.0"
+    "pagesLiveUrl": "https://las-pwg.github.io/Utility-Bill-Processing-Portal/"
   },
   "databases": {
     "userDb": {
@@ -73,7 +73,10 @@
   "features": {
     "inAppScriptViewerInAdmin": true,
     "scriptCopyAndDownload": true,
-    "appsScriptAutoConnectMaskedStatus": true
+    "appsScriptAutoConnectMaskedStatus": true,
+    "batchedSyncAllWithParallelFallback": true,
+    "lockFreeAppsScriptReads": true,
+    "immediatePostWriteStateUpdate": true
   },
   "accessLevels": [
     "administrator",

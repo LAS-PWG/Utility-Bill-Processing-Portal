@@ -18,11 +18,9 @@ import {
   DatabaseConfig,
   createUserInSheet,
   deleteUserInSheet,
-  fetchAccessDefaults,
-  fetchUsers,
+  fetchFullDirectory,
   getInitialDatabaseConfig,
   initializeDatabaseSheets,
-  inspectSpreadsheet,
   saveAccessDefaultsInSheet,
   updateUserInSheet,
 } from './services/sheetsDatabase';
@@ -61,23 +59,14 @@ export default function App() {
     setIsLoadingData(true);
     setConnectionError(null);
     try {
-      const meta = await inspectSpreadsheet(config);
-      setInspection(meta);
-
-      const loadedDefaults = await fetchAccessDefaults(config);
-      setDefaultsMap(loadedDefaults);
-
-      if (meta.hasUsersSheet) {
-        const loadedUsers = await fetchUsers(config);
-        setUsers(loadedUsers);
-        // Keep active session user synced with fresh spreadsheet state if signed in
-        setActiveUser((prev) => {
-          if (!prev) return null;
-          return loadedUsers.find((u) => u.userId === prev.userId) || prev;
-        });
-      } else {
-        setUsers([]);
-      }
+      const snapshot = await fetchFullDirectory(config);
+      setInspection(snapshot.inspection);
+      setDefaultsMap(snapshot.defaultsMap);
+      setUsers(snapshot.users);
+      setActiveUser((prev) => {
+        if (!prev) return null;
+        return snapshot.users.find((u) => u.userId === prev.userId) || prev;
+      });
     } catch (err) {
       setConnectionError(
         err instanceof Error ? err.message : 'Unable to read from the Google Spreadsheet.'
@@ -102,7 +91,7 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
-  // Auto-load directory if Apps Script URL is preconfigured
+  // Auto-load directory when Apps Script mode is active (single deduplicated sync)
   useEffect(() => {
     if (dbConfig.mode === 'apps_script' && dbConfig.appsScriptUrl) {
       void loadDirectoryData(dbConfig);
@@ -151,32 +140,41 @@ export default function App() {
     setDbConfig(nextConfig);
     setConnectionError(null);
 
-    if (mode === 'apps_script' && nextUrl) {
-      await loadDirectoryData(nextConfig);
-    } else if (mode === 'sheets_oauth' && googleConnected) {
+    // Apps Script mode loads automatically via the dbConfig useEffect; only trigger Sheets OAuth directly.
+    if (mode === 'sheets_oauth' && googleConnected) {
       await loadDirectoryData(nextConfig);
     }
   };
 
   const handleInitializeAndCreateAdmin = async (adminUser: Omit<PortalUser, 'rowIndex'>) => {
-    await initializeDatabaseSheets(dbConfig, adminUser.username);
-    await createUserInSheet(dbConfig, adminUser);
-    await loadDirectoryData(dbConfig);
+    const meta = await initializeDatabaseSheets(dbConfig, adminUser.username);
+    const created = await createUserInSheet(dbConfig, adminUser, 2);
+    setInspection(meta);
+    setUsers([created]);
   };
 
   const handleCreateUser = async (user: Omit<PortalUser, 'rowIndex'>) => {
-    await createUserInSheet(dbConfig, user);
-    await loadDirectoryData(dbConfig);
+    const nextRowFallback =
+      users.reduce((maxRow, u) => Math.max(maxRow, u.rowIndex), 1) + 1;
+    const created = await createUserInSheet(dbConfig, user, nextRowFallback);
+    setUsers((prev) => [...prev, created]);
   };
 
   const handleUpdateUser = async (user: PortalUser) => {
-    await updateUserInSheet(dbConfig, user);
-    await loadDirectoryData(dbConfig);
+    const saved = await updateUserInSheet(dbConfig, user);
+    setUsers((prev) => prev.map((u) => (u.userId === saved.userId ? saved : u)));
+    setActiveUser((prev) => (prev && prev.userId === saved.userId ? saved : prev));
   };
 
   const handleDeleteUser = async (user: PortalUser) => {
-    await deleteUserInSheet(dbConfig, user);
-    await loadDirectoryData(dbConfig);
+    const deletedRowIndex = await deleteUserInSheet(dbConfig, user);
+    setUsers((prev) =>
+      prev
+        .filter((u) => u.userId !== user.userId)
+        .map((u) =>
+          u.rowIndex > deletedRowIndex ? { ...u, rowIndex: u.rowIndex - 1 } : u
+        )
+    );
   };
 
   const handleSaveDefaults = async (nextDefaults: AccessLevelDefaultsMap) => {
@@ -185,7 +183,7 @@ export default function App() {
       nextDefaults,
       activeUser?.username || 'administrator'
     );
-    await loadDirectoryData(dbConfig);
+    setDefaultsMap(nextDefaults);
   };
 
   const handleInitializeSheets = async () => {
@@ -210,10 +208,10 @@ export default function App() {
           usersSheetName={dbConfig.usersSheetName}
           onRequestConfirm={setConfirmDialog}
           onSaveNewPassword={async (updatedUser) => {
-            await updateUserInSheet(dbConfig, updatedUser);
-            await loadDirectoryData(dbConfig);
+            const saved = await updateUserInSheet(dbConfig, updatedUser);
+            setUsers((prev) => prev.map((u) => (u.userId === saved.userId ? saved : u)));
             setPendingPasswordRotationUser(null);
-            setActiveUser(updatedUser);
+            setActiveUser(saved);
             setActiveRoute('welcome');
           }}
           onCancel={() => setPendingPasswordRotationUser(null)}
@@ -304,9 +302,9 @@ export default function App() {
           usersSheetName={dbConfig.usersSheetName}
           onRequestConfirm={setConfirmDialog}
           onSaveNewPassword={async (updatedUser) => {
-            await updateUserInSheet(dbConfig, updatedUser);
-            await loadDirectoryData(dbConfig);
-            setActiveUser(updatedUser);
+            const saved = await updateUserInSheet(dbConfig, updatedUser);
+            setUsers((prev) => prev.map((u) => (u.userId === saved.userId ? saved : u)));
+            setActiveUser(saved);
           }}
           onCancel={() => setActiveRoute('welcome')}
         />

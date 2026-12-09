@@ -3,11 +3,10 @@
 > **Purpose:** Keep this file synced to GitHub so **Antigravity** can immediately read the current architecture, spreadsheet boundaries, authentication rules, completed milestones, and pending handoff tasks from Google AI Studio without re-discovering context.
 
 - **Project Name:** Utility Bills Processing Portal
-- **Current Version:** `v1.0.0` (Phase 1 Hardened & Production-Ready)
+- **Current Version:** `v1.1.0` (Phase 1 Hardened + Optimized Sync/IO)
 - **Last Updated (AI Studio):** `2026-12-08`
 - **Frontend Stack:** React 19 + TypeScript + Vite 8 + Tailwind CSS v4 + Firebase Auth (Google OAuth)
-- **GitHub Sync Status:** Repository created and synced (`main`)
-- **Hosting Target:** GitHub Pages (`.github/workflows/deploy-pages.yml`, `base: './'`)
+- **GitHub Sync & Hosting Status:** Live on GitHub Pages (`https://las-pwg.github.io/Utility-Bill-Processing-Portal/`)
 
 ---
 
@@ -22,8 +21,8 @@
   - **Initial Administrator Account:** Created and verified
 - **Operational Billing Spreadsheet ID(s):** *Pending Phase 2 creation*
 - **Connection Modes Supported for User DB:**
-  1. `apps_script` *(Default when `VITE_APPS_SCRIPT_URL` is configured)*: POST bridge to deployed Google Apps Script Web App (`scripts/google-apps-script/Code.gs`), with secret URL masked in UI.
-  2. `sheets_oauth`: Direct Google Sheets API v4 from the browser using Firebase Auth (`GoogleAuthProvider`, scope `https://www.googleapis.com/auth/spreadsheets`, in-memory access token cache only).
+  1. `apps_script` *(Default when `VITE_APPS_SCRIPT_URL` is configured)*: Single-request `syncAll` POST bridge (`scripts/google-apps-script/Code.gs` v1.1.0, lock-free reads, direct `setValues` writes returning `rowIndex`, with automatic parallel fallback for v1.0 deployments).
+  2. `sheets_oauth`: Direct Google Sheets API v4 using `values:batchGet`, cached tab IDs, and Firebase Auth (`https://www.googleapis.com/auth/spreadsheets`, in-memory token cache).
 
 ### User DB Sheet 1: `Users` (Columns `A:M`)
 
@@ -97,8 +96,9 @@
 - [x] Role- and module-restricted access control (Administrator, Sub Administrator, Supervisor, Processor, Viewer) with editable default matrix and manual per-user overrides
 - [x] User DB Google Sheets & Apps Script bridge deployed, initialized, and end-to-end verified
 - [x] Temporary bypass login, testing password mode, and sample placeholders removed
-- [x] GitHub repository created and synced
+- [x] GitHub Pages live deployment verified (`https://las-pwg.github.io/Utility-Bill-Processing-Portal/`)
+- [x] Optimized single-call `syncAll`, lock-free Apps Script reads, `values:batchGet`, and instant post-write local state updates
 
 ### Immediate & Phase 2 Next Steps
-1. **Enable GitHub Pages Deployment**: In GitHub → **Settings → Pages → Source = GitHub Actions**, add `VITE_APPS_SCRIPT_URL` in **Settings → Secrets and variables → Actions → Variables**, and push `v1.0.0`.
+1. **Update Deployed `Code.gs` to v1.1.0 (Optional but Recommended for Maximum Speed)**: Copy updated `Code.gs` from **Admin Dashboard → Database & Scripts** into Apps Script, then **Deploy → Manage deployments → Edit → Version: New version → Deploy** (keeps the exact same `/exec` URL).
 2. **Phase 2 Operational Modules**: Once the separate Utility Bills Google Spreadsheet(s) are created, connect and implement `bills_intake`, `meter_validation`, `tariff_computation`, `invoice_approval`, `payment_batching`, `account_ledger`, and `audit_reports` behind their existing `ModuleKey` gates.
