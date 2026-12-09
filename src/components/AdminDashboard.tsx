@@ -96,10 +96,6 @@ interface AdminDashboardProps {
   dbConfig: DatabaseConfig;
   inspection: SpreadsheetInspection | null;
   isLoading: boolean;
-  initialTab?: AdminTab;
-  isBypassSession?: boolean;
-  isDatabaseConnected?: boolean;
-  onConnectGoogle?: () => Promise<void>;
   onRefresh: () => Promise<void>;
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
   onCreateUser: (user: Omit<PortalUser, 'rowIndex'>) => Promise<void>;
@@ -116,10 +112,6 @@ export function AdminDashboard({
   dbConfig,
   inspection,
   isLoading,
-  initialTab = 'users',
-  isBypassSession = false,
-  isDatabaseConnected = true,
-  onConnectGoogle,
   onRefresh,
   onRequestConfirm,
   onCreateUser,
@@ -130,7 +122,7 @@ export function AdminDashboard({
 }: AdminDashboardProps) {
   const isFullAdmin = currentUser.accessLevel === AccessLevel.Administrator;
 
-  const [activeTab, setActiveTab] = useState<AdminTab>(initialTab);
+  const [activeTab, setActiveTab] = useState<AdminTab>('users');
   const [activeScriptKey, setActiveScriptKey] = useState<ScriptTabKey>('apps_script');
   const [copiedScriptKey, setCopiedScriptKey] = useState<ScriptTabKey | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -316,7 +308,7 @@ export function AdminDashboard({
           <button
             type="button"
             onClick={() => void onRefresh()}
-            disabled={isLoading || !isDatabaseConnected}
+            disabled={isLoading}
             className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} />
@@ -325,41 +317,14 @@ export function AdminDashboard({
 
           <button
             type="button"
-            disabled={!isDatabaseConnected}
             onClick={() => setEditorState({ open: true, mode: 'create', user: null })}
-            className="inline-flex items-center gap-2 rounded-md bg-slate-900 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-slate-800 disabled:bg-slate-300 disabled:text-slate-500 whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-2 rounded-md bg-slate-900 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0"
           >
             <Plus className="h-3.5 w-3.5" />
             Add User
           </button>
         </div>
       </div>
-
-      {/* Temporary Bypass Notice */}
-      {isBypassSession && (
-        <div
-          role="status"
-          className="mt-6 flex flex-col justify-between gap-4 rounded-lg border border-amber-200 bg-amber-50/75 px-5 py-4 sm:flex-row sm:items-center"
-        >
-          <div className="text-sm text-amber-950">
-            <p className="font-semibold">Temporary Admin Bypass Active (Setup Preview)</p>
-            <p className="mt-0.5 text-xs leading-relaxed text-amber-900">
-              {isDatabaseConnected
-                ? 'Connected to the User DB spreadsheet. Remove the temporary bypass before production launch.'
-                : 'You can view, copy, and download all User DB scripts below. Connect Google Sheets to read or modify live rows in the Users sheet.'}
-            </p>
-          </div>
-          {!isDatabaseConnected && onConnectGoogle && (
-            <button
-              type="button"
-              onClick={() => void onConnectGoogle()}
-              className="rounded-md bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800 whitespace-nowrap shrink-0"
-            >
-              Connect Google Sheets
-            </button>
-          )}
-        </div>
-      )}
 
       {/* Summary metrics strip (flat hairline grid, tabular numbers, zero nested cards) */}
       <section
@@ -880,11 +845,9 @@ export function AdminDashboard({
                   <div className="flex justify-between gap-4 py-3">
                     <dt className="text-slate-500">Connection Mode</dt>
                     <dd className="text-xs font-medium text-slate-900">
-                      {!isDatabaseConnected
-                        ? 'Not Connected (Bypass Preview)'
-                        : dbConfig.mode === 'sheets_oauth'
-                          ? 'Google Sheets API v4 (OAuth)'
-                          : 'Google Apps Script Bridge'}
+                      {dbConfig.mode === 'sheets_oauth'
+                        ? 'Google Sheets API v4 (OAuth)'
+                        : 'Google Apps Script Bridge'}
                     </dd>
                   </div>
                   <div className="flex justify-between gap-4 py-3">
@@ -923,9 +886,8 @@ export function AdminDashboard({
                   <div className="mt-5 border-t border-slate-100 pt-4">
                     <button
                       type="button"
-                      disabled={!isDatabaseConnected}
                       onClick={handleInitSheetsRequest}
-                      className="rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+                      className="rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50"
                     >
                       Verify &amp; Initialize Missing Tabs/Headers
                     </button>

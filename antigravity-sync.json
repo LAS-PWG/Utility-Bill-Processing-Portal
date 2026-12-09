@@ -1,15 +1,25 @@
 {
-  "schemaVersion": "1.0.1",
+  "schemaVersion": "1.1.0",
   "project": "Utility Bills Processing Portal",
-  "version": "0.1.1",
+  "version": "1.0.0",
   "syncedFrom": "Google AI Studio",
   "lastUpdated": "2026-12-08",
-  "status": "phase_1_auth_and_admin_with_setup_bypass",
+  "status": "phase_1_production_hardened",
+  "github": {
+    "repositoryCreated": true,
+    "syncedWithAiStudio": true,
+    "pagesWorkflowConfigured": true,
+    "nextAction": "Enable GitHub Pages (Source: GitHub Actions), set VITE_APPS_SCRIPT_URL Actions Variable, and push v1.0.0"
+  },
   "databases": {
     "userDb": {
       "provider": "Google Sheets",
       "scope": "user_accounts_and_permissions_only",
       "spreadsheetId": "1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY",
+      "initialized": true,
+      "appsScriptDeployed": true,
+      "adminAccountVerified": true,
+      "credentialFlowVerified": true,
       "sheets": {
         "users": {
           "name": "Users",
@@ -39,13 +49,13 @@
           ]
         }
       },
-      "connectionModes": ["sheets_oauth", "apps_script"]
+      "connectionModes": ["apps_script", "sheets_oauth"]
     },
     "operationalBillingDb": {
       "provider": "Google Sheets",
       "scope": "separate_spreadsheet_for_billing_modules",
       "spreadsheetId": null,
-      "status": "planned_phase_2"
+      "status": "pending_phase_2"
     }
   },
   "security": {
@@ -53,15 +63,17 @@
     "iterations": 100000,
     "hashFormat": "pbkdf2_sha256$100000$<saltHex>$<hashHex>",
     "appsScriptCompatFormat": "sha256$<saltHex>$<hashHex>",
+    "passwordPolicyMode": "strict",
+    "passwordPolicyRules": "Min 8 chars, uppercase, lowercase, numeric digit, special symbol",
     "oauthScopes": ["https://www.googleapis.com/auth/spreadsheets"],
     "defaultPasswordRule": "When current_password_hash is empty, accept default_password_hash and enforce immediate password change. When current_password_hash is present, accept ONLY current_password_hash.",
     "writeConfirmationRequired": true,
-    "temporarySetupBypassEnabled": true,
-    "temporarySetupBypassNote": "Remove handleBypassLogin/onBypassLogin before production release."
+    "temporarySetupBypassEnabled": false
   },
   "features": {
     "inAppScriptViewerInAdmin": true,
-    "scriptCopyAndDownload": true
+    "scriptCopyAndDownload": true,
+    "appsScriptAutoConnectMaskedStatus": true
   },
   "accessLevels": [
     "administrator",
@@ -83,13 +95,12 @@
     ]
   },
   "environmentVariables": {
-    "publicBuildVars": [
+    "portalConfigVars": [
       "VITE_SPREADSHEET_ID",
       "VITE_USERS_SHEET_NAME",
-      "VITE_APPS_SCRIPT_URL",
-      "VITE_BASE_PATH"
+      "VITE_APPS_SCRIPT_URL"
     ],
-    "privateRuntimeSecrets": [
+    "optionalLocalCliOrFutureSecrets": [
       "GOOGLE_SHEETS_ACCESS_TOKEN",
       "GEMINI_API_KEY"
     ]
@@ -107,8 +118,8 @@
     "scripts/hash-password.mjs"
   ],
   "nextMilestones": [
-    "Deploy Code.gs inside User DB spreadsheet and configure VITE_APPS_SCRIPT_URL",
-    "Create initial Administrator account and remove temporary setup bypass login",
-    "Configure separate Google Spreadsheet(s) for Phase 2 utility billing modules"
+    "Publish v1.0.0 on GitHub Pages with VITE_APPS_SCRIPT_URL Actions Variable",
+    "Create separate operational Google Spreadsheet(s) for Phase 2 utility billing modules",
+    "Implement Phase 2 billing modules behind existing ModuleKey access gates"
   ]
 }

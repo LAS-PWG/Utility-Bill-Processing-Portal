@@ -22,7 +22,6 @@ interface LoginViewProps {
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
   onLoginSuccess: (user: PortalUser) => void;
   onRequirePasswordChange: (user: PortalUser) => void;
-  onBypassLogin: () => void;
 }
 
 export function LoginView({
@@ -42,7 +41,6 @@ export function LoginView({
   onRequestConfirm,
   onLoginSuccess,
   onRequirePasswordChange,
-  onBypassLogin,
 }: LoginViewProps) {
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
@@ -51,7 +49,14 @@ export function LoginView({
   const [isVerifying, setIsVerifying] = useState(false);
 
   const [selectedMode, setSelectedMode] = useState<ConnectionMode>(dbConfig.mode);
-  const [scriptUrlInput, setScriptUrlInput] = useState(dbConfig.appsScriptUrl);
+  const isEnvAppsScript = Boolean(
+    (import.meta.env.VITE_APPS_SCRIPT_URL || '').trim() &&
+      dbConfig.appsScriptUrl === (import.meta.env.VITE_APPS_SCRIPT_URL || '').trim()
+  );
+  const [editingScriptUrl, setEditingScriptUrl] = useState(!dbConfig.appsScriptUrl);
+  const [scriptUrlInput, setScriptUrlInput] = useState(
+    isEnvAppsScript ? '' : dbConfig.appsScriptUrl
+  );
   const [scriptUrlError, setScriptUrlError] = useState<string | null>(null);
 
   // First-run Administrator bootstrap state (shown only when connected and Users sheet is empty)
@@ -83,6 +88,7 @@ export function LoginView({
       return;
     }
     await onSwitchMode('apps_script', trimmed);
+    setEditingScriptUrl(false);
   };
 
   const handlePortalLogin = async (e: FormEvent) => {
@@ -262,23 +268,6 @@ export function LoginView({
         {/* Right authentication workspace */}
         <main className="flex flex-col justify-center px-6 py-12 sm:px-12 lg:col-span-7 lg:px-20">
           <div className="mx-auto w-full max-w-md">
-            {/* Temporary setup bypass to inspect Admin Dashboard and copy database scripts */}
-            <div className="mb-6 flex flex-col justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50/75 px-4 py-3.5 sm:flex-row sm:items-center">
-              <div>
-                <p className="text-xs font-semibold text-amber-950">Temporary Setup Bypass</p>
-                <p className="mt-0.5 text-xs text-amber-900">
-                  Open Admin Dashboard immediately to view and copy User DB scripts.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={onBypassLogin}
-                className="rounded-md bg-slate-900 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 whitespace-nowrap shrink-0"
-              >
-                Bypass to Admin Scripts
-              </button>
-            </div>
-
             {/* Database connection switcher */}
             <div className="mb-8 border-b border-slate-200 pb-6">
               <div className="flex items-center justify-between gap-4">
@@ -362,6 +351,39 @@ export function LoginView({
                     </div>
                   )}
                 </div>
+              ) : dbConfig.mode === 'apps_script' && dbConfig.appsScriptUrl && !editingScriptUrl ? (
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-md border border-slate-200 bg-white px-4 py-3">
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium text-emerald-700">
+                      Connected via Apps Script Bridge
+                    </p>
+                    <p className="truncate text-xs text-slate-600">
+                      {isEnvAppsScript ? 'Configured from environment secret' : 'Custom endpoint URL'}
+                      <span className="mx-1.5" aria-hidden="true">·</span>
+                      <span className="tabular-nums">
+                        {isLoadingUsers ? 'Syncing...' : `${users.length} users loaded`}
+                      </span>
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => void onRefreshDirectory()}
+                      disabled={isLoadingUsers}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${isLoadingUsers ? 'animate-spin' : ''}`} />
+                      Sync
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingScriptUrl(true)}
+                      className="text-xs font-medium text-slate-500 underline-offset-4 hover:text-slate-900 hover:underline whitespace-nowrap"
+                    >
+                      Change URL
+                    </button>
+                  </div>
+                </div>
               ) : (
                 <form onSubmit={handleConnectAppsScript} className="mt-4 space-y-3 rounded-md border border-slate-200 bg-white p-4">
                   <label htmlFor="apps-script-url" className="block text-xs font-medium text-slate-700">
@@ -380,13 +402,24 @@ export function LoginView({
                     <span className="text-xs text-slate-500">
                       See <span className="font-mono">scripts/google-apps-script/Code.gs</span>
                     </span>
-                    <button
-                      type="submit"
-                      disabled={isLoadingUsers}
-                      className="rounded-md bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0"
-                    >
-                      {isLoadingUsers ? 'Connecting...' : 'Connect Endpoint'}
-                    </button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {dbConfig.appsScriptUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setEditingScriptUrl(false)}
+                          className="text-xs font-medium text-slate-500 hover:text-slate-900 whitespace-nowrap"
+                        >
+                          Cancel
+                        </button>
+                      )}
+                      <button
+                        type="submit"
+                        disabled={isLoadingUsers}
+                        className="rounded-md bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0"
+                      >
+                        {isLoadingUsers ? 'Connecting...' : 'Connect Endpoint'}
+                      </button>
+                    </div>
                   </div>
                 </form>
               )}
@@ -451,7 +484,7 @@ export function LoginView({
                         type="email"
                         value={adminEmail}
                         onChange={(e) => setAdminEmail(e.target.value)}
-                        placeholder="admin@utility.org"
+                        placeholder="Enter email address"
                         className="mt-1.5 w-full rounded-md border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
                       />
                     </div>
@@ -466,7 +499,7 @@ export function LoginView({
                       required
                       value={adminPassword}
                       onChange={(e) => setAdminPassword(e.target.value)}
-                      placeholder="Minimum 8 chars, upper, lower, number, symbol"
+                      placeholder="Min 8 chars, upper, lower, number, symbol"
                       className="mt-1.5 w-full rounded-md border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
                     />
                   </div>
@@ -527,7 +560,7 @@ export function LoginView({
                       disabled={!isDatabaseReady || isLoadingUsers}
                       value={identifier}
                       onChange={(e) => setIdentifier(e.target.value)}
-                      placeholder="e.g. j.delacruz"
+                      placeholder="Enter username or email"
                       className="mt-1.5 w-full rounded-md border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700 disabled:bg-slate-100 disabled:text-slate-500"
                     />
                   </div>

@@ -3,9 +3,10 @@
 > **Purpose:** Keep this file synced to GitHub so **Antigravity** can immediately read the current architecture, spreadsheet boundaries, authentication rules, completed milestones, and pending handoff tasks from Google AI Studio without re-discovering context.
 
 - **Project Name:** Utility Bills Processing Portal
-- **Current Version:** `v0.1.1`
+- **Current Version:** `v1.0.0` (Phase 1 Hardened & Production-Ready)
 - **Last Updated (AI Studio):** `2026-12-08`
 - **Frontend Stack:** React 19 + TypeScript + Vite 8 + Tailwind CSS v4 + Firebase Auth (Google OAuth)
+- **GitHub Sync Status:** Repository created and synced (`main`)
 - **Hosting Target:** GitHub Pages (`.github/workflows/deploy-pages.yml`, `base: './'`)
 
 ---
@@ -16,10 +17,13 @@
 > Spreadsheet `1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY` is dedicated **exclusively to the User & Permissions Database** (`Users` and `AccessLevelDefaults`). Operational utility billing features in Phase 2+ will use **separate dedicated Google Spreadsheet(s)** — do not place billing transaction tables inside the User DB spreadsheet.
 
 - **User DB Google Spreadsheet ID:** `1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY`
-- **Operational Billing Spreadsheet ID(s):** *Pending Phase 2 configuration*
+  - **Sheet Initialization:** Completed (`Users` & `AccessLevelDefaults` active)
+  - **Apps Script Web App (`Code.gs`):** Deployed and verified end-to-end
+  - **Initial Administrator Account:** Created and verified
+- **Operational Billing Spreadsheet ID(s):** *Pending Phase 2 creation*
 - **Connection Modes Supported for User DB:**
-  1. `sheets_oauth`: Direct Google Sheets API v4 from the browser using Firebase Auth (`GoogleAuthProvider`, scope `https://www.googleapis.com/auth/spreadsheets`, in-memory access token cache only).
-  2. `apps_script`: POST bridge to deployed Google Apps Script Web App (`scripts/google-apps-script/Code.gs`), recommended for public GitHub Pages deployments where end users do not hold Google Sheet edit permissions.
+  1. `apps_script` *(Default when `VITE_APPS_SCRIPT_URL` is configured)*: POST bridge to deployed Google Apps Script Web App (`scripts/google-apps-script/Code.gs`), with secret URL masked in UI.
+  2. `sheets_oauth`: Direct Google Sheets API v4 from the browser using Firebase Auth (`GoogleAuthProvider`, scope `https://www.googleapis.com/auth/spreadsheets`, in-memory access token cache only).
 
 ### User DB Sheet 1: `Users` (Columns `A:M`)
 
@@ -50,76 +54,51 @@
 
 ---
 
-## 2. Authentication, Bypass Flag & Password Hash Specification
+## 2. Security & Authentication Specification (Hardened v1.0.0)
 
+- **Bypass Login Status:** **Removed** — all portal routes require verified credentials against `Users`.
+- **Password Policy:** **Strict** — minimum 8 characters, uppercase, lowercase, numeric digit, and special symbol (`!@#$%`).
 - **Hash Format (Standard):** `pbkdf2_sha256$100000$<32-hex-char-salt>$<64-hex-char-derived-key>`
 - **Compatibility Format (Apps Script Helper):** `sha256$<saltHex>$<hashHex>`
-- **Temporary Setup Bypass (ACTIVE IN v0.1.1 — REMOVE BEFORE PRODUCTION):**
-  - `LoginView` currently exposes a **"Bypass to Admin Scripts"** button (`handleBypassLogin` in `src/App.tsx`) that enters an in-memory Administrator preview session directly on **Admin Dashboard → Database & Scripts** so the owner can view, copy, and download `Code.gs`, `sheets-db.mjs`, and `hash-password.mjs` before deploying the User DB scripts.
-  - **Pre-production TODO:** Remove `onBypassLogin` / `handleBypassLogin` once the User DB spreadsheet and initial Administrator account are live.
-- **Standard Login State Machine:**
+- **Login State Machine (Verified):**
   1. Look up row in `Users` by `username` or `email`; reject if `status !== 'active'`.
   2. If `current_password_hash` is **present**: verify ONLY against `current_password_hash`. Default passwords are strictly rejected. On success → route to `BlankWelcomeView`.
-  3. If `current_password_hash` is **empty**: verify against `default_password_hash`. On success → route to `PasswordChangeView` (`isForcedRotation: true`). User must save a new personal password (different from default, meeting complexity rules) into `current_password_hash` before entering `BlankWelcomeView`.
+  3. If `current_password_hash` is **empty**: verify against `default_password_hash`. On success → route to `PasswordChangeView` (`isForcedRotation: true`). User must save a new personal password into `current_password_hash` before entering `BlankWelcomeView`.
 - **Write Safety:** Every Google Sheets mutation requires explicit user confirmation via `src/components/ConfirmModal.tsx` and sanitizes formula trigger prefixes (`=`, `+`, `-`, `@`).
 
 ---
 
-## 3. Environment Variables & Secrets Checklist
+## 3. Environment Variables & GitHub Pages Configuration
 
 | Variable | Where to Set | Purpose |
 | :--- | :--- | :--- |
-| `VITE_SPREADSHEET_ID` | GitHub Actions Variables / `.env` | User DB spreadsheet ID (`1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY`) |
-| `VITE_USERS_SHEET_NAME` | GitHub Actions Variables / `.env` | User worksheet name (`Users`) |
-| `VITE_APPS_SCRIPT_URL` | GitHub Actions Variables / `.env` | Deployed `Code.gs` Web App `/exec` URL for GitHub Pages |
-| `VITE_BASE_PATH` | GitHub Actions Workflow | Static asset base path (`./`) |
-| `GOOGLE_SHEETS_ACCESS_TOKEN` | Local CLI shell env only (never committed) | Short-lived OAuth bearer token for `scripts/sheets-db.mjs` |
-| `GEMINI_API_KEY` | AI Studio Secrets (optional) | Only needed if AI features are added in future phases |
+| `VITE_SPREADSHEET_ID` | GitHub Actions Variables / AI Studio | User DB spreadsheet ID (`1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY`) |
+| `VITE_USERS_SHEET_NAME` | GitHub Actions Variables / AI Studio | User worksheet name (`Users`) |
+| `VITE_APPS_SCRIPT_URL` | AI Studio Secrets & GitHub Actions Variables | Deployed `Code.gs` Web App `/exec` URL |
+| `GOOGLE_SHEETS_ACCESS_TOKEN` | Local terminal only (CLI script) | Short-lived OAuth bearer token for `scripts/sheets-db.mjs` |
 
 ---
 
 ## 4. Access Levels & Module Registry
 
-- **Modules (`src/config/modules.ts`):**
-  - `bills_intake` (Pending release — separate billing spreadsheet)
-  - `meter_validation` (Pending release — separate billing spreadsheet)
-  - `tariff_computation` (Pending release — separate billing spreadsheet)
-  - `invoice_approval` (Pending release — separate billing spreadsheet)
-  - `payment_batching` (Pending release — separate billing spreadsheet)
-  - `account_ledger` (Pending release — separate billing spreadsheet)
-  - `audit_reports` (Pending release — separate billing spreadsheet)
-  - `admin_users` (**Active** — unlocks Admin Dashboard, User DB spreadsheet)
+- **Active Modules:**
+  - `admin_users` — Admin Dashboard (User accounts, password resets, Access Level Defaults matrix, Database & Scripts viewer, PBKDF2 hash generator)
+- **Phase 2 Modules (Pending Separate Operational Billing Spreadsheet):**
+  - `bills_intake`, `meter_validation`, `tariff_computation`, `invoice_approval`, `payment_batching`, `account_ledger`, `audit_reports`
 - **Effective Module Formula:**
   `Effective(user) = (AccessLevelDefaults[user.accessLevel] ∪ user.addedModules) \ user.removedModules`
 
 ---
 
-## 5. Key Files Map
+## 5. Completed Milestones & Next Phase Queue
 
-- `src/App.tsx` — Main portal shell, auth state, temporary setup bypass, confirmation modal orchestration
-- `src/vite-env.d.ts` — Vite client + `?raw` script import types
-- `src/config/modules.ts` — User DB spreadsheet ID, headers, modules, access levels, effective module calculation
-- `src/utils/crypto.ts` — Web Crypto PBKDF2-SHA256 hashing, verification, strength check, temp password generator
-- `src/services/googleAuth.ts` — Firebase Auth + Google Sheets OAuth (`SCOPES`) with in-memory token cache
-- `src/services/sheetsDatabase.ts` — Google Sheets v4 & Apps Script bridge CRUD implementation for User DB
-- `src/components/LoginView.tsx` — Portal login, connection switcher, first-run Administrator bootstrap, temporary bypass button
-- `src/components/PasswordChangeView.tsx` — Forced first-login password change & self-service password update
-- `src/components/BlankWelcomeView.tsx` — Blank post-login welcome page showing authorized module scope
-- `src/components/AdminDashboard.tsx` — User directory, default modules matrix editor, live Database Scripts viewer (copy/download), PBKDF2 hash generator
-- `src/components/UserEditorModal.tsx` — Create/edit user + manual module add/remove overrides
-- `src/components/PasswordResetModal.tsx` — Admin password reset back to hashed default password
-- `src/components/ConfirmModal.tsx` — Explicit confirmation gate before spreadsheet writes
-- `scripts/google-apps-script/Code.gs` — Deployable Apps Script Web App bridge for User DB
-- `scripts/sheets-db.mjs` — Node.js Google Sheets read/write CLI for User DB
-- `scripts/hash-password.mjs` — Standalone Node.js PBKDF2 hash/verify CLI
-- `.github/workflows/deploy-pages.yml` — Automated GitHub Pages CI/CD pipeline
-- `PATCH_NOTES.md` — Release changelog
+### Phase 1 Completed
+- [x] Portal authentication, PBKDF2-SHA256 hashing, strict password policy, forced default-password rotation, and self-service password change
+- [x] Role- and module-restricted access control (Administrator, Sub Administrator, Supervisor, Processor, Viewer) with editable default matrix and manual per-user overrides
+- [x] User DB Google Sheets & Apps Script bridge deployed, initialized, and end-to-end verified
+- [x] Temporary bypass login, testing password mode, and sample placeholders removed
+- [x] GitHub repository created and synced
 
----
-
-## 6. Next Handoff Priorities for Antigravity / Phase 2
-
-1. Deploy `scripts/google-apps-script/Code.gs` inside spreadsheet `1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY` and configure `VITE_APPS_SCRIPT_URL` in GitHub repository variables.
-2. Initialize the first Administrator account in `Users`, then **remove the temporary setup bypass login** before production go-live.
-3. Configure separate Google Spreadsheet ID(s) for Phase 2 operational billing modules (`bills_intake`, `meter_validation`, `tariff_computation`, `invoice_approval`, `payment_batching`, `account_ledger`, `audit_reports`).
-4. Keep `PATCH_NOTES.md`, `ANTIGRAVITY_SYNC.md`, and `antigravity-sync.json` updated on every milestone merge.
+### Immediate & Phase 2 Next Steps
+1. **Enable GitHub Pages Deployment**: In GitHub → **Settings → Pages → Source = GitHub Actions**, add `VITE_APPS_SCRIPT_URL` in **Settings → Secrets and variables → Actions → Variables**, and push `v1.0.0`.
+2. **Phase 2 Operational Modules**: Once the separate Utility Bills Google Spreadsheet(s) are created, connect and implement `bills_intake`, `meter_validation`, `tariff_computation`, `invoice_approval`, `payment_batching`, `account_ledger`, and `audit_reports` behind their existing `ModuleKey` gates.

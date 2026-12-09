@@ -157,7 +157,7 @@ export function validatePasswordStrength(password: string): PasswordValidationRe
     return { valid, checks, message: 'Include at least one numeric digit.' };
   }
   if (!checks.hasSymbol) {
-    return { valid, checks, message: 'Include at least one special symbol (e.g. !@#$%).' };
+    return { valid, checks, message: 'Include at least one special symbol (!@#$%).' };
   }
 
   return { valid: true, checks, message: 'Meets portal password security policy.' };

@@ -5,14 +5,12 @@ import {
   userHasModule,
 } from './config/modules';
 import {
-  AccessLevel,
   AccessLevelDefaultsMap,
   ConfirmDialogState,
   ConnectionMode,
   ModuleKey,
   PortalUser,
   SpreadsheetInspection,
-  UserStatus,
 } from './types/portal';
 import { PortalRoute } from './types/navigation';
 import { googleLogout, googleSignIn, initAuth } from './services/googleAuth';
@@ -28,7 +26,7 @@ import {
   saveAccessDefaultsInSheet,
   updateUserInSheet,
 } from './services/sheetsDatabase';
-import { AdminDashboard, AdminTab } from './components/AdminDashboard';
+import { AdminDashboard } from './components/AdminDashboard';
 import { BlankWelcomeView } from './components/BlankWelcomeView';
 import { ConfirmModal } from './components/ConfirmModal';
 import { LoginView } from './components/LoginView';
@@ -51,8 +49,6 @@ export default function App() {
 
   // Authenticated portal session (held strictly in memory)
   const [activeUser, setActiveUser] = useState<PortalUser | null>(null);
-  const [isBypassSession, setIsBypassSession] = useState(false);
-  const [initialAdminTab, setInitialAdminTab] = useState<AdminTab>('users');
   const [pendingPasswordRotationUser, setPendingPasswordRotationUser] = useState<PortalUser | null>(
     null
   );
@@ -199,39 +195,9 @@ export default function App() {
 
   const handlePortalSignOut = () => {
     setActiveUser(null);
-    setIsBypassSession(false);
-    setInitialAdminTab('users');
     setPendingPasswordRotationUser(null);
     setActiveRoute('welcome');
   };
-
-  const handleBypassLogin = () => {
-    const now = new Date().toISOString();
-    const bypassAdmin: PortalUser = {
-      rowIndex: 0,
-      userId: 'BYPASS-ADMIN',
-      username: 'temp.bypass.admin',
-      fullName: 'Temporary Admin (Bypass Preview)',
-      email: googleUser?.email || '',
-      accessLevel: AccessLevel.Administrator,
-      defaultPasswordHash: '',
-      currentPasswordHash: '',
-      addedModules: [],
-      removedModules: [],
-      status: UserStatus.Active,
-      createdAt: now,
-      updatedAt: now,
-      lastLogin: now,
-    };
-    setActiveUser(bypassAdmin);
-    setIsBypassSession(true);
-    setInitialAdminTab('database');
-    setActiveRoute('admin');
-  };
-
-  const isDatabaseConnected =
-    (dbConfig.mode === 'sheets_oauth' && googleConnected) ||
-    (dbConfig.mode === 'apps_script' && Boolean(dbConfig.appsScriptUrl));
 
   // Forced password rotation view when user logged in via default password with no current password set
   if (pendingPasswordRotationUser && !activeUser) {
@@ -277,16 +243,12 @@ export default function App() {
           onInitializeAndCreateAdmin={handleInitializeAndCreateAdmin}
           onRequestConfirm={setConfirmDialog}
           onLoginSuccess={(user) => {
-            setIsBypassSession(false);
-            setInitialAdminTab('users');
             setActiveUser(user);
             setActiveRoute('welcome');
           }}
           onRequirePasswordChange={(user) => {
-            setIsBypassSession(false);
             setPendingPasswordRotationUser(user);
           }}
-          onBypassLogin={handleBypassLogin}
         />
         <ConfirmModal dialog={confirmDialog} onClose={() => setConfirmDialog(null)} />
       </>
@@ -318,17 +280,12 @@ export default function App() {
 
       {resolvedRoute === 'admin' && canAccessAdmin && (
         <AdminDashboard
-          key={initialAdminTab}
           currentUser={activeUser}
           users={users}
           defaultsMap={defaultsMap}
           dbConfig={dbConfig}
           inspection={inspection}
           isLoading={isLoadingData}
-          initialTab={initialAdminTab}
-          isBypassSession={isBypassSession}
-          isDatabaseConnected={isDatabaseConnected}
-          onConnectGoogle={handleGoogleConnect}
           onRefresh={() => loadDirectoryData(dbConfig)}
           onRequestConfirm={setConfirmDialog}
           onCreateUser={handleCreateUser}
