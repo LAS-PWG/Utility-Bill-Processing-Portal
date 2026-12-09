@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Utility Bills Processing Portal</title>
+    <script>
+      // Redirect direct subpath visits on GitHub Pages back to index.html with hash route preserved
+      (function () {
+        var pathSegmentsToKeep = 1;
+        var l = window.location;
+        var repoBase = l.pathname.split('/').slice(0, 1 + pathSegmentsToKeep).join('/');
+        var subPath = l.pathname.slice(repoBase.length);
+        var target = l.origin + repoBase + '/#' + (subPath || '/') + l.search + l.hash;
+        l.replace(target);
+      })();
+    </script>
+  </head>
+  <body></body>
+</html>

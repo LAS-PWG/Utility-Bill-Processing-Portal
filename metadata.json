@@ -1,0 +1,6 @@
+{
+  "name": "Utility Bills Processing Portal",
+  "description": "Role- and module-restricted Utility Bills Processing Portal with Google Sheets user directory, PBKDF2 password hashing, mandatory default-password rotation, and an Admin Dashboard.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
