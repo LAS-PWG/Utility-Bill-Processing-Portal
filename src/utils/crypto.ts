@@ -119,6 +119,15 @@ export function isValidStoredHash(value: string): boolean {
   );
 }
 
+/**
+ * TEMPORARY TESTING OVERRIDE:
+ * Set to 'testing' (min 4 chars) for faster testing.
+ * STANDING REMINDER: Whenever the user says "remove temporary and placeholder",
+ * explicitly prompt to switch PASSWORD_POLICY_MODE back to 'strict' (8+ chars,
+ * uppercase, lowercase, number, and symbol).
+ */
+export const PASSWORD_POLICY_MODE: 'testing' | 'strict' = 'testing';
+
 export interface PasswordValidationResult {
   valid: boolean;
   checks: {
@@ -132,6 +141,29 @@ export interface PasswordValidationResult {
 }
 
 export function validatePasswordStrength(password: string): PasswordValidationResult {
+  if (PASSWORD_POLICY_MODE === 'testing') {
+    const minLength = password.length >= 4;
+    const checks = {
+      minLength,
+      hasUppercase: true,
+      hasLowercase: true,
+      hasNumber: true,
+      hasSymbol: true,
+    };
+    if (!minLength) {
+      return {
+        valid: false,
+        checks,
+        message: 'Testing policy: password must be at least 4 characters long.',
+      };
+    }
+    return {
+      valid: true,
+      checks,
+      message: 'Meets temporary testing password policy (4+ characters).',
+    };
+  }
+
   const checks = {
     minLength: password.length >= 8,
     hasUppercase: /[A-Z]/.test(password),
@@ -164,14 +196,16 @@ export function validatePasswordStrength(password: string): PasswordValidationRe
 }
 
 /**
- * Generates a cryptographically random temporary default password meeting all complexity rules.
+ * Generates a cryptographically random temporary default password.
  */
-export function generateTemporaryPassword(length = 12): string {
+export function generateTemporaryPassword(
+  length = PASSWORD_POLICY_MODE === 'testing' ? 6 : 12
+): string {
   const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
   const lower = 'abcdefghijkmnopqrstuvwxyz';
   const digits = '23456789';
   const symbols = '!@#$%&*';
-  const all = upper + lower + digits + symbols;
+  const all = PASSWORD_POLICY_MODE === 'testing' ? lower + digits : upper + lower + digits + symbols;
 
   const pick = (charset: string): string => {
     const buf = new Uint32Array(1);
@@ -179,7 +213,10 @@ export function generateTemporaryPassword(length = 12): string {
     return charset[buf[0] % charset.length];
   };
 
-  const chars = [pick(upper), pick(lower), pick(digits), pick(symbols)];
+  const chars =
+    PASSWORD_POLICY_MODE === 'testing'
+      ? [pick(lower), pick(digits)]
+      : [pick(upper), pick(lower), pick(digits), pick(symbols)];
   while (chars.length < length) {
     chars.push(pick(all));
   }

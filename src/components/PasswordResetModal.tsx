@@ -24,7 +24,7 @@ export function PasswordResetModal({
   onResetPassword,
   onClose,
 }: PasswordResetModalProps) {
-  const [newDefaultPassword, setNewDefaultPassword] = useState(() => generateTemporaryPassword(12));
+  const [newDefaultPassword, setNewDefaultPassword] = useState(() => generateTemporaryPassword());
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -117,7 +117,7 @@ export function PasswordResetModal({
               </label>
               <button
                 type="button"
-                onClick={() => setNewDefaultPassword(generateTemporaryPassword(12))}
+                onClick={() => setNewDefaultPassword(generateTemporaryPassword())}
                 className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900"
               >
                 <RefreshCw className="h-3 w-3" />

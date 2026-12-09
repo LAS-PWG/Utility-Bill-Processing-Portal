@@ -61,7 +61,7 @@ export function UserEditorModal({
   );
 
   const [tempPassword, setTempPassword] = useState(() =>
-    mode === 'create' ? generateTemporaryPassword(12) : ''
+    mode === 'create' ? generateTemporaryPassword() : ''
   );
   const [copiedTemp, setCopiedTemp] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -368,7 +368,7 @@ export function UserEditorModal({
                   </div>
                   <button
                     type="button"
-                    onClick={() => setTempPassword(generateTemporaryPassword(12))}
+                    onClick={() => setTempPassword(generateTemporaryPassword())}
                     className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />

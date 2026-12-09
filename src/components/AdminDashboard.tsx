@@ -36,6 +36,7 @@ import {
 } from '../types/portal';
 import { DatabaseConfig } from '../services/sheetsDatabase';
 import { hashPassword } from '../utils/crypto';
+import { OperationalSheetInspector } from './OperationalSheetInspector';
 import { PasswordResetModal } from './PasswordResetModal';
 import { UserEditorModal } from './UserEditorModal';
 
@@ -53,11 +54,11 @@ const BUNDLED_SCRIPTS: Array<{
 }> = [
   {
     key: 'apps_script',
-    label: 'Code.gs (Apps Script)',
+    label: 'Code.gs (Unified Bridge v2.0)',
     filename: 'Code.gs',
     path: 'scripts/google-apps-script/Code.gs',
     description:
-      'Deploy inside the User DB Google Sheet (Extensions -> Apps Script) as a Web App to read/write Users & AccessLevelDefaults from GitHub Pages.',
+      'Single Apps Script Web App serving BOTH the User DB (1Wxh...YaY) and Operational Billing DB (1gcA...swc: For_Process & SOA) under one /exec URL.',
     content: appsScriptSource,
   },
   {
@@ -96,6 +97,10 @@ interface AdminDashboardProps {
   dbConfig: DatabaseConfig;
   inspection: SpreadsheetInspection | null;
   isLoading: boolean;
+  googleConnected: boolean;
+  googleAccountEmail: string | null;
+  isConnectingGoogle: boolean;
+  onConnectGoogleReadOnly: () => Promise<void>;
   onRefresh: () => Promise<void>;
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
   onCreateUser: (user: Omit<PortalUser, 'rowIndex'>) => Promise<void>;
@@ -112,6 +117,10 @@ export function AdminDashboard({
   dbConfig,
   inspection,
   isLoading,
+  googleConnected,
+  googleAccountEmail,
+  isConnectingGoogle,
+  onConnectGoogleReadOnly,
   onRefresh,
   onRequestConfirm,
   onCreateUser,
@@ -743,6 +752,15 @@ export function AdminDashboard({
 
         return (
           <section className="mt-6 space-y-6">
+            {/* Operational Billing Spreadsheet Inspector (Read-Only) */}
+            <OperationalSheetInspector
+              portalAppsScriptUrl={dbConfig.appsScriptUrl}
+              googleConnected={googleConnected}
+              googleAccountEmail={googleAccountEmail}
+              isConnectingGoogle={isConnectingGoogle}
+              onConnectGoogleReadOnly={onConnectGoogleReadOnly}
+            />
+
             {/* Full Database Scripts Viewer */}
             <div className="rounded-lg border border-slate-200 bg-white">
               <div className="flex flex-col justify-between gap-4 border-b border-slate-200 px-6 py-5 lg:flex-row lg:items-center">
@@ -750,12 +768,13 @@ export function AdminDashboard({
                   <Code2 className="mt-0.5 h-5 w-5 shrink-0 text-slate-500" />
                   <div>
                     <h2 className="text-base font-semibold text-slate-900">
-                      User Database Read &amp; Write Scripts
+                      Portal Database Read &amp; Write Scripts
                     </h2>
                     <p className="mt-0.5 text-xs text-slate-600">
-                      Dedicated strictly to the User DB spreadsheet (
-                      <span className="font-mono">1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY</span>
-                      ). Separate spreadsheets will be used for operational billing features.
+                      Single unified Apps Script (<span className="font-mono">Code.gs v2.0</span>)
+                      strictly isolating User DB (
+                      <span className="font-mono">1Wxh...YaY</span>) and Operational Billing DB (
+                      <span className="font-mono">1gcA...swc</span>).
                     </p>
                   </div>
                 </div>

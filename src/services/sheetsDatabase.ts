@@ -702,3 +702,273 @@ export async function saveAccessDefaultsInSheet(
     }
   );
 }
+
+export const DEFAULT_OPERATIONAL_SPREADSHEET_ID =
+  '1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc';
+
+export interface OperationalColumnProfile {
+  columnLetter: string;
+  header: string;
+  inferredType: 'number' | 'date' | 'text' | 'mixed' | 'empty';
+  nonEmptyCount: number;
+  hasFormulas?: boolean;
+  distinctValues?: string[];
+  samples: string[];
+}
+
+export interface OperationalTabProfile {
+  sheetName: string;
+  found: boolean;
+  gridRowCount: number;
+  gridColumnCount: number;
+  headerRowIndex: number;
+  sampledDataRows: number;
+  columns: OperationalColumnProfile[];
+}
+
+export interface OperationalSpreadsheetAnalysis {
+  spreadsheetId: string;
+  spreadsheetTitle: string;
+  allTabs: Array<{ title: string; rowCount: number; columnCount: number }>;
+  focusTabs: OperationalTabProfile[];
+  sharedHeaders: string[];
+  analyzedAt: string;
+}
+
+/**
+ * Inspects the operational billing spreadsheet via the unified Code.gs v2.0.0 Apps Script Web App URL.
+ */
+export async function inspectOperationalSpreadsheetViaAppsScript(
+  appsScriptUrl: string,
+  spreadsheetId: string,
+  requestedTabs: string[]
+): Promise<OperationalSpreadsheetAnalysis> {
+  return appsScriptCall<OperationalSpreadsheetAnalysis>(appsScriptUrl, {
+    action: 'opsInspect',
+    spreadsheetId: spreadsheetId.trim(),
+    tabs: requestedTabs,
+  });
+}
+
+function indexToColumnLetter(idx: number): string {
+  let n = idx + 1;
+  let letters = '';
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    letters = String.fromCharCode(65 + rem) + letters;
+    n = Math.floor((n - 1) / 26);
+  }
+  return letters;
+}
+
+function inferColumnType(values: string[]): 'number' | 'date' | 'text' | 'mixed' | 'empty' {
+  if (values.length === 0) return 'empty';
+  let numCount = 0;
+  let dateCount = 0;
+  let textCount = 0;
+
+  for (const raw of values) {
+    const v = raw.trim();
+    if (!v) continue;
+    const cleanedNum = v.replace(/[₱$€,\s]/g, '').replace(/^\((.+)\)$/, '-$1');
+    if (/^-?\d+(\.\d+)?%?$/.test(cleanedNum)) {
+      numCount += 1;
+    } else if (
+      /^\d{4}[-/]\d{1,2}[-/]\d{1,2}/.test(v) ||
+      /^\d{1,2}[-/]\d{1,2}[-/]\d{2,4}/.test(v) ||
+      /^[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4}$/.test(v)
+    ) {
+      dateCount += 1;
+    } else {
+      textCount += 1;
+    }
+  }
+
+  const total = numCount + dateCount + textCount;
+  if (total === 0) return 'empty';
+  if (numCount / total >= 0.8) return 'number';
+  if (dateCount / total >= 0.8) return 'date';
+  if (textCount / total >= 0.8) return 'text';
+  return 'mixed';
+}
+
+function detectHeaderRowIndex(rows: string[][]): number {
+  const limit = Math.min(rows.length, 10);
+  let bestIdx = 0;
+  let bestScore = -1;
+
+  for (let i = 0; i < limit; i++) {
+    const row = rows[i] || [];
+    const nonEmpty = row.map((c) => (c || '').trim()).filter(Boolean);
+    if (nonEmpty.length < 2) continue;
+    const alphaCells = nonEmpty.filter((c) => /[A-Za-z]/.test(c)).length;
+    const score = nonEmpty.length * 2 + alphaCells;
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
+/**
+ * Strictly read-only inspection of an operational billing spreadsheet (e.g., For_Process and SOA)
+ * using the authenticated user's Google Sheets OAuth token. Never mutates spreadsheet data.
+ */
+export async function inspectOperationalSpreadsheet(
+  spreadsheetId: string,
+  requestedTabs: string[]
+): Promise<OperationalSpreadsheetAnalysis> {
+  const cleanId = spreadsheetId.trim();
+  if (!cleanId) {
+    throw new Error('Enter a valid Google Spreadsheet ID to inspect.');
+  }
+
+  const meta = await sheetsFetch<{
+    properties?: { title?: string };
+    sheets?: Array<{
+      properties?: {
+        title?: string;
+        gridProperties?: { rowCount?: number; columnCount?: number };
+      };
+    }>;
+  }>(
+    `${SHEETS_API_BASE}/${encodeURIComponent(cleanId)}?fields=properties.title,sheets.properties(title,gridProperties)`
+  );
+
+  const allTabs = (meta.sheets || []).map((s) => ({
+    title: s.properties?.title || 'Untitled',
+    rowCount: s.properties?.gridProperties?.rowCount || 0,
+    columnCount: s.properties?.gridProperties?.columnCount || 0,
+  }));
+
+  const resolvedTargets = requestedTabs.map((req) => {
+    const exact = allTabs.find((t) => t.title === req);
+    if (exact) return { requested: req, matched: exact };
+    const ci = allTabs.find((t) => t.title.toLowerCase() === req.toLowerCase());
+    return { requested: req, matched: ci || null };
+  });
+
+  const existingTargets = resolvedTargets.filter((t) => t.matched !== null);
+  let valueRanges: Array<{ values?: string[][] }> = [];
+
+  if (existingTargets.length > 0) {
+    const query = existingTargets
+      .map((t) => {
+        const title = t.matched!.title.replace(/'/g, "''");
+        return `ranges=${encodeURIComponent(`'${title}'!A1:AZ200`)}`;
+      })
+      .join('&');
+
+    const batch = await sheetsFetch<{
+      valueRanges?: Array<{ range?: string; values?: string[][] }>;
+    }>(`${SHEETS_API_BASE}/${encodeURIComponent(cleanId)}/values:batchGet?${query}`);
+    valueRanges = batch.valueRanges || [];
+  }
+
+  let rangeCursor = 0;
+  const focusTabs: OperationalTabProfile[] = resolvedTargets.map((target) => {
+    if (!target.matched) {
+      return {
+        sheetName: target.requested,
+        found: false,
+        gridRowCount: 0,
+        gridColumnCount: 0,
+        headerRowIndex: 0,
+        sampledDataRows: 0,
+        columns: [],
+      };
+    }
+
+    const rawRows = valueRanges[rangeCursor]?.values || [];
+    rangeCursor += 1;
+
+    if (rawRows.length === 0) {
+      return {
+        sheetName: target.matched.title,
+        found: true,
+        gridRowCount: target.matched.rowCount,
+        gridColumnCount: target.matched.columnCount,
+        headerRowIndex: 1,
+        sampledDataRows: 0,
+        columns: [],
+      };
+    }
+
+    const headerIdx = detectHeaderRowIndex(rawRows);
+    const headerRow = rawRows[headerIdx] || [];
+    const dataRows = rawRows
+      .slice(headerIdx + 1)
+      .filter((r) => r.some((cell) => (cell || '').trim() !== ''));
+
+    const maxCols = Math.max(
+      headerRow.length,
+      ...dataRows.slice(0, 50).map((r) => r.length)
+    );
+
+    const columns: OperationalColumnProfile[] = [];
+    for (let col = 0; col < maxCols; col++) {
+      const headerText = (headerRow[col] || '').trim();
+      const colValues = dataRows
+        .map((r) => (r[col] || '').trim())
+        .filter(Boolean);
+
+      if (!headerText && colValues.length === 0) continue;
+
+      const uniqueSet = new Set(colValues);
+      const distinctValues =
+        uniqueSet.size > 0 && uniqueSet.size <= 12
+          ? Array.from(uniqueSet).slice(0, 12)
+          : undefined;
+
+      columns.push({
+        columnLetter: indexToColumnLetter(col),
+        header: headerText || `(Unnamed Column ${indexToColumnLetter(col)})`,
+        inferredType: inferColumnType(colValues),
+        nonEmptyCount: colValues.length,
+        distinctValues,
+        samples: colValues.slice(0, 3),
+      });
+    }
+
+    return {
+      sheetName: target.matched.title,
+      found: true,
+      gridRowCount: target.matched.rowCount,
+      gridColumnCount: target.matched.columnCount,
+      headerRowIndex: headerIdx + 1,
+      sampledDataRows: dataRows.length,
+      columns,
+    };
+  });
+
+  // Compute headers shared across 2+ inspected tabs (helpful for joining For_Process <-> SOA)
+  const headerFrequency = new Map<string, { label: string; count: number }>();
+  for (const tab of focusTabs) {
+    const seenInTab = new Set<string>();
+    for (const col of tab.columns) {
+      const norm = col.header.trim().toLowerCase();
+      if (!norm || norm.startsWith('(unnamed') || seenInTab.has(norm)) continue;
+      seenInTab.add(norm);
+      const existing = headerFrequency.get(norm);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        headerFrequency.set(norm, { label: col.header, count: 1 });
+      }
+    }
+  }
+
+  const sharedHeaders = Array.from(headerFrequency.values())
+    .filter((entry) => entry.count >= 2)
+    .map((entry) => entry.label);
+
+  return {
+    spreadsheetId: cleanId,
+    spreadsheetTitle: meta.properties?.title || 'Operational Billing Spreadsheet',
+    allTabs,
+    focusTabs,
+    sharedHeaders,
+    analyzedAt: new Date().toISOString(),
+  };
+}

@@ -1,10 +1,15 @@
 {
-  "schemaVersion": "1.2.0",
+  "schemaVersion": "1.3.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.1.0",
+  "version": "1.3.0",
   "syncedFrom": "Google AI Studio",
-  "lastUpdated": "2026-12-08",
-  "status": "phase_1_live_and_optimized",
+  "lastUpdated": "2026-12-09",
+  "status": "phase_1_live_phase_2_schema_discovery",
+  "branding": {
+    "favicon": "public/favicon.svg",
+    "logoComponent": "src/components/PortalLogo.tsx",
+    "themeColor": "#0B1222"
+  },
   "github": {
     "repositoryCreated": true,
     "syncedWithAiStudio": true,
@@ -54,8 +59,12 @@
     "operationalBillingDb": {
       "provider": "Google Sheets",
       "scope": "separate_spreadsheet_for_billing_modules",
-      "spreadsheetId": null,
-      "status": "pending_phase_2"
+      "spreadsheetId": "1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc",
+      "focusTabs": ["For_Process", "SOA"],
+      "appsScriptBridge": "scripts/google-apps-script/Code.gs (unified v2.0.0, same VITE_APPS_SCRIPT_URL)",
+      "accessStatus": "private_served_by_unified_apps_script",
+      "inspectorComponent": "src/components/OperationalSheetInspector.tsx",
+      "status": "unified_apps_script_ready_pending_schema_extraction"
     }
   },
   "security": {
@@ -63,8 +72,9 @@
     "iterations": 100000,
     "hashFormat": "pbkdf2_sha256$100000$<saltHex>$<hashHex>",
     "appsScriptCompatFormat": "sha256$<saltHex>$<hashHex>",
-    "passwordPolicyMode": "strict",
-    "passwordPolicyRules": "Min 8 chars, uppercase, lowercase, numeric digit, special symbol",
+    "passwordPolicyMode": "testing",
+    "passwordPolicyRules": "TEMPORARY TESTING MODE: Min 4 characters (no uppercase/lowercase/digit/symbol requirement). Hashing remains PBKDF2-SHA256.",
+    "standingCleanupTrigger": "Whenever the user says 'remove temporary and placeholder', prompt to restore PASSWORD_POLICY_MODE in src/utils/crypto.ts from 'testing' back to 'strict' (min 8 chars, uppercase, lowercase, digit, symbol).",
     "oauthScopes": ["https://www.googleapis.com/auth/spreadsheets"],
     "defaultPasswordRule": "When current_password_hash is empty, accept default_password_hash and enforce immediate password change. When current_password_hash is present, accept ONLY current_password_hash.",
     "writeConfirmationRequired": true,
@@ -72,6 +82,7 @@
   },
   "features": {
     "inAppScriptViewerInAdmin": true,
+    "operationalSheetInspectorReadOnly": true,
     "scriptCopyAndDownload": true,
     "appsScriptAutoConnectMaskedStatus": true,
     "batchedSyncAllWithParallelFallback": true,
@@ -112,7 +123,7 @@
     "target": "GitHub Pages",
     "workflow": ".github/workflows/deploy-pages.yml",
     "viteBase": "./",
-    "staticFiles": ["public/.nojekyll", "public/404.html"]
+    "staticFiles": ["public/.nojekyll", "public/404.html", "public/favicon.svg"]
   },
   "scripts": [
     "scripts/google-apps-script/Code.gs",
@@ -121,8 +132,8 @@
     "scripts/hash-password.mjs"
   ],
   "nextMilestones": [
-    "Publish v1.0.0 on GitHub Pages with VITE_APPS_SCRIPT_URL Actions Variable",
-    "Create separate operational Google Spreadsheet(s) for Phase 2 utility billing modules",
-    "Implement Phase 2 billing modules behind existing ModuleKey access gates"
+    "Inspect For_Process and SOA tabs in 1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc via Operational Sheet Inspector or viewer link",
+    "Design and implement Phase 2 utility billing workflows mapped to For_Process and SOA",
+    "Restore strict password policy (PASSWORD_POLICY_MODE = 'strict') before production release"
   ]
 }

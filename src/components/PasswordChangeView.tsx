@@ -2,7 +2,7 @@ import { FormEvent, useState } from 'react';
 import { Check, Eye, EyeOff, KeyRound } from 'lucide-react';
 import { ACCESS_LEVEL_BY_KEY } from '../config/modules';
 import { ConfirmDialogState, PortalUser } from '../types/portal';
-import { hashPassword, validatePasswordStrength, verifyPassword } from '../utils/crypto';
+import { PASSWORD_POLICY_MODE, hashPassword, validatePasswordStrength, verifyPassword } from '../utils/crypto';
 
 interface PasswordChangeViewProps {
   user: PortalUser;
@@ -117,13 +117,16 @@ export function PasswordChangeView({
     }
   };
 
-  const requirements = [
-    { label: 'At least 8 characters', met: strength.checks.minLength },
-    { label: 'Uppercase letter (A–Z)', met: strength.checks.hasUppercase },
-    { label: 'Lowercase letter (a–z)', met: strength.checks.hasLowercase },
-    { label: 'Numeric digit (0–9)', met: strength.checks.hasNumber },
-    { label: 'Special character (!@#$%)', met: strength.checks.hasSymbol },
-  ];
+  const requirements =
+    PASSWORD_POLICY_MODE === 'testing'
+      ? [{ label: 'At least 4 characters (temporary testing mode)', met: strength.checks.minLength }]
+      : [
+          { label: 'At least 8 characters', met: strength.checks.minLength },
+          { label: 'Uppercase letter (A–Z)', met: strength.checks.hasUppercase },
+          { label: 'Lowercase letter (a–z)', met: strength.checks.hasLowercase },
+          { label: 'Numeric digit (0–9)', met: strength.checks.hasNumber },
+          { label: 'Special character (!@#$%)', met: strength.checks.hasSymbol },
+        ];
 
   const formContent = (
     <div className="w-full max-w-lg rounded-lg border border-slate-200 bg-white">

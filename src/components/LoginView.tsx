@@ -2,8 +2,9 @@ import { FormEvent, useState } from 'react';
 import { Eye, EyeOff, KeyRound, Lock, RefreshCw } from 'lucide-react';
 import { AccessLevel, ConfirmDialogState, ConnectionMode, PortalUser, SpreadsheetInspection, UserStatus } from '../types/portal';
 import { DatabaseConfig } from '../services/sheetsDatabase';
-import { hashPassword, validatePasswordStrength, verifyPassword } from '../utils/crypto';
+import { PASSWORD_POLICY_MODE, hashPassword, validatePasswordStrength, verifyPassword } from '../utils/crypto';
 import { GoogleSignInButton } from './GoogleSignInButton';
+import { PortalLogo } from './PortalLogo';
 
 interface LoginViewProps {
   dbConfig: DatabaseConfig;
@@ -222,10 +223,13 @@ export function LoginView({
         {/* Left institutional context panel */}
         <section className="flex flex-col justify-between border-b border-slate-200 bg-slate-900 px-8 py-12 text-slate-100 lg:col-span-5 lg:border-r lg:border-b-0 lg:px-12 lg:py-16">
           <div>
-            <p className="text-sm font-medium tracking-wide text-slate-400">
-              Operations &amp; Settlement Infrastructure
-            </p>
-            <h1 className="mt-4 max-w-md text-3xl font-semibold tracking-tight text-white lg:text-4xl">
+            <div className="flex items-center gap-3.5">
+              <PortalLogo className="h-11 w-11 shrink-0" />
+              <p className="text-sm font-medium tracking-wide text-slate-400">
+                Operations &amp; Settlement Infrastructure
+              </p>
+            </div>
+            <h1 className="mt-5 max-w-md text-3xl font-semibold tracking-tight text-white lg:text-4xl">
               Utility Bills Processing Portal
             </h1>
             <p className="mt-4 max-w-md text-base leading-relaxed text-slate-300">
@@ -499,7 +503,11 @@ export function LoginView({
                       required
                       value={adminPassword}
                       onChange={(e) => setAdminPassword(e.target.value)}
-                      placeholder="Min 8 chars, upper, lower, number, symbol"
+                      placeholder={
+                        PASSWORD_POLICY_MODE === 'testing'
+                          ? 'Min 4 characters (temporary testing policy)'
+                          : 'Min 8 chars, upper, lower, number, symbol'
+                      }
                       className="mt-1.5 w-full rounded-md border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
                     />
                   </div>

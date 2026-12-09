@@ -1,24 +1,36 @@
 /**
- * Utility Bills Processing Portal — Google Apps Script Read/Write Bridge (v1.1.0 Optimized)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.0.0)
  *
- * Target Spreadsheet ID: 1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
- * Primary Worksheet:     Users
- * Companion Worksheet:   AccessLevelDefaults
+ * Single Web App deployment serving TWO strictly isolated Google Spreadsheets:
+ *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
+ *        Tabs: Users, AccessLevelDefaults
+ *        Actions: syncAll, inspect, initialize, readUsers, createUser, updateUser,
+ *                 deleteUser, readAccessDefaults, writeAccessDefaults
  *
- * Performance features:
- *   - Single-request `syncAll` action returns metadata, Users, and AccessLevelDefaults in 1 round-trip
- *   - Lock-free reads (LockService acquired only for mutating actions)
- *   - Direct `setValues` write on `createUser` returning the exact `rowIndex` (eliminates post-write re-fetch)
+ *   2. Operational Billing DB:  1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc
+ *        Focus Tabs: For_Process, SOA (and any tab in this spreadsheet)
+ *        Actions: opsInspect, opsReadSheet, opsReadMultiple, opsAppendRow,
+ *                 opsBatchAppendRows, opsUpdateRow, opsDeleteRow
  *
- * Updating an existing deployment (keeps the SAME /exec URL):
+ * Performance & Safety:
+ *   - Lock-free reads (LockService acquired ONLY for mutating write/delete actions)
+ *   - Strict spreadsheet ID isolation per action group (User DB actions can never touch Billing DB and vice versa)
+ *   - Formula-safe partial updates (`opsUpdateRow` with `record` updates only target cells, preserving formulas)
+ *   - Formula-injection sanitization on plain text writes
+ *
+ * Updating your existing deployment (keeps the EXACT SAME /exec URL — no secret changes needed):
  *   1. Open Extensions -> Apps Script in your User DB spreadsheet.
- *   2. Replace Code.gs with this file and click Save.
- *   3. Click Deploy -> Manage deployments -> pencil icon (Edit) -> Version: New version -> Deploy.
+ *   2. Replace Code.gs with this entire file and click Save.
+ *   3. (Optional quick test) Select `testInspectOperationalSheet` in toolbar -> Run -> authorize if prompted.
+ *   4. Click Deploy -> Manage deployments -> pencil icon (Edit) -> Version: New version -> Deploy.
  */
 
-var DEFAULT_SPREADSHEET_ID = '1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY';
+var USER_DB_SPREADSHEET_ID = '1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY';
+var BILLING_DB_SPREADSHEET_ID = '1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc';
+
 var DEFAULT_USERS_SHEET = 'Users';
 var DEFAULTS_SHEET = 'AccessLevelDefaults';
+var DEFAULT_BILLING_FOCUS_TABS = ['For_Process', 'SOA'];
 
 var USERS_HEADERS = [
   'user_id',
@@ -55,20 +67,72 @@ var READ_ONLY_ACTIONS = {
   syncAll: true,
   inspect: true,
   readUsers: true,
-  readAccessDefaults: true
+  readAccessDefaults: true,
+  opsInspect: true,
+  opsReadSheet: true,
+  opsReadMultiple: true
 };
 
-function doGet() {
-  return jsonResponse_({
-    ok: true,
-    data: {
-      service: 'Utility Bills Processing Portal Sheets Bridge',
-      version: '1.1.0',
-      spreadsheetId: DEFAULT_SPREADSHEET_ID,
-      usersSheetName: DEFAULT_USERS_SHEET,
-      supportsSyncAll: true
+var BILLING_ACTIONS = {
+  opsInspect: true,
+  opsReadSheet: true,
+  opsReadMultiple: true,
+  opsAppendRow: true,
+  opsBatchAppendRows: true,
+  opsUpdateRow: true,
+  opsDeleteRow: true
+};
+
+/**
+ * Manual utility callable from the Apps Script editor to verify/initialize User DB tabs.
+ */
+function initializePortalSheets() {
+  var ss = SpreadsheetApp.openById(USER_DB_SPREADSHEET_ID);
+  initializeSheetsInternal_(ss, DEFAULT_USERS_SHEET, 'apps_script_setup');
+}
+
+/**
+ * Manual utility callable from the Apps Script editor to inspect For_Process & SOA immediately.
+ * Prints the full JSON schema profile to Execution Log.
+ */
+function testInspectOperationalSheet() {
+  var ss = SpreadsheetApp.openById(BILLING_DB_SPREADSHEET_ID);
+  var report = inspectOperational_(ss, DEFAULT_BILLING_FOCUS_TABS);
+  Logger.log(JSON.stringify(report, null, 2));
+  return report;
+}
+
+function doGet(e) {
+  try {
+    var action = (e && e.parameter && e.parameter.action) ? String(e.parameter.action) : 'status';
+    if (action === 'opsInspect') {
+      var tabsParam = (e && e.parameter && e.parameter.tabs) ? String(e.parameter.tabs) : '';
+      var requestedTabs = tabsParam
+        ? tabsParam.split(',').map(function (s) { return s.trim(); }).filter(Boolean)
+        : DEFAULT_BILLING_FOCUS_TABS;
+      var billingSs = SpreadsheetApp.openById(BILLING_DB_SPREADSHEET_ID);
+      return jsonResponse_({ ok: true, data: inspectOperational_(billingSs, requestedTabs) });
     }
-  });
+
+    return jsonResponse_({
+      ok: true,
+      data: {
+        service: 'Utility Bills Processing Portal Unified Sheets Bridge',
+        version: '2.0.0',
+        userDbSpreadsheetId: USER_DB_SPREADSHEET_ID,
+        billingDbSpreadsheetId: BILLING_DB_SPREADSHEET_ID,
+        usersSheetName: DEFAULT_USERS_SHEET,
+        billingFocusTabs: DEFAULT_BILLING_FOCUS_TABS,
+        supportsSyncAll: true,
+        supportsOperationalBilling: true
+      }
+    });
+  } catch (err) {
+    return jsonResponse_({
+      ok: false,
+      error: err && err.message ? err.message : String(err)
+    });
+  }
 }
 
 function doPost(e) {
@@ -76,60 +140,33 @@ function doPost(e) {
   try {
     var body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
     var action = String(body.action || '');
-    var spreadsheetId = String(body.spreadsheetId || DEFAULT_SPREADSHEET_ID);
-    var usersSheetName = String(body.usersSheetName || DEFAULT_USERS_SHEET);
 
-    if (spreadsheetId !== DEFAULT_SPREADSHEET_ID) {
-      throw new Error('Spreadsheet ID is restricted to the configured portal database.');
-    }
-
-    // Acquire ScriptLock ONLY for mutating operations so reads never wait in a lock queue.
+    // Acquire ScriptLock ONLY for mutating operations so reads stay fast and never queue.
     if (!READ_ONLY_ACTIONS[action]) {
       lock = LockService.getScriptLock();
       lock.waitLock(15000);
     }
 
-    var ss = SpreadsheetApp.openById(spreadsheetId);
-
-    switch (action) {
-      case 'syncAll':
-        return jsonResponse_({ ok: true, data: syncAll_(ss, usersSheetName) });
-
-      case 'inspect':
-        return jsonResponse_({ ok: true, data: inspectDatabase_(ss, usersSheetName) });
-
-      case 'initialize':
-        initializeSheetsInternal_(ss, usersSheetName, String(body.updatedBy || 'system'));
-        return jsonResponse_({ ok: true, data: syncAll_(ss, usersSheetName) });
-
-      case 'readUsers':
-        return jsonResponse_({ ok: true, data: readUsers_(ss, usersSheetName) });
-
-      case 'createUser': {
-        var createdRowIndex = createUser_(ss, usersSheetName, body.row);
-        return jsonResponse_({ ok: true, data: { created: true, rowIndex: createdRowIndex } });
+    // Route Operational Billing DB actions (strictly pinned to BILLING_DB_SPREADSHEET_ID)
+    if (BILLING_ACTIONS[action]) {
+      var billingId = String(body.spreadsheetId || BILLING_DB_SPREADSHEET_ID);
+      if (billingId !== BILLING_DB_SPREADSHEET_ID) {
+        throw new Error('Operational billing actions are restricted to spreadsheet ' + BILLING_DB_SPREADSHEET_ID + '.');
       }
-
-      case 'updateUser': {
-        var updatedRowIndex = updateUser_(ss, usersSheetName, Number(body.rowIndex), String(body.userId || ''), body.row);
-        return jsonResponse_({ ok: true, data: { updated: true, rowIndex: updatedRowIndex } });
-      }
-
-      case 'deleteUser': {
-        var deletedRowIndex = deleteUser_(ss, usersSheetName, Number(body.rowIndex), String(body.userId || ''));
-        return jsonResponse_({ ok: true, data: { deleted: true, rowIndex: deletedRowIndex } });
-      }
-
-      case 'readAccessDefaults':
-        return jsonResponse_({ ok: true, data: readAccessDefaults_(ss) });
-
-      case 'writeAccessDefaults':
-        writeAccessDefaults_(ss, body.rows);
-        return jsonResponse_({ ok: true, data: { updated: true } });
-
-      default:
-        throw new Error('Unsupported action: ' + action);
+      var billingSs = SpreadsheetApp.openById(billingId);
+      return handleBillingAction_(billingSs, action, body);
     }
+
+    // Route User & Permissions DB actions (strictly pinned to USER_DB_SPREADSHEET_ID)
+    var userDbId = String(body.spreadsheetId || USER_DB_SPREADSHEET_ID);
+    var usersSheetName = String(body.usersSheetName || DEFAULT_USERS_SHEET);
+
+    if (userDbId !== USER_DB_SPREADSHEET_ID) {
+      throw new Error('User directory actions are restricted to spreadsheet ' + USER_DB_SPREADSHEET_ID + '.');
+    }
+
+    var userSs = SpreadsheetApp.openById(userDbId);
+    return handleUserDbAction_(userSs, usersSheetName, action, body);
   } catch (err) {
     return jsonResponse_({
       ok: false,
@@ -144,12 +181,48 @@ function doPost(e) {
   }
 }
 
-/**
- * Manual utility callable directly from the Apps Script editor to prepare tabs and headers.
- */
-function initializePortalSheets() {
-  var ss = SpreadsheetApp.openById(DEFAULT_SPREADSHEET_ID);
-  initializeSheetsInternal_(ss, DEFAULT_USERS_SHEET, 'apps_script_setup');
+/* =========================== USER DB HANDLERS =========================== */
+
+function handleUserDbAction_(ss, usersSheetName, action, body) {
+  switch (action) {
+    case 'syncAll':
+      return jsonResponse_({ ok: true, data: syncAll_(ss, usersSheetName) });
+
+    case 'inspect':
+      return jsonResponse_({ ok: true, data: inspectDatabase_(ss, usersSheetName) });
+
+    case 'initialize':
+      initializeSheetsInternal_(ss, usersSheetName, String(body.updatedBy || 'system'));
+      return jsonResponse_({ ok: true, data: syncAll_(ss, usersSheetName) });
+
+    case 'readUsers':
+      return jsonResponse_({ ok: true, data: readUsers_(ss, usersSheetName) });
+
+    case 'createUser': {
+      var createdRowIndex = createUser_(ss, usersSheetName, body.row);
+      return jsonResponse_({ ok: true, data: { created: true, rowIndex: createdRowIndex } });
+    }
+
+    case 'updateUser': {
+      var updatedRowIndex = updateUser_(ss, usersSheetName, Number(body.rowIndex), String(body.userId || ''), body.row);
+      return jsonResponse_({ ok: true, data: { updated: true, rowIndex: updatedRowIndex } });
+    }
+
+    case 'deleteUser': {
+      var deletedRowIndex = deleteUser_(ss, usersSheetName, Number(body.rowIndex), String(body.userId || ''));
+      return jsonResponse_({ ok: true, data: { deleted: true, rowIndex: deletedRowIndex } });
+    }
+
+    case 'readAccessDefaults':
+      return jsonResponse_({ ok: true, data: readAccessDefaults_(ss) });
+
+    case 'writeAccessDefaults':
+      writeAccessDefaults_(ss, body.rows);
+      return jsonResponse_({ ok: true, data: { updated: true } });
+
+    default:
+      throw new Error('Unsupported action: ' + action);
+  }
 }
 
 function syncAll_(ss, usersSheetName) {
@@ -223,7 +296,7 @@ function createUser_(ss, usersSheetName, row) {
     sheet = ss.getSheetByName(usersSheetName);
   }
   var nextRow = Math.max(sheet.getLastRow() + 1, 2);
-  sheet.getRange(nextRow, 1, 1, USERS_HEADERS.length).setValues([row.map(sanitizeCell_)]);
+  sheet.getRange(nextRow, 1, 1, USERS_HEADERS.length).setValues([row.map(sanitizeUserCell_)]);
   return nextRow;
 }
 
@@ -235,7 +308,7 @@ function updateUser_(ss, usersSheetName, rowIndex, userId, row) {
   if (!sheet) throw new Error('Users sheet does not exist.');
 
   var resolvedRow = resolveRowIndex_(sheet, rowIndex, userId);
-  sheet.getRange(resolvedRow, 1, 1, USERS_HEADERS.length).setValues([row.map(sanitizeCell_)]);
+  sheet.getRange(resolvedRow, 1, 1, USERS_HEADERS.length).setValues([row.map(sanitizeUserCell_)]);
   return resolvedRow;
 }
 
@@ -289,7 +362,7 @@ function writeAccessDefaults_(ss, rows) {
     sheet.setFrozenRows(1);
   }
   var sanitized = rows.map(function (r) {
-    return r.map(sanitizeCell_);
+    return r.map(sanitizeUserCell_);
   });
   sheet.getRange(1, 1, sanitized.length, DEFAULTS_HEADERS.length).setValues(sanitized);
   var lastRow = sheet.getLastRow();
@@ -298,9 +371,516 @@ function writeAccessDefaults_(ss, rows) {
   }
 }
 
+/* ====================== OPERATIONAL BILLING DB HANDLERS ====================== */
+
+function handleBillingAction_(ss, action, body) {
+  switch (action) {
+    case 'opsInspect': {
+      var tabs = Array.isArray(body.tabs) && body.tabs.length > 0 ? body.tabs : DEFAULT_BILLING_FOCUS_TABS;
+      return jsonResponse_({ ok: true, data: inspectOperational_(ss, tabs) });
+    }
+
+    case 'opsReadSheet': {
+      var sheetName = String(body.sheetName || DEFAULT_BILLING_FOCUS_TABS[0]);
+      var headerRowOverride = body.headerRowIndex ? Number(body.headerRowIndex) : 0;
+      var offset = Math.max(0, Number(body.offset || 0));
+      var limit = Math.max(0, Number(body.limit || 0));
+      return jsonResponse_({
+        ok: true,
+        data: readOperationalSheet_(ss, sheetName, headerRowOverride, offset, limit)
+      });
+    }
+
+    case 'opsReadMultiple': {
+      var reqSheets = Array.isArray(body.sheetNames) && body.sheetNames.length > 0
+        ? body.sheetNames
+        : DEFAULT_BILLING_FOCUS_TABS;
+      var multiLimit = Math.max(0, Number(body.limit || 0));
+      var results = {};
+      for (var i = 0; i < reqSheets.length; i++) {
+        var name = String(reqSheets[i]);
+        results[name] = readOperationalSheet_(ss, name, 0, 0, multiLimit);
+      }
+      return jsonResponse_({ ok: true, data: results });
+    }
+
+    case 'opsAppendRow': {
+      var appendSheetName = String(body.sheetName || '');
+      var appended = appendOperationalRow_(ss, appendSheetName, body.values, body.record, Number(body.headerRowIndex || 0));
+      return jsonResponse_({ ok: true, data: appended });
+    }
+
+    case 'opsBatchAppendRows': {
+      var batchSheetName = String(body.sheetName || '');
+      var batchResult = batchAppendOperationalRows_(ss, batchSheetName, body.rows, body.records, Number(body.headerRowIndex || 0));
+      return jsonResponse_({ ok: true, data: batchResult });
+    }
+
+    case 'opsUpdateRow': {
+      var updateSheetName = String(body.sheetName || '');
+      var targetRow = Number(body.rowIndex || 0);
+      var updated = updateOperationalRow_(ss, updateSheetName, targetRow, body.values, body.record, Number(body.headerRowIndex || 0));
+      return jsonResponse_({ ok: true, data: updated });
+    }
+
+    case 'opsDeleteRow': {
+      var deleteSheetName = String(body.sheetName || '');
+      var deleteRowIndex = Number(body.rowIndex || 0);
+      var deleted = deleteOperationalRow_(ss, deleteSheetName, deleteRowIndex, Number(body.headerRowIndex || 0));
+      return jsonResponse_({ ok: true, data: deleted });
+    }
+
+    default:
+      throw new Error('Unsupported operational action: ' + action);
+  }
+}
+
+function inspectOperational_(ss, requestedTabs) {
+  var sheets = ss.getSheets();
+  var allTabs = sheets.map(function (s) {
+    return {
+      title: s.getName(),
+      rowCount: s.getLastRow(),
+      columnCount: s.getLastColumn()
+    };
+  });
+
+  var focusTabs = requestedTabs.map(function (reqName) {
+    var sheet = findSheetCaseInsensitive_(ss, String(reqName));
+    if (!sheet) {
+      return {
+        sheetName: String(reqName),
+        found: false,
+        gridRowCount: 0,
+        gridColumnCount: 0,
+        headerRowIndex: 0,
+        sampledDataRows: 0,
+        columns: []
+      };
+    }
+
+    var lastRow = sheet.getLastRow();
+    var lastCol = sheet.getLastColumn();
+    if (lastRow === 0 || lastCol === 0) {
+      return {
+        sheetName: sheet.getName(),
+        found: true,
+        gridRowCount: lastRow,
+        gridColumnCount: lastCol,
+        headerRowIndex: 1,
+        sampledDataRows: 0,
+        columns: []
+      };
+    }
+
+    var sampleRowCount = Math.min(lastRow, 200);
+    var sampleColCount = Math.min(lastCol, 60);
+    var range = sheet.getRange(1, 1, sampleRowCount, sampleColCount);
+    var displayRows = range.getDisplayValues();
+    var formulaRows = range.getFormulas();
+
+    var headerIdx = detectHeaderRowIndex_(displayRows);
+    var headerRow = displayRows[headerIdx] || [];
+    var dataDisplayRows = [];
+    var dataFormulaRows = [];
+
+    for (var r = headerIdx + 1; r < displayRows.length; r++) {
+      var hasValue = displayRows[r].some(function (cell) {
+        return String(cell || '').trim() !== '';
+      });
+      if (hasValue) {
+        dataDisplayRows.push(displayRows[r]);
+        dataFormulaRows.push(formulaRows[r] || []);
+      }
+    }
+
+    var columns = [];
+    for (var c = 0; c < sampleColCount; c++) {
+      var headerText = String(headerRow[c] || '').trim();
+      var colValues = [];
+      var hasFormula = false;
+
+      for (var d = 0; d < dataDisplayRows.length; d++) {
+        var val = String(dataDisplayRows[d][c] || '').trim();
+        if (val !== '') {
+          colValues.push(val);
+        }
+        var f = String((dataFormulaRows[d] && dataFormulaRows[d][c]) || '').trim();
+        if (f.indexOf('=') === 0) {
+          hasFormula = true;
+        }
+      }
+
+      if (!headerText && colValues.length === 0) continue;
+
+      var uniqueMap = {};
+      var uniqueList = [];
+      for (var u = 0; u < colValues.length; u++) {
+        if (!uniqueMap[colValues[u]]) {
+          uniqueMap[colValues[u]] = true;
+          uniqueList.push(colValues[u]);
+          if (uniqueList.length > 13) break;
+        }
+      }
+
+      var colProfile = {
+        columnLetter: indexToColumnLetter_(c),
+        header: headerText || '(Unnamed Column ' + indexToColumnLetter_(c) + ')',
+        inferredType: inferColumnType_(colValues),
+        nonEmptyCount: colValues.length,
+        hasFormulas: hasFormula,
+        samples: colValues.slice(0, 3)
+      };
+
+      if (uniqueList.length > 0 && uniqueList.length <= 12) {
+        colProfile.distinctValues = uniqueList;
+      }
+
+      columns.push(colProfile);
+    }
+
+    return {
+      sheetName: sheet.getName(),
+      found: true,
+      gridRowCount: lastRow,
+      gridColumnCount: lastCol,
+      headerRowIndex: headerIdx + 1,
+      sampledDataRows: dataDisplayRows.length,
+      columns: columns
+    };
+  });
+
+  var freq = {};
+  for (var t = 0; t < focusTabs.length; t++) {
+    var seen = {};
+    var cols = focusTabs[t].columns || [];
+    for (var k = 0; k < cols.length; k++) {
+      var norm = cols[k].header.trim().toLowerCase();
+      if (!norm || norm.indexOf('(unnamed') === 0 || seen[norm]) continue;
+      seen[norm] = true;
+      if (!freq[norm]) {
+        freq[norm] = { label: cols[k].header, count: 1 };
+      } else {
+        freq[norm].count += 1;
+      }
+    }
+  }
+
+  var sharedHeaders = [];
+  Object.keys(freq).forEach(function (key) {
+    if (freq[key].count >= 2) {
+      sharedHeaders.push(freq[key].label);
+    }
+  });
+
+  return {
+    spreadsheetId: ss.getId(),
+    spreadsheetTitle: ss.getName(),
+    allTabs: allTabs,
+    focusTabs: focusTabs,
+    sharedHeaders: sharedHeaders,
+    analyzedAt: new Date().toISOString()
+  };
+}
+
+function readOperationalSheet_(ss, sheetName, headerRowOverride, offset, limit) {
+  var sheet = findSheetCaseInsensitive_(ss, sheetName);
+  if (!sheet) throw new Error('Sheet tab not found: ' + sheetName);
+
+  var lastRow = sheet.getLastRow();
+  var lastCol = sheet.getLastColumn();
+  if (lastRow === 0 || lastCol === 0) {
+    return {
+      sheetName: sheet.getName(),
+      headerRowIndex: 1,
+      headers: [],
+      totalRows: 0,
+      rows: []
+    };
+  }
+
+  var meta = resolveHeaders_(sheet, headerRowOverride);
+  if (lastRow <= meta.headerRowIndex) {
+    return {
+      sheetName: sheet.getName(),
+      headerRowIndex: meta.headerRowIndex,
+      headers: meta.headers,
+      totalRows: 0,
+      rows: []
+    };
+  }
+
+  var allData = sheet
+    .getRange(meta.headerRowIndex + 1, 1, lastRow - meta.headerRowIndex, lastCol)
+    .getDisplayValues();
+
+  var nonEmpty = [];
+  for (var i = 0; i < allData.length; i++) {
+    var rowVals = allData[i];
+    if (rowVals.some(function (cell) { return String(cell || '').trim() !== ''; })) {
+      nonEmpty.push({
+        rowIndex: meta.headerRowIndex + 1 + i,
+        values: rowVals
+      });
+    }
+  }
+
+  var sliced = limit > 0 ? nonEmpty.slice(offset, offset + limit) : nonEmpty.slice(offset);
+  return {
+    sheetName: sheet.getName(),
+    headerRowIndex: meta.headerRowIndex,
+    headers: meta.headers,
+    totalRows: nonEmpty.length,
+    rows: sliced
+  };
+}
+
+function appendOperationalRow_(ss, sheetName, values, record, headerRowOverride) {
+  var sheet = findSheetCaseInsensitive_(ss, sheetName);
+  if (!sheet) throw new Error('Sheet tab not found: ' + sheetName);
+
+  var meta = resolveHeaders_(sheet, headerRowOverride);
+  var rowArray = buildRowArray_(meta.headers, values, record);
+  var nextRow = Math.max(sheet.getLastRow() + 1, meta.headerRowIndex + 1);
+
+  sheet.getRange(nextRow, 1, 1, rowArray.length).setValues([rowArray.map(sanitizeTypedCell_)]);
+  return {
+    created: true,
+    sheetName: sheet.getName(),
+    rowIndex: nextRow
+  };
+}
+
+function batchAppendOperationalRows_(ss, sheetName, rows, records, headerRowOverride) {
+  var sheet = findSheetCaseInsensitive_(ss, sheetName);
+  if (!sheet) throw new Error('Sheet tab not found: ' + sheetName);
+
+  var meta = resolveHeaders_(sheet, headerRowOverride);
+  var built = [];
+
+  if (Array.isArray(rows) && rows.length > 0) {
+    for (var i = 0; i < rows.length; i++) {
+      built.push(buildRowArray_(meta.headers, rows[i], null).map(sanitizeTypedCell_));
+    }
+  } else if (Array.isArray(records) && records.length > 0) {
+    for (var j = 0; j < records.length; j++) {
+      built.push(buildRowArray_(meta.headers, null, records[j]).map(sanitizeTypedCell_));
+    }
+  } else {
+    throw new Error('Provide a non-empty `rows` or `records` array.');
+  }
+
+  var startRow = Math.max(sheet.getLastRow() + 1, meta.headerRowIndex + 1);
+  sheet.getRange(startRow, 1, built.length, meta.headers.length).setValues(built);
+
+  return {
+    createdCount: built.length,
+    sheetName: sheet.getName(),
+    startRowIndex: startRow,
+    endRowIndex: startRow + built.length - 1
+  };
+}
+
+function updateOperationalRow_(ss, sheetName, rowIndex, values, record, headerRowOverride) {
+  var sheet = findSheetCaseInsensitive_(ss, sheetName);
+  if (!sheet) throw new Error('Sheet tab not found: ' + sheetName);
+
+  var meta = resolveHeaders_(sheet, headerRowOverride);
+  if (!rowIndex || rowIndex <= meta.headerRowIndex) {
+    throw new Error('Invalid rowIndex: must be greater than header row #' + meta.headerRowIndex + '.');
+  }
+
+  // Partial record patch: touches ONLY specified columns so existing formulas stay intact.
+  if (record && typeof record === 'object' && !Array.isArray(record)) {
+    var updatedColumns = [];
+    Object.keys(record).forEach(function (key) {
+      var colIdx = findHeaderColumnIndex_(meta.headers, key);
+      if (colIdx !== -1) {
+        sheet.getRange(rowIndex, colIdx + 1).setValue(sanitizeTypedCell_(record[key]));
+        updatedColumns.push(meta.headers[colIdx]);
+      }
+    });
+    if (updatedColumns.length === 0) {
+      throw new Error('None of the provided record keys matched headers in ' + sheet.getName() + '.');
+    }
+    return {
+      updated: true,
+      sheetName: sheet.getName(),
+      rowIndex: rowIndex,
+      updatedColumns: updatedColumns
+    };
+  }
+
+  if (!Array.isArray(values) || values.length === 0) {
+    throw new Error('Provide either `record` or `values` for opsUpdateRow.');
+  }
+
+  var rowArray = buildRowArray_(meta.headers, values, null);
+  sheet.getRange(rowIndex, 1, 1, rowArray.length).setValues([rowArray.map(sanitizeTypedCell_)]);
+  return {
+    updated: true,
+    sheetName: sheet.getName(),
+    rowIndex: rowIndex
+  };
+}
+
+function deleteOperationalRow_(ss, sheetName, rowIndex, headerRowOverride) {
+  var sheet = findSheetCaseInsensitive_(ss, sheetName);
+  if (!sheet) throw new Error('Sheet tab not found: ' + sheetName);
+
+  var meta = resolveHeaders_(sheet, headerRowOverride);
+  if (!rowIndex || rowIndex <= meta.headerRowIndex || rowIndex > sheet.getLastRow()) {
+    throw new Error('Invalid rowIndex for deletion: ' + rowIndex);
+  }
+
+  sheet.deleteRow(rowIndex);
+  return {
+    deleted: true,
+    sheetName: sheet.getName(),
+    rowIndex: rowIndex
+  };
+}
+
+/* =========================== SHARED HELPERS =========================== */
+
+function findSheetCaseInsensitive_(ss, name) {
+  var exact = ss.getSheetByName(name);
+  if (exact) return exact;
+  var target = String(name || '').trim().toLowerCase();
+  var sheets = ss.getSheets();
+  for (var i = 0; i < sheets.length; i++) {
+    if (sheets[i].getName().trim().toLowerCase() === target) {
+      return sheets[i];
+    }
+  }
+  return null;
+}
+
+function resolveHeaders_(sheet, headerRowOverride) {
+  var lastRow = sheet.getLastRow();
+  var lastCol = Math.max(sheet.getLastColumn(), 1);
+  if (lastRow === 0) {
+    throw new Error('Sheet "' + sheet.getName() + '" has no header row yet.');
+  }
+  var probeCount = Math.min(lastRow, 10);
+  var probeValues = sheet.getRange(1, 1, probeCount, lastCol).getDisplayValues();
+  var headerRowIndex = headerRowOverride >= 1
+    ? headerRowOverride
+    : detectHeaderRowIndex_(probeValues) + 1;
+
+  var headers = sheet
+    .getRange(headerRowIndex, 1, 1, lastCol)
+    .getDisplayValues()[0]
+    .map(function (h, idx) {
+      var trimmed = String(h || '').trim();
+      return trimmed || 'Column_' + indexToColumnLetter_(idx);
+    });
+
+  return { headerRowIndex: headerRowIndex, headers: headers };
+}
+
+function findHeaderColumnIndex_(headers, key) {
+  var norm = String(key || '').trim().toLowerCase();
+  for (var i = 0; i < headers.length; i++) {
+    if (headers[i].trim().toLowerCase() === norm) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function buildRowArray_(headers, values, record) {
+  var out = [];
+  for (var i = 0; i < headers.length; i++) {
+    out.push('');
+  }
+  if (Array.isArray(values)) {
+    for (var j = 0; j < Math.min(values.length, out.length); j++) {
+      out[j] = values[j];
+    }
+    return out;
+  }
+  if (record && typeof record === 'object') {
+    Object.keys(record).forEach(function (key) {
+      var idx = findHeaderColumnIndex_(headers, key);
+      if (idx !== -1) {
+        out[idx] = record[key];
+      }
+    });
+    return out;
+  }
+  throw new Error('Provide either `values` (array) or `record` (object).');
+}
+
+function detectHeaderRowIndex_(rows) {
+  var limit = Math.min(rows.length, 10);
+  var bestIdx = 0;
+  var bestScore = -1;
+  for (var i = 0; i < limit; i++) {
+    var row = rows[i] || [];
+    var nonEmpty = [];
+    var alphaCells = 0;
+    for (var c = 0; c < row.length; c++) {
+      var val = String(row[c] || '').trim();
+      if (val !== '') {
+        nonEmpty.push(val);
+        if (/[A-Za-z]/.test(val)) alphaCells += 1;
+      }
+    }
+    if (nonEmpty.length < 2) continue;
+    var score = nonEmpty.length * 2 + alphaCells;
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
+function indexToColumnLetter_(idx) {
+  var n = idx + 1;
+  var letters = '';
+  while (n > 0) {
+    var rem = (n - 1) % 26;
+    letters = String.fromCharCode(65 + rem) + letters;
+    n = Math.floor((n - 1) / 26);
+  }
+  return letters;
+}
+
+function inferColumnType_(values) {
+  if (!values || values.length === 0) return 'empty';
+  var numCount = 0;
+  var dateCount = 0;
+  var textCount = 0;
+
+  for (var i = 0; i < values.length; i++) {
+    var v = String(values[i] || '').trim();
+    if (!v) continue;
+    var cleanedNum = v.replace(/[₱$€,\s]/g, '').replace(/^\((.+)\)$/, '-$1');
+    if (/^-?\d+(\.\d+)?%?$/.test(cleanedNum)) {
+      numCount += 1;
+    } else if (
+      /^\d{4}[-/]\d{1,2}[-/]\d{1,2}/.test(v) ||
+      /^\d{1,2}[-/]\d{1,2}[-/]\d{2,4}/.test(v) ||
+      /^[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4}$/.test(v)
+    ) {
+      dateCount += 1;
+    } else {
+      textCount += 1;
+    }
+  }
+
+  var total = numCount + dateCount + textCount;
+  if (total === 0) return 'empty';
+  if (numCount / total >= 0.8) return 'number';
+  if (dateCount / total >= 0.8) return 'date';
+  if (textCount / total >= 0.8) return 'text';
+  return 'mixed';
+}
+
 /**
  * Generates a salted SHA-256 hash compatible with the portal verifier (`sha256$<saltHex>$<hashHex>`).
- * Use when seeding accounts directly inside Apps Script.
  */
 function hashPasswordSaltedSha256(plainPassword) {
   var salt = Utilities.getUuid().replace(/-/g, '');
@@ -318,8 +898,18 @@ function hashPasswordSaltedSha256(plainPassword) {
   return 'sha256$' + salt + '$' + hex;
 }
 
-function sanitizeCell_(value) {
+function sanitizeUserCell_(value) {
   var s = value === null || value === undefined ? '' : String(value);
+  if (/^[=+\-@\t\r]/.test(s)) {
+    return "'" + s;
+  }
+  return s;
+}
+
+function sanitizeTypedCell_(value) {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'number' || typeof value === 'boolean') return value;
+  var s = String(value);
   if (/^[=+\-@\t\r]/.test(s)) {
     return "'" + s;
   }

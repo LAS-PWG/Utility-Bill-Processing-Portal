@@ -117,6 +117,17 @@ export default function App() {
     }
   };
 
+  const handleConnectGoogleReadOnly = async () => {
+    setIsConnecting(true);
+    try {
+      const result = await googleSignIn();
+      setGoogleUser(result.user);
+      setGoogleConnected(true);
+    } finally {
+      setIsConnecting(false);
+    }
+  };
+
   const handleGoogleDisconnect = async () => {
     await googleLogout();
     setGoogleUser(null);
@@ -284,6 +295,10 @@ export default function App() {
           dbConfig={dbConfig}
           inspection={inspection}
           isLoading={isLoadingData}
+          googleConnected={googleConnected}
+          googleAccountEmail={googleUser?.email || null}
+          isConnectingGoogle={isConnecting}
+          onConnectGoogleReadOnly={handleConnectGoogleReadOnly}
           onRefresh={() => loadDirectoryData(dbConfig)}
           onRequestConfirm={setConfirmDialog}
           onCreateUser={handleCreateUser}

@@ -4,6 +4,45 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 
 ---
 
+## v1.3.0 — 2026-12-09
+
+### Unified Single Apps Script Bridge (`scripts/google-apps-script/Code.gs` v2.0.0)
+- Merged User DB (`1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY`) and Operational Billing DB (`1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc`: `For_Process`, `SOA`) into a **single `Code.gs` deployment** sharing your existing `/exec` URL (`VITE_APPS_SCRIPT_URL`) — no second URL or secret needed.
+- Enforced strict spreadsheet ID isolation per action group (User DB actions can never access the Billing sheet and vice versa).
+- Operational actions added: lock-free `opsInspect`, `opsReadSheet`, `opsReadMultiple`, plus locked formula-safe `opsAppendRow`, `opsBatchAppendRows`, `opsUpdateRow` (partial cell patches preserving formulas), and `opsDeleteRow`, alongside `testInspectOperationalSheet()`.
+- Connected **Operational Billing Sheet Inspector** (`src/components/OperationalSheetInspector.tsx`) directly to the portal's existing `VITE_APPS_SCRIPT_URL` and removed the redundant separate `OperationalBilling.gs` file.
+
+---
+
+## v1.2.1 — 2026-12-08
+
+### Added
+- **Operational Billing Apps Script Bridge (`scripts/google-apps-script/OperationalBilling.gs`)**
+  - Dedicated read/write Apps Script Web App pinned to operational spreadsheet `1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc` (`For_Process`, `SOA`), isolated from the User DB spreadsheet.
+  - Lock-free reads (`inspect`, `readSheet`, `readMultiple`) with formula-column detection and a direct editor helper (`testInspectOperationalSheet()`).
+  - Locked, formula-safe writes (`appendRow`, `batchAppendRows`, `updateRow` partial cell patches, `deleteRow`) with cell formula-injection sanitization.
+- **In-App Viewer & Inspector Integration (`src/components/AdminDashboard.tsx`, `src/components/OperationalSheetInspector.tsx`)**
+  - Added `OperationalBilling.gs` to **Admin Dashboard → Database & Scripts** for 1-click Copy/Download and enabled Apps Script URL inspection mode directly in the Operational Sheet Inspector.
+
+---
+
+## v1.2.0 — 2026-12-08
+
+### Added
+- **Portal Brand Icon & Favicon (`public/favicon.svg`, `src/components/PortalLogo.tsx`, `index.html`, `src/components/TopBar.tsx`, `src/components/LoginView.tsx`)**
+  - Designed a custom scalable SVG icon & favicon inspired by the layered blue-to-teal-to-emerald flow chevrons with a curled document corner on a dark navy squircle.
+  - Wired relative `./favicon.svg` (compatible with both AI Studio and GitHub Pages subpath hosting) and integrated `PortalLogo` cleanly into `TopBar` and `LoginView`.
+- **Read-Only Operational Billing Sheet Inspector (`src/services/sheetsDatabase.ts`, `src/components/OperationalSheetInspector.tsx`, `src/components/AdminDashboard.tsx`)**
+  - Registered operational billing spreadsheet `1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc` (focus tabs: `For_Process`, `SOA`).
+  - Because the spreadsheet is private, added a strictly read-only Google Sheets OAuth schema analyzer inside **Admin Dashboard → Database & Scripts** that extracts tab metadata, header rows, inferred column types, distinct values, shared headers, and 1-click JSON export.
+
+### Changed (Temporary Testing Override — Flagged for Cleanup)
+- **Lowered Password Standard (`src/utils/crypto.ts`, `src/components/PasswordChangeView.tsx`, `src/components/LoginView.tsx`, `src/components/UserEditorModal.tsx`, `src/components/PasswordResetModal.tsx`)**
+  - Set `PASSWORD_POLICY_MODE = 'testing'` (4+ character minimum, 6-char simple auto-generated defaults) while keeping PBKDF2-SHA256 (`100,000` iterations) hashing active.
+  - **Standing Reminder:** Prompt to restore `PASSWORD_POLICY_MODE = 'strict'` (8+ chars, upper, lower, digit, symbol) whenever the user says *"remove temporary and placeholder"*.
+
+---
+
 ## v1.1.0 — 2026-12-08
 
 ### Performance Optimizations (Read, Write & Sync)

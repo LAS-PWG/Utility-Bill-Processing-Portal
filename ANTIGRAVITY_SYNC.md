@@ -3,8 +3,8 @@
 > **Purpose:** Keep this file synced to GitHub so **Antigravity** can immediately read the current architecture, spreadsheet boundaries, authentication rules, completed milestones, and pending handoff tasks from Google AI Studio without re-discovering context.
 
 - **Project Name:** Utility Bills Processing Portal
-- **Current Version:** `v1.1.0` (Phase 1 Hardened + Optimized Sync/IO)
-- **Last Updated (AI Studio):** `2026-12-08`
+- **Current Version:** `v1.3.0` (Unified Dual-Spreadsheet `Code.gs` v2.0.0 + Operational Inspector)
+- **Last Updated (AI Studio):** `2026-12-09`
 - **Frontend Stack:** React 19 + TypeScript + Vite 8 + Tailwind CSS v4 + Firebase Auth (Google OAuth)
 - **GitHub Sync & Hosting Status:** Live on GitHub Pages (`https://las-pwg.github.io/Utility-Bill-Processing-Portal/`)
 
@@ -19,9 +19,12 @@
   - **Sheet Initialization:** Completed (`Users` & `AccessLevelDefaults` active)
   - **Apps Script Web App (`Code.gs`):** Deployed and verified end-to-end
   - **Initial Administrator Account:** Created and verified
-- **Operational Billing Spreadsheet ID(s):** *Pending Phase 2 creation*
-- **Connection Modes Supported for User DB:**
-  1. `apps_script` *(Default when `VITE_APPS_SCRIPT_URL` is configured)*: Single-request `syncAll` POST bridge (`scripts/google-apps-script/Code.gs` v1.1.0, lock-free reads, direct `setValues` writes returning `rowIndex`, with automatic parallel fallback for v1.0 deployments).
+- **Operational Billing Spreadsheet ID:** `1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc`
+  - **Focus Tabs (Phase 2 Initial Scope):** `For_Process`, `SOA`
+  - **Unified Apps Script Bridge:** Served by the **same** `scripts/google-apps-script/Code.gs` (`v2.0.0`) and **same** `VITE_APPS_SCRIPT_URL` `/exec` endpoint, strictly isolated by spreadsheet ID allowlist (`opsInspect`, `opsReadSheet`, `opsReadMultiple`, `opsAppendRow`, `opsBatchAppendRows`, `opsUpdateRow`, `opsDeleteRow`, plus `testInspectOperationalSheet()`).
+  - **Access Status:** Private Google Sheet. Republish `Code.gs` v2.0.0 via **Manage deployments → New version** (keeps the same `/exec` URL), then click **Analyze** in **Admin Dashboard → Database & Scripts → Operational Billing Sheet Inspector**.
+- **Connection Modes Supported:**
+  1. `apps_script` *(Default when `VITE_APPS_SCRIPT_URL` is configured)*: Unified `Code.gs` v2.0.0 serving both User DB (`syncAll` + CRUD) and Operational Billing DB (`ops*` actions) under one `/exec` URL with lock-free reads and formula-safe locked writes.
   2. `sheets_oauth`: Direct Google Sheets API v4 using `values:batchGet`, cached tab IDs, and Firebase Auth (`https://www.googleapis.com/auth/spreadsheets`, in-memory token cache).
 
 ### User DB Sheet 1: `Users` (Columns `A:M`)
@@ -53,10 +56,11 @@
 
 ---
 
-## 2. Security & Authentication Specification (Hardened v1.0.0)
+## 2. Security & Authentication Specification (`v1.2.0`)
 
 - **Bypass Login Status:** **Removed** — all portal routes require verified credentials against `Users`.
-- **Password Policy:** **Strict** — minimum 8 characters, uppercase, lowercase, numeric digit, and special symbol (`!@#$%`).
+- **Password Policy (TEMPORARY TESTING OVERRIDE ACTIVE):** `PASSWORD_POLICY_MODE = 'testing'` in `src/utils/crypto.ts` — minimum **4 characters** (no complexity symbols required) for faster testing. PBKDF2-SHA256 (`100,000` iterations) hashing remains strictly enforced.
+  - **STANDING REMINDER TRIGGER:** Whenever the user says **"remove temporary and placeholder"**, explicitly prompt the user to remove this temporary relaxed password policy and restore `PASSWORD_POLICY_MODE = 'strict'` (8+ chars, uppercase, lowercase, number, symbol).
 - **Hash Format (Standard):** `pbkdf2_sha256$100000$<32-hex-char-salt>$<64-hex-char-derived-key>`
 - **Compatibility Format (Apps Script Helper):** `sha256$<saltHex>$<hashHex>`
 - **Login State Machine (Verified):**
@@ -100,5 +104,7 @@
 - [x] Optimized single-call `syncAll`, lock-free Apps Script reads, `values:batchGet`, and instant post-write local state updates
 
 ### Immediate & Phase 2 Next Steps
-1. **Update Deployed `Code.gs` to v1.1.0 (Optional but Recommended for Maximum Speed)**: Copy updated `Code.gs` from **Admin Dashboard → Database & Scripts** into Apps Script, then **Deploy → Manage deployments → Edit → Version: New version → Deploy** (keeps the exact same `/exec` URL).
-2. **Phase 2 Operational Modules**: Once the separate Utility Bills Google Spreadsheet(s) are created, connect and implement `bills_intake`, `meter_validation`, `tariff_computation`, `invoice_approval`, `payment_batching`, `account_ledger`, and `audit_reports` behind their existing `ModuleKey` gates.
+1. **Publish Unified `Code.gs` v2.0.0 (Keeps Same `/exec` URL)**: Copy `Code.gs` from **Admin Dashboard → Database & Scripts** into your existing Apps Script project → Save → **Deploy → Manage deployments → Edit → Version: New version → Deploy**.
+2. **Inspect `For_Process` and `SOA` Schema**: Click **Analyze** in **Admin Dashboard → Database & Scripts → Operational Billing Sheet Inspector** (automatically uses your connected `/exec` URL) and click **Copy Schema JSON** so Phase 2 modules map directly to the exact columns.
+3. **Restore Strict Password Policy Before Production**: Switch `PASSWORD_POLICY_MODE` in `src/utils/crypto.ts` back to `'strict'` (and prompt the user whenever they say *"remove temporary and placeholder"*).
+4. **Phase 2 Operational Modules**: Build `For_Process` and `SOA` operational workflows behind the existing `ModuleKey` gates.

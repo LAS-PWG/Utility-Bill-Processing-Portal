@@ -1,4 +1,5 @@
 import { PortalRoute } from '../types/navigation';
+import { PortalLogo } from './PortalLogo';
 
 interface TopBarProps {
   activeRoute: PortalRoute;
@@ -17,13 +18,14 @@ export function TopBar({ activeRoute, canAccessAdmin, onNavigate, onSignOut }: T
   return (
     <header className="sticky top-0 z-30 border-b border-slate-200 bg-white">
       <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-8 px-6 lg:px-8">
-        {/* Zone 1: Single-line brand wordmark */}
+        {/* Zone 1: Single-line brand lockup */}
         <button
           type="button"
           onClick={() => onNavigate('welcome')}
-          className="font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-700"
+          className="inline-flex items-center gap-2.5 font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-700"
         >
-          Utility Bills Portal
+          <PortalLogo className="h-7 w-7 shrink-0" />
+          <span>Utility Bills Portal</span>
         </button>
 
         {/* Zone 2: Clean single-line text navigation links */}
