@@ -4,6 +4,15 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 
 ---
 
+## v1.0.2 — 2026-12-08
+
+### Fixed
+
+- **GitHub Pages Peer Dependency Resolution (`.github/workflows/deploy-pages.yml`)**
+  - Updated the workflow install step to `npm install --legacy-peer-deps` to prevent `ERESOLVE` peer-dependency conflicts with Vite 8 / Tailwind v4 on GitHub Actions runners.
+
+---
+
 ## v1.0.1 — 2026-12-08
 
 ### Fixed
