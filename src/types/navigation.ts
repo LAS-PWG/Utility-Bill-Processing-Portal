@@ -1,1 +1,1 @@
-export type PortalRoute = 'welcome' | 'admin' | 'password';
+export type PortalRoute = 'welcome' | 'soa_processing' | 'admin' | 'password';

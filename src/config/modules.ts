@@ -40,10 +40,11 @@ export const DEFAULTS_SHEET_HEADERS = [
 export const PORTAL_MODULES: PortalModuleDefinition[] = [
   {
     key: ModuleKey.BillsIntake,
-    label: 'Bill Intake & Capture',
+    label: 'SOA Processing',
     category: 'Operations',
-    description: 'Log incoming electric, water, gas, and telecom utility statements.',
-    availableNow: false,
+    description:
+      'Review For_Process submissions, detect RFP/Migrated duplicates, and encode or update SOA records.',
+    availableNow: true,
   },
   {
     key: ModuleKey.MeterValidation,

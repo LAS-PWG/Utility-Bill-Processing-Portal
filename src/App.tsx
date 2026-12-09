@@ -29,6 +29,7 @@ import { BlankWelcomeView } from './components/BlankWelcomeView';
 import { ConfirmModal } from './components/ConfirmModal';
 import { LoginView } from './components/LoginView';
 import { PasswordChangeView } from './components/PasswordChangeView';
+import { SoaProcessingWorkbench } from './components/SoaProcessingWorkbench';
 import { TopBar } from './components/TopBar';
 
 export default function App() {
@@ -265,15 +266,20 @@ export default function App() {
   }
 
   const canAccessAdmin = userHasModule(activeUser, defaultsMap, ModuleKey.AdminUsers);
+  const canAccessSoa = userHasModule(activeUser, defaultsMap, ModuleKey.BillsIntake);
 
-  // Guard Admin Dashboard route strictly by module access
+  // Guard module routes strictly by effective module access
   const resolvedRoute: PortalRoute =
-    activeRoute === 'admin' && !canAccessAdmin ? 'welcome' : activeRoute;
+    (activeRoute === 'admin' && !canAccessAdmin) ||
+    (activeRoute === 'soa_processing' && !canAccessSoa)
+      ? 'welcome'
+      : activeRoute;
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <TopBar
         activeRoute={resolvedRoute}
+        canAccessSoa={canAccessSoa}
         canAccessAdmin={canAccessAdmin}
         onNavigate={setActiveRoute}
         onSignOut={handlePortalSignOut}
@@ -284,6 +290,14 @@ export default function App() {
           user={activeUser}
           defaultsMap={defaultsMap}
           onNavigate={setActiveRoute}
+        />
+      )}
+
+      {resolvedRoute === 'soa_processing' && canAccessSoa && (
+        <SoaProcessingWorkbench
+          currentUser={activeUser}
+          dbConfig={dbConfig}
+          onRequestConfirm={setConfirmDialog}
         />
       )}
 

@@ -4,6 +4,28 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 
 ---
 
+## v1.4.0 — 2026-12-09
+
+### Phase 2 — 4-Pane SOA Processing Workbench (`For_Process` → `SOA`)
+- **4-Pane Operational Interface (`src/components/SoaProcessingWorkbench.tsx`, `src/components/ScannedBillViewer.tsx`)**
+  - **Left Column (3 Stacked Panes):**
+    1. **For Process** — Lists pending utility web app submissions (`For_Process`) ready for SOA transfer, flagging `UNREADABLE` fields and arithmetic mismatches.
+    2. **Duplicates** — Automatically flags `For_Process` items whose **`Account No + Year + Month + Transaction Type`** combination already exists in `RFP_Request`, `Migrated_Bills_2025`, or active `SOA` rows (displaying the exact source tab and reference ID).
+    3. **Encoded SOA · No RFP** — Lists encoded `SOA` rows that do not yet have a corresponding `RFP_Request`, with an optional toggle to include `Cancelled` SOAs.
+  - **Right Main Pane (Split SOA Details & Scanned Bill Viewer):**
+    - Prefills verified fields from `For_Process` while leaving `UNREADABLE` and `NOT ON BILL` values blank; marks `Grace Period`, `Arrear`, and `Amount Before Due` as optional.
+    - Supports **Manual On-Hand SOA Entry** (`+ Manual SOA`) with account lookup autocomplete (`LUT_Accnts` / `LUT_Sites`) for bills that bypassed the submission web app.
+    - Supports all 9 exact SOA Transaction Types (`Bills`, `Transfer Fee`, `Transaction Fee`, `Recon Fee`, `Membership Fee`, `Surcharge`, `Penalties`, `SD Update`, `LBC`) plus **Cancel SOA** (`Type = Cancelled`, preserving audit rows while freeing the duplicate key).
+    - Embedded **Scanned Bill Viewer** supporting Google Drive file/folder embeds, direct images with zoom/rotate, external open links, and local PDF/image scan previews.
+    - Live duplicate checking, arithmetic check (`Arrear + Current Due` vs. `Total Due`), header-mapped writes safeguarding the `O`/`P` column swap (`Amount Before Due` vs. `Total Due`), and `ConfirmModal` approval before every Google Sheets write.
+- **Unified Apps Script Bridge v2.1.0 (`scripts/google-apps-script/Code.gs`)**
+  - Upgraded `readOperationalSheet_` to automatically extract clickable URLs from Google Sheets RichText links, Smart Chips, and `=HYPERLINK(...)` formulas (fixing blank display values in `For_Process` Col C `Drive Folder Link`).
+  - Hardened `opsReadMultiple` so reading all 7 operational/lookup tabs in 1 lock-free POST tolerates empty or missing optional tabs cleanly.
+- **Module Access & Navigation (`src/config/modules.ts`, `src/App.tsx`, `src/components/TopBar.tsx`, `src/components/BlankWelcomeView.tsx`)**
+  - Activated `ModuleKey.BillsIntake` (`SOA Processing`) behind existing role/override module gates.
+
+---
+
 ## v1.3.0 — 2026-12-09
 
 ### Unified Single Apps Script Bridge (`scripts/google-apps-script/Code.gs` v2.0.0)

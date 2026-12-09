@@ -1,5 +1,5 @@
 /**
- * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.0.0)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.1.0)
  *
  * Single Web App deployment serving TWO strictly isolated Google Spreadsheets:
  *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
@@ -8,13 +8,14 @@
  *                 deleteUser, readAccessDefaults, writeAccessDefaults
  *
  *   2. Operational Billing DB:  1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc
- *        Focus Tabs: For_Process, SOA (and any tab in this spreadsheet)
+ *        Focus Tabs: For_Process, SOA, RFP_Request, Migrated_Bills_2025, LUT_*
  *        Actions: opsInspect, opsReadSheet, opsReadMultiple, opsAppendRow,
  *                 opsBatchAppendRows, opsUpdateRow, opsDeleteRow
  *
  * Performance & Safety:
  *   - Lock-free reads (LockService acquired ONLY for mutating write/delete actions)
  *   - Strict spreadsheet ID isolation per action group (User DB actions can never touch Billing DB and vice versa)
+ *   - Automatic RichText / Smart Chip / =HYPERLINK() URL extraction on operational reads (Drive Folder Links)
  *   - Formula-safe partial updates (`opsUpdateRow` with `record` updates only target cells, preserving formulas)
  *   - Formula-injection sanitization on plain text writes
  *
@@ -118,13 +119,14 @@ function doGet(e) {
       ok: true,
       data: {
         service: 'Utility Bills Processing Portal Unified Sheets Bridge',
-        version: '2.0.0',
+        version: '2.1.0',
         userDbSpreadsheetId: USER_DB_SPREADSHEET_ID,
         billingDbSpreadsheetId: BILLING_DB_SPREADSHEET_ID,
         usersSheetName: DEFAULT_USERS_SHEET,
         billingFocusTabs: DEFAULT_BILLING_FOCUS_TABS,
         supportsSyncAll: true,
-        supportsOperationalBilling: true
+        supportsOperationalBilling: true,
+        supportsRichTextLinks: true
       }
     });
   } catch (err) {
@@ -399,7 +401,19 @@ function handleBillingAction_(ss, action, body) {
       var results = {};
       for (var i = 0; i < reqSheets.length; i++) {
         var name = String(reqSheets[i]);
-        results[name] = readOperationalSheet_(ss, name, 0, 0, multiLimit);
+        try {
+          results[name] = readOperationalSheet_(ss, name, 0, 0, multiLimit);
+        } catch (tabErr) {
+          results[name] = {
+            sheetName: name,
+            missing: true,
+            headerRowIndex: 1,
+            headers: [],
+            totalRows: 0,
+            rows: [],
+            error: tabErr && tabErr.message ? tabErr.message : String(tabErr)
+          };
+        }
       }
       return jsonResponse_({ ok: true, data: results });
     }
@@ -610,18 +624,44 @@ function readOperationalSheet_(ss, sheetName, headerRowOverride, offset, limit) 
     };
   }
 
-  var allData = sheet
-    .getRange(meta.headerRowIndex + 1, 1, lastRow - meta.headerRowIndex, lastCol)
-    .getDisplayValues();
+  var dataRange = sheet.getRange(meta.headerRowIndex + 1, 1, lastRow - meta.headerRowIndex, lastCol);
+  var allData = dataRange.getDisplayValues();
+  var allFormulas = dataRange.getFormulas();
+  var allRichText = null;
+  try {
+    allRichText = dataRange.getRichTextValues();
+  } catch (_) {
+    allRichText = null;
+  }
 
   var nonEmpty = [];
   for (var i = 0; i < allData.length; i++) {
-    var rowVals = allData[i];
-    if (rowVals.some(function (cell) { return String(cell || '').trim() !== ''; })) {
-      nonEmpty.push({
+    var rowVals = allData[i].slice();
+    var rowFormulas = allFormulas[i] || [];
+    var rowRich = allRichText ? (allRichText[i] || []) : [];
+    var rowLinks = {};
+    var hasLinks = false;
+
+    for (var c = 0; c < rowVals.length; c++) {
+      var extractedUrl = extractCellUrl_(rowVals[c], rowFormulas[c], rowRich[c]);
+      if (extractedUrl) {
+        rowLinks[String(c)] = extractedUrl;
+        hasLinks = true;
+        if (!String(rowVals[c] || '').trim()) {
+          rowVals[c] = extractedUrl;
+        }
+      }
+    }
+
+    if (rowVals.some(function (cell) { return String(cell || '').trim() !== ''; }) || hasLinks) {
+      var entry = {
         rowIndex: meta.headerRowIndex + 1 + i,
         values: rowVals
-      });
+      };
+      if (hasLinks) {
+        entry.links = rowLinks;
+      }
+      nonEmpty.push(entry);
     }
   }
 
@@ -633,6 +673,43 @@ function readOperationalSheet_(ss, sheetName, headerRowOverride, offset, limit) 
     totalRows: nonEmpty.length,
     rows: sliced
   };
+}
+
+function extractCellUrl_(displayVal, formulaVal, richTextVal) {
+  var disp = String(displayVal || '').trim();
+  if (/^https?:\/\//i.test(disp)) {
+    return disp;
+  }
+
+  var formula = String(formulaVal || '').trim();
+  if (formula) {
+    var hMatch = /HYPERLINK\s*\(\s*"(https?:\/\/[^"]+)"/i.exec(formula);
+    if (hMatch && hMatch[1]) {
+      return hMatch[1];
+    }
+  }
+
+  if (richTextVal) {
+    try {
+      var directUrl = richTextVal.getLinkUrl();
+      if (directUrl && /^https?:\/\//i.test(directUrl)) {
+        return directUrl;
+      }
+      var runs = richTextVal.getRuns();
+      if (runs && runs.length) {
+        for (var r = 0; r < runs.length; r++) {
+          var runUrl = runs[r].getLinkUrl();
+          if (runUrl && /^https?:\/\//i.test(runUrl)) {
+            return runUrl;
+          }
+        }
+      }
+    } catch (_) {
+      // ignore RichText parse failures on non-text cells
+    }
+  }
+
+  return '';
 }
 
 function appendOperationalRow_(ss, sheetName, values, record, headerRowOverride) {

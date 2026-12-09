@@ -1,0 +1,1648 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  Ban,
+  Calculator,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  FilePlus2,
+  RefreshCw,
+  Save,
+  Search,
+  Trash2,
+} from 'lucide-react';
+import {
+  BillingWorkspaceSnapshot,
+  ForProcessItem,
+  SOA_CANCELLED_TYPE,
+  SOA_MONTH_OPTIONS,
+  SoaFormValues,
+  SoaRecord,
+} from '../types/billing';
+import { ConfirmDialogState, PortalUser } from '../types/portal';
+import {
+  appendSoaRecord,
+  cancelSoaRecord,
+  deleteForProcessRow,
+  fetchBillingWorkspaceSnapshot,
+  findDuplicatesForForm,
+  formatPesoDisplay,
+  generateManualSoaId,
+  normalizeAccountKey,
+  parseMoneyNumber,
+  updateSoaRecord,
+} from '../services/billingService';
+import { DatabaseConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID } from '../services/sheetsDatabase';
+import { ScannedBillViewer } from './ScannedBillViewer';
+
+interface SoaProcessingWorkbenchProps {
+  currentUser: PortalUser;
+  dbConfig: DatabaseConfig;
+  onRequestConfirm: (dialog: ConfirmDialogState) => void;
+}
+
+type SelectionState =
+  | { mode: 'none' }
+  | { mode: 'for_process'; item: ForProcessItem; isDuplicatePane: boolean }
+  | { mode: 'encoded_soa'; record: SoaRecord }
+  | { mode: 'manual' };
+
+type RightPaneLayout = 'split' | 'form' | 'scan';
+
+function buildEmptyManualForm(existingSoaIds: Set<string>): SoaFormValues {
+  const now = new Date();
+  const year = String(now.getFullYear());
+  const month = SOA_MONTH_OPTIONS[now.getMonth()];
+  return {
+    soaId: generateManualSoaId(existingSoaIds, year, month),
+    type: 'Bills',
+    year,
+    month,
+    accountNo: '',
+    link: '',
+    developer: '',
+    from: '',
+    to: '',
+    dueDate: '',
+    gracePeriod: '',
+    consumption: '',
+    arrear: '',
+    currentDue: '',
+    amountBeforeDue: '',
+    totalDue: '',
+  };
+}
+
+function buildPrefillFormFromForProcess(item: ForProcessItem): SoaFormValues {
+  return {
+    soaId: item.requestId || `SOA-${item.inferredYear}-${item.rowIndex}`,
+    type: item.inferredType || 'Bills',
+    year: item.inferredYear,
+    month: item.inferredMonth,
+    accountNo: item.accountNo,
+    link: item.driveLink,
+    developer: item.developer,
+    from: item.prefillFrom,
+    to: item.prefillTo,
+    dueDate: item.prefillDueDate,
+    gracePeriod: item.prefillGracePeriod,
+    consumption: item.prefillConsumption,
+    arrear: item.prefillArrear,
+    currentDue: item.prefillCurrentDue,
+    amountBeforeDue: item.prefillAmountBeforeDue,
+    totalDue: item.prefillTotalDue,
+  };
+}
+
+function buildFormFromSoaRecord(record: SoaRecord): SoaFormValues {
+  return {
+    soaId: record.soaId,
+    type: record.type || 'Bills',
+    year: record.year,
+    month: record.month || SOA_MONTH_OPTIONS[new Date().getMonth()],
+    accountNo: record.accountNo,
+    link: record.link,
+    developer: record.developer,
+    from: record.from,
+    to: record.to,
+    dueDate: record.dueDate,
+    gracePeriod: record.gracePeriod,
+    consumption: record.consumption,
+    arrear: record.arrear,
+    currentDue: record.currentDue,
+    amountBeforeDue: record.amountBeforeDue,
+    totalDue: record.totalDue,
+  };
+}
+
+export function SoaProcessingWorkbench({
+  currentUser,
+  dbConfig,
+  onRequestConfirm,
+}: SoaProcessingWorkbenchProps) {
+  const [snapshot, setSnapshot] = useState<BillingWorkspaceSnapshot | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [showCancelledSoa, setShowCancelledSoa] = useState(false);
+  const [collapsedPanes, setCollapsedPanes] = useState<{
+    forProcess: boolean;
+    duplicates: boolean;
+    encoded: boolean;
+  }>({ forProcess: false, duplicates: false, encoded: false });
+
+  const [selection, setSelection] = useState<SelectionState>({ mode: 'none' });
+  const [form, setForm] = useState<SoaFormValues>(() => buildEmptyManualForm(new Set()));
+  const [removeForProcessAfterTransfer, setRemoveForProcessAfterTransfer] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [rightLayout, setRightLayout] = useState<RightPaneLayout>('split');
+
+  const loadWorkspace = useCallback(
+    async (preserveSelection = false) => {
+      setIsLoading(true);
+      setLoadError(null);
+      try {
+        const next = await fetchBillingWorkspaceSnapshot(
+          dbConfig,
+          DEFAULT_OPERATIONAL_SPREADSHEET_ID
+        );
+        setSnapshot(next);
+
+        if (!preserveSelection) {
+          if (next.forProcessQueue.length > 0) {
+            const first = next.forProcessQueue[0];
+            setSelection({ mode: 'for_process', item: first, isDuplicatePane: false });
+            setForm(buildPrefillFormFromForProcess(first));
+          } else if (next.soaWithoutRfp.length > 0) {
+            const firstSoa = next.soaWithoutRfp[0];
+            setSelection({ mode: 'encoded_soa', record: firstSoa });
+            setForm(buildFormFromSoaRecord(firstSoa));
+          } else {
+            setSelection({ mode: 'none' });
+          }
+        } else {
+          // Refresh currently selected item reference if it still exists
+          setSelection((prev) => {
+            if (prev.mode === 'for_process') {
+              const updated = next.forProcessAll.find(
+                (i) => i.rowIndex === prev.item.rowIndex && i.requestId === prev.item.requestId
+              );
+              if (!updated || updated.alreadyEncodedSoaId) {
+                return { mode: 'none' };
+              }
+              return {
+                mode: 'for_process',
+                item: updated,
+                isDuplicatePane: updated.duplicateMatches.length > 0,
+              };
+            }
+            if (prev.mode === 'encoded_soa') {
+              const updated = next.soaAll.find((r) => r.rowIndex === prev.record.rowIndex);
+              if (!updated) return { mode: 'none' };
+              setForm(buildFormFromSoaRecord(updated));
+              return { mode: 'encoded_soa', record: updated };
+            }
+            return prev;
+          });
+        }
+      } catch (err) {
+        setLoadError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to load Utility Bill V2027 operational tabs.'
+        );
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [dbConfig]
+  );
+
+  useEffect(() => {
+    void loadWorkspace(false);
+  }, [loadWorkspace]);
+
+  const existingSoaIdSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of snapshot?.soaAll || []) {
+      if (r.soaId) set.add(r.soaId.trim().toLowerCase());
+    }
+    return set;
+  }, [snapshot]);
+
+  const accountLookupByNorm = useMemo(() => {
+    const map = new Map<string, { developer: string; site: string; payee: string }>();
+    for (const entry of snapshot?.accountLookups || []) {
+      map.set(normalizeAccountKey(entry.accountNo), {
+        developer: entry.developer,
+        site: entry.site,
+        payee: entry.payee,
+      });
+    }
+    return map;
+  }, [snapshot]);
+
+  // Filtered 3 Left Panes
+  const q = searchQuery.trim().toLowerCase();
+
+  const filteredForProcess = useMemo(() => {
+    const list = snapshot?.forProcessQueue || [];
+    if (!q) return list;
+    return list.filter(
+      (item) =>
+        item.requestId.toLowerCase().includes(q) ||
+        item.accountNo.toLowerCase().includes(q) ||
+        item.compositeAccount.toLowerCase().includes(q) ||
+        item.site.toLowerCase().includes(q) ||
+        item.payee.toLowerCase().includes(q) ||
+        item.developer.toLowerCase().includes(q)
+    );
+  }, [snapshot, q]);
+
+  const filteredDuplicates = useMemo(() => {
+    const list = snapshot?.forProcessDuplicates || [];
+    if (!q) return list;
+    return list.filter(
+      (item) =>
+        item.requestId.toLowerCase().includes(q) ||
+        item.accountNo.toLowerCase().includes(q) ||
+        item.payee.toLowerCase().includes(q) ||
+        item.developer.toLowerCase().includes(q) ||
+        item.duplicateMatches.some(
+          (m) =>
+            m.source.toLowerCase().includes(q) || m.referenceId.toLowerCase().includes(q)
+        )
+    );
+  }, [snapshot, q]);
+
+  const filteredEncodedSoa = useMemo(() => {
+    const base = (snapshot?.soaWithoutRfp || []).filter((r) =>
+      showCancelledSoa ? true : !r.isCancelled
+    );
+    if (!q) return base;
+    return base.filter(
+      (r) =>
+        r.soaId.toLowerCase().includes(q) ||
+        r.accountNo.toLowerCase().includes(q) ||
+        r.developer.toLowerCase().includes(q) ||
+        r.type.toLowerCase().includes(q) ||
+        r.month.toLowerCase().includes(q) ||
+        r.year.toLowerCase().includes(q)
+    );
+  }, [snapshot, showCancelledSoa, q]);
+
+  const activeEncodedCount = useMemo(
+    () => (snapshot?.soaWithoutRfp || []).filter((r) => !r.isCancelled).length,
+    [snapshot]
+  );
+
+  // Live duplicate check against RFP_Request, Migrated_Bills_2025, and active SOA rows
+  const liveDuplicateMatches = useMemo(() => {
+    if (selection.mode === 'none') return [];
+    const excludeRow =
+      selection.mode === 'encoded_soa' ? selection.record.rowIndex : undefined;
+    return findDuplicatesForForm(
+      snapshot,
+      form.accountNo,
+      form.year,
+      form.month,
+      form.type,
+      excludeRow
+    );
+  }, [snapshot, selection, form.accountNo, form.year, form.month, form.type]);
+
+  // Live math sanity check (Arrear + Current Due vs Total Due)
+  const mathCheck = useMemo(() => {
+    const arrear = parseMoneyNumber(form.arrear) ?? 0;
+    const current = parseMoneyNumber(form.currentDue);
+    const total = parseMoneyNumber(form.totalDue);
+    if (current === null || total === null) return null;
+    const expected = Number((arrear + current).toFixed(2));
+    const diff = Math.abs(expected - total);
+    if (diff <= 0.05) return null;
+    return { expected, diff };
+  }, [form.arrear, form.currentDue, form.totalDue]);
+
+  const unreadableFieldSet = useMemo(() => {
+    if (selection.mode !== 'for_process') return new Set<string>();
+    return new Set(selection.item.unreadableFields);
+  }, [selection]);
+
+  // Handlers for selecting items in panes
+  const handleSelectForProcess = (item: ForProcessItem, isDuplicatePane: boolean) => {
+    setSelection({ mode: 'for_process', item, isDuplicatePane });
+    setForm(buildPrefillFormFromForProcess(item));
+    setFormError(null);
+    setStatusNotice(null);
+  };
+
+  const handleSelectEncodedSoa = (record: SoaRecord) => {
+    setSelection({ mode: 'encoded_soa', record });
+    setForm(buildFormFromSoaRecord(record));
+    setFormError(null);
+    setStatusNotice(null);
+  };
+
+  const handleStartManualSoa = () => {
+    setSelection({ mode: 'manual' });
+    setForm(buildEmptyManualForm(existingSoaIdSet));
+    setFormError(null);
+    setStatusNotice(null);
+  };
+
+  const updateField = <K extends keyof SoaFormValues>(key: K, value: SoaFormValues[K]) => {
+    setForm((prev) => {
+      const next = { ...prev, [key]: value };
+      // Auto-populate Developer when Account No matches LUT_Accnts / known accounts
+      if (key === 'accountNo' && !prev.developer.trim()) {
+        const match = accountLookupByNorm.get(normalizeAccountKey(String(value)));
+        if (match?.developer) {
+          next.developer = match.developer;
+        }
+      }
+      return next;
+    });
+    setFormError(null);
+  };
+
+  const validateSoaForm = (): string | null => {
+    if (!form.soaId.trim()) return 'SOA ID is required.';
+    if (!form.type.trim()) return 'Transaction Type is required.';
+    if (!/^\d{4}$/.test(form.year.trim())) return 'Enter a valid 4-digit billing Year.';
+    if (!form.month.trim()) return 'Select a billing Month.';
+    if (!form.accountNo.trim()) return 'Account No is required.';
+    if (!form.developer.trim()) return 'Developer is required.';
+
+    const isCancelled = form.type.trim().toLowerCase() === SOA_CANCELLED_TYPE.toLowerCase();
+    if (!isCancelled) {
+      if (!form.from.trim()) return 'Billing Cycle From date is required.';
+      if (!form.to.trim()) return 'Billing Cycle To date is required.';
+      if (!form.dueDate.trim()) return 'Due Date is required.';
+      if (parseMoneyNumber(form.currentDue) === null) {
+        return 'Enter a valid Current Due amount.';
+      }
+      if (parseMoneyNumber(form.totalDue) === null) {
+        return 'Enter a valid Total Due amount.';
+      }
+    }
+    return null;
+  };
+
+  const handleSubmitTransferOrManual = () => {
+    const err = validateSoaForm();
+    if (err) {
+      setFormError(err);
+      return;
+    }
+
+    const isForProcess = selection.mode === 'for_process';
+    const dupSummary =
+      liveDuplicateMatches.length > 0
+        ? `WARNING: Duplicate key (${form.accountNo} · ${form.year} · ${form.month} · ${form.type}) found in ${liveDuplicateMatches
+            .map((m) => `${m.source} (${m.referenceId})`)
+            .join(', ')}.`
+        : 'Duplicate check passed (no match in RFP_Request, Migrated_Bills_2025, or active SOA).';
+
+    onRequestConfirm({
+      title: isForProcess ? `Transfer ${form.soaId} to SOA` : `Add Manual SOA ${form.soaId}`,
+      description: isForProcess
+        ? 'Appends this verified Statement of Account row into the SOA tab of Utility Bill V2027.'
+        : 'Appends this on-hand utility bill directly into the SOA tab of Utility Bill V2027.',
+      details: [
+        `Target: Utility Bill V2027 / SOA`,
+        `SOA ID: ${form.soaId} · Type: ${form.type}`,
+        `Account: ${form.accountNo} (${form.developer}) · Period: ${form.month} ${form.year}`,
+        `Current Due: ${formatPesoDisplay(form.currentDue)} · Total Due: ${formatPesoDisplay(form.totalDue)}`,
+        dupSummary,
+        ...(isForProcess && removeForProcessAfterTransfer
+          ? [`Source cleanup: Also delete row #${selection.item.rowIndex} from For_Process`]
+          : []),
+      ],
+      confirmLabel: isForProcess ? 'Transfer to SOA' : 'Add to SOA',
+      tone: liveDuplicateMatches.length > 0 ? 'danger' : 'primary',
+      onConfirm: async () => {
+        await appendSoaRecord(dbConfig, form, DEFAULT_OPERATIONAL_SPREADSHEET_ID);
+        if (isForProcess && removeForProcessAfterTransfer) {
+          await deleteForProcessRow(
+            dbConfig,
+            selection.item.rowIndex,
+            DEFAULT_OPERATIONAL_SPREADSHEET_ID
+          );
+        }
+        setStatusNotice(
+          isForProcess
+            ? `Transferred ${form.soaId} to SOA (encoded by ${currentUser.username}).`
+            : `Added manual SOA ${form.soaId} to the SOA tab.`
+        );
+        await loadWorkspace(false);
+      },
+    });
+  };
+
+  const handleSaveSoaUpdate = () => {
+    if (selection.mode !== 'encoded_soa') return;
+    const err = validateSoaForm();
+    if (err) {
+      setFormError(err);
+      return;
+    }
+
+    const targetRow = selection.record.rowIndex;
+    onRequestConfirm({
+      title: `Update SOA ${form.soaId}`,
+      description: `Saves your changes to row #${targetRow} of the SOA worksheet in Utility Bill V2027.`,
+      details: [
+        `Target: Utility Bill V2027 / SOA (Row #${targetRow})`,
+        `Type: ${form.type} · Period: ${form.month} ${form.year}`,
+        `Account: ${form.accountNo} (${form.developer})`,
+        `Total Due: ${formatPesoDisplay(form.totalDue)}`,
+      ],
+      confirmLabel: 'Save SOA Update',
+      tone: 'primary',
+      onConfirm: async () => {
+        await updateSoaRecord(dbConfig, targetRow, form, DEFAULT_OPERATIONAL_SPREADSHEET_ID);
+        setStatusNotice(`Updated SOA ${form.soaId} (row #${targetRow}).`);
+        await loadWorkspace(true);
+      },
+    });
+  };
+
+  const handleCancelEncodedSoa = () => {
+    if (selection.mode !== 'encoded_soa') return;
+    const record = selection.record;
+    onRequestConfirm({
+      title: `Cancel SOA ${record.soaId}`,
+      description:
+        'Marks this SOA record Type as "Cancelled" in Google Sheets while preserving the row for audit history. Cancelled SOAs are excluded from duplicate checks.',
+      details: [
+        `Target: Utility Bill V2027 / SOA (Row #${record.rowIndex})`,
+        `Account: ${record.accountNo} · ${record.month} ${record.year}`,
+        `Current Type: ${record.type} → New Type: ${SOA_CANCELLED_TYPE}`,
+      ],
+      confirmLabel: 'Mark as Cancelled',
+      tone: 'danger',
+      onConfirm: async () => {
+        await cancelSoaRecord(dbConfig, record.rowIndex, DEFAULT_OPERATIONAL_SPREADSHEET_ID);
+        setStatusNotice(`Marked SOA ${record.soaId} as Cancelled.`);
+        await loadWorkspace(true);
+      },
+    });
+  };
+
+  const handleRemoveForProcessRow = () => {
+    if (selection.mode !== 'for_process') return;
+    const item = selection.item;
+    onRequestConfirm({
+      title: `Remove ${item.requestId} from For_Process`,
+      description:
+        'Permanently deletes this submission row from the For_Process worksheet. Use this to clear confirmed duplicate submissions.',
+      details: [
+        `Target: Utility Bill V2027 / For_Process (Row #${item.rowIndex})`,
+        `Account: ${item.accountNo} (${item.payee || item.site})`,
+        ...(item.duplicateMatches.length > 0
+          ? [
+              `Matched duplicate in: ${item.duplicateMatches
+                .map((m) => `${m.source} (${m.referenceId})`)
+                .join(', ')}`,
+            ]
+          : []),
+      ],
+      confirmLabel: 'Remove Row',
+      tone: 'danger',
+      onConfirm: async () => {
+        await deleteForProcessRow(dbConfig, item.rowIndex, DEFAULT_OPERATIONAL_SPREADSHEET_ID);
+        setStatusNotice(`Removed ${item.requestId} from For_Process.`);
+        await loadWorkspace(false);
+      },
+    });
+  };
+
+  const transactionTypeOptions = useMemo(() => {
+    const base = snapshot?.transactionTypes || [
+      'Bills',
+      'Transfer Fee',
+      'Transaction Fee',
+      'Recon Fee',
+      'Membership Fee',
+      'Surcharge',
+      'Penalties',
+      'SD Update',
+      'LBC',
+    ];
+    const set = new Set<string>(base);
+    if (form.type && !set.has(form.type)) {
+      set.add(form.type);
+    }
+    set.add(SOA_CANCELLED_TYPE);
+    return Array.from(set);
+  }, [snapshot, form.type]);
+
+  const viewerTitle =
+    selection.mode === 'for_process'
+      ? `${selection.item.accountNo} — ${selection.item.payee || selection.item.site}`
+      : selection.mode === 'encoded_soa'
+      ? `${selection.record.soaId} — ${selection.record.accountNo}`
+      : selection.mode === 'manual'
+      ? `Manual Bill — ${form.accountNo || 'On-Hand Statement'}`
+      : 'Scanned Bill Viewer';
+
+  const viewerSubtitle =
+    selection.mode === 'for_process'
+      ? `${selection.item.requestId} · ${selection.item.compositeAccount}`
+      : selection.mode === 'encoded_soa'
+      ? `${selection.record.month} ${selection.record.year} · ${selection.record.type}`
+      : undefined;
+
+  return (
+    <main className="mx-auto flex max-w-[1600px] flex-col px-4 py-4 lg:h-[calc(100vh-4rem)] lg:px-6">
+      {/* Compact Workbench Header Toolbar */}
+      <header className="flex flex-col justify-between gap-3 border-b border-slate-200 pb-3.5 md:flex-row md:items-center shrink-0">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            <h1 className="font-display text-lg font-semibold tracking-tight text-slate-900">
+              SOA Processing
+            </h1>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">
+              <span>{snapshot ? snapshot.forProcessQueue.length : '—'} For Process</span>
+              <span aria-hidden="true">·</span>
+              <span
+                className={
+                  (snapshot?.forProcessDuplicates.length || 0) > 0
+                    ? 'font-medium text-amber-700'
+                    : undefined
+                }
+              >
+                {snapshot ? snapshot.forProcessDuplicates.length : '—'} Duplicates
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>{snapshot ? activeEncodedCount : '—'} Encoded (No RFP)</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="relative w-full sm:w-64">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Filter queues by account, ID, site..."
+              className="w-full rounded-md border border-slate-300 bg-white py-1.5 pr-3 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+            />
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void loadWorkspace(true)}
+            disabled={isLoading}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} />
+            Sync
+          </button>
+
+          <button
+            type="button"
+            onClick={handleStartManualSoa}
+            className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0"
+          >
+            <FilePlus2 className="h-3.5 w-3.5" />
+            Manual SOA
+          </button>
+        </div>
+      </header>
+
+      {/* Inline Feedback Banners */}
+      {loadError && (
+        <div
+          role="alert"
+          className="mt-3 flex items-center justify-between gap-4 rounded-md border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-800 shrink-0"
+        >
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={() => void loadWorkspace(false)}
+            className="font-medium underline underline-offset-2 whitespace-nowrap"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {statusNotice && (
+        <div
+          role="status"
+          className="mt-3 flex items-center justify-between gap-4 rounded-md border border-emerald-200 bg-emerald-50/80 px-4 py-2 text-xs text-emerald-900 shrink-0"
+        >
+          <span className="inline-flex items-center gap-2">
+            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700 shrink-0" />
+            {statusNotice}
+          </span>
+          <button
+            type="button"
+            onClick={() => setStatusNotice(null)}
+            className="text-emerald-700 hover:text-emerald-950 whitespace-nowrap"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* 4-PANE WORKBENCH GRID */}
+      <div className="mt-3.5 grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[350px_minmax(0,1fr)] xl:grid-cols-[380px_minmax(0,1fr)]">
+        {/* LEFT COLUMN: 3 STACKED PANES */}
+        <aside
+          aria-label="Billing queues"
+          className="flex min-h-0 flex-col gap-3"
+        >
+          {/* PANE 1: FOR PROCESS */}
+          <section
+            aria-label="For Process queue"
+            className={`flex flex-col overflow-hidden rounded-lg border border-slate-200 bg-white ${
+              collapsedPanes.forProcess ? 'shrink-0' : 'min-h-[160px] flex-1'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3.5 py-2 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <h2 className="text-xs font-semibold text-slate-900 truncate">For Process</h2>
+                <span className="font-mono text-xs text-slate-500 tabular-nums">
+                  {filteredForProcess.length}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setCollapsedPanes((p) => ({ ...p, forProcess: !p.forProcess }))
+                }
+                aria-label={collapsedPanes.forProcess ? 'Expand For Process' : 'Collapse For Process'}
+                className="rounded p-1 text-slate-400 hover:bg-slate-200/60 hover:text-slate-700"
+              >
+                {collapsedPanes.forProcess ? (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronUp className="h-3.5 w-3.5" />
+                )}
+              </button>
+            </div>
+
+            {!collapsedPanes.forProcess && (
+              <div className="flex-1 divide-y divide-slate-100 overflow-y-auto">
+                {isLoading && !snapshot ? (
+                  <div className="space-y-2 p-3.5">
+                    <div className="h-12 animate-pulse rounded bg-slate-100" />
+                    <div className="h-12 animate-pulse rounded bg-slate-100" />
+                  </div>
+                ) : filteredForProcess.length === 0 ? (
+                  <div className="px-4 py-6 text-center text-xs text-slate-500">
+                    {q
+                      ? 'No For Process requests match your filter.'
+                      : 'All web app submissions have been transferred or flagged.'}
+                  </div>
+                ) : (
+                  filteredForProcess.map((item) => {
+                    const isSelected =
+                      selection.mode === 'for_process' &&
+                      !selection.isDuplicatePane &&
+                      selection.item.rowIndex === item.rowIndex;
+
+                    return (
+                      <button
+                        key={`fp-${item.rowIndex}-${item.requestId}`}
+                        type="button"
+                        onClick={() => handleSelectForProcess(item, false)}
+                        className={`block w-full px-3.5 py-2.5 text-left transition-colors ${
+                          isSelected
+                            ? 'bg-blue-50/80 ring-1 ring-inset ring-blue-200'
+                            : 'hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="truncate font-mono text-xs font-semibold text-slate-900">
+                            {item.accountNo || item.compositeAccount}
+                          </span>
+                          <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap shrink-0">
+                            {item.developer || item.site}
+                            {item.developer && item.site && item.developer !== item.site
+                              ? ` · ${item.site}`
+                              : ''}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 truncate text-xs text-slate-700">
+                          {item.payee || 'Utility Statement'}
+                        </p>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                          <span className="font-mono">{item.requestId}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            {item.inferredMonth} {item.inferredYear}
+                          </span>
+                          {item.unreadableFields.length > 0 && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-medium text-amber-700 tabular-nums">
+                                {item.unreadableFields.length} unreadable
+                              </span>
+                            </>
+                          )}
+                          {item.hasMathWarning && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-medium text-red-700">Total mismatch</span>
+                            </>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            )}
+          </section>
+
+          {/* PANE 2: DUPLICATES */}
+          <section
+            aria-label="Duplicate requests"
+            className={`flex flex-col overflow-hidden rounded-lg border border-slate-200 bg-white ${
+              collapsedPanes.duplicates ? 'shrink-0' : 'min-h-[140px] flex-1'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3.5 py-2 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <h2 className="text-xs font-semibold text-slate-900 truncate">Duplicates</h2>
+                <span
+                  className={`font-mono text-xs tabular-nums ${
+                    filteredDuplicates.length > 0
+                      ? 'font-semibold text-amber-700'
+                      : 'text-slate-500'
+                  }`}
+                >
+                  {filteredDuplicates.length}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setCollapsedPanes((p) => ({ ...p, duplicates: !p.duplicates }))
+                }
+                aria-label={collapsedPanes.duplicates ? 'Expand Duplicates' : 'Collapse Duplicates'}
+                className="rounded p-1 text-slate-400 hover:bg-slate-200/60 hover:text-slate-700"
+              >
+                {collapsedPanes.duplicates ? (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronUp className="h-3.5 w-3.5" />
+                )}
+              </button>
+            </div>
+
+            {!collapsedPanes.duplicates && (
+              <div className="flex-1 divide-y divide-slate-100 overflow-y-auto">
+                {filteredDuplicates.length === 0 ? (
+                  <div className="px-4 py-6 text-center text-xs text-slate-500">
+                    {q
+                      ? 'No duplicates match your filter.'
+                      : 'No duplicate matches in RFP_Request, Migrated_Bills_2025, or SOA.'}
+                  </div>
+                ) : (
+                  filteredDuplicates.map((item) => {
+                    const isSelected =
+                      selection.mode === 'for_process' &&
+                      selection.isDuplicatePane &&
+                      selection.item.rowIndex === item.rowIndex;
+                    const primaryMatch = item.duplicateMatches[0];
+
+                    return (
+                      <button
+                        key={`dup-${item.rowIndex}-${item.requestId}`}
+                        type="button"
+                        onClick={() => handleSelectForProcess(item, true)}
+                        className={`block w-full px-3.5 py-2.5 text-left transition-colors ${
+                          isSelected
+                            ? 'bg-amber-50/90 ring-1 ring-inset ring-amber-300'
+                            : 'hover:bg-amber-50/40'
+                        }`}
+                      >
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="truncate font-mono text-xs font-semibold text-slate-900">
+                            {item.accountNo}
+                          </span>
+                          <span className="text-[11px] text-slate-500 whitespace-nowrap shrink-0">
+                            {item.inferredMonth} {item.inferredYear}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 truncate text-xs text-slate-700">
+                          {item.payee || item.site} · <span className="font-mono text-[11px]">{item.requestId}</span>
+                        </p>
+                        {primaryMatch && (
+                          <p className="mt-1 truncate text-[11px] font-medium text-amber-800">
+                            Exists in {primaryMatch.source} · {primaryMatch.referenceId}
+                            {item.duplicateMatches.length > 1
+                              ? ` (+${item.duplicateMatches.length - 1} more)`
+                              : ''}
+                          </p>
+                        )}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            )}
+          </section>
+
+          {/* PANE 3: ENCODED SOA WITHOUT RFP */}
+          <section
+            aria-label="Encoded SOA without RFP"
+            className={`flex flex-col overflow-hidden rounded-lg border border-slate-200 bg-white ${
+              collapsedPanes.encoded ? 'shrink-0' : 'min-h-[160px] flex-1'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3.5 py-2 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <h2 className="text-xs font-semibold text-slate-900 truncate">
+                  Encoded SOA · No RFP
+                </h2>
+                <span className="font-mono text-xs text-slate-500 tabular-nums">
+                  {filteredEncodedSoa.length}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <label className="inline-flex cursor-pointer items-center gap-1 text-[11px] text-slate-600 select-none">
+                  <input
+                    type="checkbox"
+                    checked={showCancelledSoa}
+                    onChange={(e) => setShowCancelledSoa(e.target.checked)}
+                    className="h-3 w-3 rounded border-slate-300 accent-blue-700"
+                  />
+                  Cancelled
+                </label>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCollapsedPanes((p) => ({ ...p, encoded: !p.encoded }))
+                  }
+                  aria-label={collapsedPanes.encoded ? 'Expand Encoded SOA' : 'Collapse Encoded SOA'}
+                  className="rounded p-1 text-slate-400 hover:bg-slate-200/60 hover:text-slate-700"
+                >
+                  {collapsedPanes.encoded ? (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {!collapsedPanes.encoded && (
+              <div className="flex-1 divide-y divide-slate-100 overflow-y-auto">
+                {filteredEncodedSoa.length === 0 ? (
+                  <div className="px-4 py-6 text-center text-xs text-slate-500">
+                    {q
+                      ? 'No encoded SOAs match your filter.'
+                      : 'No encoded SOAs awaiting RFP yet.'}
+                  </div>
+                ) : (
+                  filteredEncodedSoa.map((record) => {
+                    const isSelected =
+                      selection.mode === 'encoded_soa' &&
+                      selection.record.rowIndex === record.rowIndex;
+
+                    return (
+                      <button
+                        key={`soa-${record.rowIndex}-${record.soaId}`}
+                        type="button"
+                        onClick={() => handleSelectEncodedSoa(record)}
+                        className={`block w-full px-3.5 py-2.5 text-left transition-colors ${
+                          isSelected
+                            ? 'bg-blue-50/80 ring-1 ring-inset ring-blue-200'
+                            : 'hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="truncate font-mono text-xs font-semibold text-slate-900">
+                            {record.accountNo}
+                          </span>
+                          <span
+                            className={`font-mono text-xs font-semibold tabular-nums whitespace-nowrap shrink-0 ${
+                              record.isCancelled
+                                ? 'text-slate-400 line-through'
+                                : 'text-slate-900'
+                            }`}
+                          >
+                            {formatPesoDisplay(record.totalDue)}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
+                          <span className="font-mono text-slate-500">{record.soaId}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            {record.month} {record.year}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span
+                            className={
+                              record.isCancelled
+                                ? 'font-semibold text-red-700'
+                                : 'font-medium text-slate-700'
+                            }
+                          >
+                            {record.type}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                          <span className="truncate">{record.developer}</span>
+                          {record.dueDate && (
+                            <span className="font-mono tabular-nums whitespace-nowrap shrink-0">
+                              Due {record.dueDate}
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            )}
+          </section>
+        </aside>
+
+        {/* RIGHT MAIN PANE (PANE 4): SOA DETAILS & SCANNED BILL VIEWER */}
+        <section
+          aria-label="SOA detail editor and scanned bill viewer"
+          className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-slate-200 bg-white"
+        >
+          {selection.mode === 'none' ? (
+            <div className="flex h-full min-h-[420px] flex-col items-center justify-center p-10 text-center">
+              <p className="font-display text-base font-semibold text-slate-900">
+                Select a Request or Encoded SOA
+              </p>
+              <p className="mt-1.5 max-w-md text-xs leading-relaxed text-slate-500">
+                Choose an item from <span className="font-medium text-slate-700">For Process</span>{' '}
+                to prefill and transfer to SOA, review a flagged{' '}
+                <span className="font-medium text-slate-700">Duplicate</span>, update an{' '}
+                <span className="font-medium text-slate-700">Encoded SOA</span>, or add an on-hand
+                utility bill manually.
+              </p>
+              <button
+                type="button"
+                onClick={handleStartManualSoa}
+                className="mt-5 inline-flex items-center gap-2 rounded-md bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800"
+              >
+                <FilePlus2 className="h-3.5 w-3.5" />
+                Add Manual On-Hand SOA
+              </button>
+            </div>
+          ) : (
+            <>
+              {/* Main Pane Context & Actions Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-5 py-3 shrink-0">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-sm font-semibold text-slate-900">
+                      {selection.mode === 'for_process'
+                        ? selection.isDuplicatePane
+                          ? 'Duplicate Review · Transfer to SOA'
+                          : 'Transfer Request to SOA'
+                        : selection.mode === 'encoded_soa'
+                        ? 'Encoded SOA Details'
+                        : 'Manual On-Hand SOA Entry'}
+                    </h2>
+                    {selection.mode === 'encoded_soa' && selection.record.isCancelled && (
+                      <span className="text-xs font-semibold text-red-700">· Cancelled</span>
+                    )}
+                  </div>
+                  <p className="mt-0.5 truncate text-xs text-slate-500">
+                    {selection.mode === 'for_process' && (
+                      <>
+                        <span className="font-mono">{selection.item.requestId}</span>
+                        <span className="mx-1.5" aria-hidden="true">·</span>
+                        <span>{selection.item.payee || selection.item.site}</span>
+                        <span className="mx-1.5" aria-hidden="true">·</span>
+                        <span className="tabular-nums">For_Process Row #{selection.item.rowIndex}</span>
+                      </>
+                    )}
+                    {selection.mode === 'encoded_soa' && (
+                      <>
+                        <span className="font-mono">{selection.record.soaId}</span>
+                        <span className="mx-1.5" aria-hidden="true">·</span>
+                        <span className="tabular-nums">SOA Row #{selection.record.rowIndex}</span>
+                        <span className="mx-1.5" aria-hidden="true">·</span>
+                        <span>No RFP linked</span>
+                      </>
+                    )}
+                    {selection.mode === 'manual' &&
+                      'Direct entry for on-hand utility bills not submitted via the web app'}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {/* Layout Switcher */}
+                  <div className="inline-flex rounded-md border border-slate-200 bg-slate-100 p-0.5">
+                    {(
+                      [
+                        { key: 'split', label: 'Split' },
+                        { key: 'form', label: 'Form' },
+                        { key: 'scan', label: 'Scan' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={() => setRightLayout(opt.key)}
+                        className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                          rightLayout === opt.key
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {selection.mode === 'for_process' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleRemoveForProcessRow}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-red-700 hover:border-red-200 hover:bg-red-50 whitespace-nowrap"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Remove
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSubmitTransferOrManual}
+                        className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap"
+                      >
+                        {liveDuplicateMatches.length > 0 ? 'Transfer Override' : 'Transfer to SOA'}
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </button>
+                    </>
+                  )}
+
+                  {selection.mode === 'manual' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setSelection({ mode: 'none' })}
+                        className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSubmitTransferOrManual}
+                        className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap"
+                      >
+                        <Save className="h-3.5 w-3.5" />
+                        Add to SOA
+                      </button>
+                    </>
+                  )}
+
+                  {selection.mode === 'encoded_soa' && (
+                    <>
+                      {!selection.record.isCancelled && (
+                        <button
+                          type="button"
+                          onClick={handleCancelEncodedSoa}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-red-200 bg-white px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 whitespace-nowrap"
+                        >
+                          <Ban className="h-3.5 w-3.5" />
+                          Cancel SOA
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleSaveSoaUpdate}
+                        className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-slate-800 whitespace-nowrap"
+                      >
+                        <Save className="h-3.5 w-3.5" />
+                        Save Update
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {/* Split Workspace Body: Form + Scanned Bill Viewer */}
+              <div
+                className={`grid min-h-0 flex-1 grid-cols-1 ${
+                  rightLayout === 'split' ? 'xl:grid-cols-[minmax(0,1.08fr)_minmax(0,0.92fr)]' : ''
+                }`}
+              >
+                {/* LEFT HALF OF MAIN PANE: SOA ENCODING / UPDATE FORM */}
+                {rightLayout !== 'scan' && (
+                  <div className="overflow-y-auto p-5">
+                    {/* Duplicate Detection Alert */}
+                    {liveDuplicateMatches.length > 0 && (
+                      <div
+                        role="alert"
+                        className="mb-4 rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950"
+                      >
+                        <div className="flex items-start gap-2.5">
+                          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                          <div className="min-w-0">
+                            <p className="font-semibold text-amber-950">
+                              Duplicate Combination Detected ({form.accountNo} · {form.year} ·{' '}
+                              {form.month} · {form.type})
+                            </p>
+                            <ul className="mt-1 space-y-0.5 text-amber-900">
+                              {liveDuplicateMatches.map((m, idx) => (
+                                <li key={`${m.source}-${m.rowIndex}-${idx}`}>
+                                  Found in <span className="font-mono font-medium">{m.source}</span>{' '}
+                                  — Ref <span className="font-mono">{m.referenceId}</span> (Row #
+                                  {m.rowIndex})
+                                </li>
+                              ))}
+                            </ul>
+                            <p className="mt-1.5 text-[11px] text-amber-800">
+                              If this is a separate charge (e.g., Surcharge, Recon Fee, Penalties),
+                              change Transaction Type below to clear the duplicate flag.
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Arithmetic Mismatch Alert */}
+                    {mathCheck && (
+                      <div
+                        role="status"
+                        className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-md border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-900"
+                      >
+                        <div className="flex items-center gap-2">
+                          <Calculator className="h-4 w-4 shrink-0 text-red-700" />
+                          <span>
+                            Arrear + Current Due equals{' '}
+                            <strong className="font-mono tabular-nums">
+                              {formatPesoDisplay(String(mathCheck.expected))}
+                            </strong>
+                            , which differs from Total Due (
+                            <span className="font-mono tabular-nums">
+                              {formatPesoDisplay(form.totalDue)}
+                            </span>
+                            ). Verify against the scanned bill.
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => updateField('totalDue', mathCheck.expected.toFixed(2))}
+                          className="rounded border border-red-300 bg-white px-2.5 py-1 text-[11px] font-medium text-red-800 hover:bg-red-100 whitespace-nowrap"
+                        >
+                          Set Total to {formatPesoDisplay(String(mathCheck.expected))}
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Form Validation Error */}
+                    {formError && (
+                      <div
+                        role="alert"
+                        className="mb-4 rounded-md border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-800"
+                      >
+                        {formError}
+                      </div>
+                    )}
+
+                    {/* For_Process Context Metadata Line */}
+                    {selection.mode === 'for_process' && (
+                      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3 text-xs text-slate-600">
+                        <div>
+                          <span className="font-mono text-slate-900">
+                            {selection.item.compositeAccount}
+                          </span>
+                          {selection.item.unreadableFields.length > 0 && (
+                            <span className="ml-2 text-amber-700">
+                              · {selection.item.unreadableFields.length} unreadable field
+                              {selection.item.unreadableFields.length > 1 ? 's' : ''} left blank
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-[11px] text-slate-400">
+                          Grace Period, Arrear &amp; Amount Before Due are optional
+                        </span>
+                      </div>
+                    )}
+
+                    {/* SOA Form Fields */}
+                    <div className="grid grid-cols-1 gap-x-4 gap-y-3.5 sm:grid-cols-2">
+                      {/* SOA ID */}
+                      <div>
+                        <label
+                          htmlFor="soa-id"
+                          className="block text-xs font-medium text-slate-700"
+                        >
+                          SOA ID <span className="text-red-600">*</span>
+                        </label>
+                        <input
+                          id="soa-id"
+                          type="text"
+                          value={form.soaId}
+                          onChange={(e) => updateField('soaId', e.target.value)}
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        />
+                      </div>
+
+                      {/* Transaction Type */}
+                      <div>
+                        <label
+                          htmlFor="soa-type"
+                          className="block text-xs font-medium text-slate-700"
+                        >
+                          Transaction Type <span className="text-red-600">*</span>
+                        </label>
+                        <select
+                          id="soa-type"
+                          value={form.type}
+                          onChange={(e) => updateField('type', e.target.value)}
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        >
+                          {transactionTypeOptions.map((opt) => (
+                            <option key={opt} value={opt}>
+                              {opt}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {/* Year */}
+                      <div>
+                        <label
+                          htmlFor="soa-year"
+                          className="block text-xs font-medium text-slate-700"
+                        >
+                          Year <span className="text-red-600">*</span>
+                        </label>
+                        <input
+                          id="soa-year"
+                          type="number"
+                          min={2020}
+                          max={2099}
+                          value={form.year}
+                          onChange={(e) => updateField('year', e.target.value)}
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        />
+                      </div>
+
+                      {/* Month */}
+                      <div>
+                        <label
+                          htmlFor="soa-month"
+                          className="block text-xs font-medium text-slate-700"
+                        >
+                          Month <span className="text-red-600">*</span>
+                        </label>
+                        <select
+                          id="soa-month"
+                          value={form.month}
+                          onChange={(e) => updateField('month', e.target.value)}
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        >
+                          {SOA_MONTH_OPTIONS.map((m) => (
+                            <option key={m} value={m}>
+                              {m}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {/* Account No */}
+                      <div>
+                        <label
+                          htmlFor="soa-account"
+                          className="block text-xs font-medium text-slate-700"
+                        >
+                          Account No <span className="text-red-600">*</span>
+                        </label>
+                        <input
+                          id="soa-account"
+                          type="text"
+                          list="ubpp-account-lookup-list"
+                          value={form.accountNo}
+                          onChange={(e) => updateField('accountNo', e.target.value)}
+                          placeholder="e.g. 416771840101"
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        />
+                        <datalist id="ubpp-account-lookup-list">
+                          {(snapshot?.accountLookups || []).map((acc) => (
+                            <option key={acc.accountNo} value={acc.accountNo}>
+                              {acc.developer ? `${acc.developer} · ` : ''}
+                              {acc.payee || acc.site}
+                            </option>
+                          ))}
+                        </datalist>
+                      </div>
+
+                      {/* Developer */}
+                      <div>
+                        <label
+                          htmlFor="soa-developer"
+                          className="block text-xs font-medium text-slate-700"
+                        >
+                          Developer <span className="text-red-600">*</span>
+                        </label>
+                        <input
+                          id="soa-developer"
+                          type="text"
+                          value={form.developer}
+                          onChange={(e) => updateField('developer', e.target.value)}
+                          placeholder="e.g. CDC, TNADC"
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        />
+                      </div>
+
+                      {/* Link (Drive / Scanned Bill URL) */}
+                      <div className="sm:col-span-2">
+                        <label
+                          htmlFor="soa-link"
+                          className="block text-xs font-medium text-slate-700"
+                        >
+                          Scanned Bill / Drive Link{' '}
+                          <span className="font-normal text-slate-400">(Optional)</span>
+                        </label>
+                        <input
+                          id="soa-link"
+                          type="url"
+                          value={form.link}
+                          onChange={(e) => updateField('link', e.target.value)}
+                          placeholder="https://drive.google.com/file/d/... or folder URL"
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        />
+                      </div>
+
+                      {/* Cycle From */}
+                      <div>
+                        <label
+                          htmlFor="soa-from"
+                          className="block text-xs font-medium text-slate-700"
+                        >
+                          From <span className="text-red-600">*</span>
+                        </label>
+                        <input
+                          id="soa-from"
+                          type="date"
+                          value={form.from}
+                          onChange={(e) => updateField('from', e.target.value)}
+                          className={`mt-1 w-full rounded-md border bg-white px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700 ${
+                            unreadableFieldSet.has('From') && !form.from
+                              ? 'border-amber-400 bg-amber-50/40'
+                              : 'border-slate-300'
+                          }`}
+                        />
+                        {unreadableFieldSet.has('From') && !form.from && (
+                          <p className="mt-0.5 text-[11px] text-amber-700">
+                            Left blank — AI read was UNREADABLE
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Cycle To */}
+                      <div>
+                        <label
+                          htmlFor="soa-to"
+                          className="block text-xs font-medium text-slate-700"
+                        >
+                          To <span className="text-red-600">*</span>
+                        </label>
+                        <input
+                          id="soa-to"
+                          type="date"
+                          value={form.to}
+                          onChange={(e) => updateField('to', e.target.value)}
+                          className={`mt-1 w-full rounded-md border bg-white px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700 ${
+                            unreadableFieldSet.has('To') && !form.to
+                              ? 'border-amber-400 bg-amber-50/40'
+                              : 'border-slate-300'
+                          }`}
+                        />
+                        {unreadableFieldSet.has('To') && !form.to && (
+                          <p className="mt-0.5 text-[11px] text-amber-700">
+                            Left blank — AI read was UNREADABLE
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Due Date */}
+                      <div>
+                        <label
+                          htmlFor="soa-due"
+                          className="block text-xs font-medium text-slate-700"
+                        >
+                          Due Date <span className="text-red-600">*</span>
+                        </label>
+                        <input
+                          id="soa-due"
+                          type="date"
+                          value={form.dueDate}
+                          onChange={(e) => updateField('dueDate', e.target.value)}
+                          className={`mt-1 w-full rounded-md border bg-white px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700 ${
+                            unreadableFieldSet.has('Due Date') && !form.dueDate
+                              ? 'border-amber-400 bg-amber-50/40'
+                              : 'border-slate-300'
+                          }`}
+                        />
+                        {unreadableFieldSet.has('Due Date') && !form.dueDate && (
+                          <p className="mt-0.5 text-[11px] text-amber-700">
+                            Left blank — AI read was UNREADABLE
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Grace Period (Optional) */}
+                      <div>
+                        <label
+                          htmlFor="soa-grace"
+                          className="block text-xs font-medium text-slate-700"
+                        >
+                          Grace Period{' '}
+                          <span className="font-normal text-slate-400">(Optional)</span>
+                        </label>
+                        <input
+                          id="soa-grace"
+                          type="date"
+                          value={form.gracePeriod}
+                          onChange={(e) => updateField('gracePeriod', e.target.value)}
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        />
+                      </div>
+
+                      {/* Consumption */}
+                      <div>
+                        <label
+                          htmlFor="soa-consumption"
+                          className="block text-xs font-medium text-slate-700"
+                        >
+                          Consumption
+                        </label>
+                        <input
+                          id="soa-consumption"
+                          type="text"
+                          value={form.consumption}
+                          onChange={(e) => updateField('consumption', e.target.value)}
+                          placeholder="e.g. 28 kWh or 9 cu.m"
+                          className={`mt-1 w-full rounded-md border bg-white px-3 py-1.5 font-mono text-xs text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700 ${
+                            unreadableFieldSet.has('Consumption') && !form.consumption
+                              ? 'border-amber-400 bg-amber-50/40'
+                              : 'border-slate-300'
+                          }`}
+                        />
+                        {unreadableFieldSet.has('Consumption') && !form.consumption && (
+                          <p className="mt-0.5 text-[11px] text-amber-700">
+                            Left blank — AI read was UNREADABLE
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Arrear (Optional) */}
+                      <div>
+                        <label
+                          htmlFor="soa-arrear"
+                          className="block text-xs font-medium text-slate-700"
+                        >
+                          Arrear (₱){' '}
+                          <span className="font-normal text-slate-400">(Optional)</span>
+                        </label>
+                        <input
+                          id="soa-arrear"
+                          type="text"
+                          inputMode="decimal"
+                          value={form.arrear}
+                          onChange={(e) => updateField('arrear', e.target.value)}
+                          placeholder="0.00"
+                          className={`mt-1 w-full rounded-md border bg-white px-3 py-1.5 text-right font-mono text-xs text-slate-900 tabular-nums placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700 ${
+                            unreadableFieldSet.has('Arrear') && !form.arrear
+                              ? 'border-amber-400 bg-amber-50/40'
+                              : 'border-slate-300'
+                          }`}
+                        />
+                        {unreadableFieldSet.has('Arrear') && !form.arrear && (
+                          <p className="mt-0.5 text-[11px] text-amber-700">
+                            Left blank — AI read was UNREADABLE
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Current Due */}
+                      <div>
+                        <label
+                          htmlFor="soa-current"
+                          className="block text-xs font-medium text-slate-700"
+                        >
+                          Current Due (₱) <span className="text-red-600">*</span>
+                        </label>
+                        <input
+                          id="soa-current"
+                          type="text"
+                          inputMode="decimal"
+                          value={form.currentDue}
+                          onChange={(e) => updateField('currentDue', e.target.value)}
+                          placeholder="0.00"
+                          className={`mt-1 w-full rounded-md border bg-white px-3 py-1.5 text-right font-mono text-xs text-slate-900 tabular-nums placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700 ${
+                            unreadableFieldSet.has('Current Due') && !form.currentDue
+                              ? 'border-amber-400 bg-amber-50/40'
+                              : 'border-slate-300'
+                          }`}
+                        />
+                        {unreadableFieldSet.has('Current Due') && !form.currentDue && (
+                          <p className="mt-0.5 text-[11px] text-amber-700">
+                            Left blank — AI read was UNREADABLE
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Amount Before Due (Optional) */}
+                      <div>
+                        <label
+                          htmlFor="soa-before-due"
+                          className="block text-xs font-medium text-slate-700"
+                        >
+                          Amount Before Due (₱){' '}
+                          <span className="font-normal text-slate-400">(Optional)</span>
+                        </label>
+                        <input
+                          id="soa-before-due"
+                          type="text"
+                          inputMode="decimal"
+                          value={form.amountBeforeDue}
+                          onChange={(e) => updateField('amountBeforeDue', e.target.value)}
+                          placeholder="Discounted / early payment amount"
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-right font-mono text-xs text-slate-900 tabular-nums placeholder:font-sans placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        />
+                      </div>
+
+                      {/* Total Due */}
+                      <div className="sm:col-span-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <label
+                            htmlFor="soa-total"
+                            className="block text-xs font-medium text-slate-700"
+                          >
+                            Total Due (₱) <span className="text-red-600">*</span>
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const sum =
+                                (parseMoneyNumber(form.arrear) ?? 0) +
+                                (parseMoneyNumber(form.currentDue) ?? 0);
+                              updateField('totalDue', sum.toFixed(2));
+                            }}
+                            className="text-[11px] font-medium text-blue-700 hover:underline"
+                          >
+                            Auto-sum (Arrear + Current)
+                          </button>
+                        </div>
+                        <input
+                          id="soa-total"
+                          type="text"
+                          inputMode="decimal"
+                          value={form.totalDue}
+                          onChange={(e) => updateField('totalDue', e.target.value)}
+                          placeholder="0.00"
+                          className={`mt-1 w-full rounded-md border bg-white px-3 py-2 text-right font-mono text-sm font-semibold text-slate-900 tabular-nums placeholder:font-normal placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700 ${
+                            unreadableFieldSet.has('Total Due') && !form.totalDue
+                              ? 'border-amber-400 bg-amber-50/40'
+                              : 'border-slate-300'
+                          }`}
+                        />
+                        {unreadableFieldSet.has('Total Due') && !form.totalDue && (
+                          <p className="mt-0.5 text-[11px] text-amber-700">
+                            Left blank — AI read was UNREADABLE
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Source Sheet Cleanup Toggle (For_Process transfers only) */}
+                    {selection.mode === 'for_process' && (
+                      <div className="mt-5 border-t border-slate-100 pt-4">
+                        <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-600 select-none">
+                          <input
+                            type="checkbox"
+                            checked={removeForProcessAfterTransfer}
+                            onChange={(e) =>
+                              setRemoveForProcessAfterTransfer(e.target.checked)
+                            }
+                            className="h-3.5 w-3.5 rounded border-slate-300 accent-blue-700"
+                          />
+                          <span>
+                            Also delete row #{selection.item.rowIndex} from{' '}
+                            <span className="font-mono">For_Process</span> after writing to{' '}
+                            <span className="font-mono">SOA</span>
+                          </span>
+                        </label>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* RIGHT HALF OF MAIN PANE: LINKED SCANNED BILL VIEWER */}
+                {rightLayout !== 'form' && (
+                  <div
+                    className={`min-h-0 ${
+                      rightLayout === 'split'
+                        ? 'border-t border-slate-200 xl:border-t-0 xl:border-l'
+                        : ''
+                    }`}
+                  >
+                    <ScannedBillViewer
+                      link={form.link}
+                      title={viewerTitle}
+                      subtitle={viewerSubtitle}
+                    />
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+        </section>
+      </div>
+    </main>
+  );
+}

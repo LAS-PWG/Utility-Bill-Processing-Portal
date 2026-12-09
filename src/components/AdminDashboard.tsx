@@ -54,11 +54,11 @@ const BUNDLED_SCRIPTS: Array<{
 }> = [
   {
     key: 'apps_script',
-    label: 'Code.gs (Unified Bridge v2.0)',
+    label: 'Code.gs (Unified Bridge v2.1)',
     filename: 'Code.gs',
     path: 'scripts/google-apps-script/Code.gs',
     description:
-      'Single Apps Script Web App serving BOTH the User DB (1Wxh...YaY) and Operational Billing DB (1gcA...swc: For_Process & SOA) under one /exec URL.',
+      'Single Apps Script Web App serving BOTH User DB (1Wxh...YaY) and Operational Billing DB (1gcA...swc) with RichText Drive link extraction and resilient multi-tab reads.',
     content: appsScriptSource,
   },
   {
@@ -771,7 +771,7 @@ export function AdminDashboard({
                       Portal Database Read &amp; Write Scripts
                     </h2>
                     <p className="mt-0.5 text-xs text-slate-600">
-                      Single unified Apps Script (<span className="font-mono">Code.gs v2.0</span>)
+                      Single unified Apps Script (<span className="font-mono">Code.gs v2.1</span>)
                       strictly isolating User DB (
                       <span className="font-mono">1Wxh...YaY</span>) and Operational Billing DB (
                       <span className="font-mono">1gcA...swc</span>).

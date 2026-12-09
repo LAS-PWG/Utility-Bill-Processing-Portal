@@ -17,6 +17,7 @@ export function BlankWelcomeView({ user, defaultsMap, onNavigate }: BlankWelcome
   const roleDef = ACCESS_LEVEL_BY_KEY[user.accessLevel];
   const effectiveModules = computeEffectiveModules(user, defaultsMap).filter((m) => m.granted);
   const canAccessAdmin = effectiveModules.some((m) => m.key === ModuleKey.AdminUsers);
+  const canAccessSoa = effectiveModules.some((m) => m.key === ModuleKey.BillsIntake);
 
   return (
     <main className="mx-auto max-w-[1200px] px-6 py-12 lg:px-8 lg:py-16">
@@ -36,25 +37,37 @@ export function BlankWelcomeView({ user, defaultsMap, onNavigate }: BlankWelcome
               Welcome, {user.fullName}
             </h1>
             <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-600">
-              Your session is active. Utility billing processing modules will appear in this
-              workspace as they are enabled in upcoming releases.
+              Your session is active. Select an enabled module below to process utility billing
+              statements or manage portal accounts.
             </p>
           </div>
 
-          {canAccessAdmin && (
-            <button
-              type="button"
-              onClick={() => onNavigate('admin')}
-              className="inline-flex items-center gap-2 self-start rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 whitespace-nowrap shrink-0 sm:self-auto"
-            >
-              Open Admin Dashboard
-              <ArrowRight className="h-4 w-4" />
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-auto">
+            {canAccessSoa && (
+              <button
+                type="button"
+                onClick={() => onNavigate('soa_processing')}
+                className="inline-flex items-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 whitespace-nowrap shrink-0"
+              >
+                Open SOA Processing
+                <ArrowRight className="h-4 w-4" />
+              </button>
+            )}
+            {canAccessAdmin && (
+              <button
+                type="button"
+                onClick={() => onNavigate('admin')}
+                className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 whitespace-nowrap shrink-0"
+              >
+                Admin Dashboard
+                <ArrowRight className="h-4 w-4" />
+              </button>
+            )}
+          </div>
         </div>
       </section>
 
-      {/* Intentionally blank welcome workspace canvas */}
+      {/* Workspace module scope list */}
       <section
         aria-label="Workspace canvas"
         className="mt-10 min-h-[380px] rounded-lg border border-slate-200 bg-white p-8 lg:p-12"
@@ -89,7 +102,15 @@ export function BlankWelcomeView({ user, defaultsMap, onNavigate }: BlankWelcome
                     <span className="text-slate-400">
                       {entry.source === 'added' ? 'Manual override' : 'Role default'}
                     </span>
-                    {entry.key === ModuleKey.AdminUsers ? (
+                    {entry.key === ModuleKey.BillsIntake ? (
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('soa_processing')}
+                        className="font-medium text-blue-700 underline-offset-4 hover:underline whitespace-nowrap"
+                      >
+                        Open
+                      </button>
+                    ) : entry.key === ModuleKey.AdminUsers ? (
                       <button
                         type="button"
                         onClick={() => onNavigate('admin')}
