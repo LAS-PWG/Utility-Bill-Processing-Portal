@@ -4,6 +4,15 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 
 ---
 
+## v1.0.1 — 2026-12-08
+
+### Fixed
+
+- **GitHub Pages Actions Build (`.github/workflows/deploy-pages.yml`)**
+  - Removed `cache: "npm"` and replaced strict `npm ci` with lockfile-aware `npm install` fallback (resolves `Dependencies lock file is not found` when syncing from AI Studio's `bun.lock` workspace) and bumped runner Node version to `22`.
+
+---
+
 ## v1.0.0 — 2026-12-08 (Phase 1 Production-Ready)
 
 ### Security Hardening & Cleanup
