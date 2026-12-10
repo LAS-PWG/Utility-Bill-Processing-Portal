@@ -6,7 +6,10 @@ import {
   ArrowUpDown,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Copy,
+  Download,
   ExternalLink,
   Eye,
   PanelLeftClose,
@@ -42,7 +45,9 @@ import {
   updateOnlinePaymentRecord,
 } from '../services/billingService';
 import { DatabaseConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID } from '../services/sheetsDatabase';
+import { exportRowsToCsv, getDueDateUrgency, isUrgentDueDate } from '../utils/billingUi';
 import { ScannedBillViewer } from './ScannedBillViewer';
+import { ToastBanner } from './ToastBanner';
 
 interface OnlinePaymentWorkbenchProps {
   currentUser: PortalUser;
@@ -169,8 +174,9 @@ export function OnlinePaymentWorkbench({
   });
   const [editOnlineError, setEditOnlineError] = useState<string | null>(null);
 
-  // Right pane search, temporary sorter & collapsible left pane
+  // Right pane search, quick filter, temporary sorter & collapsible left pane
   const [rightSearch, setRightSearch] = useState('');
+  const [rightQuickFilter, setRightQuickFilter] = useState<'all' | 'urgent' | 'overridden'>('all');
   const [isLeftPaneCollapsed, setIsLeftPaneCollapsed] = useState(false);
   const [tempSortKey, setTempSortKey] = useState<string>('');
   const [tempSortDir, setTempSortDir] = useState<'asc' | 'desc'>('asc');
@@ -244,11 +250,12 @@ export function OnlinePaymentWorkbench({
     void loadWorkspace(false);
   }, [loadWorkspace]);
 
-  // Escape closes the Inspect or Edit modal
+  // Escape closes the Inspect or Edit modal (unless ConfirmModal is open above)
   useEffect(() => {
     if (!inspectedSoa && !editingOnlineRow) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (document.querySelector('[data-confirm-modal="true"]')) return;
         setInspectedSoa(null);
         setInspectError(null);
         setEditingOnlineRow(null);
@@ -620,13 +627,46 @@ export function OnlinePaymentWorkbench({
   // Right pane: Online_Payment live rows & search
   const rightQuery = rightSearch.trim().toLowerCase();
 
+  const rowHasOverride = useCallback(
+    (row: OnlinePaymentRecord): boolean => {
+      const origSoa = findOriginalSoaForOnlineRow(row);
+      if (!origSoa) return false;
+      return (
+        moneyDiffers(row.totalDue, origSoa.totalDue) ||
+        dateDiffers(row.dueDate, origSoa.dueDate)
+      );
+    },
+    [findOriginalSoaForOnlineRow]
+  );
+
+  const rowIsUrgent = useCallback((row: OnlinePaymentRecord): boolean => {
+    const st = (row.status || '').trim().toLowerCase();
+    if (st === 'paid' || st === 'cancel' || st === 'cancelled') return false;
+    return isUrgentDueDate(row.dueDate);
+  }, []);
+
+  const rightFilterCounts = useMemo(() => {
+    const rows = snapshot?.onlinePaymentRows || [];
+    let urgent = 0;
+    let overridden = 0;
+    for (const r of rows) {
+      if (rowIsUrgent(r)) urgent += 1;
+      if (rowHasOverride(r)) overridden += 1;
+    }
+    return { total: rows.length, urgent, overridden };
+  }, [snapshot, rowIsUrgent, rowHasOverride]);
+
   const filteredOnlineRows = useMemo(() => {
     const rows = snapshot?.onlinePaymentRows || [];
-    if (!rightQuery) return rows;
-    return rows.filter((row) =>
-      Object.values(row.cells).some((val) => (val || '').toLowerCase().includes(rightQuery))
-    );
-  }, [snapshot, rightQuery]);
+    return rows.filter((row) => {
+      if (rightQuickFilter === 'urgent' && !rowIsUrgent(row)) return false;
+      if (rightQuickFilter === 'overridden' && !rowHasOverride(row)) return false;
+      if (!rightQuery) return true;
+      return Object.values(row.cells).some((val) =>
+        (val || '').toLowerCase().includes(rightQuery)
+      );
+    });
+  }, [snapshot, rightQuickFilter, rightQuery, rowIsUrgent, rowHasOverride]);
 
   const onlineListTotalAmount = useMemo(() => {
     return filteredOnlineRows.reduce((sum, row) => {
@@ -701,6 +741,23 @@ export function OnlinePaymentWorkbench({
     [unRfpActiveSoas]
   );
 
+  const inspectedSoaIndex = useMemo(() => {
+    if (!inspectedSoa) return -1;
+    return visibleLeftSoas.findIndex((r) => r.rowIndex === inspectedSoa.rowIndex);
+  }, [visibleLeftSoas, inspectedSoa]);
+
+  const editingOnlineRowIndex = useMemo(() => {
+    if (!editingOnlineRow) return -1;
+    return sortedOnlineRows.findIndex((r) => r.rowIndex === editingOnlineRow.rowIndex);
+  }, [sortedOnlineRows, editingOnlineRow]);
+
+  const handleExportOnlineCsv = () => {
+    const rows = sortedOnlineRows.map((row) =>
+      visibleRightHeaders.map((header) => (row.cells[header] || '').trim())
+    );
+    exportRowsToCsv('online-payment-list.csv', visibleRightHeaders, rows);
+  };
+
   return (
     <main className="mx-auto flex max-w-[1600px] flex-col px-4 py-4 lg:h-[calc(100vh-4rem)] lg:px-6">
       {/* Compact Header Toolbar */}
@@ -737,7 +794,7 @@ export function OnlinePaymentWorkbench({
         </div>
       </header>
 
-      {/* Inline Feedback Banners */}
+      {/* Inline Error Banner (success notices use non-blocking ToastBanner) */}
       {loadError && (
         <div
           role="alert"
@@ -750,25 +807,6 @@ export function OnlinePaymentWorkbench({
             className="font-medium underline underline-offset-2 whitespace-nowrap"
           >
             Retry
-          </button>
-        </div>
-      )}
-
-      {statusNotice && (
-        <div
-          role="status"
-          className="mt-3 flex items-center justify-between gap-4 rounded-md border border-emerald-200 bg-emerald-50/80 px-4 py-2 text-xs text-emerald-900 shrink-0"
-        >
-          <span className="inline-flex items-center gap-2">
-            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700 shrink-0" />
-            {statusNotice}
-          </span>
-          <button
-            type="button"
-            onClick={() => setStatusNotice(null)}
-            className="text-emerald-700 hover:text-emerald-950 whitespace-nowrap"
-          >
-            Dismiss
           </button>
         </div>
       )}
@@ -1078,14 +1116,28 @@ export function OnlinePaymentWorkbench({
                           </span>
                           <span className="text-slate-300" aria-hidden="true">·</span>
                           <span className="truncate text-slate-500">{record.type}</span>
-                          {record.dueDate && (
-                            <>
-                              <span className="text-slate-300" aria-hidden="true">·</span>
-                              <span className="font-mono text-slate-500 tabular-nums whitespace-nowrap">
-                                Due {record.dueDate}
-                              </span>
-                            </>
-                          )}
+                          {record.dueDate && (() => {
+                            const urgency = getDueDateUrgency(record.dueDate);
+                            return (
+                              <>
+                                <span className="text-slate-300" aria-hidden="true">·</span>
+                                <span className="font-mono text-slate-500 tabular-nums whitespace-nowrap">
+                                  Due {record.dueDate}
+                                </span>
+                                {urgency && (
+                                  <span
+                                    className={`rounded px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap ${
+                                      urgency.kind === 'overdue'
+                                        ? 'border border-red-200 bg-red-50 text-red-700'
+                                        : 'border border-amber-300 bg-amber-50 text-amber-800'
+                                    }`}
+                                  >
+                                    {urgency.label}
+                                  </span>
+                                )}
+                              </>
+                            );
+                          })()}
                         </div>
 
                         <div className="flex items-center gap-1.5 shrink-0">
@@ -1098,7 +1150,7 @@ export function OnlinePaymentWorkbench({
                             className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 transition-colors hover:border-slate-500 hover:text-slate-900 whitespace-nowrap shrink-0"
                           >
                             <Eye className="h-3 w-3" />
-                            Inspect
+                            Inspect / Override
                           </button>
 
                           {record.isInOnlinePayment ? (
@@ -1244,7 +1296,54 @@ export function OnlinePaymentWorkbench({
                     </button>
                   )}
                 </div>
+
+                <button
+                  type="button"
+                  onClick={handleExportOnlineCsv}
+                  disabled={sortedOnlineRows.length === 0}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-40 whitespace-nowrap shrink-0"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Export CSV
+                </button>
               </div>
+            </div>
+
+            {/* Quick Urgency & Override Filter Pills */}
+            <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-200/70 pt-2">
+              <button
+                type="button"
+                onClick={() => setRightQuickFilter('all')}
+                className={`rounded border px-2 py-0.5 text-[11px] font-medium transition-colors tabular-nums whitespace-nowrap ${
+                  rightQuickFilter === 'all'
+                    ? 'border-blue-700 bg-blue-700 text-white'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                All ({rightFilterCounts.total})
+              </button>
+              <button
+                type="button"
+                onClick={() => setRightQuickFilter('urgent')}
+                className={`rounded border px-2 py-0.5 text-[11px] font-medium transition-colors tabular-nums whitespace-nowrap ${
+                  rightQuickFilter === 'urgent'
+                    ? 'border-slate-900 bg-slate-900 text-white'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                Due ≤ 3d / Overdue ({rightFilterCounts.urgent})
+              </button>
+              <button
+                type="button"
+                onClick={() => setRightQuickFilter('overridden')}
+                className={`rounded border px-2 py-0.5 text-[11px] font-medium transition-colors tabular-nums whitespace-nowrap ${
+                  rightQuickFilter === 'overridden'
+                    ? 'border-slate-900 bg-slate-900 text-white'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                Overridden ({rightFilterCounts.overridden})
+              </button>
             </div>
           </div>
 
@@ -1268,16 +1367,21 @@ export function OnlinePaymentWorkbench({
               </div>
             ) : (
               <table className="w-full border-collapse text-left text-xs">
-                <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50">
+                <thead className="sticky top-0 z-20 border-b border-slate-200 bg-slate-50">
                   <tr>
-                    {visibleRightHeaders.map((header) => {
+                    {visibleRightHeaders.map((header, colIdx) => {
                       const isSorted = tempSortKey === header;
                       const isMoney = isMoneyColumnHeader(header);
+                      const isFirstCol = colIdx === 0;
                       return (
                         <th
                           key={header}
                           className={`px-3.5 py-2.5 text-[11px] font-semibold text-slate-600 whitespace-nowrap ${
                             isMoney ? 'text-right' : 'text-left'
+                          } ${
+                            isFirstCol
+                              ? 'sticky left-0 z-20 bg-slate-50 shadow-[1px_0_0_0_rgba(226,232,240,1)]'
+                              : ''
                           }`}
                         >
                           <button
@@ -1302,7 +1406,7 @@ export function OnlinePaymentWorkbench({
                         </th>
                       );
                     })}
-                    <th className="px-3.5 py-2.5 text-right text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+                    <th className="sticky right-0 z-20 bg-slate-50 px-3.5 py-2.5 text-right text-[11px] font-semibold text-slate-600 shadow-[-1px_0_0_0_rgba(226,232,240,1)] whitespace-nowrap">
                       Actions
                     </th>
                   </tr>
@@ -1317,9 +1421,10 @@ export function OnlinePaymentWorkbench({
                       origSoa && dateDiffers(row.dueDate, origSoa.dueDate)
                     );
                     const hasAnyOverride = isTotalOverridden || isDueDateOverridden;
+                    const urgency = rowIsUrgent(row) ? getDueDateUrgency(row.dueDate) : null;
 
                     return (
-                      <tr key={`op-${row.rowIndex}-${idx}`} className="hover:bg-slate-50/80">
+                      <tr key={`op-${row.rowIndex}-${idx}`} className="group hover:bg-slate-50">
                         {visibleRightHeaders.map((header, colIdx) => {
                           const rawVal = (row.cells[header] || '').trim();
                           const isLinkCol = isLinkColumnHeader(header);
@@ -1364,8 +1469,8 @@ export function OnlinePaymentWorkbench({
                             );
                           }
 
-                          const isOverriddenDueCell =
-                            isDueDateOverridden && /due\s*date/i.test(header);
+                          const isDueCol = /due\s*date/i.test(header);
+                          const isOverriddenDueCell = isDueDateOverridden && isDueCol;
 
                           return (
                             <td
@@ -1376,10 +1481,10 @@ export function OnlinePaymentWorkbench({
                                   : undefined
                               }
                               className={`px-3.5 py-2.5 whitespace-nowrap ${
-                                isOverriddenDueCell
+                                isFirstAccountCol
+                                  ? 'sticky left-0 z-10 bg-white font-mono font-semibold text-slate-900 shadow-[1px_0_0_0_rgba(241,245,249,1)] group-hover:bg-slate-50 tabular-nums'
+                                  : isOverriddenDueCell
                                   ? 'font-mono font-medium text-amber-800 tabular-nums'
-                                  : isFirstAccountCol
-                                  ? 'font-mono font-semibold text-slate-900 tabular-nums'
                                   : isMonoCol
                                   ? 'font-mono text-slate-800 tabular-nums'
                                   : 'text-slate-700'
@@ -1397,13 +1502,26 @@ export function OnlinePaymentWorkbench({
                                     </span>
                                   )}
                                 </div>
+                              ) : isDueCol && urgency ? (
+                                <div className="inline-flex items-center gap-1.5">
+                                  <span>{rawVal || '—'}</span>
+                                  <span
+                                    className={`rounded px-1.5 py-0.5 font-sans text-[10px] font-medium ${
+                                      urgency.kind === 'overdue'
+                                        ? 'border border-red-200 bg-red-50 text-red-700'
+                                        : 'border border-amber-300 bg-amber-50 text-amber-800'
+                                    }`}
+                                  >
+                                    {urgency.label}
+                                  </span>
+                                </div>
                               ) : (
                                 rawVal || '—'
                               )}
                             </td>
                           );
                         })}
-                        <td className="px-3.5 py-2.5 text-right whitespace-nowrap">
+                        <td className="sticky right-0 z-10 bg-white px-3.5 py-2.5 text-right shadow-[-1px_0_0_0_rgba(241,245,249,1)] group-hover:bg-slate-50 whitespace-nowrap">
                           <button
                             type="button"
                             onClick={() => openEditOnlineModal(row)}
@@ -1464,17 +1582,47 @@ export function OnlinePaymentWorkbench({
                 </p>
               </div>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setInspectedSoa(null);
-                  setInspectError(null);
-                }}
-                aria-label="Close inspection popup"
-                className="rounded-md p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 shrink-0"
-              >
-                <X className="h-4 w-4" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {inspectedSoaIndex !== -1 && visibleLeftSoas.length > 1 && (
+                  <div className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-xs">
+                    <button
+                      type="button"
+                      disabled={inspectedSoaIndex <= 0}
+                      onClick={() => openInspectModal(visibleLeftSoas[inspectedSoaIndex - 1])}
+                      aria-label="Previous SOA"
+                      className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 font-medium text-slate-700 hover:bg-white disabled:opacity-40"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                      Prev
+                    </button>
+                    <span className="px-1 font-mono text-[11px] text-slate-500 tabular-nums">
+                      {inspectedSoaIndex + 1}/{visibleLeftSoas.length}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={inspectedSoaIndex >= visibleLeftSoas.length - 1}
+                      onClick={() => openInspectModal(visibleLeftSoas[inspectedSoaIndex + 1])}
+                      aria-label="Next SOA"
+                      className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 font-medium text-slate-700 hover:bg-white disabled:opacity-40"
+                    >
+                      Next
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInspectedSoa(null);
+                    setInspectError(null);
+                  }}
+                  aria-label="Close inspection popup"
+                  className="rounded-md p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 shrink-0"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
 
             {/* Modal Split Body: Left = Structured Details, Right = Linked Scanned Bill */}
@@ -1950,17 +2098,47 @@ export function OnlinePaymentWorkbench({
                 </p>
               </div>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingOnlineRow(null);
-                  setEditOnlineError(null);
-                }}
-                aria-label="Close overwrite modal"
-                className="rounded-md p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 shrink-0"
-              >
-                <X className="h-4 w-4" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {editingOnlineRowIndex !== -1 && sortedOnlineRows.length > 1 && (
+                  <div className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-xs">
+                    <button
+                      type="button"
+                      disabled={editingOnlineRowIndex <= 0}
+                      onClick={() => openEditOnlineModal(sortedOnlineRows[editingOnlineRowIndex - 1])}
+                      aria-label="Previous Online Payment row"
+                      className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 font-medium text-slate-700 hover:bg-white disabled:opacity-40"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                      Prev
+                    </button>
+                    <span className="px-1 font-mono text-[11px] text-slate-500 tabular-nums">
+                      {editingOnlineRowIndex + 1}/{sortedOnlineRows.length}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={editingOnlineRowIndex >= sortedOnlineRows.length - 1}
+                      onClick={() => openEditOnlineModal(sortedOnlineRows[editingOnlineRowIndex + 1])}
+                      aria-label="Next Online Payment row"
+                      className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 font-medium text-slate-700 hover:bg-white disabled:opacity-40"
+                    >
+                      Next
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingOnlineRow(null);
+                    setEditOnlineError(null);
+                  }}
+                  aria-label="Close overwrite modal"
+                  className="rounded-md p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 shrink-0"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
 
             {/* Modal Split Body */}
@@ -2249,6 +2427,8 @@ export function OnlinePaymentWorkbench({
           <option key={opt} value={opt} />
         ))}
       </datalist>
+
+      <ToastBanner message={statusNotice} onDismiss={() => setStatusNotice(null)} />
     </main>
   );
 }

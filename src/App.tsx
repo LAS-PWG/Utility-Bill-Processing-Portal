@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   INITIAL_ACCESS_LEVEL_DEFAULTS,
+  isValidAccessLevel,
+  isValidModuleKey,
   userHasModule,
 } from './config/modules';
 import {
@@ -12,6 +14,7 @@ import {
   ModuleKey,
   PortalUser,
   SpreadsheetInspection,
+  UserStatus,
 } from './types/portal';
 import { PortalRoute } from './types/navigation';
 import { googleLogout, googleSignIn, initAuth } from './services/googleAuth';
@@ -35,6 +38,124 @@ import { SoaDirectoryView } from './components/SoaDirectoryView';
 import { SoaProcessingWorkbench } from './components/SoaProcessingWorkbench';
 import { TopBar } from './components/TopBar';
 
+const PORTAL_SESSION_STORAGE_KEY = 'ubpp_portal_session_v1';
+const PORTAL_ROUTE_STORAGE_KEY = 'ubpp_portal_route_v1';
+
+interface PersistedPortalSession {
+  rowIndex: number;
+  userId: string;
+  username: string;
+  fullName: string;
+  email: string;
+  accessLevel: string;
+  addedModules: string[];
+  removedModules: string[];
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+  lastLogin: string;
+}
+
+function savePersistedPortalSession(user: PortalUser): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const payload: PersistedPortalSession = {
+      rowIndex: user.rowIndex,
+      userId: user.userId,
+      username: user.username,
+      fullName: user.fullName,
+      email: user.email,
+      accessLevel: user.accessLevel,
+      addedModules: user.addedModules,
+      removedModules: user.removedModules,
+      status: user.status,
+      createdAt: user.createdAt,
+      updatedAt: user.updatedAt,
+      lastLogin: user.lastLogin,
+    };
+    window.localStorage.setItem(PORTAL_SESSION_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // ignore storage write failures
+  }
+}
+
+function clearPersistedPortalSession(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(PORTAL_SESSION_STORAGE_KEY);
+    window.localStorage.removeItem(PORTAL_ROUTE_STORAGE_KEY);
+  } catch {
+    // ignore storage removal failures
+  }
+}
+
+function loadPersistedPortalSession(): PortalUser | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(PORTAL_SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedPortalSession>;
+    if (
+      !parsed ||
+      typeof parsed.userId !== 'string' ||
+      !parsed.userId.trim() ||
+      typeof parsed.username !== 'string' ||
+      !parsed.username.trim() ||
+      typeof parsed.accessLevel !== 'string' ||
+      !isValidAccessLevel(parsed.accessLevel) ||
+      parsed.status !== UserStatus.Active
+    ) {
+      clearPersistedPortalSession();
+      return null;
+    }
+
+    return {
+      rowIndex: typeof parsed.rowIndex === 'number' ? parsed.rowIndex : 2,
+      userId: parsed.userId,
+      username: parsed.username,
+      fullName: typeof parsed.fullName === 'string' ? parsed.fullName : parsed.username,
+      email: typeof parsed.email === 'string' ? parsed.email : '',
+      accessLevel: parsed.accessLevel,
+      defaultPasswordHash: '',
+      currentPasswordHash: '',
+      addedModules: Array.isArray(parsed.addedModules)
+        ? parsed.addedModules.filter((m): m is ModuleKey => typeof m === 'string' && isValidModuleKey(m))
+        : [],
+      removedModules: Array.isArray(parsed.removedModules)
+        ? parsed.removedModules.filter((m): m is ModuleKey => typeof m === 'string' && isValidModuleKey(m))
+        : [],
+      status: UserStatus.Active,
+      createdAt: typeof parsed.createdAt === 'string' ? parsed.createdAt : '',
+      updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : '',
+      lastLogin: typeof parsed.lastLogin === 'string' ? parsed.lastLogin : '',
+    };
+  } catch {
+    clearPersistedPortalSession();
+    return null;
+  }
+}
+
+const PERSISTABLE_ROUTES = new Set<PortalRoute>([
+  'welcome',
+  'soa_processing',
+  'soa_directory',
+  'online_payment',
+  'admin',
+]);
+
+function loadPersistedPortalRoute(): PortalRoute {
+  if (typeof window === 'undefined') return 'welcome';
+  try {
+    const saved = window.localStorage.getItem(PORTAL_ROUTE_STORAGE_KEY) as PortalRoute | null;
+    if (saved && PERSISTABLE_ROUTES.has(saved)) {
+      return saved;
+    }
+  } catch {
+    // ignore storage read errors
+  }
+  return 'welcome';
+}
+
 export default function App() {
   const [dbConfig, setDbConfig] = useState<DatabaseConfig>(() => getInitialDatabaseConfig());
   const [googleUser, setGoogleUser] = useState<User | null>(null);
@@ -49,12 +170,27 @@ export default function App() {
   const [isLoadingData, setIsLoadingData] = useState(false);
   const [connectionError, setConnectionError] = useState<string | null>(null);
 
-  // Authenticated portal session (held strictly in memory)
-  const [activeUser, setActiveUser] = useState<PortalUser | null>(null);
+  // Authenticated portal session (persisted across reloads until explicit sign-out; password hashes are never stored)
+  const [activeUser, setActiveUser] = useState<PortalUser | null>(() =>
+    loadPersistedPortalSession()
+  );
   const [pendingPasswordRotationUser, setPendingPasswordRotationUser] = useState<PortalUser | null>(
     null
   );
-  const [activeRoute, setActiveRoute] = useState<PortalRoute>('welcome');
+  const [activeRoute, setActiveRoute] = useState<PortalRoute>(() =>
+    loadPersistedPortalSession() ? loadPersistedPortalRoute() : 'welcome'
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (activeUser && PERSISTABLE_ROUTES.has(activeRoute)) {
+      try {
+        window.localStorage.setItem(PORTAL_ROUTE_STORAGE_KEY, activeRoute);
+      } catch {
+        // ignore storage write failures
+      }
+    }
+  }, [activeUser, activeRoute]);
 
   // Theme state (persisted in localStorage)
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
@@ -90,7 +226,21 @@ export default function App() {
       setUsers(snapshot.users);
       setActiveUser((prev) => {
         if (!prev) return null;
-        return snapshot.users.find((u) => u.userId === prev.userId) || prev;
+        const liveUser = snapshot.users.find(
+          (u) =>
+            u.userId === prev.userId ||
+            u.username.trim().toLowerCase() === prev.username.trim().toLowerCase()
+        );
+        if (
+          !liveUser ||
+          liveUser.status !== UserStatus.Active ||
+          !liveUser.currentPasswordHash.trim()
+        ) {
+          clearPersistedPortalSession();
+          return null;
+        }
+        savePersistedPortalSession(liveUser);
+        return liveUser;
       });
     } catch (err) {
       setConnectionError(
@@ -155,12 +305,14 @@ export default function App() {
 
   const handleGoogleDisconnect = async () => {
     await googleLogout();
+    clearPersistedPortalSession();
     setGoogleUser(null);
     setGoogleConnected(false);
     setUsers([]);
     setInspection(null);
     setActiveUser(null);
     setPendingPasswordRotationUser(null);
+    setActiveRoute('welcome');
   };
 
   const handleSwitchMode = async (mode: ConnectionMode, appsScriptUrl?: string) => {
@@ -199,7 +351,13 @@ export default function App() {
   const handleUpdateUser = async (user: PortalUser) => {
     const saved = await updateUserInSheet(dbConfig, user);
     setUsers((prev) => prev.map((u) => (u.userId === saved.userId ? saved : u)));
-    setActiveUser((prev) => (prev && prev.userId === saved.userId ? saved : prev));
+    setActiveUser((prev) => {
+      if (prev && prev.userId === saved.userId) {
+        savePersistedPortalSession(saved);
+        return saved;
+      }
+      return prev;
+    });
   };
 
   const handleDeleteUser = async (user: PortalUser) => {
@@ -228,6 +386,7 @@ export default function App() {
   };
 
   const handlePortalSignOut = () => {
+    clearPersistedPortalSession();
     setActiveUser(null);
     setPendingPasswordRotationUser(null);
     setActiveRoute('welcome');
@@ -247,6 +406,7 @@ export default function App() {
             const saved = await updateUserInSheet(dbConfig, updatedUser);
             setUsers((prev) => prev.map((u) => (u.userId === saved.userId ? saved : u)));
             setPendingPasswordRotationUser(null);
+            savePersistedPortalSession(saved);
             setActiveUser(saved);
             setActiveRoute('welcome');
           }}
@@ -277,6 +437,7 @@ export default function App() {
           onInitializeAndCreateAdmin={handleInitializeAndCreateAdmin}
           onRequestConfirm={setConfirmDialog}
           onLoginSuccess={(user) => {
+            savePersistedPortalSession(user);
             setActiveUser(user);
             setActiveRoute('welcome');
           }}
@@ -389,6 +550,7 @@ export default function App() {
           onSaveNewPassword={async (updatedUser) => {
             const saved = await updateUserInSheet(dbConfig, updatedUser);
             setUsers((prev) => prev.map((u) => (u.userId === saved.userId ? saved : u)));
+            savePersistedPortalSession(saved);
             setActiveUser(saved);
           }}
           onCancel={() => setActiveRoute('welcome')}

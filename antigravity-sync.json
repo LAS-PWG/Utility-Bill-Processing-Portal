@@ -1,7 +1,7 @@
 {
-  "schemaVersion": "1.6.0",
+  "schemaVersion": "1.7.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "syncedFrom": "Antigravity",
   "lastUpdated": "2026-12-10",
   "status": "phase_2_soa_and_online_payment_verified",
@@ -297,7 +297,17 @@
     "onlinePaymentNonDestructiveOverrides": true,
     "onlinePaymentTemporarySorters": true,
     "onlinePaymentCollapsibleLeftPane": true,
-    "globalDarkModeToggle": true
+    "globalDarkModeToggle": true,
+    "themeAdaptiveLogo": true,
+    "persistentPortalSession": true,
+    "tabbedSoaProcessingQueue": true,
+    "groupedSoaFormWithStickyTransferBar": true,
+    "stickyTableEdgeColumns": true,
+    "csvExportFilteredTables": true,
+    "modalRecordStepping": true,
+    "dueDateUrgencyFiltersAndBadges": true,
+    "nonBlockingToastNotifications": true,
+    "confirmModalEscapePrecedence": true
   },
   "accessLevels": [
     "administrator",
@@ -342,6 +352,7 @@
   "nextMilestones": [
     "Republish Code.gs v2.3.0 (Deploy -> Manage deployments -> Edit -> New version) to activate fast 50,500-row For_Process trimming",
     "Design Phase 2C SOA / Online_Payment -> RFP_Request -> CV_OR workflow",
+    "Parked UX Proposal: Convert BlankWelcomeView into Operations Overview KPI dashboard + add live queue count pills & Account dropdown in TopBar (revisit once all Phase 2 modules are built)",
     "Restore strict password policy (PASSWORD_POLICY_MODE = 'strict') before production release"
   ]
 }

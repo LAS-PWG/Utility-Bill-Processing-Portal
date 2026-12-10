@@ -4,6 +4,25 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 
 ---
 
+## v1.7.0 — 2026-12-10
+
+### Improved — Clean Login & Persistent Session, Streamlined SOA Workbench, Wide-Table UX & Toasts
+- **Clean Login, Theme-Adaptive Logo & Stay-Logged-In Session (`src/components/LoginView.tsx`, `src/components/PortalLogo.tsx`, `src/App.tsx`, `src/index.css`)**
+  - Redesigned the login page into a centered card with an enlarged, Light/Dark theme-adaptive `PortalLogo`, discreet collapsible directory connection footer, creator credit (`Created by : Engr Louie Sarmiento - PWG 2026`), and AI coding disclosure.
+  - Implemented persistent stay-logged-in sessions (`ubpp_portal_session_v1` & `ubpp_portal_route_v1` in `localStorage`, never storing password hashes) that survive reloads until explicit sign-out and automatically revalidate against the live `Users` directory on sync.
+- **Streamlined SOA Processing Workbench (`src/components/SoaProcessingWorkbench.tsx`)**
+  - Replaced the 3 vertically stacked left panes with a **3-Tab Segmented Switcher** (`For Process`, `Duplicates`, `Encoded`), giving each active queue full sidebar height.
+  - Grouped the 19 SOA form fields into 3 scannable sections (**Statement & Account**, **Billing Cycle & Dates**, **Amounts (₱)**) and added a sticky bottom action bar with live `Total Due`, duplicate status, **`Transfer & Next →`**, and **`Ctrl+Enter`** submission shortcut.
+  - Added due-date urgency badges (`Overdue`, `Due today`, `Due in Nd`) on queue cards.
+- **Wide-Table Sticky Columns, Modal Stepping, Urgency Filters, CSV Export & Non-Blocking Toasts (`src/components/SoaDirectoryView.tsx`, `src/components/OnlinePaymentWorkbench.tsx`, `src/components/ConfirmModal.tsx`, `src/components/ToastBanner.tsx`, `src/utils/billingUi.ts`)**
+  - Froze **`Account No`** sticky-left and **`Actions`** sticky-right on both the **SOA Directory** and **Online Payment List** tables so key identifiers and edit buttons remain visible during horizontal scrolling.
+  - Added **`← Prev` / `Next →`** record stepping inside the SOA View/Edit modal, Online Payment **Inspect / Override** modal, and **Overwrite Online Payment Details** modal.
+  - Added **`Due ≤ 3d / Overdue`** and **`Overridden`** quick filter pills, due-date urgency badges, and **Export CSV** for the filtered table view in both **SOA** and **Online Payment**.
+  - Fixed `ConfirmModal` `Escape` key precedence (capture-phase handler closes `ConfirmModal` without dismissing underlying modals) and switched save confirmations to auto-dismissing bottom-right `ToastBanner` notifications.
+- **Parked for Later (Deferred Proposal):** Operations Overview KPI landing dashboard (`BlankWelcomeView`) and TopBar live queue badges / Account dropdown (`TopBar`) are parked until remaining Phase 2C operational modules are implemented.
+
+---
+
 ## v1.6.0 — 2026-12-10
 
 ### Added & Improved — Dedicated SOA Directory, `Date Submitted`, Non-Destructive Online Payment Overrides & Dark Mode

@@ -327,6 +327,20 @@ html.dark .hover\:bg-slate-50\/90:hover {
   background-color: rgba(30, 41, 59, 0.65);
 }
 
+html.dark .group:hover .group-hover\:bg-slate-50 {
+  background-color: #1e293b;
+}
+
+html.dark .shadow-\[1px_0_0_0_rgba\(226\,232\,240\,1\)\],
+html.dark .shadow-\[1px_0_0_0_rgba\(241\,245\,249\,1\)\] {
+  box-shadow: 1px 0 0 0 #263244;
+}
+
+html.dark .shadow-\[-1px_0_0_0_rgba\(226\,232\,240\,1\)\],
+html.dark .shadow-\[-1px_0_0_0_rgba\(241\,245\,249\,1\)\] {
+  box-shadow: -1px 0 0 0 #263244;
+}
+
 html.dark .hover\:bg-slate-100:hover,
 html.dark .hover\:bg-slate-100\/80:hover,
 html.dark .hover\:bg-slate-200\/60:hover,
@@ -370,4 +384,51 @@ html.dark .gsi-material-button {
 html.dark .gsi-material-button:hover:not(:disabled) {
   background-color: #334155;
   border-color: #475569;
+}
+
+/* Theme-adaptive PortalLogo tokens */
+:root {
+  --portal-logo-bg-1: #ffffff;
+  --portal-logo-bg-2: #f8fafc;
+  --portal-logo-bg-3: #e2e8f0;
+  --portal-logo-rim-1: #cbd5e1;
+  --portal-logo-rim-2: #e2e8f0;
+  --portal-logo-rim-3: #94a3b8;
+  --portal-logo-glow-1: #14b8a6;
+  --portal-logo-glow-1-opacity: 0.16;
+  --portal-logo-glow-2: #2563eb;
+  --portal-logo-glow-2-opacity: 0.10;
+  --portal-logo-glow-3: #f8fafc;
+  --portal-logo-emerald-1: #059669;
+  --portal-logo-emerald-2: #10b981;
+  --portal-logo-emerald-3: #34d399;
+  --portal-logo-edge-blue-1: #bfdbfe;
+  --portal-logo-edge-teal-1: #a5f3fc;
+  --portal-logo-edge-emerald-1: #d1fae5;
+  --portal-logo-curl-shadow: #064e3b;
+  --portal-logo-curl-shadow-opacity: 0.32;
+  --portal-logo-curl-stroke: #a7f3d0;
+}
+
+html.dark {
+  --portal-logo-bg-1: #1e293b;
+  --portal-logo-bg-2: #131f38;
+  --portal-logo-bg-3: #0f172a;
+  --portal-logo-rim-1: #475569;
+  --portal-logo-rim-2: #334155;
+  --portal-logo-rim-3: #1e293b;
+  --portal-logo-glow-1: #14b8a6;
+  --portal-logo-glow-1-opacity: 0.34;
+  --portal-logo-glow-2: #2563eb;
+  --portal-logo-glow-2-opacity: 0.18;
+  --portal-logo-glow-3: #0f172a;
+  --portal-logo-emerald-1: #10b981;
+  --portal-logo-emerald-2: #22c55e;
+  --portal-logo-emerald-3: #34d399;
+  --portal-logo-edge-blue-1: #93c5fd;
+  --portal-logo-edge-teal-1: #67e8f9;
+  --portal-logo-edge-emerald-1: #a7f3d0;
+  --portal-logo-curl-shadow: #064e3b;
+  --portal-logo-curl-shadow-opacity: 0.45;
+  --portal-logo-curl-stroke: #d1fae5;
 }

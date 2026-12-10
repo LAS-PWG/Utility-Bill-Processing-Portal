@@ -3,7 +3,9 @@ import {
   AlertTriangle,
   Ban,
   Calculator,
-  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Download,
   ExternalLink,
   Eye,
   Pencil,
@@ -38,7 +40,9 @@ import {
   updateSoaRecord,
 } from '../services/billingService';
 import { DatabaseConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID } from '../services/sheetsDatabase';
+import { exportRowsToCsv, getDueDateUrgency, isUrgentDueDate } from '../utils/billingUi';
 import { ScannedBillViewer } from './ScannedBillViewer';
+import { ToastBanner } from './ToastBanner';
 
 interface SoaDirectoryViewProps {
   currentUser: PortalUser;
@@ -50,6 +54,7 @@ interface SoaDirectoryViewProps {
 type StatusFilter =
   | 'all'
   | 'active'
+  | 'urgent'
   | 'no_rfp'
   | 'with_rfp'
   | 'online_payment'
@@ -60,6 +65,7 @@ type ModalMode = 'view' | 'edit';
 const STATUS_PILLS: Array<{ key: StatusFilter; label: string }> = [
   { key: 'all', label: 'All' },
   { key: 'active', label: 'Active' },
+  { key: 'urgent', label: 'Due ≤ 3d / Overdue' },
   { key: 'no_rfp', label: 'No RFP' },
   { key: 'with_rfp', label: 'With RFP' },
   { key: 'online_payment', label: 'In Online Payment' },
@@ -204,6 +210,7 @@ export function SoaDirectoryView({
     if (!selectedRecord) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (document.querySelector('[data-confirm-modal="true"]')) return;
         setSelectedRecord(null);
         setForm(null);
         setFormError(null);
@@ -303,6 +310,9 @@ export function SoaDirectoryView({
     const q = searchQuery.trim().toLowerCase();
     const filtered = soaAll.filter((r) => {
       if (statusFilter === 'active' && r.isCancelled) return false;
+      if (statusFilter === 'urgent' && (r.isCancelled || !isUrgentDueDate(r.dueDate))) {
+        return false;
+      }
       if (statusFilter === 'no_rfp' && (r.isCancelled || r.hasRfp)) return false;
       if (statusFilter === 'with_rfp' && (r.isCancelled || !r.hasRfp)) return false;
       if (statusFilter === 'online_payment' && (r.isCancelled || !r.isInOnlinePayment)) {
@@ -369,6 +379,51 @@ export function SoaDirectoryView({
       return sum + (parseMoneyNumber(r.totalDue) ?? 0);
     }, 0);
   }, [filteredRecords]);
+
+  const selectedRecordIndex = useMemo(() => {
+    if (!selectedRecord) return -1;
+    return filteredRecords.findIndex((r) => r.rowIndex === selectedRecord.rowIndex);
+  }, [filteredRecords, selectedRecord]);
+
+  const handleExportCsv = () => {
+    const headers = [
+      'Account No',
+      'Month',
+      'Year',
+      'Type',
+      'Payee',
+      'Site',
+      'Developer',
+      'Date Submitted',
+      'Due Date',
+      'Pay Method',
+      'Total Due',
+      'Status',
+      'Link',
+    ];
+    const rows = filteredRecords.map((r) => [
+      r.accountNo,
+      r.month,
+      r.year,
+      r.type,
+      r.payee,
+      r.site,
+      r.developer,
+      r.dateSubmitted,
+      r.dueDate,
+      r.recommendedPayType || 'Unassigned',
+      r.totalDue,
+      r.isCancelled
+        ? 'Cancelled'
+        : r.hasRfp
+        ? `RFP: ${r.matchedRfpRef || 'Tagged'}`
+        : r.isInOnlinePayment
+        ? 'Online_Payment'
+        : 'No RFP',
+      r.link,
+    ]);
+    exportRowsToCsv('soa-directory.csv', headers, rows);
+  };
 
   // Lookup helpers for edit modal
   const accountLookupByNorm = useMemo(() => {
@@ -638,7 +693,16 @@ export function SoaDirectoryView({
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            disabled={filteredRecords.length === 0}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Export CSV
+          </button>
           <button
             type="button"
             onClick={() => void loadDirectory(true)}
@@ -651,7 +715,7 @@ export function SoaDirectoryView({
         </div>
       </header>
 
-      {/* Inline Feedback Banners */}
+      {/* Inline Error Banner (success notices use non-blocking ToastBanner) */}
       {loadError && (
         <div
           role="alert"
@@ -664,25 +728,6 @@ export function SoaDirectoryView({
             className="font-medium underline underline-offset-2 whitespace-nowrap"
           >
             Retry
-          </button>
-        </div>
-      )}
-
-      {statusNotice && (
-        <div
-          role="status"
-          className="mt-3 flex items-center justify-between gap-4 rounded-md border border-emerald-200 bg-emerald-50/80 px-4 py-2 text-xs text-emerald-900 shrink-0"
-        >
-          <span className="inline-flex items-center gap-2">
-            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700 shrink-0" />
-            {statusNotice}
-          </span>
-          <button
-            type="button"
-            onClick={() => setStatusNotice(null)}
-            className="text-emerald-700 hover:text-emerald-950 whitespace-nowrap"
-          >
-            Dismiss
           </button>
         </div>
       )}
@@ -866,9 +911,9 @@ export function SoaDirectoryView({
             </div>
           ) : (
             <table className="w-full border-collapse text-left text-xs">
-              <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50">
+              <thead className="sticky top-0 z-20 border-b border-slate-200 bg-slate-50">
                 <tr>
-                  <th className="px-3.5 py-2.5 text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+                  <th className="sticky left-0 z-20 bg-slate-50 px-3.5 py-2.5 text-[11px] font-semibold text-slate-600 shadow-[1px_0_0_0_rgba(226,232,240,1)] whitespace-nowrap">
                     Account No
                   </th>
                   <th className="px-3.5 py-2.5 text-[11px] font-semibold text-slate-600 whitespace-nowrap">
@@ -904,21 +949,23 @@ export function SoaDirectoryView({
                   <th className="px-3.5 py-2.5 text-[11px] font-semibold text-slate-600 whitespace-nowrap">
                     Scan
                   </th>
-                  <th className="px-3.5 py-2.5 text-right text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+                  <th className="sticky right-0 z-20 bg-slate-50 px-3.5 py-2.5 text-right text-[11px] font-semibold text-slate-600 shadow-[-1px_0_0_0_rgba(226,232,240,1)] whitespace-nowrap">
                     Actions
                   </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 bg-white">
-                {filteredRecords.map((record) => (
+                {filteredRecords.map((record) => {
+                  const urgency = record.isCancelled ? null : getDueDateUrgency(record.dueDate);
+                  return (
                   <tr
                     key={`soa-dir-${record.rowIndex}-${record.soaId}`}
                     onClick={() => openModal(record, 'view')}
-                    className={`cursor-pointer transition-colors hover:bg-slate-50/90 ${
+                    className={`group cursor-pointer transition-colors hover:bg-slate-50 ${
                       record.isCancelled ? 'bg-slate-50/50 text-slate-400' : ''
                     }`}
                   >
-                    <td className="px-3.5 py-2.5 font-mono font-semibold text-slate-900 whitespace-nowrap">
+                    <td className="sticky left-0 z-10 bg-white px-3.5 py-2.5 font-mono font-semibold text-slate-900 shadow-[1px_0_0_0_rgba(241,245,249,1)] group-hover:bg-slate-50 whitespace-nowrap">
                       {record.accountNo || '—'}
                     </td>
                     <td className="px-3.5 py-2.5 text-slate-700 tabular-nums whitespace-nowrap">
@@ -944,7 +991,20 @@ export function SoaDirectoryView({
                       {record.dateSubmitted || '—'}
                     </td>
                     <td className="px-3.5 py-2.5 font-mono text-slate-700 tabular-nums whitespace-nowrap">
-                      {record.dueDate || '—'}
+                      <div className="inline-flex items-center gap-1.5">
+                        <span>{record.dueDate || '—'}</span>
+                        {urgency && (
+                          <span
+                            className={`rounded px-1.5 py-0.5 font-sans text-[10px] font-medium ${
+                              urgency.kind === 'overdue'
+                                ? 'border border-red-200 bg-red-50 text-red-700'
+                                : 'border border-amber-300 bg-amber-50 text-amber-800'
+                            }`}
+                          >
+                            {urgency.label}
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="px-3.5 py-2.5 whitespace-nowrap">
                       <span
@@ -988,7 +1048,7 @@ export function SoaDirectoryView({
                       )}
                     </td>
                     <td
-                      className="px-3.5 py-2.5 text-right whitespace-nowrap"
+                      className="sticky right-0 z-10 bg-white px-3.5 py-2.5 text-right shadow-[-1px_0_0_0_rgba(241,245,249,1)] group-hover:bg-slate-50 whitespace-nowrap"
                       onClick={(e) => e.stopPropagation()}
                     >
                       <div className="inline-flex items-center gap-1.5">
@@ -1013,7 +1073,8 @@ export function SoaDirectoryView({
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           )}
@@ -1059,7 +1120,35 @@ export function SoaDirectoryView({
                 </p>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {selectedRecordIndex !== -1 && filteredRecords.length > 1 && (
+                  <div className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-xs">
+                    <button
+                      type="button"
+                      disabled={selectedRecordIndex <= 0}
+                      onClick={() => openModal(filteredRecords[selectedRecordIndex - 1], modalMode)}
+                      aria-label="Previous SOA record"
+                      className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 font-medium text-slate-700 hover:bg-white disabled:opacity-40"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                      Prev
+                    </button>
+                    <span className="px-1 font-mono text-[11px] text-slate-500 tabular-nums">
+                      {selectedRecordIndex + 1}/{filteredRecords.length}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={selectedRecordIndex >= filteredRecords.length - 1}
+                      onClick={() => openModal(filteredRecords[selectedRecordIndex + 1], modalMode)}
+                      aria-label="Next SOA record"
+                      className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 font-medium text-slate-700 hover:bg-white disabled:opacity-40"
+                    >
+                      Next
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+
                 {canEdit && (
                   <div className="inline-flex rounded-md border border-slate-200 bg-slate-100 p-0.5">
                     <button
@@ -1699,6 +1788,8 @@ export function SoaDirectoryView({
           </div>
         </div>
       )}
+
+      <ToastBanner message={statusNotice} onDismiss={() => setStatusNotice(null)} />
     </main>
   );
 }

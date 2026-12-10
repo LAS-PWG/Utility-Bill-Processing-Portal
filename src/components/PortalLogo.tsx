@@ -13,28 +13,40 @@ export function PortalLogo({ className = 'h-8 w-8' }: PortalLogoProps) {
       viewBox="0 0 128 128"
       fill="none"
       aria-hidden="true"
-      className={className}
+      className={`${className} drop-shadow-xs`}
     >
       <defs>
         <linearGradient id={`${uid}-bg`} x1="16" y1="8" x2="112" y2="120" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#131F38" />
-          <stop offset="55%" stopColor="#0B1222" />
-          <stop offset="100%" stopColor="#070C17" />
+          <stop offset="0%" style={{ stopColor: 'var(--portal-logo-bg-1, #131F38)' }} />
+          <stop offset="55%" style={{ stopColor: 'var(--portal-logo-bg-2, #0B1222)' }} />
+          <stop offset="100%" style={{ stopColor: 'var(--portal-logo-bg-3, #070C17)' }} />
         </linearGradient>
         <linearGradient id={`${uid}-rim`} x1="12" y1="12" x2="116" y2="116" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#334155" stopOpacity="0.7" />
-          <stop offset="50%" stopColor="#1E293B" stopOpacity="0.35" />
-          <stop offset="100%" stopColor="#0F172A" stopOpacity="0.8" />
+          <stop offset="0%" style={{ stopColor: 'var(--portal-logo-rim-1, #334155)', stopOpacity: 0.85 }} />
+          <stop offset="50%" style={{ stopColor: 'var(--portal-logo-rim-2, #1E293B)', stopOpacity: 0.45 }} />
+          <stop offset="100%" style={{ stopColor: 'var(--portal-logo-rim-3, #0F172A)', stopOpacity: 0.9 }} />
         </linearGradient>
         <radialGradient id={`${uid}-glow`} cx="68" cy="64" r="44" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#14B8A6" stopOpacity="0.34" />
-          <stop offset="55%" stopColor="#2563EB" stopOpacity="0.16" />
-          <stop offset="100%" stopColor="#0B1222" stopOpacity="0" />
+          <stop
+            offset="0%"
+            style={{
+              stopColor: 'var(--portal-logo-glow-1, #14B8A6)',
+              stopOpacity: 'var(--portal-logo-glow-1-opacity, 0.34)',
+            }}
+          />
+          <stop
+            offset="55%"
+            style={{
+              stopColor: 'var(--portal-logo-glow-2, #2563EB)',
+              stopOpacity: 'var(--portal-logo-glow-2-opacity, 0.16)',
+            }}
+          />
+          <stop offset="100%" style={{ stopColor: 'var(--portal-logo-glow-3, #0B1222)', stopOpacity: 0 }} />
         </radialGradient>
         <linearGradient id={`${uid}-emerald`} x1="62" y1="30" x2="104" y2="96" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#10B981" />
-          <stop offset="52%" stopColor="#22C55E" />
-          <stop offset="100%" stopColor="#34D399" />
+          <stop offset="0%" style={{ stopColor: 'var(--portal-logo-emerald-1, #10B981)' }} />
+          <stop offset="52%" style={{ stopColor: 'var(--portal-logo-emerald-2, #22C55E)' }} />
+          <stop offset="100%" style={{ stopColor: 'var(--portal-logo-emerald-3, #34D399)' }} />
         </linearGradient>
         <linearGradient id={`${uid}-teal`} x1="42" y1="30" x2="84" y2="98" gradientUnits="userSpaceOnUse">
           <stop offset="0%" stopColor="#0EA5E9" stopOpacity="0.92" />
@@ -47,15 +59,15 @@ export function PortalLogo({ className = 'h-8 w-8' }: PortalLogoProps) {
           <stop offset="100%" stopColor="#4338CA" />
         </linearGradient>
         <linearGradient id={`${uid}-edge-blue`} x1="24" y1="30" x2="64" y2="98" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#93C5FD" stopOpacity="0.9" />
+          <stop offset="0%" style={{ stopColor: 'var(--portal-logo-edge-blue-1, #93C5FD)', stopOpacity: 0.9 }} />
           <stop offset="100%" stopColor="#60A5FA" stopOpacity="0.35" />
         </linearGradient>
         <linearGradient id={`${uid}-edge-teal`} x1="44" y1="30" x2="84" y2="98" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#67E8F9" stopOpacity="0.85" />
+          <stop offset="0%" style={{ stopColor: 'var(--portal-logo-edge-teal-1, #67E8F9)', stopOpacity: 0.85 }} />
           <stop offset="100%" stopColor="#5EEAD4" stopOpacity="0.35" />
         </linearGradient>
         <linearGradient id={`${uid}-edge-emerald`} x1="64" y1="30" x2="104" y2="98" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#A7F3D0" stopOpacity="0.9" />
+          <stop offset="0%" style={{ stopColor: 'var(--portal-logo-edge-emerald-1, #A7F3D0)', stopOpacity: 0.9 }} />
           <stop offset="100%" stopColor="#6EE7B7" stopOpacity="0.4" />
         </linearGradient>
         <linearGradient id={`${uid}-curl`} x1="78" y1="31" x2="94" y2="49" gradientUnits="userSpaceOnUse">
@@ -86,13 +98,15 @@ export function PortalLogo({ className = 'h-8 w-8' }: PortalLogoProps) {
       />
       <path
         d="M80.5 33.5 C82.2 38.5 81.2 44.8 83.8 47.4 C86.4 50 92.6 48.8 97.6 50.6 L95.5 47.6 C90.6 46.2 86.2 46.8 84.4 45 C82.6 43.2 83.2 38.4 81.6 33.8 Z"
-        fill="#064E3B"
-        fillOpacity="0.45"
+        style={{
+          fill: 'var(--portal-logo-curl-shadow, #064E3B)',
+          fillOpacity: 'var(--portal-logo-curl-shadow-opacity, 0.45)',
+        }}
       />
       <path
         d="M79.6 32.2 C82.4 35.8 81.8 42.2 84.3 44.7 C86.8 47.2 93.4 46.8 97.2 49.4 L87 35.8 C85.2 33.5 82.5 32.2 79.6 32.2 Z"
         fill={`url(#${uid}-curl)`}
-        stroke="#D1FAE5"
+        style={{ stroke: 'var(--portal-logo-curl-stroke, #D1FAE5)' }}
         strokeWidth="1"
         strokeLinejoin="round"
       />

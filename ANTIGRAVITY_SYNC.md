@@ -3,7 +3,7 @@
 > **Purpose:** Keep this file synced to GitHub so **Antigravity** can immediately read the current architecture, spreadsheet boundaries, verified operational schemas, authentication rules, completed milestones, and pending handoff tasks from Google AI Studio without re-discovering context.
 
 - **Project Name:** Utility Bills Processing Portal
-- **Current Version:** `v1.6.0` (Phase 2 — Dedicated SOA Directory, Date Submitted, Online Payment Overrides & Dark Mode)
+- **Current Version:** `v1.7.0` (Phase 2 — Streamlined SOA Workbench, Wide-Table Sticky UX, Clean Login & Persistent Session)
 - **Last Updated (Antigravity):** `2026-12-10`
 - **Frontend Stack:** React 19 + TypeScript + Vite 8 + Tailwind CSS v4 + Firebase Auth (Google OAuth)
 - **GitHub Sync & Hosting Status:** Live on GitHub Pages (`https://las-pwg.github.io/Utility-Bill-Processing-Portal/`)
@@ -50,14 +50,14 @@
 #### 2. `SOA` (`A:P`, 16 Live Columns — Header-Mapped + Dedicated **SOA** Directory Tab)
 - **Live Headers (`A:P`):** `SOA ID`, `Type`, `Year`, `Month`, `Account No`, `Link`, `Developer`, `From`, `To`, `Due Date`, `Grace Period`, `Consumption`, `Arrear`, `Current Due`, `Amount Before Due`, `Total Due`.
 - **Payee, Site & Date Submitted Resolution:** Because the live `SOA` sheet currently has 16 columns without dedicated `Payee`, `Site`, or `Date Submitted` columns (and `LUT_Accnts` currently has 0 data rows), the portal resolves and backfills `SOA.payee`, `SOA.site`, and `SOA.dateSubmitted` cleanly from `SOA` (if columns are added later) → `IR_SiteSub` (`Request ID` / `Account Number` → `Biller`, `Site`, `Submitted At`) → `Online_Payment` (`SOA ID` → `Payee`) → `For_Process` (`Request ID` / `AccountNo`) → `LUT_Accnts`.
-- **Dedicated `SOA` Tab (`src/components/SoaDirectoryView.tsx`, route `soa_directory`):** Searchable, filterable view & edit directory of all `SOA` rows (read-only for `viewer`). Table removes `Row` and `SOA ID` columns, arranges columns as `Account No`, `Period`, `Type`, `Payee`, `Site`, `Developer`, `Date Submitted`, `Due Date`, `Pay Method`, `Total Due`, `Status`, `Scan`, `Actions`, and defaults to sorting by **`Due Date → Payee → Developer → Pay Method`**.
+- **Dedicated `SOA` Tab (`src/components/SoaDirectoryView.tsx`, route `soa_directory`):** Searchable, filterable view & edit directory of all `SOA` rows (read-only for `viewer`). Table removes `Row` and `SOA ID` columns, pins `Account No` sticky-left and `Actions` sticky-right, arranges columns as `Account No`, `Period`, `Type`, `Payee`, `Site`, `Developer`, `Date Submitted`, `Due Date`, `Pay Method`, `Total Due`, `Status`, `Scan`, `Actions`, defaults to sorting by **`Due Date → Payee → Developer → Pay Method`**, includes a `Due ≤ 3d / Overdue` filter pill + urgency badges, **Export CSV**, and `← Prev`/`Next →` modal stepping.
 - **Optional Fields:** `Site`, `Date Submitted`, `Grace Period`, `Arrear`, `Amount Before Due`, `Link`.
 - **Transaction Types:** Dynamically sourced from **`LUT_Dropdown` Column A** (`Bills`, `Transfer Fee`, `Transaction Fee`, `Recon Fee`, `Membership Fee`, `Surcharge`, `Penalties`, `SD Update`, `LBC`, `Cancel`). Cancelling an SOA sets `Type = 'Cancel'` (matching `LUT_Dropdown!A` verbatim; `isCancelledSoaType()` recognizes both `Cancel` and `Cancelled`).
 
 #### 3. `Online_Payment` (`A:O`, 15 Live Columns — Non-Destructive Overrides, Temp Sorters & Collapsible Left Pane)
 - **Live Headers (`A:O`):** `SOA ID`, `Type`, `Year`, `Month`, `Account No`, `Payee`, `Developer`, `Due Date`, `Amount Before Due`, `Total Due`, `Pay Type`, `Link`, `Status`, `Date Added`, `Added By`.
-- **Left Pane:** Active non-cancelled SOAs with no active `RFP_Request`, tagged with their suggested Pay Type (`LUT_Dropdown H:I`), sorted by Pay Type (`Online` / `Online - GCash to Site` first, then alphabetical → Payee → Developer), auto-filtered to `Online` by default, with a collapsible toggle (`PanelLeftClose` / `Show Un-RFP'd SOAs`) and an **`Inspect`** modal (`ScannedBillViewer` + full SOA details + pre-posting overrides).
-- **Right Pane & Non-Destructive Overwrites:** Table hides `Row (#)` and `SOA ID` columns, moves `Account No` first, and includes view-only **Temporary In-Memory Sorters** (`Temp Sort` dropdown + clickable column headers without modifying Google Sheet order). Users can overwrite **Total Due**, **Due Date**, **Amount Before Due**, **Pay Type**, and **Status** pre-posting (in **Inspect**) or post-posting (via row **Edit** calling `opsUpdateRow` strictly on `Online_Payment`); the original `SOA` record is never modified, and modified rows display an **Overridden** badge comparing against the linked `SOA` record.
+- **Left Pane:** Active non-cancelled SOAs with no active `RFP_Request`, tagged with their suggested Pay Type (`LUT_Dropdown H:I`) and due-date urgency pills, sorted by Pay Type (`Online` / `Online - GCash to Site` first, then alphabetical → Payee → Developer), auto-filtered to `Online` by default, with a collapsible toggle (`PanelLeftClose` / `Show Un-RFP'd SOAs`) and an **`Inspect / Override`** modal (`ScannedBillViewer` + full SOA details + pre-posting overrides + `← Prev`/`Next →` stepping).
+- **Right Pane & Non-Destructive Overwrites:** Table hides `Row (#)` and `SOA ID` columns, pins `Account No` sticky-left and `Actions` sticky-right, includes `All` / `Due ≤ 3d / Overdue` / `Overridden` quick filter pills, **Export CSV**, and view-only **Temporary In-Memory Sorters** (`Temp Sort` dropdown + clickable column headers without modifying Google Sheet order). Users can overwrite **Total Due**, **Due Date**, **Amount Before Due**, **Pay Type**, and **Status** pre-posting (in **Inspect / Override**) or post-posting (via row **Edit** calling `opsUpdateRow` strictly on `Online_Payment`, with `← Prev`/`Next →` stepping); the original `SOA` record is never modified, and modified rows display an **Overridden** badge comparing against the linked `SOA` record.
 
 #### 4. Other Verified Tabs
 - **`RFP_Request` (`A:AE`, 31 cols, 1,000 formula rows):** `Request ID`, `Account_No`, `Year`, `Month`, `Transaction Type`, `Account Status`, `Biller`, `Site`, `Developer`, `Type`, `Submitted`, `Link`, `View`, `Date From`, `Date To`, `Due Date`, `Consumption`, `Pay Type`, `RFP No`, `RFP Date`, `RFP Amount`, `RFP Cancel`, `RFP Status`, `Bill Code`, `RFP Code`, `CV Number`, `CV Date`, `Payment Date`, `Expected Ebanking`, `Duplicate`, `Multiple`. Duplicate and RFP-tag checks ignore rows cancelled via either `RFP Cancel` (Col V) or `RFP Status` (Col W).
@@ -88,20 +88,21 @@
 ## 3. Security & Authentication Specification
 
 - **Bypass Login Status:** **Removed** — all portal routes require verified credentials against `Users`.
+- **Stay-Logged-In Session Persistence (`src/App.tsx`):** Persists non-sensitive session metadata (`ubpp_portal_session_v1`, `ubpp_portal_route_v1`) across reloads until explicit **Sign Out** (or Google disconnect); password hashes are never stored locally, and restored sessions are revalidated against live `Users` data on every directory sync (auto-signing out if disabled, deleted, or reset).
 - **Password Policy (TEMPORARY TESTING OVERRIDE ACTIVE):** `PASSWORD_POLICY_MODE = 'testing'` in `src/utils/crypto.ts` — minimum **4 characters** (no complexity symbols required) for faster testing. PBKDF2-SHA256 (`100,000` iterations) hashing remains strictly enforced.
   - **STANDING REMINDER TRIGGER:** Whenever the user says **"remove temporary and placeholder"**, explicitly prompt the user to remove this temporary relaxed password policy and restore `PASSWORD_POLICY_MODE = 'strict'` (8+ chars, uppercase, lowercase, number, symbol).
-- **Write Safety:** Every Google Sheets mutation (User DB and Operational Billing DB) requires explicit user confirmation via `src/components/ConfirmModal.tsx` and sanitizes formula trigger prefixes (`=`, `+`, `-`, `@`).
+- **Write Safety:** Every Google Sheets mutation (User DB and Operational Billing DB) requires explicit user confirmation via `src/components/ConfirmModal.tsx` (with capture-phase `Escape` precedence so underlying modals remain intact) and sanitizes formula trigger prefixes (`=`, `+`, `-`, `@`).
 
 ---
 
 ## 4. Access Levels & Module Registry
 
 - **Active Modules:**
-  - `bills_intake` — **SOA Processing** (4-pane `For_Process` → `SOA` workbench showing Pay Method & Date Submitted, `LUT_Dropdown` Col A types with `Cancel`, `Payee`/`Site`/`Date Submitted` backfill, duplicate checking, manual on-hand SOA entry, SOA updates & cancellation, scanned bill viewer)
-  - `soa_directory` (**SOA** tab, `SoaDirectoryView`) — Dedicated searchable & filterable `SOA` view/edit directory sorted by `Due Date → Payee → Developer → Pay Method` (accessible to `bills_intake`, `payment_batching`, and `audit_reports`; editing restricted to non-`viewer` `bills_intake` users)
-  - `payment_batching` — **Online Payment** (collapsible 2-pane un-RFP'd SOA → `Online_Payment` queue with `LUT_Dropdown H:I` suggested pay type tagging, Pay Type sorting, default `Online` auto-filter, pre-posting **Inspect** & post-posting **Edit** non-destructive overrides without modifying `SOA`, view-only temporary sorters, `Account No` first column, Copy Row 1 Headers helper, and single/batch Add)
+  - `bills_intake` — **SOA Processing** (3-tab segmented left queue + 3-section grouped SOA form with sticky `Transfer & Next →` bar & `Ctrl+Enter` shortcut, Pay Method & Date Submitted display, due-date urgency badges, `LUT_Dropdown` Col A types with `Cancel`, `Payee`/`Site`/`Date Submitted` backfill, duplicate checking, manual on-hand SOA entry, SOA updates & cancellation, scanned bill viewer)
+  - `soa_directory` (**SOA** tab, `SoaDirectoryView`) — Dedicated searchable & filterable `SOA` view/edit directory sorted by `Due Date → Payee → Developer → Pay Method`, with sticky edge columns, `Due ≤ 3d / Overdue` filter, Export CSV, and `← Prev`/`Next →` modal stepping (accessible to `bills_intake`, `payment_batching`, and `audit_reports`; editing restricted to non-`viewer` `bills_intake` users)
+  - `payment_batching` — **Online Payment** (collapsible 2-pane un-RFP'd SOA → `Online_Payment` queue with `LUT_Dropdown H:I` suggested pay type tagging, Pay Type sorting, default `Online` auto-filter, pre-posting **Inspect / Override** & post-posting **Edit** non-destructive overrides without modifying `SOA`, sticky edge columns, `Due ≤ 3d / Overdue` & `Overridden` quick filters, Export CSV, `← Prev`/`Next →` modal stepping, view-only temporary sorters, `Account No` first column, Copy Row 1 Headers helper, and single/batch Add)
   - `admin_users` — **Admin Dashboard** (User accounts, password resets, Access Level Defaults matrix, Whole-File Operational Workbook Analyzer, Database & Scripts viewer, PBKDF2 hash generator)
-- **Global Theme:** Persisted **Dark Mode** toggle (`ubpp_theme`) in `TopBar` and `LoginView`.
+- **Global Theme & Login UX:** Persisted **Dark Mode** toggle (`ubpp_theme`) in `TopBar` and `LoginView`, theme-adaptive `PortalLogo`, centered `LoginView` with creator attribution (`Created by : Engr Louie Sarmiento - PWG 2026`) & AI disclosure, and non-blocking `ToastBanner` notifications.
 - **Upcoming Phase 2+ Modules:**
   - `meter_validation`, `tariff_computation`, `invoice_approval` (`RFP_Request`), `account_ledger` (`LUT_Accnts`), `audit_reports` (`CV_OR`)
 - **Effective Module Formula:**
@@ -114,12 +115,13 @@
 ### Completed
 - [x] Phase 1: Auth, PBKDF2-SHA256, forced default-password rotation, RBAC, Admin Dashboard, GitHub Pages live deploy
 - [x] Unified Dual-Spreadsheet `Code.gs` (`v2.3.0`) with fast `TextFinder` last-row trimming (50,500-row `For_Process` fix), 120s lookup + `IR_SiteSub` `ScriptCache`, whole-file `opsInspect`, auto-header initialization, single-RPC `opsUpdateRow`, plain-URL fast path, `openSpreadsheetFast_()`, and locked batch writes
-- [x] Phase 2A (`For_Process` → `SOA`): 4-pane SOA Processing Workbench aligned to verified 13-tab workbook schema, plus Pay Method & Date Submitted display
-- [x] Phase 2A+ (Dedicated `SOA` Directory): Full searchable/filterable `SOA` view & edit tab (`SoaDirectoryView`) sorted by `Due Date → Payee → Developer → Pay Method`
-- [x] Phase 2B (`SOA` → `Online_Payment`): Collapsible 2-pane Online Payment tab verified live with non-destructive Total Due & Due Date overwrites, temporary sorters, `Account No` first column, pre-posting **Inspect** popup, and `IR_SiteSub` payee resolution
-- [x] Global persisted Dark Mode toggle (`TopBar` & `LoginView`)
+- [x] Phase 2A (`For_Process` → `SOA`): Streamlined SOA Processing Workbench (3-tab segmented queue, 3-section grouped form, sticky `Transfer & Next →` bar + `Ctrl+Enter`, Pay Method, Date Submitted & urgency badges)
+- [x] Phase 2A+ (Dedicated `SOA` Directory): Full searchable/filterable `SOA` view & edit tab (`SoaDirectoryView`) sorted by `Due Date → Payee → Developer → Pay Method` with sticky columns, CSV export, and `← Prev`/`Next →` modal stepping
+- [x] Phase 2B (`SOA` → `Online_Payment`): Collapsible 2-pane Online Payment tab verified live with non-destructive Total Due & Due Date overwrites, sticky columns, urgency/overridden filters, CSV export, temporary sorters, `← Prev`/`Next →` modal stepping, `Account No` first column, and `IR_SiteSub` payee resolution
+- [x] Clean centered `LoginView`, theme-adaptive `PortalLogo`, persistent stay-logged-in session, global Dark Mode toggle, `ConfirmModal` Escape fix, and non-blocking `ToastBanner` notifications
 
-### Immediate Next Steps
+### Immediate Next Steps & Parked Backlog
 1. **Republish `Code.gs` v2.3.0:** Paste `scripts/google-apps-script/Code.gs` into Apps Script and deploy (`Deploy → Manage deployments → Edit → New version → Deploy`, same `/exec` URL) to activate fast 50,500-row `For_Process` trimming and `IR_SiteSub` server caching.
 2. **Next Operational Stage (`SOA` / `Online_Payment` → `RFP_Request` → `CV_OR`):** Build the RFP generation and CV/OR disbursement tracking workflow.
-3. **Restore Strict Password Policy Before Production:** Switch `PASSWORD_POLICY_MODE` in `src/utils/crypto.ts` back to `'strict'` (prompt automatically whenever the user says *"remove temporary and placeholder"*).
+3. **Parked UI/UX Proposal (Item 1 — Deferred Until All Phase 2 Modules Are Built):** Upgrade `BlankWelcomeView` into an actionable **Operations Overview** (4 KPI cards + Priority Upcoming Due Dates table) and update `TopBar` with live queue badge counts + compact Account dropdown (`Change Password` moved inside).
+4. **Restore Strict Password Policy Before Production:** Switch `PASSWORD_POLICY_MODE` in `src/utils/crypto.ts` back to `'strict'` (prompt automatically whenever the user says *"remove temporary and placeholder"*).

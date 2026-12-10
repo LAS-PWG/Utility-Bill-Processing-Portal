@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AlertTriangle, ShieldCheck, X } from 'lucide-react';
 import { ConfirmDialogState } from '../types/portal';
 
@@ -10,6 +10,22 @@ interface ConfirmModalProps {
 export function ConfirmModal({ dialog, onClose }: ConfirmModalProps) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!dialog) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        if (!isSubmitting) {
+          onClose();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [dialog, isSubmitting, onClose]);
 
   if (!dialog) return null;
 
@@ -30,6 +46,7 @@ export function ConfirmModal({ dialog, onClose }: ConfirmModalProps) {
 
   return (
     <div
+      data-confirm-modal="true"
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"

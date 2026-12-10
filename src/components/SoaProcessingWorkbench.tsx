@@ -1,12 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
   Ban,
   Calculator,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   FilePlus2,
   RefreshCw,
   Save,
@@ -41,7 +39,9 @@ import {
   updateSoaRecord,
 } from '../services/billingService';
 import { DatabaseConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID } from '../services/sheetsDatabase';
+import { getDueDateUrgency } from '../utils/billingUi';
 import { ScannedBillViewer } from './ScannedBillViewer';
+import { ToastBanner } from './ToastBanner';
 
 interface SoaProcessingWorkbenchProps {
   currentUser: PortalUser;
@@ -55,7 +55,25 @@ type SelectionState =
   | { mode: 'encoded_soa'; record: SoaRecord }
   | { mode: 'manual' };
 
+type QueueTab = 'for_process' | 'duplicates' | 'encoded';
+
 type RightPaneLayout = 'split' | 'form' | 'scan';
+
+function UrgencyPill({ dueDate }: { dueDate: string | undefined }) {
+  const urgency = getDueDateUrgency(dueDate);
+  if (!urgency) return null;
+  return (
+    <span
+      className={`rounded px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap ${
+        urgency.kind === 'overdue'
+          ? 'border border-red-200 bg-red-50 text-red-700'
+          : 'border border-amber-300 bg-amber-50 text-amber-800'
+      }`}
+    >
+      {urgency.label}
+    </span>
+  );
+}
 
 function buildEmptyManualForm(
   existingSoaIds: Set<string>,
@@ -151,11 +169,13 @@ export function SoaProcessingWorkbench({
 
   const [searchQuery, setSearchQuery] = useState('');
   const [showCancelledSoa, setShowCancelledSoa] = useState(false);
-  const [collapsedPanes, setCollapsedPanes] = useState<{
-    forProcess: boolean;
-    duplicates: boolean;
-    encoded: boolean;
-  }>({ forProcess: false, duplicates: false, encoded: false });
+  const [activeQueueTab, setActiveQueueTab] = useState<QueueTab>(() => {
+    const cached = getCachedBillingSnapshot(dbConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID);
+    if (cached && cached.forProcessQueue.length === 0 && cached.soaWithoutRfp.length > 0) {
+      return 'encoded';
+    }
+    return 'for_process';
+  });
 
   const [selection, setSelection] = useState<SelectionState>(() => {
     const cached = getCachedBillingSnapshot(dbConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID);
@@ -618,6 +638,21 @@ export function SoaProcessingWorkbench({
     });
   };
 
+  const formSubmitRef = useRef<() => void>(() => {});
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        if (selection.mode === 'none') return;
+        if (document.querySelector('[data-confirm-modal="true"]')) return;
+        e.preventDefault();
+        formSubmitRef.current();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selection.mode]);
+
   const transactionTypeOptions = useMemo(() => {
     const base = snapshot?.transactionTypes || [
       'Bills',
@@ -706,7 +741,7 @@ export function SoaProcessingWorkbench({
         </div>
       </header>
 
-      {/* Inline Feedback Banners */}
+      {/* Inline Feedback Banner (errors only; success notices use non-blocking ToastBanner) */}
       {loadError && (
         <div
           role="alert"
@@ -723,34 +758,15 @@ export function SoaProcessingWorkbench({
         </div>
       )}
 
-      {statusNotice && (
-        <div
-          role="status"
-          className="mt-3 flex items-center justify-between gap-4 rounded-md border border-emerald-200 bg-emerald-50/80 px-4 py-2 text-xs text-emerald-900 shrink-0"
-        >
-          <span className="inline-flex items-center gap-2">
-            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700 shrink-0" />
-            {statusNotice}
-          </span>
-          <button
-            type="button"
-            onClick={() => setStatusNotice(null)}
-            className="text-emerald-700 hover:text-emerald-950 whitespace-nowrap"
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
-
-      {/* 4-PANE WORKBENCH GRID */}
-      <div className="mt-3.5 grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[350px_minmax(0,1fr)] xl:grid-cols-[380px_minmax(0,1fr)]">
-        {/* LEFT COLUMN: COMPACT SEARCH + 3 STACKED PANES */}
+      {/* TABBED QUEUE + SPLIT EDITOR WORKBENCH GRID */}
+      <div className="mt-3.5 grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[360px_minmax(0,1fr)] xl:grid-cols-[390px_minmax(0,1fr)]">
+        {/* LEFT COLUMN: FULL-HEIGHT TABBED QUEUE PANEL */}
         <aside
           aria-label="Billing queues"
-          className="flex min-h-0 flex-col gap-2.5"
+          className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-slate-200 bg-white"
         >
-          {/* Compact Search Bar with Clear Button */}
-          <div className="shrink-0">
+          {/* Search + 3-Tab Segmented Switcher Header */}
+          <div className="border-b border-slate-200 bg-slate-50 p-3 shrink-0">
             <div className="relative">
               <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
               <input
@@ -773,50 +789,99 @@ export function SoaProcessingWorkbench({
                 </button>
               )}
             </div>
-            <p className="mt-1 px-0.5 text-[11px] text-slate-400">
-              Sorted by Biller · Developer
-            </p>
-          </div>
 
-          {/* PANE 1: FOR PROCESS */}
-          <section
-            aria-label="For Process queue"
-            className={`flex flex-col overflow-hidden rounded-lg border border-slate-200 bg-white ${
-              collapsedPanes.forProcess ? 'shrink-0' : 'min-h-[150px] flex-1'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3.5 py-2 shrink-0">
-              <div className="flex items-center gap-2 min-w-0">
-                <h2 className="text-xs font-semibold text-slate-900 truncate">For Process</h2>
-                <span className="font-mono text-xs text-slate-500 tabular-nums">
-                  {filteredForProcess.length}
-                </span>
-              </div>
+            {/* 3-Tab Segmented Switcher */}
+            <div
+              role="tablist"
+              aria-label="Queue categories"
+              className="mt-2.5 grid grid-cols-3 gap-1 rounded-md border border-slate-200 bg-slate-100 p-0.5"
+            >
               <button
                 type="button"
-                onClick={() =>
-                  setCollapsedPanes((p) => ({ ...p, forProcess: !p.forProcess }))
-                }
-                aria-label={collapsedPanes.forProcess ? 'Expand For Process' : 'Collapse For Process'}
-                className="rounded p-1 text-slate-400 hover:bg-slate-200/60 hover:text-slate-700"
+                role="tab"
+                aria-selected={activeQueueTab === 'for_process'}
+                onClick={() => setActiveQueueTab('for_process')}
+                className={`flex items-center justify-center gap-1 rounded px-2 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                  activeQueueTab === 'for_process'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
               >
-                {collapsedPanes.forProcess ? (
-                  <ChevronDown className="h-3.5 w-3.5" />
-                ) : (
-                  <ChevronUp className="h-3.5 w-3.5" />
-                )}
+                <span>For Process</span>
+                <span className="font-mono text-[10px] text-slate-500 tabular-nums">
+                  {filteredForProcess.length}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeQueueTab === 'duplicates'}
+                onClick={() => setActiveQueueTab('duplicates')}
+                className={`flex items-center justify-center gap-1 rounded px-2 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                  activeQueueTab === 'duplicates'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <span>Duplicates</span>
+                <span
+                  className={`font-mono text-[10px] tabular-nums ${
+                    filteredDuplicates.length > 0
+                      ? 'font-semibold text-amber-700'
+                      : 'text-slate-500'
+                  }`}
+                >
+                  {filteredDuplicates.length}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeQueueTab === 'encoded'}
+                onClick={() => setActiveQueueTab('encoded')}
+                className={`flex items-center justify-center gap-1 rounded px-2 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                  activeQueueTab === 'encoded'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <span>Encoded</span>
+                <span className="font-mono text-[10px] text-slate-500 tabular-nums">
+                  {filteredEncodedSoa.length}
+                </span>
               </button>
             </div>
 
-            {!collapsedPanes.forProcess && (
-              <div className="flex-1 divide-y divide-slate-100 overflow-y-auto">
+            <div className="mt-2 flex items-center justify-between gap-2 px-0.5 text-[11px] text-slate-400">
+              <span>Sorted by Biller · Developer</span>
+              {activeQueueTab === 'encoded' && (
+                <label className="inline-flex cursor-pointer items-center gap-1 text-[11px] text-slate-600 select-none">
+                  <input
+                    type="checkbox"
+                    checked={showCancelledSoa}
+                    onChange={(e) => setShowCancelledSoa(e.target.checked)}
+                    className="h-3 w-3 rounded border-slate-300 accent-blue-700"
+                  />
+                  Show cancelled
+                </label>
+              )}
+            </div>
+          </div>
+
+          {/* Active Tab Full-Height Queue List */}
+          <div className="min-h-0 flex-1 divide-y divide-slate-100 overflow-y-auto">
+            {activeQueueTab === 'for_process' && (
+              <>
                 {isLoading && !snapshot ? (
                   <div className="space-y-2 p-3.5">
-                    <div className="h-12 animate-pulse rounded bg-slate-100" />
-                    <div className="h-12 animate-pulse rounded bg-slate-100" />
+                    <div className="h-14 animate-pulse rounded bg-slate-100" />
+                    <div className="h-14 animate-pulse rounded bg-slate-100" />
+                    <div className="h-14 animate-pulse rounded bg-slate-100" />
                   </div>
                 ) : filteredForProcess.length === 0 ? (
-                  <div className="px-4 py-6 text-center text-xs text-slate-500">
+                  <div className="px-4 py-10 text-center text-xs text-slate-500">
                     {q
                       ? 'No For Process requests match your search.'
                       : 'All web app submissions have been transferred or flagged.'}
@@ -877,70 +942,29 @@ export function SoaProcessingWorkbench({
                               </>
                             )}
                           </div>
-                          {(item.unreadableFields.length > 0 || item.hasMathWarning) && (
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              {item.unreadableFields.length > 0 && (
-                                <span className="font-medium text-amber-700 tabular-nums">
-                                  {item.unreadableFields.length} unreadable
-                                </span>
-                              )}
-                              {item.unreadableFields.length > 0 && item.hasMathWarning && (
-                                <span className="text-slate-300" aria-hidden="true">·</span>
-                              )}
-                              {item.hasMathWarning && (
-                                <span className="font-medium text-red-700">Total mismatch</span>
-                              )}
-                            </div>
-                          )}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <UrgencyPill dueDate={item.prefillDueDate} />
+                            {item.unreadableFields.length > 0 && (
+                              <span className="font-medium text-amber-700 tabular-nums">
+                                {item.unreadableFields.length} unreadable
+                              </span>
+                            )}
+                            {item.hasMathWarning && (
+                              <span className="font-medium text-red-700">Total mismatch</span>
+                            )}
+                          </div>
                         </div>
                       </button>
                     );
                   })
                 )}
-              </div>
+              </>
             )}
-          </section>
 
-          {/* PANE 2: DUPLICATES */}
-          <section
-            aria-label="Duplicate requests"
-            className={`flex flex-col overflow-hidden rounded-lg border border-slate-200 bg-white ${
-              collapsedPanes.duplicates ? 'shrink-0' : 'min-h-[135px] flex-1'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3.5 py-2 shrink-0">
-              <div className="flex items-center gap-2 min-w-0">
-                <h2 className="text-xs font-semibold text-slate-900 truncate">Duplicates</h2>
-                <span
-                  className={`font-mono text-xs tabular-nums ${
-                    filteredDuplicates.length > 0
-                      ? 'font-semibold text-amber-700'
-                      : 'text-slate-500'
-                  }`}
-                >
-                  {filteredDuplicates.length}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() =>
-                  setCollapsedPanes((p) => ({ ...p, duplicates: !p.duplicates }))
-                }
-                aria-label={collapsedPanes.duplicates ? 'Expand Duplicates' : 'Collapse Duplicates'}
-                className="rounded p-1 text-slate-400 hover:bg-slate-200/60 hover:text-slate-700"
-              >
-                {collapsedPanes.duplicates ? (
-                  <ChevronDown className="h-3.5 w-3.5" />
-                ) : (
-                  <ChevronUp className="h-3.5 w-3.5" />
-                )}
-              </button>
-            </div>
-
-            {!collapsedPanes.duplicates && (
-              <div className="flex-1 divide-y divide-slate-100 overflow-y-auto">
+            {activeQueueTab === 'duplicates' && (
+              <>
                 {filteredDuplicates.length === 0 ? (
-                  <div className="px-4 py-6 text-center text-xs text-slate-500">
+                  <div className="px-4 py-10 text-center text-xs text-slate-500">
                     {q
                       ? 'No duplicates match your search.'
                       : 'No duplicate matches in RFP_Request, Migrated_Bills_2025, or SOA.'}
@@ -1015,57 +1039,13 @@ export function SoaProcessingWorkbench({
                     );
                   })
                 )}
-              </div>
+              </>
             )}
-          </section>
 
-          {/* PANE 3: ENCODED SOA WITHOUT RFP */}
-          <section
-            aria-label="Encoded SOA without RFP"
-            className={`flex flex-col overflow-hidden rounded-lg border border-slate-200 bg-white ${
-              collapsedPanes.encoded ? 'shrink-0' : 'min-h-[150px] flex-1'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3.5 py-2 shrink-0">
-              <div className="flex items-center gap-2 min-w-0">
-                <h2 className="text-xs font-semibold text-slate-900 truncate">
-                  Encoded SOA · No RFP
-                </h2>
-                <span className="font-mono text-xs text-slate-500 tabular-nums">
-                  {filteredEncodedSoa.length}
-                </span>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <label className="inline-flex cursor-pointer items-center gap-1 text-[11px] text-slate-600 select-none">
-                  <input
-                    type="checkbox"
-                    checked={showCancelledSoa}
-                    onChange={(e) => setShowCancelledSoa(e.target.checked)}
-                    className="h-3 w-3 rounded border-slate-300 accent-blue-700"
-                  />
-                  Cancelled
-                </label>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setCollapsedPanes((p) => ({ ...p, encoded: !p.encoded }))
-                  }
-                  aria-label={collapsedPanes.encoded ? 'Expand Encoded SOA' : 'Collapse Encoded SOA'}
-                  className="rounded p-1 text-slate-400 hover:bg-slate-200/60 hover:text-slate-700"
-                >
-                  {collapsedPanes.encoded ? (
-                    <ChevronDown className="h-3.5 w-3.5" />
-                  ) : (
-                    <ChevronUp className="h-3.5 w-3.5" />
-                  )}
-                </button>
-              </div>
-            </div>
-
-            {!collapsedPanes.encoded && (
-              <div className="flex-1 divide-y divide-slate-100 overflow-y-auto">
+            {activeQueueTab === 'encoded' && (
+              <>
                 {filteredEncodedSoa.length === 0 ? (
-                  <div className="px-4 py-6 text-center text-xs text-slate-500">
+                  <div className="px-4 py-10 text-center text-xs text-slate-500">
                     {q
                       ? 'No encoded SOAs match your search.'
                       : 'No encoded SOAs awaiting RFP yet.'}
@@ -1114,7 +1094,7 @@ export function SoaProcessingWorkbench({
                             {record.developer}
                           </span>
                         </div>
-                        <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                        <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
                           <div className="flex items-center gap-1.5 min-w-0">
                             <span
                               className={
@@ -1141,6 +1121,7 @@ export function SoaProcessingWorkbench({
                             )}
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0 font-mono tabular-nums whitespace-nowrap">
+                            {!record.isCancelled && <UrgencyPill dueDate={record.dueDate} />}
                             {record.dateSubmitted && <span>Sub {record.dateSubmitted}</span>}
                             {record.dateSubmitted && record.dueDate && (
                               <span className="text-slate-300" aria-hidden="true">·</span>
@@ -1152,9 +1133,9 @@ export function SoaProcessingWorkbench({
                     );
                   })
                 )}
-              </div>
+              </>
             )}
-          </section>
+          </div>
         </aside>
 
         {/* RIGHT MAIN PANE (PANE 4): SOA DETAILS & SCANNED BILL VIEWER */}
@@ -1341,9 +1322,16 @@ export function SoaProcessingWorkbench({
                   rightLayout === 'split' ? 'xl:grid-cols-[minmax(0,1.08fr)_minmax(0,0.92fr)]' : ''
                 }`}
               >
-                {/* LEFT HALF OF MAIN PANE: SOA ENCODING / UPDATE FORM */}
-                {rightLayout !== 'scan' && (
-                  <div className="overflow-y-auto p-5">
+                {/* LEFT HALF OF MAIN PANE: SOA ENCODING / UPDATE FORM + STICKY FOOTER */}
+                {rightLayout !== 'scan' && (() => {
+                  formSubmitRef.current =
+                    selection.mode === 'encoded_soa'
+                      ? handleSaveSoaUpdate
+                      : handleSubmitTransferOrManual;
+
+                  return (
+                    <div className="flex min-h-0 flex-col">
+                      <div className="min-h-0 flex-1 overflow-y-auto p-5">
                     {/* Duplicate Detection Alert */}
                     {liveDuplicateMatches.length > 0 && (
                       <div
@@ -1435,8 +1423,13 @@ export function SoaProcessingWorkbench({
                       </div>
                     )}
 
-                    {/* SOA Form Fields */}
-                    <div className="grid grid-cols-1 gap-x-4 gap-y-3.5 sm:grid-cols-2">
+                    {/* SOA Form Fields (Grouped into 3 Scannable Sections) */}
+                    <div className="space-y-5">
+                      <div>
+                        <h3 className="mb-3 border-b border-slate-100 pb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                          Statement &amp; Account
+                        </h3>
+                        <div className="grid grid-cols-1 gap-x-4 gap-y-3.5 sm:grid-cols-2">
                       {/* SOA ID */}
                       <div>
                         <label
@@ -1677,6 +1670,14 @@ export function SoaProcessingWorkbench({
                           className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
                         />
                       </div>
+                        </div>
+                      </div>
+
+                      <div>
+                        <h3 className="mb-3 border-b border-slate-100 pb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                          Billing Cycle &amp; Dates
+                        </h3>
+                        <div className="grid grid-cols-1 gap-x-4 gap-y-3.5 sm:grid-cols-2">
 
                       {/* Cycle From */}
                       <div>
@@ -1800,6 +1801,14 @@ export function SoaProcessingWorkbench({
                           </p>
                         )}
                       </div>
+                        </div>
+                      </div>
+
+                      <div>
+                        <h3 className="mb-3 border-b border-slate-100 pb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                          Amounts (₱)
+                        </h3>
+                        <div className="grid grid-cols-1 gap-x-4 gap-y-3.5 sm:grid-cols-2">
 
                       {/* Arrear (Optional) */}
                       <div>
@@ -1919,6 +1928,8 @@ export function SoaProcessingWorkbench({
                           </p>
                         )}
                       </div>
+                        </div>
+                      </div>
                     </div>
 
                     {/* Read-only For_Process workflow note */}
@@ -1930,8 +1941,69 @@ export function SoaProcessingWorkbench({
                         the submission web app clears its pending status automatically.
                       </p>
                     )}
-                  </div>
-                )}
+                      </div>
+
+                      {/* Sticky Bottom Action Bar */}
+                      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-5 py-3 shrink-0">
+                        <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                          <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                            Total {formatPesoDisplay(form.totalDue)}
+                          </span>
+                          <span className="text-slate-300" aria-hidden="true">·</span>
+                          {liveDuplicateMatches.length > 0 ? (
+                            <span className="inline-flex items-center gap-1 font-medium text-amber-700">
+                              <AlertTriangle className="h-3.5 w-3.5" />
+                              Duplicate ({liveDuplicateMatches.length})
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 font-medium text-emerald-700">
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              Clear
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2.5 shrink-0">
+                          <span className="hidden font-mono text-[11px] text-slate-400 sm:inline">
+                            Ctrl+Enter
+                          </span>
+                          {selection.mode === 'for_process' && (
+                            <button
+                              type="button"
+                              onClick={handleSubmitTransferOrManual}
+                              className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap"
+                            >
+                              {liveDuplicateMatches.length > 0
+                                ? 'Transfer Override'
+                                : 'Transfer & Next'}
+                              <ArrowRight className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          {selection.mode === 'manual' && (
+                            <button
+                              type="button"
+                              onClick={handleSubmitTransferOrManual}
+                              className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap"
+                            >
+                              <Save className="h-3.5 w-3.5" />
+                              Add to SOA
+                            </button>
+                          )}
+                          {selection.mode === 'encoded_soa' && (
+                            <button
+                              type="button"
+                              onClick={handleSaveSoaUpdate}
+                              className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-slate-800 whitespace-nowrap"
+                            >
+                              <Save className="h-3.5 w-3.5" />
+                              Save Update
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* RIGHT HALF OF MAIN PANE: LINKED SCANNED BILL VIEWER */}
                 {rightLayout !== 'form' && (
@@ -1954,6 +2026,8 @@ export function SoaProcessingWorkbench({
           )}
         </section>
       </div>
+
+      <ToastBanner message={statusNotice} onDismiss={() => setStatusNotice(null)} />
     </main>
   );
 }
