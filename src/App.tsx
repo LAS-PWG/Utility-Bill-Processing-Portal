@@ -5,6 +5,7 @@ import {
   userHasModule,
 } from './config/modules';
 import {
+  AccessLevel,
   AccessLevelDefaultsMap,
   ConfirmDialogState,
   ConnectionMode,
@@ -30,6 +31,7 @@ import { ConfirmModal } from './components/ConfirmModal';
 import { LoginView } from './components/LoginView';
 import { OnlinePaymentWorkbench } from './components/OnlinePaymentWorkbench';
 import { PasswordChangeView } from './components/PasswordChangeView';
+import { SoaDirectoryView } from './components/SoaDirectoryView';
 import { SoaProcessingWorkbench } from './components/SoaProcessingWorkbench';
 import { TopBar } from './components/TopBar';
 
@@ -53,6 +55,27 @@ export default function App() {
     null
   );
   const [activeRoute, setActiveRoute] = useState<PortalRoute>('welcome');
+
+  // Theme state (persisted in localStorage)
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    if (typeof window !== 'undefined') {
+      return window.localStorage.getItem('ubpp_theme') === 'dark' ? 'dark' : 'light';
+    }
+    return 'light';
+  });
+
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.toggle('dark', theme === 'dark');
+    }
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem('ubpp_theme', theme);
+    }
+  }, [theme]);
+
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  }, []);
 
   // Explicit confirmation modal state for every Google Sheets write
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
@@ -260,6 +283,8 @@ export default function App() {
           onRequirePasswordChange={(user) => {
             setPendingPasswordRotationUser(user);
           }}
+          theme={theme}
+          onToggleTheme={toggleTheme}
         />
         <ConfirmModal dialog={confirmDialog} onClose={() => setConfirmDialog(null)} />
       </>
@@ -270,11 +295,17 @@ export default function App() {
   const canAccessSoa = userHasModule(activeUser, defaultsMap, ModuleKey.BillsIntake);
   const canAccessOnlinePayment =
     canAccessSoa || userHasModule(activeUser, defaultsMap, ModuleKey.PaymentBatching);
+  const canAccessSoaDirectory =
+    canAccessSoa ||
+    canAccessOnlinePayment ||
+    userHasModule(activeUser, defaultsMap, ModuleKey.AuditReports);
+  const canEditSoa = canAccessSoa && activeUser.accessLevel !== AccessLevel.Viewer;
 
   // Guard module routes strictly by effective module access
   const resolvedRoute: PortalRoute =
     (activeRoute === 'admin' && !canAccessAdmin) ||
     (activeRoute === 'soa_processing' && !canAccessSoa) ||
+    (activeRoute === 'soa_directory' && !canAccessSoaDirectory) ||
     (activeRoute === 'online_payment' && !canAccessOnlinePayment)
       ? 'welcome'
       : activeRoute;
@@ -284,8 +315,11 @@ export default function App() {
       <TopBar
         activeRoute={resolvedRoute}
         canAccessSoa={canAccessSoa}
+        canAccessSoaDirectory={canAccessSoaDirectory}
         canAccessOnlinePayment={canAccessOnlinePayment}
         canAccessAdmin={canAccessAdmin}
+        theme={theme}
+        onToggleTheme={toggleTheme}
         onNavigate={setActiveRoute}
         onSignOut={handlePortalSignOut}
       />
@@ -302,6 +336,15 @@ export default function App() {
         <SoaProcessingWorkbench
           currentUser={activeUser}
           dbConfig={dbConfig}
+          onRequestConfirm={setConfirmDialog}
+        />
+      )}
+
+      {resolvedRoute === 'soa_directory' && canAccessSoaDirectory && (
+        <SoaDirectoryView
+          currentUser={activeUser}
+          dbConfig={dbConfig}
+          canEdit={canEditSoa}
           onRequestConfirm={setConfirmDialog}
         />
       )}

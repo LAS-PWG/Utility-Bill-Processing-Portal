@@ -1,30 +1,45 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   Check,
   CheckCircle2,
   Copy,
   ExternalLink,
   Eye,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Pencil,
   Plus,
   RefreshCw,
+  RotateCcw,
+  Save,
   Search,
   X,
 } from 'lucide-react';
 import {
   BillingWorkspaceSnapshot,
   DEFAULT_ONLINE_PAYMENT_HEADERS,
+  OnlinePaymentOverride,
+  OnlinePaymentRecord,
   SoaRecord,
 } from '../types/billing';
 import { ConfirmDialogState, PortalUser } from '../types/portal';
 import {
   appendOnlinePaymentRecords,
+  buildDuplicateKey,
   fetchBillingWorkspaceSnapshot,
   formatPesoDisplay,
   getCachedBillingSnapshot,
   isOnlinePayMethod,
   parseMoneyNumber,
+  parseMoneyString,
+  parseSheetDateToIso,
   patchSnapshotAfterAppendOnlinePayments,
+  patchSnapshotAfterUpdateOnlinePayment,
+  updateOnlinePaymentRecord,
 } from '../services/billingService';
 import { DatabaseConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID } from '../services/sheetsDatabase';
 import { ScannedBillViewer } from './ScannedBillViewer';
@@ -67,6 +82,50 @@ function isMonoColumnHeader(header: string): boolean {
   return /(id|account|year|date|due|amount|total|arrear|payable|consumption)/i.test(header);
 }
 
+function isDateColumnHeader(header: string): boolean {
+  return /(date|due)/i.test(header);
+}
+
+function isAccountColumnHeader(header: string): boolean {
+  return /^account[\s_]*(no|number)$/i.test(header.trim());
+}
+
+function isSoaIdColumnHeader(header: string): boolean {
+  return /^soa[\s_]*id$/i.test(header.trim());
+}
+
+interface OnlineEditFormValues {
+  totalDue: string;
+  dueDate: string;
+  amountBeforeDue: string;
+  payType: string;
+  status: string;
+}
+
+const ONLINE_PAYMENT_STATUS_OPTIONS = ['Pending', 'Processing', 'Paid', 'Hold', 'Cancelled'];
+const ONLINE_PAYMENT_PAY_TYPE_OPTIONS = [
+  'Online',
+  'Online - GCash to Site',
+  'Cheque',
+  'Cheque-URGENT',
+];
+
+function moneyDiffers(a: string | undefined, b: string | undefined): boolean {
+  const numA = parseMoneyNumber(a);
+  const numB = parseMoneyNumber(b);
+  if (numA === null && numB === null) {
+    return (a || '').trim() !== (b || '').trim();
+  }
+  if (numA === null || numB === null) return true;
+  return Math.abs(numA - numB) > 0.005;
+}
+
+function dateDiffers(a: string | undefined, b: string | undefined): boolean {
+  const normA = parseSheetDateToIso(a) || (a || '').trim();
+  const normB = parseSheetDateToIso(b) || (b || '').trim();
+  return normA !== normB;
+}
+
 export function OnlinePaymentWorkbench({
   currentUser,
   dbConfig,
@@ -87,12 +146,58 @@ export function OnlinePaymentWorkbench({
   const [showAlreadyAdded, setShowAlreadyAdded] = useState(false);
   const [selectedRowKeys, setSelectedRowKeys] = useState<Set<string>>(() => new Set());
 
-  // Inspect detail popup modal before posting
+  // Inspect detail popup modal before posting (supports pre-posting overrides)
   const [inspectedSoa, setInspectedSoa] = useState<SoaRecord | null>(null);
+  const [inspectOverrides, setInspectOverrides] = useState<OnlineEditFormValues>({
+    totalDue: '',
+    dueDate: '',
+    amountBeforeDue: '',
+    payType: 'Online',
+    status: 'Pending',
+  });
+  const [inspectError, setInspectError] = useState<string | null>(null);
   const [copiedHeaders, setCopiedHeaders] = useState(false);
 
-  // Right pane search
+  // Post-posting edit modal for existing Online_Payment rows
+  const [editingOnlineRow, setEditingOnlineRow] = useState<OnlinePaymentRecord | null>(null);
+  const [editOnlineForm, setEditOnlineForm] = useState<OnlineEditFormValues>({
+    totalDue: '',
+    dueDate: '',
+    amountBeforeDue: '',
+    payType: 'Online',
+    status: 'Pending',
+  });
+  const [editOnlineError, setEditOnlineError] = useState<string | null>(null);
+
+  // Right pane search, temporary sorter & collapsible left pane
   const [rightSearch, setRightSearch] = useState('');
+  const [isLeftPaneCollapsed, setIsLeftPaneCollapsed] = useState(false);
+  const [tempSortKey, setTempSortKey] = useState<string>('');
+  const [tempSortDir, setTempSortDir] = useState<'asc' | 'desc'>('asc');
+
+  const openInspectModal = (record: SoaRecord) => {
+    setInspectedSoa(record);
+    setInspectOverrides({
+      totalDue: record.totalDue,
+      dueDate: parseSheetDateToIso(record.dueDate) || record.dueDate,
+      amountBeforeDue: record.amountBeforeDue,
+      payType: record.recommendedPayType || 'Online',
+      status: 'Pending',
+    });
+    setInspectError(null);
+  };
+
+  const openEditOnlineModal = (row: OnlinePaymentRecord) => {
+    setEditingOnlineRow(row);
+    setEditOnlineForm({
+      totalDue: row.totalDue,
+      dueDate: parseSheetDateToIso(row.dueDate) || row.dueDate,
+      amountBeforeDue: row.amountBeforeDue,
+      payType: row.payType || 'Online',
+      status: row.status || 'Pending',
+    });
+    setEditOnlineError(null);
+  };
 
   const handleCopyDefaultHeaders = () => {
     const tsv = DEFAULT_ONLINE_PAYMENT_HEADERS.join('\t');
@@ -119,6 +224,9 @@ export function OnlinePaymentWorkbench({
         setInspectedSoa((prev) =>
           prev ? next.soaAll.find((r) => r.rowIndex === prev.rowIndex) || null : null
         );
+        setEditingOnlineRow((prev) =>
+          prev ? next.onlinePaymentRows.find((r) => r.rowIndex === prev.rowIndex) || null : null
+        );
       } catch (err) {
         setLoadError(
           err instanceof Error
@@ -136,17 +244,57 @@ export function OnlinePaymentWorkbench({
     void loadWorkspace(false);
   }, [loadWorkspace]);
 
-  // Escape closes the Inspect detail modal
+  // Escape closes the Inspect or Edit modal
   useEffect(() => {
-    if (!inspectedSoa) return;
+    if (!inspectedSoa && !editingOnlineRow) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setInspectedSoa(null);
+        setInspectError(null);
+        setEditingOnlineRow(null);
+        setEditOnlineError(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [inspectedSoa]);
+  }, [inspectedSoa, editingOnlineRow]);
+
+  // Lookup original SOA records so Online_Payment rows can show original SOA values & detect overrides
+  const { soaByIdMap, soaByComboMap } = useMemo(() => {
+    const byId = new Map<string, SoaRecord>();
+    const byCombo = new Map<string, SoaRecord>();
+    for (const r of snapshot?.soaAll || []) {
+      if (r.soaId && !byId.has(r.soaId.trim().toLowerCase())) {
+        byId.set(r.soaId.trim().toLowerCase(), r);
+      }
+      const combo = buildDuplicateKey(r.accountNo, r.year, r.month, r.type || 'Bills');
+      if (combo && !byCombo.has(combo)) {
+        byCombo.set(combo, r);
+      }
+    }
+    return { soaByIdMap: byId, soaByComboMap: byCombo };
+  }, [snapshot]);
+
+  const findOriginalSoaForOnlineRow = useCallback(
+    (row: OnlinePaymentRecord): SoaRecord | null => {
+      if (row.soaId) {
+        const byId = soaByIdMap.get(row.soaId.trim().toLowerCase());
+        if (byId) return byId;
+      }
+      const combo = buildDuplicateKey(row.accountNo, row.year, row.month, row.type || 'Bills');
+      if (combo) {
+        const byCombo = soaByComboMap.get(combo);
+        if (byCombo) return byCombo;
+      }
+      return null;
+    },
+    [soaByIdMap, soaByComboMap]
+  );
+
+  const matchedOriginalSoaForEdit = useMemo(
+    () => (editingOnlineRow ? findOriginalSoaForOnlineRow(editingOnlineRow) : null),
+    [editingOnlineRow, findOriginalSoaForOnlineRow]
+  );
 
   // All active (non-cancelled) SOAs without an RFP tag, sorted by Suggested Pay Type -> Payee -> Developer
   const unRfpActiveSoas = useMemo(() => {
@@ -271,20 +419,46 @@ export function OnlinePaymentWorkbench({
     });
   };
 
-  const requestAddRecordsToOnlinePayment = (recordsToAdd: SoaRecord[]) => {
+  const requestAddRecordsToOnlinePayment = (
+    recordsToAdd: SoaRecord[],
+    overridesByRowIndex?: Record<number, OnlinePaymentOverride>
+  ) => {
     if (recordsToAdd.length === 0) return;
 
+    const getEffective = (r: SoaRecord) => {
+      const ov = overridesByRowIndex?.[r.rowIndex];
+      return {
+        totalDue: ov?.totalDue !== undefined ? ov.totalDue : r.totalDue,
+        dueDate: ov?.dueDate !== undefined ? ov.dueDate : r.dueDate,
+        payType:
+          ov?.payType !== undefined && ov.payType.trim()
+            ? ov.payType.trim()
+            : r.recommendedPayType || 'Online',
+        hasOverride: Boolean(
+          ov &&
+            (moneyDiffers(ov.totalDue, r.totalDue) ||
+              dateDiffers(ov.dueDate, r.dueDate) ||
+              moneyDiffers(ov.amountBeforeDue, r.amountBeforeDue) ||
+              (ov.payType && ov.payType.trim() !== (r.recommendedPayType || 'Online')))
+        ),
+      };
+    };
+
     const totalSum = recordsToAdd.reduce(
-      (sum, r) => sum + (parseMoneyNumber(r.totalDue) ?? 0),
+      (sum, r) => sum + (parseMoneyNumber(getEffective(r).totalDue) ?? 0),
       0
     );
 
-    const previewLines = recordsToAdd.slice(0, 5).map(
-      (r) =>
-        `${r.accountNo} (${r.month} ${r.year}) · ${r.payee || '—'} · ${
-          r.recommendedPayType || 'Online'
-        } · ${formatPesoDisplay(r.totalDue)}`
-    );
+    const hasAnyOverride = recordsToAdd.some((r) => getEffective(r).hasOverride);
+
+    const previewLines = recordsToAdd.slice(0, 5).map((r) => {
+      const eff = getEffective(r);
+      return `${r.accountNo} (${r.month} ${r.year}) · ${r.payee || '—'} · ${
+        eff.payType
+      } · Due ${eff.dueDate || '—'} · ${formatPesoDisplay(eff.totalDue)}${
+        eff.hasOverride ? ' [Overridden · Original SOA unchanged]' : ''
+      }`;
+    });
     if (recordsToAdd.length > 5) {
       previewLines.push(`…and ${recordsToAdd.length - 5} more SOA record(s)`);
     }
@@ -294,8 +468,9 @@ export function OnlinePaymentWorkbench({
         recordsToAdd.length === 1
           ? `Add ${recordsToAdd[0].accountNo} to Online Payment`
           : `Add ${recordsToAdd.length} SOAs to Online Payment`,
-      description:
-        'Appends the selected un-RFP’d SOA record(s) into the Online_Payment worksheet of Utility Bill V2027.',
+      description: hasAnyOverride
+        ? 'Appends the selected SOA(s) into Online_Payment using your overridden values. The original SOA sheet row will NOT be modified.'
+        : 'Appends the selected un-RFP’d SOA record(s) into the Online_Payment worksheet of Utility Bill V2027.',
       details: [
         `Target: Utility Bill V2027 / Online_Payment`,
         `Records: ${recordsToAdd.length} · Combined Total Due: ${formatPesoDisplay(
@@ -313,10 +488,15 @@ export function OnlinePaymentWorkbench({
           snapshot?.onlinePaymentHeaders || [],
           currentUser.username,
           DEFAULT_OPERATIONAL_SPREADSHEET_ID,
-          { needsHeaderRow: Boolean(snapshot?.onlinePaymentHeadersEmpty) }
+          {
+            needsHeaderRow: Boolean(snapshot?.onlinePaymentHeadersEmpty),
+            overridesByRowIndex,
+          }
         );
         setStatusNotice(
-          `Added ${res.createdCount} SOA record${res.createdCount === 1 ? '' : 's'} to Online_Payment.`
+          `Added ${res.createdCount} SOA record${res.createdCount === 1 ? '' : 's'} to Online_Payment${
+            hasAnyOverride ? ' (with non-destructive override; original SOA unchanged)' : ''
+          }.`
         );
         if (snapshot) {
           const next = patchSnapshotAfterAppendOnlinePayments(
@@ -325,7 +505,8 @@ export function OnlinePaymentWorkbench({
             recordsToAdd,
             currentUser.username,
             res.startRowIndex,
-            DEFAULT_OPERATIONAL_SPREADSHEET_ID
+            DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+            overridesByRowIndex
           );
           setSnapshot(next);
           setSelectedRowKeys(new Set());
@@ -335,6 +516,101 @@ export function OnlinePaymentWorkbench({
             return wasAdded ? null : prev;
           });
         } else {
+          await loadWorkspace(true);
+        }
+      },
+    });
+  };
+
+  const handleConfirmAddFromInspect = () => {
+    if (!inspectedSoa) return;
+    if (parseMoneyNumber(inspectOverrides.totalDue) === null) {
+      setInspectError('Enter a valid Total Amount / Total Due.');
+      return;
+    }
+    if (
+      inspectOverrides.amountBeforeDue.trim() &&
+      parseMoneyNumber(inspectOverrides.amountBeforeDue) === null
+    ) {
+      setInspectError('Enter a valid Amount Before Due or leave it blank.');
+      return;
+    }
+
+    const override: OnlinePaymentOverride = {
+      totalDue: parseMoneyString(inspectOverrides.totalDue),
+      dueDate: inspectOverrides.dueDate.trim(),
+      amountBeforeDue: inspectOverrides.amountBeforeDue.trim()
+        ? parseMoneyString(inspectOverrides.amountBeforeDue)
+        : '',
+      payType: inspectOverrides.payType.trim() || inspectedSoa.recommendedPayType || 'Online',
+    };
+
+    requestAddRecordsToOnlinePayment([inspectedSoa], {
+      [inspectedSoa.rowIndex]: override,
+    });
+  };
+
+  const handleSaveOnlineRowOverwrite = () => {
+    if (!editingOnlineRow) return;
+    if (parseMoneyNumber(editOnlineForm.totalDue) === null) {
+      setEditOnlineError('Enter a valid Total Amount / Total Due.');
+      return;
+    }
+    if (
+      editOnlineForm.amountBeforeDue.trim() &&
+      parseMoneyNumber(editOnlineForm.amountBeforeDue) === null
+    ) {
+      setEditOnlineError('Enter a valid Amount Before Due or leave it blank.');
+      return;
+    }
+
+    const targetRow = editingOnlineRow;
+    const updates: OnlinePaymentOverride = {
+      totalDue: parseMoneyString(editOnlineForm.totalDue),
+      dueDate: editOnlineForm.dueDate.trim(),
+      amountBeforeDue: editOnlineForm.amountBeforeDue.trim()
+        ? parseMoneyString(editOnlineForm.amountBeforeDue)
+        : '',
+      payType: editOnlineForm.payType.trim() || targetRow.payType || 'Online',
+      status: editOnlineForm.status.trim() || targetRow.status || 'Pending',
+    };
+
+    onRequestConfirm({
+      title: `Overwrite Online Payment (${targetRow.accountNo})`,
+      description: `Updates ONLY row #${targetRow.rowIndex} in Online_Payment. The original SOA worksheet record will NOT be modified.`,
+      details: [
+        `Target: Utility Bill V2027 / Online_Payment (Row #${targetRow.rowIndex})`,
+        `SOA ID: ${targetRow.soaId} · ${targetRow.payee || targetRow.accountNo}`,
+        `Total Due: ${formatPesoDisplay(targetRow.totalDue)} → ${formatPesoDisplay(updates.totalDue)}`,
+        `Due Date: ${targetRow.dueDate || '—'} → ${updates.dueDate || '—'}`,
+        `Pay Type: ${updates.payType} · Status: ${updates.status}`,
+      ],
+      confirmLabel: 'Save Overwrite',
+      tone: 'primary',
+      onConfirm: async () => {
+        await updateOnlinePaymentRecord(
+          dbConfig,
+          targetRow,
+          updates,
+          snapshot?.onlinePaymentHeaders || [],
+          DEFAULT_OPERATIONAL_SPREADSHEET_ID
+        );
+        setStatusNotice(
+          `Updated Online_Payment row #${targetRow.rowIndex} (${targetRow.accountNo}). Original SOA unchanged.`
+        );
+        if (snapshot) {
+          const next = patchSnapshotAfterUpdateOnlinePayment(
+            dbConfig,
+            snapshot,
+            targetRow.rowIndex,
+            updates,
+            DEFAULT_OPERATIONAL_SPREADSHEET_ID
+          );
+          setSnapshot(next);
+          setEditingOnlineRow(null);
+          setEditOnlineError(null);
+        } else {
+          setEditingOnlineRow(null);
           await loadWorkspace(true);
         }
       },
@@ -361,8 +637,61 @@ export function OnlinePaymentWorkbench({
 
   const visibleRightHeaders = useMemo(() => {
     const headers = snapshot?.onlinePaymentHeaders || [];
-    return headers.filter((h) => h && !/^column_[a-z]+$/i.test(h));
+    const cleaned = headers.filter(
+      (h) => h && !/^column_[a-z]+$/i.test(h) && !isSoaIdColumnHeader(h)
+    );
+    const accIdx = cleaned.findIndex((h) => isAccountColumnHeader(h));
+    if (accIdx > 0) {
+      const accHeader = cleaned[accIdx];
+      return [accHeader, ...cleaned.slice(0, accIdx), ...cleaned.slice(accIdx + 1)];
+    }
+    return cleaned;
   }, [snapshot]);
+
+  const sortedOnlineRows = useMemo(() => {
+    if (!tempSortKey) return filteredOnlineRows;
+    const isMoney = isMoneyColumnHeader(tempSortKey);
+    const isDate = isDateColumnHeader(tempSortKey);
+    const dirMultiplier = tempSortDir === 'asc' ? 1 : -1;
+
+    return [...filteredOnlineRows].sort((a, b) => {
+      const rawA = (a.cells[tempSortKey] || '').trim();
+      const rawB = (b.cells[tempSortKey] || '').trim();
+      if (!rawA && !rawB) return 0;
+      if (!rawA) return 1;
+      if (!rawB) return -1;
+
+      if (isMoney) {
+        const numA = parseMoneyNumber(rawA);
+        const numB = parseMoneyNumber(rawB);
+        if (numA === null && numB === null) return compareTextAsc(rawA, rawB) * dirMultiplier;
+        if (numA === null) return 1;
+        if (numB === null) return -1;
+        if (numA !== numB) return (numA - numB) * dirMultiplier;
+        return 0;
+      }
+
+      if (isDate) {
+        const isoA = parseSheetDateToIso(rawA) || rawA;
+        const isoB = parseSheetDateToIso(rawB) || rawB;
+        return isoA.localeCompare(isoB) * dirMultiplier;
+      }
+
+      return compareTextAsc(rawA, rawB) * dirMultiplier;
+    });
+  }, [filteredOnlineRows, tempSortKey, tempSortDir]);
+
+  const handleCycleHeaderSort = (header: string) => {
+    if (tempSortKey !== header) {
+      setTempSortKey(header);
+      setTempSortDir('asc');
+    } else if (tempSortDir === 'asc') {
+      setTempSortDir('desc');
+    } else {
+      setTempSortKey('');
+      setTempSortDir('asc');
+    }
+  };
 
   const pendingOnlineCount = useMemo(
     () =>
@@ -491,33 +820,51 @@ export function OnlinePaymentWorkbench({
       )}
 
       {/* 2-PANE WORKBENCH GRID */}
-      <div className="mt-3.5 grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[410px_minmax(0,1fr)] xl:grid-cols-[440px_minmax(0,1fr)]">
+      <div
+        className={`mt-3.5 grid min-h-0 flex-1 grid-cols-1 gap-4 ${
+          isLeftPaneCollapsed
+            ? ''
+            : 'lg:grid-cols-[410px_minmax(0,1fr)] xl:grid-cols-[440px_minmax(0,1fr)]'
+        }`}
+      >
         {/* LEFT PANE: UN-RFP'D SOAS WITH SUGGESTED PAY TYPE & MULTI-SELECT ADD */}
-        <section
-          aria-label="Un-RFP'd SOAs eligible for Online Payment"
-          className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-slate-200 bg-white"
-        >
-          {/* Left Pane Header */}
-          <div className="border-b border-slate-200 bg-slate-50 px-4 py-2.5 shrink-0">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <h2 className="text-xs font-semibold text-slate-900 truncate">
-                  Un-RFP&apos;d SOAs
-                </h2>
-                <span className="font-mono text-xs text-slate-500 tabular-nums">
-                  {visibleLeftSoas.length}
-                </span>
+        {!isLeftPaneCollapsed && (
+          <section
+            aria-label="Un-RFP'd SOAs eligible for Online Payment"
+            className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-slate-200 bg-white"
+          >
+            {/* Left Pane Header */}
+            <div className="border-b border-slate-200 bg-slate-50 px-4 py-2.5 shrink-0">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <h2 className="text-xs font-semibold text-slate-900 truncate">
+                    Un-RFP&apos;d SOAs
+                  </h2>
+                  <span className="font-mono text-xs text-slate-500 tabular-nums">
+                    {visibleLeftSoas.length}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-600 select-none whitespace-nowrap">
+                    <input
+                      type="checkbox"
+                      checked={showAlreadyAdded}
+                      onChange={(e) => setShowAlreadyAdded(e.target.checked)}
+                      className="h-3 w-3 rounded border-slate-300 accent-blue-700"
+                    />
+                    Show added
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setIsLeftPaneCollapsed(true)}
+                    title="Collapse Un-RFP'd SOAs panel"
+                    aria-label="Collapse Un-RFP'd SOAs panel"
+                    className="rounded p-1 text-slate-500 transition-colors hover:bg-slate-200/70 hover:text-slate-900"
+                  >
+                    <PanelLeftClose className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
-              <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-600 select-none whitespace-nowrap">
-                <input
-                  type="checkbox"
-                  checked={showAlreadyAdded}
-                  onChange={(e) => setShowAlreadyAdded(e.target.checked)}
-                  className="h-3 w-3 rounded border-slate-300 accent-blue-700"
-                />
-                Show added
-              </label>
-            </div>
 
             {/* Compact Search with Clear Button */}
             <div className="relative mt-2">
@@ -746,7 +1093,7 @@ export function OnlinePaymentWorkbench({
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              setInspectedSoa(record);
+                              openInspectModal(record);
                             }}
                             className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 transition-colors hover:border-slate-500 hover:text-slate-900 whitespace-nowrap shrink-0"
                           >
@@ -780,54 +1127,124 @@ export function OnlinePaymentWorkbench({
             )}
           </div>
         </section>
+        )}
 
         {/* RIGHT PANE: LIVE ONLINE_PAYMENT WORKSHEET LIST */}
         <section
           aria-label="Online_Payment sheet records"
           className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-slate-200 bg-white"
         >
-          <div className="flex flex-col justify-between gap-3 border-b border-slate-200 bg-slate-50 px-5 py-3 sm:flex-row sm:items-center shrink-0">
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                <h2 className="text-sm font-semibold text-slate-900">Online Payment List</h2>
-                <span className="font-mono text-xs text-slate-500 tabular-nums">
-                  {filteredOnlineRows.length} row{filteredOnlineRows.length === 1 ? '' : 's'}
-                </span>
-                {onlineListTotalAmount > 0 && (
-                  <>
-                    <span className="text-slate-300" aria-hidden="true">·</span>
-                    <span className="font-mono text-xs font-semibold text-slate-900 tabular-nums">
-                      Total {formatPesoDisplay(onlineListTotalAmount.toFixed(2))}
-                    </span>
-                  </>
+          <div className="flex flex-col gap-2.5 border-b border-slate-200 bg-slate-50 px-5 py-3 shrink-0">
+            <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+              <div className="flex items-start gap-2.5 min-w-0">
+                {isLeftPaneCollapsed && (
+                  <button
+                    type="button"
+                    onClick={() => setIsLeftPaneCollapsed(false)}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-100 whitespace-nowrap shrink-0"
+                  >
+                    <PanelLeftOpen className="h-3.5 w-3.5 text-blue-700" />
+                    Show Un-RFP&apos;d SOAs ({visibleLeftSoas.length})
+                  </button>
                 )}
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                    <h2 className="text-sm font-semibold text-slate-900">Online Payment List</h2>
+                    <span className="font-mono text-xs text-slate-500 tabular-nums">
+                      {sortedOnlineRows.length} row{sortedOnlineRows.length === 1 ? '' : 's'}
+                    </span>
+                    {onlineListTotalAmount > 0 && (
+                      <>
+                        <span className="text-slate-300" aria-hidden="true">·</span>
+                        <span className="font-mono text-xs font-semibold text-slate-900 tabular-nums">
+                          Total {formatPesoDisplay(onlineListTotalAmount.toFixed(2))}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-slate-500">
+                    Live records from <span className="font-mono text-slate-700">Online_Payment</span>{' '}
+                    in Utility Bill V2027
+                  </p>
+                </div>
               </div>
-              <p className="mt-0.5 text-[11px] text-slate-500">
-                Live records from <span className="font-mono text-slate-700">Online_Payment</span>{' '}
-                in Utility Bill V2027
-              </p>
-            </div>
 
-            <div className="relative w-full sm:w-64 shrink-0">
-              <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-              <input
-                type="text"
-                value={rightSearch}
-                onChange={(e) => setRightSearch(e.target.value)}
-                placeholder="Filter Online_Payment rows..."
-                aria-label="Filter Online_Payment rows"
-                className="w-full rounded-md border border-slate-300 bg-white py-1.5 pr-8 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
-              />
-              {rightSearch && (
-                <button
-                  type="button"
-                  onClick={() => setRightSearch('')}
-                  aria-label="Clear Online_Payment search"
-                  className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              )}
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {/* Temporary In-Memory Sorter */}
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap">
+                    Temp Sort:
+                  </span>
+                  <select
+                    aria-label="Temporary sort column"
+                    value={tempSortKey}
+                    onChange={(e) => {
+                      setTempSortKey(e.target.value);
+                      setTempSortDir('asc');
+                    }}
+                    className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-800 focus:border-blue-700 focus:outline-none"
+                  >
+                    <option value="">Sheet Order (Default)</option>
+                    {visibleRightHeaders.map((header) => (
+                      <option key={header} value={header}>
+                        {header}
+                      </option>
+                    ))}
+                  </select>
+                  {tempSortKey && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setTempSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
+                        title="Toggle temporary sort direction"
+                        aria-label="Toggle temporary sort direction"
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap"
+                      >
+                        {tempSortDir === 'asc' ? (
+                          <ArrowUp className="h-3.5 w-3.5 text-blue-700" />
+                        ) : (
+                          <ArrowDown className="h-3.5 w-3.5 text-blue-700" />
+                        )}
+                        {tempSortDir === 'asc' ? 'Asc' : 'Desc'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTempSortKey('');
+                          setTempSortDir('asc');
+                        }}
+                        title="Reset temporary sort"
+                        aria-label="Reset temporary sort"
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 whitespace-nowrap"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                      </button>
+                    </>
+                  )}
+                </div>
+
+                <div className="relative w-full sm:w-56 shrink-0">
+                  <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={rightSearch}
+                    onChange={(e) => setRightSearch(e.target.value)}
+                    placeholder="Filter Online_Payment rows..."
+                    aria-label="Filter Online_Payment rows"
+                    className="w-full rounded-md border border-slate-300 bg-white py-1.5 pr-8 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                  />
+                  {rightSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setRightSearch('')}
+                      aria-label="Clear Online_Payment search"
+                      className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
           </div>
 
@@ -838,7 +1255,7 @@ export function OnlinePaymentWorkbench({
                 <div className="h-9 animate-pulse rounded bg-slate-100" />
                 <div className="h-9 animate-pulse rounded bg-slate-100" />
               </div>
-            ) : filteredOnlineRows.length === 0 ? (
+            ) : sortedOnlineRows.length === 0 ? (
               <div className="flex h-full min-h-[320px] flex-col items-center justify-center p-8 text-center">
                 <p className="font-display text-sm font-semibold text-slate-900">
                   {rightQuery ? 'No matching Online Payment rows' : 'Online Payment list is empty'}
@@ -853,74 +1270,152 @@ export function OnlinePaymentWorkbench({
               <table className="w-full border-collapse text-left text-xs">
                 <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50">
                   <tr>
-                    <th className="px-3.5 py-2.5 text-[11px] font-semibold text-slate-500 tabular-nums whitespace-nowrap">
-                      #
+                    {visibleRightHeaders.map((header) => {
+                      const isSorted = tempSortKey === header;
+                      const isMoney = isMoneyColumnHeader(header);
+                      return (
+                        <th
+                          key={header}
+                          className={`px-3.5 py-2.5 text-[11px] font-semibold text-slate-600 whitespace-nowrap ${
+                            isMoney ? 'text-right' : 'text-left'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleCycleHeaderSort(header)}
+                            title={`Temporarily sort by ${header}`}
+                            className={`inline-flex items-center gap-1 hover:text-slate-950 ${
+                              isMoney ? 'flex-row-reverse' : ''
+                            } ${isSorted ? 'text-blue-700' : ''}`}
+                          >
+                            <span>{header}</span>
+                            {isSorted ? (
+                              tempSortDir === 'asc' ? (
+                                <ArrowUp className="h-3 w-3 shrink-0" />
+                              ) : (
+                                <ArrowDown className="h-3 w-3 shrink-0" />
+                              )
+                            ) : (
+                              <ArrowUpDown className="h-3 w-3 shrink-0 opacity-40" />
+                            )}
+                          </button>
+                        </th>
+                      );
+                    })}
+                    <th className="px-3.5 py-2.5 text-right text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+                      Actions
                     </th>
-                    {visibleRightHeaders.map((header) => (
-                      <th
-                        key={header}
-                        className={`px-3.5 py-2.5 text-[11px] font-semibold text-slate-600 whitespace-nowrap ${
-                          isMoneyColumnHeader(header) ? 'text-right' : 'text-left'
-                        }`}
-                      >
-                        {header}
-                      </th>
-                    ))}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 bg-white">
-                  {filteredOnlineRows.map((row, idx) => (
-                    <tr key={`op-${row.rowIndex}-${idx}`} className="hover:bg-slate-50/80">
-                      <td className="px-3.5 py-2.5 font-mono text-[11px] text-slate-400 tabular-nums whitespace-nowrap">
-                        {row.rowIndex}
-                      </td>
-                      {visibleRightHeaders.map((header) => {
-                        const rawVal = (row.cells[header] || '').trim();
-                        const isLinkCol = isLinkColumnHeader(header);
-                        const isMoneyCol = isMoneyColumnHeader(header);
-                        const isMonoCol = isMonoColumnHeader(header);
+                  {sortedOnlineRows.map((row, idx) => {
+                    const origSoa = findOriginalSoaForOnlineRow(row);
+                    const isTotalOverridden = Boolean(
+                      origSoa && moneyDiffers(row.totalDue, origSoa.totalDue)
+                    );
+                    const isDueDateOverridden = Boolean(
+                      origSoa && dateDiffers(row.dueDate, origSoa.dueDate)
+                    );
+                    const hasAnyOverride = isTotalOverridden || isDueDateOverridden;
 
-                        if (isLinkCol && /^https?:\/\//i.test(rawVal)) {
-                          return (
-                            <td key={header} className="px-3.5 py-2.5 whitespace-nowrap">
-                              <a
-                                href={rawVal}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 font-medium text-blue-700 hover:underline"
+                    return (
+                      <tr key={`op-${row.rowIndex}-${idx}`} className="hover:bg-slate-50/80">
+                        {visibleRightHeaders.map((header, colIdx) => {
+                          const rawVal = (row.cells[header] || '').trim();
+                          const isLinkCol = isLinkColumnHeader(header);
+                          const isMoneyCol = isMoneyColumnHeader(header);
+                          const isMonoCol = isMonoColumnHeader(header);
+                          const isFirstAccountCol = colIdx === 0;
+
+                          if (isLinkCol && /^https?:\/\//i.test(rawVal)) {
+                            return (
+                              <td key={header} className="px-3.5 py-2.5 whitespace-nowrap">
+                                <a
+                                  href={rawVal}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 font-medium text-blue-700 hover:underline"
+                                >
+                                  View
+                                  <ExternalLink className="h-3 w-3" />
+                                </a>
+                              </td>
+                            );
+                          }
+
+                          if (isMoneyCol && rawVal) {
+                            const formatted = formatPesoDisplay(rawVal);
+                            const isOverriddenTotalCell =
+                              isTotalOverridden && /total/i.test(header);
+                            return (
+                              <td
+                                key={header}
+                                title={
+                                  isOverriddenTotalCell
+                                    ? `Original SOA Total Due: ${formatPesoDisplay(origSoa?.totalDue)}`
+                                    : undefined
+                                }
+                                className={`px-3.5 py-2.5 text-right font-mono font-medium tabular-nums whitespace-nowrap ${
+                                  isOverriddenTotalCell ? 'text-amber-800' : 'text-slate-900'
+                                }`}
                               >
-                                View
-                                <ExternalLink className="h-3 w-3" />
-                              </a>
-                            </td>
-                          );
-                        }
+                                {formatted !== '—' ? formatted : rawVal}
+                              </td>
+                            );
+                          }
 
-                        if (isMoneyCol && rawVal) {
-                          const formatted = formatPesoDisplay(rawVal);
+                          const isOverriddenDueCell =
+                            isDueDateOverridden && /due\s*date/i.test(header);
+
                           return (
                             <td
                               key={header}
-                              className="px-3.5 py-2.5 text-right font-mono font-medium text-slate-900 tabular-nums whitespace-nowrap"
+                              title={
+                                isOverriddenDueCell
+                                  ? `Original SOA Due Date: ${origSoa?.dueDate || '—'}`
+                                  : undefined
+                              }
+                              className={`px-3.5 py-2.5 whitespace-nowrap ${
+                                isOverriddenDueCell
+                                  ? 'font-mono font-medium text-amber-800 tabular-nums'
+                                  : isFirstAccountCol
+                                  ? 'font-mono font-semibold text-slate-900 tabular-nums'
+                                  : isMonoCol
+                                  ? 'font-mono text-slate-800 tabular-nums'
+                                  : 'text-slate-700'
+                              }`}
                             >
-                              {formatted !== '—' ? formatted : rawVal}
+                              {isFirstAccountCol ? (
+                                <div className="flex items-center gap-1.5">
+                                  <span>{rawVal || '—'}</span>
+                                  {hasAnyOverride && (
+                                    <span
+                                      title={`Overridden from SOA (Due: ${origSoa?.dueDate || '—'}, Total: ${formatPesoDisplay(origSoa?.totalDue)})`}
+                                      className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 font-sans text-[10px] font-medium text-amber-800"
+                                    >
+                                      Overridden
+                                    </span>
+                                  )}
+                                </div>
+                              ) : (
+                                rawVal || '—'
+                              )}
                             </td>
                           );
-                        }
-
-                        return (
-                          <td
-                            key={header}
-                            className={`px-3.5 py-2.5 whitespace-nowrap ${
-                              isMonoCol ? 'font-mono text-slate-800 tabular-nums' : 'text-slate-700'
-                            }`}
+                        })}
+                        <td className="px-3.5 py-2.5 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => openEditOnlineModal(row)}
+                            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-800 transition-colors hover:border-blue-700 hover:text-blue-700"
                           >
-                            {rawVal || '—'}
-                          </td>
-                        );
-                      })}
-                    </tr>
-                  ))}
+                            <Pencil className="h-3 w-3" />
+                            Edit
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             )}
@@ -935,7 +1430,10 @@ export function OnlinePaymentWorkbench({
           aria-modal="true"
           aria-labelledby="inspect-soa-modal-title"
           className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/50 p-3 sm:p-5"
-          onClick={() => setInspectedSoa(null)}
+          onClick={() => {
+            setInspectedSoa(null);
+            setInspectError(null);
+          }}
         >
           <div
             className="flex h-[88vh] max-h-[840px] w-full max-w-6xl flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xl"
@@ -968,7 +1466,10 @@ export function OnlinePaymentWorkbench({
 
               <button
                 type="button"
-                onClick={() => setInspectedSoa(null)}
+                onClick={() => {
+                  setInspectedSoa(null);
+                  setInspectError(null);
+                }}
                 aria-label="Close inspection popup"
                 className="rounded-md p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 shrink-0"
               >
@@ -977,32 +1478,241 @@ export function OnlinePaymentWorkbench({
             </div>
 
             {/* Modal Split Body: Left = Structured Details, Right = Linked Scanned Bill */}
-            <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[410px_minmax(0,1fr)]">
+            <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[430px_minmax(0,1fr)]">
               {/* Left Detail Column */}
               <div className="overflow-y-auto border-b border-slate-200 bg-white lg:border-r lg:border-b-0">
                 {/* Financial Summary Strip */}
-                <div className="grid grid-cols-2 gap-3 border-b border-slate-200 bg-slate-50/70 px-5 py-3.5">
-                  <div>
-                    <p className="text-[11px] font-medium text-slate-500">Total Due</p>
-                    <p className="mt-0.5 font-mono text-lg font-semibold text-slate-900 tabular-nums">
-                      {formatPesoDisplay(inspectedSoa.totalDue)}
+                {(() => {
+                  const effectiveTotal = inspectedSoa.isInOnlinePayment
+                    ? inspectedSoa.totalDue
+                    : inspectOverrides.totalDue;
+                  const effectiveDue = inspectedSoa.isInOnlinePayment
+                    ? inspectedSoa.dueDate
+                    : inspectOverrides.dueDate;
+                  const totalModified =
+                    !inspectedSoa.isInOnlinePayment &&
+                    moneyDiffers(inspectOverrides.totalDue, inspectedSoa.totalDue);
+                  const dueModified =
+                    !inspectedSoa.isInOnlinePayment &&
+                    dateDiffers(inspectOverrides.dueDate, inspectedSoa.dueDate);
+
+                  return (
+                    <div className="grid grid-cols-2 gap-3 border-b border-slate-200 bg-slate-50/70 px-5 py-3.5">
+                      <div>
+                        <div className="flex items-center gap-1.5">
+                          <p className="text-[11px] font-medium text-slate-500">Total Due</p>
+                          {totalModified && (
+                            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
+                              Overridden
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-0.5 font-mono text-lg font-semibold text-slate-900 tabular-nums">
+                          {formatPesoDisplay(effectiveTotal)}
+                        </p>
+                        {totalModified && (
+                          <p className="font-mono text-[11px] text-slate-400 tabular-nums">
+                            Orig: {formatPesoDisplay(inspectedSoa.totalDue)}
+                          </p>
+                        )}
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-1.5">
+                          <p className="text-[11px] font-medium text-slate-500">Due Date</p>
+                          {dueModified && (
+                            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
+                              Overridden
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-1 font-mono text-sm font-semibold text-slate-900 tabular-nums">
+                          {effectiveDue || '—'}
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          Pay Type:{' '}
+                          <span
+                            className={
+                              isOnlinePayMethod(
+                                inspectedSoa.isInOnlinePayment
+                                  ? inspectedSoa.recommendedPayType
+                                  : inspectOverrides.payType
+                              )
+                                ? 'font-medium text-emerald-700'
+                                : 'font-medium text-slate-700'
+                            }
+                          >
+                            {(inspectedSoa.isInOnlinePayment
+                              ? inspectedSoa.recommendedPayType
+                              : inspectOverrides.payType) || 'Unassigned'}
+                          </span>
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* Non-Destructive Online Payment Override Card */}
+                {!inspectedSoa.isInOnlinePayment && (
+                  <div className="border-b border-slate-200 bg-amber-50/40 px-5 py-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-800">
+                        Online Payment Overrides
+                      </h3>
+                      {(moneyDiffers(inspectOverrides.totalDue, inspectedSoa.totalDue) ||
+                        dateDiffers(inspectOverrides.dueDate, inspectedSoa.dueDate) ||
+                        moneyDiffers(
+                          inspectOverrides.amountBeforeDue,
+                          inspectedSoa.amountBeforeDue
+                        ) ||
+                        inspectOverrides.payType.trim() !==
+                          (inspectedSoa.recommendedPayType || 'Online')) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setInspectOverrides({
+                              totalDue: inspectedSoa.totalDue,
+                              dueDate:
+                                parseSheetDateToIso(inspectedSoa.dueDate) || inspectedSoa.dueDate,
+                              amountBeforeDue: inspectedSoa.amountBeforeDue,
+                              payType: inspectedSoa.recommendedPayType || 'Online',
+                              status: 'Pending',
+                            });
+                            setInspectError(null);
+                          }}
+                          className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700 hover:underline"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          Reset to Original
+                        </button>
+                      )}
+                    </div>
+                    <p className="mt-1 text-[11px] leading-snug text-slate-600">
+                      Customize <span className="font-medium text-slate-800">Total Amount</span> or{' '}
+                      <span className="font-medium text-slate-800">Due Date</span> for{' '}
+                      <span className="font-mono">Online_Payment</span> only. Original SOA record
+                      will not be changed.
                     </p>
+
+                    {inspectError && (
+                      <div
+                        role="alert"
+                        className="mt-2 rounded border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] font-medium text-red-800"
+                      >
+                        {inspectError}
+                      </div>
+                    )}
+
+                    <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      <div>
+                        <div className="flex items-center justify-between gap-1">
+                          <label
+                            htmlFor="inspect-override-total"
+                            className="block text-[11px] font-medium text-slate-700"
+                          >
+                            Total Amount (₱)
+                          </label>
+                          {inspectedSoa.amountBeforeDue && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setInspectOverrides((prev) => ({
+                                  ...prev,
+                                  totalDue: inspectedSoa.amountBeforeDue,
+                                }));
+                                setInspectError(null);
+                              }}
+                              className="text-[10px] font-medium text-blue-700 hover:underline"
+                            >
+                              Use Before Due
+                            </button>
+                          )}
+                        </div>
+                        <input
+                          id="inspect-override-total"
+                          type="text"
+                          inputMode="decimal"
+                          value={inspectOverrides.totalDue}
+                          onChange={(e) => {
+                            setInspectOverrides((prev) => ({ ...prev, totalDue: e.target.value }));
+                            setInspectError(null);
+                          }}
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-right font-mono text-xs font-semibold text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        />
+                        <p className="mt-0.5 text-[10px] text-slate-500">
+                          Original SOA: {formatPesoDisplay(inspectedSoa.totalDue)}
+                        </p>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="inspect-override-due"
+                          className="block text-[11px] font-medium text-slate-700"
+                        >
+                          Due Date
+                        </label>
+                        <input
+                          id="inspect-override-due"
+                          type="date"
+                          value={
+                            parseSheetDateToIso(inspectOverrides.dueDate) ||
+                            inspectOverrides.dueDate
+                          }
+                          onChange={(e) => {
+                            setInspectOverrides((prev) => ({ ...prev, dueDate: e.target.value }));
+                            setInspectError(null);
+                          }}
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        />
+                        <p className="mt-0.5 text-[10px] text-slate-500">
+                          Original SOA: {inspectedSoa.dueDate || '—'}
+                        </p>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="inspect-override-before-due"
+                          className="block text-[11px] font-medium text-slate-700"
+                        >
+                          Amount Before Due (₱)
+                        </label>
+                        <input
+                          id="inspect-override-before-due"
+                          type="text"
+                          inputMode="decimal"
+                          value={inspectOverrides.amountBeforeDue}
+                          onChange={(e) => {
+                            setInspectOverrides((prev) => ({
+                              ...prev,
+                              amountBeforeDue: e.target.value,
+                            }));
+                            setInspectError(null);
+                          }}
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-right font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="inspect-override-paytype"
+                          className="block text-[11px] font-medium text-slate-700"
+                        >
+                          Pay Type
+                        </label>
+                        <input
+                          id="inspect-override-paytype"
+                          type="text"
+                          list="ubpp-online-paytype-list"
+                          value={inspectOverrides.payType}
+                          onChange={(e) => {
+                            setInspectOverrides((prev) => ({ ...prev, payType: e.target.value }));
+                            setInspectError(null);
+                          }}
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        />
+                      </div>
+                    </div>
                   </div>
-                  <div>
-                    <p className="text-[11px] font-medium text-slate-500">Suggested Pay Type</p>
-                    <p
-                      className={`mt-1 text-sm font-semibold ${
-                        isOnlinePayMethod(inspectedSoa.recommendedPayType)
-                          ? 'text-emerald-700'
-                          : inspectedSoa.recommendedPayType
-                          ? 'text-slate-800'
-                          : 'text-slate-400'
-                      }`}
-                    >
-                      {inspectedSoa.recommendedPayType || 'Unassigned'}
-                    </p>
-                  </div>
-                </div>
+                )}
 
                 {/* Account & Payee Metadata */}
                 <div className="divide-y divide-slate-100 px-5 py-2">
@@ -1169,7 +1879,10 @@ export function OnlinePaymentWorkbench({
               <div className="flex items-center gap-2.5">
                 <button
                   type="button"
-                  onClick={() => setInspectedSoa(null)}
+                  onClick={() => {
+                    setInspectedSoa(null);
+                    setInspectError(null);
+                  }}
                   className="rounded-md border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap"
                 >
                   Close
@@ -1183,7 +1896,7 @@ export function OnlinePaymentWorkbench({
                 ) : (
                   <button
                     type="button"
-                    onClick={() => requestAddRecordsToOnlinePayment([inspectedSoa])}
+                    onClick={handleConfirmAddFromInspect}
                     className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-4 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-800 whitespace-nowrap"
                   >
                     <Plus className="h-3.5 w-3.5" />
@@ -1195,6 +1908,347 @@ export function OnlinePaymentWorkbench({
           </div>
         </div>
       )}
+
+      {/* POST-POSTING ONLINE PAYMENT OVERWRITE MODAL (z-40 so ConfirmModal z-50 stacks above) */}
+      {editingOnlineRow && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-online-payment-title"
+          className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/50 p-3 sm:p-5"
+          onClick={() => {
+            setEditingOnlineRow(null);
+            setEditOnlineError(null);
+          }}
+        >
+          <div
+            className="flex h-[88vh] max-h-[840px] w-full max-w-6xl flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className="flex items-center justify-between gap-4 border-b border-slate-200 bg-white px-5 py-3.5 shrink-0">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                  <h2
+                    id="edit-online-payment-title"
+                    className="font-display text-base font-semibold tracking-tight text-slate-900"
+                  >
+                    Overwrite Online Payment Details
+                  </h2>
+                  <span className="font-mono text-xs font-medium text-slate-500">
+                    {editingOnlineRow.soaId}
+                  </span>
+                  <span className="text-slate-300" aria-hidden="true">·</span>
+                  <span className="font-mono text-xs text-slate-500 tabular-nums">
+                    Online_Payment Row #{editingOnlineRow.rowIndex}
+                  </span>
+                </div>
+                <p className="mt-0.5 truncate text-xs text-slate-500">
+                  {editingOnlineRow.payee || 'Unassigned Payee'} ·{' '}
+                  <span className="font-mono text-slate-700">{editingOnlineRow.accountNo}</span> ·{' '}
+                  {editingOnlineRow.month} {editingOnlineRow.year}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingOnlineRow(null);
+                  setEditOnlineError(null);
+                }}
+                aria-label="Close overwrite modal"
+                className="rounded-md p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 shrink-0"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Modal Split Body */}
+            <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[430px_minmax(0,1fr)]">
+              <div className="overflow-y-auto border-b border-slate-200 bg-white p-5 lg:border-r lg:border-b-0">
+                <div className="rounded-md border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs text-blue-950">
+                  Edits update <span className="font-semibold">ONLY</span> row #
+                  {editingOnlineRow.rowIndex} of{' '}
+                  <span className="font-mono font-semibold">Online_Payment</span>. The original{' '}
+                  <span className="font-mono font-semibold">SOA</span> record remains unchanged.
+                </div>
+
+                {editOnlineError && (
+                  <div
+                    role="alert"
+                    className="mt-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-800"
+                  >
+                    {editOnlineError}
+                  </div>
+                )}
+
+                <div className="mt-4 space-y-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                      Editable Payment Fields
+                    </h3>
+                    {matchedOriginalSoaForEdit && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditOnlineForm((prev) => ({
+                            ...prev,
+                            totalDue: matchedOriginalSoaForEdit.totalDue,
+                            dueDate:
+                              parseSheetDateToIso(matchedOriginalSoaForEdit.dueDate) ||
+                              matchedOriginalSoaForEdit.dueDate,
+                            amountBeforeDue: matchedOriginalSoaForEdit.amountBeforeDue,
+                            payType:
+                              matchedOriginalSoaForEdit.recommendedPayType || prev.payType,
+                          }));
+                          setEditOnlineError(null);
+                        }}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700 hover:underline"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        Reset to Original SOA
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Total Amount / Total Due */}
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="edit-online-total"
+                        className="block text-xs font-medium text-slate-700"
+                      >
+                        Total Amount / Total Due (₱) <span className="text-red-600">*</span>
+                      </label>
+                      {(editingOnlineRow.amountBeforeDue ||
+                        matchedOriginalSoaForEdit?.amountBeforeDue) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const val =
+                              editOnlineForm.amountBeforeDue ||
+                              editingOnlineRow.amountBeforeDue ||
+                              matchedOriginalSoaForEdit?.amountBeforeDue ||
+                              '';
+                            if (val) {
+                              setEditOnlineForm((prev) => ({ ...prev, totalDue: val }));
+                              setEditOnlineError(null);
+                            }
+                          }}
+                          className="text-[11px] font-medium text-blue-700 hover:underline"
+                        >
+                          Use Before Due
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      id="edit-online-total"
+                      type="text"
+                      inputMode="decimal"
+                      value={editOnlineForm.totalDue}
+                      onChange={(e) => {
+                        setEditOnlineForm((prev) => ({ ...prev, totalDue: e.target.value }));
+                        setEditOnlineError(null);
+                      }}
+                      className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-right font-mono text-sm font-semibold text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                    />
+                    {matchedOriginalSoaForEdit && (
+                      <p className="mt-0.5 text-[11px] text-slate-500">
+                        Original SOA Total Due:{' '}
+                        <span className="font-mono font-medium text-slate-700">
+                          {formatPesoDisplay(matchedOriginalSoaForEdit.totalDue)}
+                        </span>
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Due Date */}
+                  <div>
+                    <label
+                      htmlFor="edit-online-due"
+                      className="block text-xs font-medium text-slate-700"
+                    >
+                      Due Date
+                    </label>
+                    <input
+                      id="edit-online-due"
+                      type="date"
+                      value={
+                        parseSheetDateToIso(editOnlineForm.dueDate) || editOnlineForm.dueDate
+                      }
+                      onChange={(e) => {
+                        setEditOnlineForm((prev) => ({ ...prev, dueDate: e.target.value }));
+                        setEditOnlineError(null);
+                      }}
+                      className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                    />
+                    {matchedOriginalSoaForEdit && (
+                      <p className="mt-0.5 text-[11px] text-slate-500">
+                        Original SOA Due Date:{' '}
+                        <span className="font-mono font-medium text-slate-700">
+                          {matchedOriginalSoaForEdit.dueDate || '—'}
+                        </span>
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Amount Before Due */}
+                  <div>
+                    <label
+                      htmlFor="edit-online-before-due"
+                      className="block text-xs font-medium text-slate-700"
+                    >
+                      Amount Before Due (₱)
+                    </label>
+                    <input
+                      id="edit-online-before-due"
+                      type="text"
+                      inputMode="decimal"
+                      value={editOnlineForm.amountBeforeDue}
+                      onChange={(e) => {
+                        setEditOnlineForm((prev) => ({
+                          ...prev,
+                          amountBeforeDue: e.target.value,
+                        }));
+                        setEditOnlineError(null);
+                      }}
+                      className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-right font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label
+                        htmlFor="edit-online-paytype"
+                        className="block text-xs font-medium text-slate-700"
+                      >
+                        Pay Type
+                      </label>
+                      <input
+                        id="edit-online-paytype"
+                        type="text"
+                        list="ubpp-online-paytype-list"
+                        value={editOnlineForm.payType}
+                        onChange={(e) =>
+                          setEditOnlineForm((prev) => ({ ...prev, payType: e.target.value }))
+                        }
+                        className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="edit-online-status"
+                        className="block text-xs font-medium text-slate-700"
+                      >
+                        Status
+                      </label>
+                      <input
+                        id="edit-online-status"
+                        type="text"
+                        list="ubpp-online-status-list"
+                        value={editOnlineForm.status}
+                        onChange={(e) =>
+                          setEditOnlineForm((prev) => ({ ...prev, status: e.target.value }))
+                        }
+                        className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Read-only Linked SOA Reference */}
+                <div className="mt-5 border-t border-slate-100 pt-4">
+                  <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    Linked Reference (Read-Only)
+                  </h3>
+                  <dl className="mt-2 space-y-1.5 text-xs">
+                    <div className="flex justify-between gap-4">
+                      <dt className="text-slate-500">SOA ID</dt>
+                      <dd className="font-mono text-slate-800">{editingOnlineRow.soaId || '—'}</dd>
+                    </div>
+                    <div className="flex justify-between gap-4">
+                      <dt className="text-slate-500">Account No</dt>
+                      <dd className="font-mono font-medium text-slate-900">
+                        {editingOnlineRow.accountNo || '—'}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-4">
+                      <dt className="text-slate-500">Payee</dt>
+                      <dd className="text-right font-medium text-slate-800">
+                        {editingOnlineRow.payee || '—'}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-4">
+                      <dt className="text-slate-500">Developer</dt>
+                      <dd className="text-slate-800">{editingOnlineRow.developer || '—'}</dd>
+                    </div>
+                    <div className="flex justify-between gap-4">
+                      <dt className="text-slate-500">Period</dt>
+                      <dd className="text-slate-800">
+                        {[editingOnlineRow.month, editingOnlineRow.year]
+                          .filter(Boolean)
+                          .join(' ') || '—'}
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
+              </div>
+
+              {/* Right Column: Scanned Bill Viewer */}
+              <div className="min-h-[340px] min-w-0 bg-slate-50">
+                <ScannedBillViewer
+                  link={editingOnlineRow.link || matchedOriginalSoaForEdit?.link || ''}
+                  title={`${editingOnlineRow.accountNo} — ${
+                    editingOnlineRow.payee || editingOnlineRow.type
+                  }`}
+                  subtitle={`${editingOnlineRow.month} ${editingOnlineRow.year} · ${editingOnlineRow.soaId}`}
+                />
+              </div>
+            </div>
+
+            {/* Modal Footer */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-5 py-3 shrink-0">
+              <p className="text-xs text-slate-500">
+                Overwrites row #{editingOnlineRow.rowIndex} in{' '}
+                <span className="font-mono text-slate-700">Online_Payment</span> only.
+              </p>
+
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingOnlineRow(null);
+                    setEditOnlineError(null);
+                  }}
+                  className="rounded-md border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveOnlineRowOverwrite}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-4 py-1.5 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  Save Changes
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <datalist id="ubpp-online-paytype-list">
+        {ONLINE_PAYMENT_PAY_TYPE_OPTIONS.map((opt) => (
+          <option key={opt} value={opt} />
+        ))}
+      </datalist>
+      <datalist id="ubpp-online-status-list">
+        {ONLINE_PAYMENT_STATUS_OPTIONS.map((opt) => (
+          <option key={opt} value={opt} />
+        ))}
+      </datalist>
     </main>
   );
 }

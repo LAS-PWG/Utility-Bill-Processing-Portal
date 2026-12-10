@@ -1,11 +1,15 @@
+import { Moon, Sun } from 'lucide-react';
 import { PortalRoute } from '../types/navigation';
 import { PortalLogo } from './PortalLogo';
 
 interface TopBarProps {
   activeRoute: PortalRoute;
   canAccessSoa: boolean;
+  canAccessSoaDirectory: boolean;
   canAccessOnlinePayment: boolean;
   canAccessAdmin: boolean;
+  theme: 'light' | 'dark';
+  onToggleTheme: () => void;
   onNavigate: (route: PortalRoute) => void;
   onSignOut: () => void;
 }
@@ -13,14 +17,18 @@ interface TopBarProps {
 export function TopBar({
   activeRoute,
   canAccessSoa,
+  canAccessSoaDirectory,
   canAccessOnlinePayment,
   canAccessAdmin,
+  theme,
+  onToggleTheme,
   onNavigate,
   onSignOut,
 }: TopBarProps) {
   const navItems: Array<{ route: PortalRoute; label: string; visible: boolean }> = [
     { route: 'welcome', label: 'Welcome', visible: true },
     { route: 'soa_processing', label: 'SOA Processing', visible: canAccessSoa },
+    { route: 'soa_directory', label: 'SOA', visible: canAccessSoaDirectory },
     { route: 'online_payment', label: 'Online Payment', visible: canAccessOnlinePayment },
     { route: 'admin', label: 'Admin Dashboard', visible: canAccessAdmin },
     { route: 'password', label: 'Change Password', visible: true },
@@ -68,8 +76,29 @@ export function TopBar({
             })}
         </nav>
 
-        {/* Zone 3: Single primary action */}
-        <div className="shrink-0">
+        {/* Zone 3: Theme toggle + primary action */}
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onToggleTheme}
+            aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+            aria-pressed={theme === 'dark'}
+            title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-blue-700 whitespace-nowrap shrink-0"
+          >
+            {theme === 'dark' ? (
+              <>
+                <Sun className="h-3.5 w-3.5 text-amber-500" />
+                <span>Light</span>
+              </>
+            ) : (
+              <>
+                <Moon className="h-3.5 w-3.5 text-slate-600" />
+                <span>Dark</span>
+              </>
+            )}
+          </button>
+
           <button
             type="button"
             onClick={onSignOut}

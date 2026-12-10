@@ -20,6 +20,10 @@ export function BlankWelcomeView({ user, defaultsMap, onNavigate }: BlankWelcome
   const canAccessSoa = effectiveModules.some((m) => m.key === ModuleKey.BillsIntake);
   const canAccessOnlinePayment =
     canAccessSoa || effectiveModules.some((m) => m.key === ModuleKey.PaymentBatching);
+  const canAccessSoaDirectory =
+    canAccessSoa ||
+    canAccessOnlinePayment ||
+    effectiveModules.some((m) => m.key === ModuleKey.AuditReports);
 
   return (
     <main className="mx-auto max-w-[1200px] px-6 py-12 lg:px-8 lg:py-16">
@@ -52,6 +56,16 @@ export function BlankWelcomeView({ user, defaultsMap, onNavigate }: BlankWelcome
                 className="inline-flex items-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 whitespace-nowrap shrink-0"
               >
                 Open SOA Processing
+                <ArrowRight className="h-4 w-4" />
+              </button>
+            )}
+            {canAccessSoaDirectory && (
+              <button
+                type="button"
+                onClick={() => onNavigate('soa_directory')}
+                className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 whitespace-nowrap shrink-0"
+              >
+                View SOA
                 <ArrowRight className="h-4 w-4" />
               </button>
             )}

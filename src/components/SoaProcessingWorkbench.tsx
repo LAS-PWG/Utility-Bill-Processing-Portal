@@ -71,6 +71,8 @@ function buildEmptyManualForm(
     month,
     accountNo: '',
     payee: '',
+    site: '',
+    dateSubmitted: '',
     link: '',
     developer: '',
     from: '',
@@ -93,6 +95,8 @@ function buildPrefillFormFromForProcess(item: ForProcessItem): SoaFormValues {
     month: item.inferredMonth,
     accountNo: item.accountNo,
     payee: item.payee,
+    site: item.site,
+    dateSubmitted: item.dateSubmitted,
     link: item.driveLink,
     developer: item.developer,
     from: item.prefillFrom,
@@ -115,6 +119,8 @@ function buildFormFromSoaRecord(record: SoaRecord): SoaFormValues {
     month: record.month || SOA_MONTH_OPTIONS[new Date().getMonth()],
     accountNo: record.accountNo,
     payee: record.payee,
+    site: record.site,
+    dateSubmitted: record.dateSubmitted,
     link: record.link,
     developer: record.developer,
     from: record.from,
@@ -297,6 +303,8 @@ export function SoaProcessingWorkbench({
         item.site.toLowerCase().includes(q) ||
         item.payee.toLowerCase().includes(q) ||
         item.developer.toLowerCase().includes(q) ||
+        item.recommendedPayType.toLowerCase().includes(q) ||
+        item.dateSubmitted.toLowerCase().includes(q) ||
         item.inferredMonth.toLowerCase().includes(q) ||
         item.inferredYear.toLowerCase().includes(q) ||
         item.requestId.toLowerCase().includes(q)
@@ -311,6 +319,9 @@ export function SoaProcessingWorkbench({
         item.accountNo.toLowerCase().includes(q) ||
         item.payee.toLowerCase().includes(q) ||
         item.developer.toLowerCase().includes(q) ||
+        item.recommendedPayType.toLowerCase().includes(q) ||
+        item.site.toLowerCase().includes(q) ||
+        item.dateSubmitted.toLowerCase().includes(q) ||
         item.inferredMonth.toLowerCase().includes(q) ||
         item.inferredYear.toLowerCase().includes(q) ||
         item.requestId.toLowerCase().includes(q) ||
@@ -330,6 +341,8 @@ export function SoaProcessingWorkbench({
       (r) =>
         r.accountNo.toLowerCase().includes(q) ||
         r.payee.toLowerCase().includes(q) ||
+        r.site.toLowerCase().includes(q) ||
+        r.dateSubmitted.toLowerCase().includes(q) ||
         r.developer.toLowerCase().includes(q) ||
         r.type.toLowerCase().includes(q) ||
         r.month.toLowerCase().includes(q) ||
@@ -410,6 +423,9 @@ export function SoaProcessingWorkbench({
           }
           if (!prev.payee.trim() && match.payee) {
             next.payee = match.payee;
+          }
+          if (!prev.site.trim() && match.site) {
+            next.site = match.site;
           }
         }
       }
@@ -839,21 +855,44 @@ export function SoaProcessingWorkbench({
                             {item.developer || item.site}
                           </span>
                         </div>
-                        {(item.unreadableFields.length > 0 || item.hasMathWarning) && (
-                          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
-                            {item.unreadableFields.length > 0 && (
-                              <span className="font-medium text-amber-700 tabular-nums">
-                                {item.unreadableFields.length} unreadable
-                              </span>
-                            )}
-                            {item.unreadableFields.length > 0 && item.hasMathWarning && (
-                              <span className="text-slate-300" aria-hidden="true">·</span>
-                            )}
-                            {item.hasMathWarning && (
-                              <span className="font-medium text-red-700">Total mismatch</span>
+                        <div className="mt-1 flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                            <span
+                              className={
+                                isOnlinePayMethod(item.recommendedPayType)
+                                  ? 'font-medium text-emerald-700'
+                                  : item.recommendedPayType
+                                  ? 'font-medium text-slate-600'
+                                  : 'text-slate-400'
+                              }
+                            >
+                              {item.recommendedPayType || 'Unassigned'}
+                            </span>
+                            {item.dateSubmitted && (
+                              <>
+                                <span className="text-slate-300" aria-hidden="true">·</span>
+                                <span className="font-mono text-slate-500 tabular-nums whitespace-nowrap">
+                                  Submitted {item.dateSubmitted}
+                                </span>
+                              </>
                             )}
                           </div>
-                        )}
+                          {(item.unreadableFields.length > 0 || item.hasMathWarning) && (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {item.unreadableFields.length > 0 && (
+                                <span className="font-medium text-amber-700 tabular-nums">
+                                  {item.unreadableFields.length} unreadable
+                                </span>
+                              )}
+                              {item.unreadableFields.length > 0 && item.hasMathWarning && (
+                                <span className="text-slate-300" aria-hidden="true">·</span>
+                              )}
+                              {item.hasMathWarning && (
+                                <span className="font-medium text-red-700">Total mismatch</span>
+                              )}
+                            </div>
+                          )}
+                        </div>
                       </button>
                     );
                   })
@@ -941,14 +980,37 @@ export function SoaProcessingWorkbench({
                             {item.developer || item.site}
                           </span>
                         </div>
-                        {primaryMatch && (
-                          <p className="mt-1 truncate text-[11px] font-medium text-amber-800">
-                            Exists in {primaryMatch.source} · {primaryMatch.referenceId}
-                            {item.duplicateMatches.length > 1
-                              ? ` (+${item.duplicateMatches.length - 1} more)`
-                              : ''}
-                          </p>
-                        )}
+                        <div className="mt-1 flex items-center justify-between gap-2 text-[11px]">
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span
+                              className={
+                                isOnlinePayMethod(item.recommendedPayType)
+                                  ? 'font-medium text-emerald-700'
+                                  : item.recommendedPayType
+                                  ? 'font-medium text-slate-600'
+                                  : 'text-slate-400'
+                              }
+                            >
+                              {item.recommendedPayType || 'Unassigned'}
+                            </span>
+                            {item.dateSubmitted && (
+                              <>
+                                <span className="text-slate-300" aria-hidden="true">·</span>
+                                <span className="font-mono text-slate-500 tabular-nums">
+                                  Sub {item.dateSubmitted}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                          {primaryMatch && (
+                            <p className="truncate font-medium text-amber-800">
+                              Exists in {primaryMatch.source} · {primaryMatch.referenceId}
+                              {item.duplicateMatches.length > 1
+                                ? ` (+${item.duplicateMatches.length - 1} more)`
+                                : ''}
+                            </p>
+                          )}
+                        </div>
                       </button>
                     );
                   })
@@ -1078,11 +1140,13 @@ export function SoaProcessingWorkbench({
                               </>
                             )}
                           </div>
-                          {record.dueDate && (
-                            <span className="font-mono tabular-nums whitespace-nowrap shrink-0">
-                              Due {record.dueDate}
-                            </span>
-                          )}
+                          <div className="flex items-center gap-1.5 shrink-0 font-mono tabular-nums whitespace-nowrap">
+                            {record.dateSubmitted && <span>Sub {record.dateSubmitted}</span>}
+                            {record.dateSubmitted && record.dueDate && (
+                              <span className="text-slate-300" aria-hidden="true">·</span>
+                            )}
+                            {record.dueDate && <span>Due {record.dueDate}</span>}
+                          </div>
                         </div>
                       </button>
                     );
@@ -1145,6 +1209,26 @@ export function SoaProcessingWorkbench({
                         <span className="mx-1.5" aria-hidden="true">·</span>
                         <span>{selection.item.payee || selection.item.site}</span>
                         <span className="mx-1.5" aria-hidden="true">·</span>
+                        <span
+                          className={
+                            isOnlinePayMethod(selection.item.recommendedPayType)
+                              ? 'font-medium text-emerald-700'
+                              : selection.item.recommendedPayType
+                              ? 'font-medium text-slate-700'
+                              : 'text-slate-400'
+                          }
+                        >
+                          {selection.item.recommendedPayType || 'Pay Method Unassigned'}
+                        </span>
+                        {selection.item.dateSubmitted && (
+                          <>
+                            <span className="mx-1.5" aria-hidden="true">·</span>
+                            <span className="tabular-nums">
+                              Submitted {selection.item.dateSubmitted}
+                            </span>
+                          </>
+                        )}
+                        <span className="mx-1.5" aria-hidden="true">·</span>
                         <span className="tabular-nums">For_Process Row #{selection.item.rowIndex}</span>
                       </>
                     )}
@@ -1153,6 +1237,14 @@ export function SoaProcessingWorkbench({
                         <span className="font-mono">{selection.record.soaId}</span>
                         <span className="mx-1.5" aria-hidden="true">·</span>
                         <span className="tabular-nums">SOA Row #{selection.record.rowIndex}</span>
+                        {selection.record.dateSubmitted && (
+                          <>
+                            <span className="mx-1.5" aria-hidden="true">·</span>
+                            <span className="tabular-nums">
+                              Submitted {selection.record.dateSubmitted}
+                            </span>
+                          </>
+                        )}
                         <span className="mx-1.5" aria-hidden="true">·</span>
                         <span>No RFP linked</span>
                       </>
@@ -1528,6 +1620,43 @@ export function SoaProcessingWorkbench({
                             <option key={payeeName} value={payeeName} />
                           ))}
                         </datalist>
+                      </div>
+
+                      {/* Site (Optional) */}
+                      <div>
+                        <label
+                          htmlFor="soa-site"
+                          className="block text-xs font-medium text-slate-700"
+                        >
+                          Site{' '}
+                          <span className="font-normal text-slate-400">(Optional)</span>
+                        </label>
+                        <input
+                          id="soa-site"
+                          type="text"
+                          value={form.site}
+                          onChange={(e) => updateField('site', e.target.value)}
+                          placeholder="e.g. B4, SJC"
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        />
+                      </div>
+
+                      {/* Date Submitted (Optional) */}
+                      <div>
+                        <label
+                          htmlFor="soa-date-submitted"
+                          className="block text-xs font-medium text-slate-700"
+                        >
+                          Date Submitted{' '}
+                          <span className="font-normal text-slate-400">(Optional)</span>
+                        </label>
+                        <input
+                          id="soa-date-submitted"
+                          type="date"
+                          value={form.dateSubmitted}
+                          onChange={(e) => updateField('dateSubmitted', e.target.value)}
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        />
                       </div>
 
                       {/* Link (Drive / Scanned Bill URL) */}

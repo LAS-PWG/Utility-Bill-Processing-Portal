@@ -1,5 +1,5 @@
 import { FormEvent, useState } from 'react';
-import { Eye, EyeOff, KeyRound, Lock, RefreshCw } from 'lucide-react';
+import { Eye, EyeOff, KeyRound, Lock, Moon, RefreshCw, Sun } from 'lucide-react';
 import { AccessLevel, ConfirmDialogState, ConnectionMode, PortalUser, SpreadsheetInspection, UserStatus } from '../types/portal';
 import { DatabaseConfig } from '../services/sheetsDatabase';
 import { PASSWORD_POLICY_MODE, hashPassword, validatePasswordStrength, verifyPassword } from '../utils/crypto';
@@ -23,6 +23,8 @@ interface LoginViewProps {
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
   onLoginSuccess: (user: PortalUser) => void;
   onRequirePasswordChange: (user: PortalUser) => void;
+  theme?: 'light' | 'dark';
+  onToggleTheme?: () => void;
 }
 
 export function LoginView({
@@ -42,6 +44,8 @@ export function LoginView({
   onRequestConfirm,
   onLoginSuccess,
   onRequirePasswordChange,
+  theme = 'light',
+  onToggleTheme,
 }: LoginViewProps) {
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
@@ -270,7 +274,30 @@ export function LoginView({
         </section>
 
         {/* Right authentication workspace */}
-        <main className="flex flex-col justify-center px-6 py-12 sm:px-12 lg:col-span-7 lg:px-20">
+        <main className="relative flex flex-col justify-center px-6 py-12 sm:px-12 lg:col-span-7 lg:px-20">
+          {onToggleTheme && (
+            <div className="mb-6 flex justify-end lg:absolute lg:top-6 lg:right-8 lg:mb-0">
+              <button
+                type="button"
+                onClick={onToggleTheme}
+                aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+                aria-pressed={theme === 'dark'}
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-blue-700"
+              >
+                {theme === 'dark' ? (
+                  <>
+                    <Sun className="h-3.5 w-3.5 text-amber-500" />
+                    <span>Light</span>
+                  </>
+                ) : (
+                  <>
+                    <Moon className="h-3.5 w-3.5 text-slate-600" />
+                    <span>Dark</span>
+                  </>
+                )}
+              </button>
+            </div>
+          )}
           <div className="mx-auto w-full max-w-md">
             {/* Database connection switcher */}
             <div className="mb-8 border-b border-slate-200 pb-6">

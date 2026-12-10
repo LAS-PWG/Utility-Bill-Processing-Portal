@@ -111,6 +111,8 @@ export interface ForProcessItem {
   developer: string;
   recommendedPayType: string;
   // Raw sheet display strings (for audit reference)
+  rawSubmittedAt: string;
+  dateSubmitted: string;
   rawBillMonth: string;
   rawBillYear: string;
   rawCycleFrom: string;
@@ -152,6 +154,8 @@ export interface SoaRecord {
   month: string;
   accountNo: string;
   payee: string;
+  site: string;
+  dateSubmitted: string;
   link: string;
   developer: string;
   from: string; // normalized YYYY-MM-DD if parseable, else raw
@@ -190,6 +194,14 @@ export interface OnlinePaymentRecord {
   cells: Record<string, string>;
 }
 
+export interface OnlinePaymentOverride {
+  dueDate?: string;
+  totalDue?: string;
+  amountBeforeDue?: string;
+  payType?: string;
+  status?: string;
+}
+
 export interface PayMethodLookupEntry {
   payee: string;
   payMethod: string;
@@ -210,6 +222,8 @@ export interface SoaFormValues {
   month: string;
   accountNo: string;
   payee: string;
+  site: string;
+  dateSubmitted: string;
   link: string;
   developer: string;
   from: string;

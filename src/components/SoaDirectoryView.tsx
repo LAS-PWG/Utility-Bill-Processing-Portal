@@ -1,0 +1,1704 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Ban,
+  Calculator,
+  CheckCircle2,
+  ExternalLink,
+  Eye,
+  Pencil,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Search,
+  X,
+} from 'lucide-react';
+import {
+  BillingWorkspaceSnapshot,
+  SOA_CANCELLED_TYPE,
+  SOA_MONTH_OPTIONS,
+  SoaFormValues,
+  SoaRecord,
+  isCancelledSoaType,
+} from '../types/billing';
+import { ConfirmDialogState, PortalUser } from '../types/portal';
+import {
+  cancelSoaRecord,
+  fetchBillingWorkspaceSnapshot,
+  findDuplicatesForForm,
+  formatPesoDisplay,
+  getCachedBillingSnapshot,
+  isOnlinePayMethod,
+  lookupRecommendedPayMethod,
+  normalizeAccountKey,
+  parseMoneyNumber,
+  parseSheetDateToIso,
+  patchSnapshotAfterCancelSoa,
+  patchSnapshotAfterUpdateSoa,
+  updateSoaRecord,
+} from '../services/billingService';
+import { DatabaseConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID } from '../services/sheetsDatabase';
+import { ScannedBillViewer } from './ScannedBillViewer';
+
+interface SoaDirectoryViewProps {
+  currentUser: PortalUser;
+  dbConfig: DatabaseConfig;
+  canEdit: boolean;
+  onRequestConfirm: (dialog: ConfirmDialogState) => void;
+}
+
+type StatusFilter =
+  | 'all'
+  | 'active'
+  | 'no_rfp'
+  | 'with_rfp'
+  | 'online_payment'
+  | 'cancelled';
+
+type ModalMode = 'view' | 'edit';
+
+const STATUS_PILLS: Array<{ key: StatusFilter; label: string }> = [
+  { key: 'all', label: 'All' },
+  { key: 'active', label: 'Active' },
+  { key: 'no_rfp', label: 'No RFP' },
+  { key: 'with_rfp', label: 'With RFP' },
+  { key: 'online_payment', label: 'In Online Payment' },
+  { key: 'cancelled', label: 'Cancelled' },
+];
+
+function compareTextAsc(a: string, b: string): number {
+  const normA = (a || '').trim();
+  const normB = (b || '').trim();
+  if (!normA && !normB) return 0;
+  if (!normA) return 1;
+  if (!normB) return -1;
+  return normA.localeCompare(normB, undefined, { numeric: true, sensitivity: 'base' });
+}
+
+function compareIsoDateAsc(a: string, b: string): number {
+  const normA = parseSheetDateToIso(a) || (a || '').trim();
+  const normB = parseSheetDateToIso(b) || (b || '').trim();
+  if (!normA && !normB) return 0;
+  if (!normA) return 1;
+  if (!normB) return -1;
+  return normA.localeCompare(normB);
+}
+
+function buildFormFromSoaRecord(record: SoaRecord): SoaFormValues {
+  return {
+    soaId: record.soaId,
+    type: record.type || 'Bills',
+    year: record.year,
+    month: record.month || SOA_MONTH_OPTIONS[new Date().getMonth()],
+    accountNo: record.accountNo,
+    payee: record.payee,
+    site: record.site,
+    dateSubmitted: record.dateSubmitted,
+    link: record.link,
+    developer: record.developer,
+    from: record.from,
+    to: record.to,
+    dueDate: record.dueDate,
+    gracePeriod: record.gracePeriod,
+    consumption: record.consumption,
+    arrear: record.arrear,
+    currentDue: record.currentDue,
+    amountBeforeDue: record.amountBeforeDue,
+    totalDue: record.totalDue,
+  };
+}
+
+function validateSoaForm(form: SoaFormValues): string | null {
+  if (!form.soaId.trim()) return 'SOA ID is required.';
+  if (!form.type.trim()) return 'Transaction Type is required.';
+  if (!/^\d{4}$/.test(form.year.trim())) return 'Enter a valid 4-digit billing Year.';
+  if (!form.month.trim()) return 'Select a billing Month.';
+  if (!form.accountNo.trim()) return 'Account No is required.';
+  if (!form.payee.trim()) return 'Payee is required.';
+  if (!form.developer.trim()) return 'Developer is required.';
+
+  if (!isCancelledSoaType(form.type)) {
+    if (!form.from.trim()) return 'Billing Cycle From date is required.';
+    if (!form.to.trim()) return 'Billing Cycle To date is required.';
+    if (!form.dueDate.trim()) return 'Due Date is required.';
+    if (parseMoneyNumber(form.currentDue) === null) {
+      return 'Enter a valid Current Due amount.';
+    }
+    if (parseMoneyNumber(form.totalDue) === null) {
+      return 'Enter a valid Total Due amount.';
+    }
+  }
+  return null;
+}
+
+/**
+ * Dedicated SOA directory tab for viewing, searching, filtering, and editing SOA records.
+ */
+export function SoaDirectoryView({
+  currentUser,
+  dbConfig,
+  canEdit,
+  onRequestConfirm,
+}: SoaDirectoryViewProps) {
+  const [snapshot, setSnapshot] = useState<BillingWorkspaceSnapshot | null>(() =>
+    getCachedBillingSnapshot(dbConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID)
+  );
+  const [isLoading, setIsLoading] = useState(() =>
+    !getCachedBillingSnapshot(dbConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID)
+  );
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+
+  // Search & filter controls
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [yearFilter, setYearFilter] = useState('');
+  const [monthFilter, setMonthFilter] = useState('');
+  const [typeFilter, setTypeFilter] = useState('');
+  const [payMethodFilter, setPayMethodFilter] = useState('');
+  const [developerFilter, setDeveloperFilter] = useState('');
+
+  // View / Edit Modal state
+  const [selectedRecord, setSelectedRecord] = useState<SoaRecord | null>(null);
+  const [modalMode, setModalMode] = useState<ModalMode>('view');
+  const [form, setForm] = useState<SoaFormValues | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const loadDirectory = useCallback(
+    async (forceRefresh = false) => {
+      setIsLoading(true);
+      setLoadError(null);
+      try {
+        const next = await fetchBillingWorkspaceSnapshot(
+          dbConfig,
+          DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+          { forceRefresh }
+        );
+        setSnapshot(next);
+        setSelectedRecord((prev) => {
+          if (!prev) return null;
+          const refreshed = next.soaAll.find((r) => r.rowIndex === prev.rowIndex) || null;
+          if (refreshed) {
+            setForm(buildFormFromSoaRecord(refreshed));
+          }
+          return refreshed;
+        });
+      } catch (err) {
+        setLoadError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to load SOA records from Utility Bill V2027.'
+        );
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [dbConfig]
+  );
+
+  useEffect(() => {
+    void loadDirectory(false);
+  }, [loadDirectory]);
+
+  useEffect(() => {
+    if (!selectedRecord) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSelectedRecord(null);
+        setForm(null);
+        setFormError(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedRecord]);
+
+  const soaAll = snapshot?.soaAll || [];
+
+  const summaryCounts = useMemo(() => {
+    let active = 0;
+    let noRfp = 0;
+    let withRfp = 0;
+    let inOnlinePayment = 0;
+    let cancelled = 0;
+
+    for (const r of soaAll) {
+      if (r.isCancelled) {
+        cancelled += 1;
+      } else {
+        active += 1;
+        if (r.hasRfp) {
+          withRfp += 1;
+        } else {
+          noRfp += 1;
+        }
+        if (r.isInOnlinePayment) {
+          inOnlinePayment += 1;
+        }
+      }
+    }
+
+    return {
+      total: soaAll.length,
+      active,
+      noRfp,
+      withRfp,
+      inOnlinePayment,
+      cancelled,
+    };
+  }, [soaAll]);
+
+  const filterOptions = useMemo(() => {
+    const years = new Set<string>();
+    const months = new Set<string>();
+    const types = new Set<string>();
+    const payMethods = new Set<string>();
+    const developers = new Set<string>();
+
+    for (const r of soaAll) {
+      if (r.year) years.add(r.year);
+      if (r.month) months.add(r.month);
+      if (r.type) types.add(r.type);
+      if (r.recommendedPayType) payMethods.add(r.recommendedPayType);
+      if (r.developer) developers.add(r.developer);
+    }
+
+    const monthOrder = new Map<string, number>(
+      SOA_MONTH_OPTIONS.map((m, i) => [m.toLowerCase(), i])
+    );
+
+    return {
+      years: Array.from(years).sort((a, b) => b.localeCompare(a)),
+      months: Array.from(months).sort(
+        (a, b) =>
+          (monthOrder.get(a.toLowerCase()) ?? 99) - (monthOrder.get(b.toLowerCase()) ?? 99)
+      ),
+      types: Array.from(types).sort((a, b) => a.localeCompare(b)),
+      payMethods: Array.from(payMethods).sort((a, b) => a.localeCompare(b)),
+      developers: Array.from(developers).sort((a, b) => a.localeCompare(b)),
+    };
+  }, [soaAll]);
+
+  const hasActiveFilters = Boolean(
+    searchQuery.trim() ||
+      statusFilter !== 'all' ||
+      yearFilter ||
+      monthFilter ||
+      typeFilter ||
+      payMethodFilter ||
+      developerFilter
+  );
+
+  const resetFilters = () => {
+    setSearchQuery('');
+    setStatusFilter('all');
+    setYearFilter('');
+    setMonthFilter('');
+    setTypeFilter('');
+    setPayMethodFilter('');
+    setDeveloperFilter('');
+  };
+
+  const filteredRecords = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const filtered = soaAll.filter((r) => {
+      if (statusFilter === 'active' && r.isCancelled) return false;
+      if (statusFilter === 'no_rfp' && (r.isCancelled || r.hasRfp)) return false;
+      if (statusFilter === 'with_rfp' && (r.isCancelled || !r.hasRfp)) return false;
+      if (statusFilter === 'online_payment' && (r.isCancelled || !r.isInOnlinePayment)) {
+        return false;
+      }
+      if (statusFilter === 'cancelled' && !r.isCancelled) return false;
+
+      if (yearFilter && r.year !== yearFilter) return false;
+      if (monthFilter && r.month.toLowerCase() !== monthFilter.toLowerCase()) return false;
+      if (typeFilter && r.type.toLowerCase() !== typeFilter.toLowerCase()) return false;
+      if (payMethodFilter === '__UNASSIGNED__') {
+        if (r.recommendedPayType) return false;
+      } else if (
+        payMethodFilter &&
+        r.recommendedPayType.toLowerCase() !== payMethodFilter.toLowerCase()
+      ) {
+        return false;
+      }
+      if (developerFilter && r.developer.toLowerCase() !== developerFilter.toLowerCase()) {
+        return false;
+      }
+
+      if (!q) return true;
+      return (
+        r.soaId.toLowerCase().includes(q) ||
+        r.accountNo.toLowerCase().includes(q) ||
+        r.payee.toLowerCase().includes(q) ||
+        r.site.toLowerCase().includes(q) ||
+        r.developer.toLowerCase().includes(q) ||
+        r.month.toLowerCase().includes(q) ||
+        r.year.toLowerCase().includes(q) ||
+        r.type.toLowerCase().includes(q) ||
+        r.recommendedPayType.toLowerCase().includes(q) ||
+        r.dateSubmitted.toLowerCase().includes(q) ||
+        r.dueDate.toLowerCase().includes(q) ||
+        (r.matchedRfpRef || '').toLowerCase().includes(q) ||
+        r.totalDue.toLowerCase().includes(q)
+      );
+    });
+
+    // Default sort: Due Date -> Payee -> Developer -> Pay Method (tie-breaker: Account No)
+    return [...filtered].sort(
+      (a, b) =>
+        compareIsoDateAsc(a.dueDate, b.dueDate) ||
+        compareTextAsc(a.payee, b.payee) ||
+        compareTextAsc(a.developer, b.developer) ||
+        compareTextAsc(a.recommendedPayType, b.recommendedPayType) ||
+        compareTextAsc(a.accountNo, b.accountNo)
+    );
+  }, [
+    soaAll,
+    searchQuery,
+    statusFilter,
+    yearFilter,
+    monthFilter,
+    typeFilter,
+    payMethodFilter,
+    developerFilter,
+  ]);
+
+  const filteredTotalAmount = useMemo(() => {
+    return filteredRecords.reduce((sum, r) => {
+      if (r.isCancelled) return sum;
+      return sum + (parseMoneyNumber(r.totalDue) ?? 0);
+    }, 0);
+  }, [filteredRecords]);
+
+  // Lookup helpers for edit modal
+  const accountLookupByNorm = useMemo(() => {
+    const map = new Map<string, { developer: string; site: string; payee: string }>();
+    for (const entry of snapshot?.accountLookups || []) {
+      map.set(normalizeAccountKey(entry.accountNo), {
+        developer: entry.developer,
+        site: entry.site,
+        payee: entry.payee,
+      });
+    }
+    return map;
+  }, [snapshot]);
+
+  const payeeSuggestions = useMemo(() => {
+    const set = new Set<string>();
+    for (const entry of snapshot?.payMethodLookups || []) {
+      if (entry.payee) set.add(entry.payee);
+    }
+    for (const entry of snapshot?.accountLookups || []) {
+      if (entry.payee) set.add(entry.payee);
+    }
+    for (const r of soaAll) {
+      if (r.payee) set.add(r.payee);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [snapshot, soaAll]);
+
+  const transactionTypeOptions = useMemo(() => {
+    const base = snapshot?.transactionTypes || [
+      'Bills',
+      'Transfer Fee',
+      'Transaction Fee',
+      'Recon Fee',
+      'Membership Fee',
+      'Surcharge',
+      'Penalties',
+      'SD Update',
+      'LBC',
+    ];
+    const set = new Set<string>(base);
+    if (form?.type && !set.has(form.type)) {
+      set.add(form.type);
+    }
+    if (!Array.from(set).some((t) => isCancelledSoaType(t))) {
+      set.add(SOA_CANCELLED_TYPE);
+    }
+    return Array.from(set);
+  }, [snapshot, form?.type]);
+
+  const liveRecommendedPayMethod = useMemo(() => {
+    if (!snapshot || !form) return '';
+    return lookupRecommendedPayMethod(form.payee, snapshot.recommendedPayMethodMap);
+  }, [snapshot, form]);
+
+  const liveDuplicateMatches = useMemo(() => {
+    if (!selectedRecord || !form || modalMode !== 'edit') return [];
+    return findDuplicatesForForm(
+      snapshot,
+      form.accountNo,
+      form.year,
+      form.month,
+      form.type,
+      selectedRecord.rowIndex
+    );
+  }, [snapshot, selectedRecord, form, modalMode]);
+
+  const mathCheck = useMemo(() => {
+    if (!form) return null;
+    const arrear = parseMoneyNumber(form.arrear) ?? 0;
+    const current = parseMoneyNumber(form.currentDue);
+    const total = parseMoneyNumber(form.totalDue);
+    if (current === null || total === null) return null;
+    const expected = Number((arrear + current).toFixed(2));
+    const diff = Math.abs(expected - total);
+    if (diff <= 0.05) return null;
+    return { expected, diff };
+  }, [form]);
+
+  const openModal = (record: SoaRecord, mode: ModalMode) => {
+    setSelectedRecord(record);
+    setModalMode(mode === 'edit' && canEdit ? 'edit' : 'view');
+    setForm(buildFormFromSoaRecord(record));
+    setFormError(null);
+  };
+
+  const closeModal = () => {
+    setSelectedRecord(null);
+    setForm(null);
+    setFormError(null);
+  };
+
+  const updateField = <K extends keyof SoaFormValues>(key: K, value: SoaFormValues[K]) => {
+    setForm((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev, [key]: value };
+      if (key === 'accountNo') {
+        const match = accountLookupByNorm.get(normalizeAccountKey(String(value)));
+        if (match) {
+          if (!prev.developer.trim() && match.developer) next.developer = match.developer;
+          if (!prev.payee.trim() && match.payee) next.payee = match.payee;
+          if (!prev.site.trim() && match.site) next.site = match.site;
+        }
+      }
+      return next;
+    });
+    setFormError(null);
+  };
+
+  const handleSaveSoaEdit = () => {
+    if (!selectedRecord || !form || !canEdit) return;
+    const err = validateSoaForm(form);
+    if (err) {
+      setFormError(err);
+      return;
+    }
+
+    const targetRow = selectedRecord.rowIndex;
+    onRequestConfirm({
+      title: `Update SOA ${form.soaId}`,
+      description: `Saves your changes to row #${targetRow} of the SOA worksheet in Utility Bill V2027 (edited by ${currentUser.username}).`,
+      details: [
+        `Target: Utility Bill V2027 / SOA (Row #${targetRow})`,
+        `Type: ${form.type} · Period: ${form.month} ${form.year}`,
+        `Payee: ${form.payee} · Account: ${form.accountNo} (${form.developer})`,
+        `Due Date: ${form.dueDate || '—'} · Total Due: ${formatPesoDisplay(form.totalDue)}`,
+      ],
+      confirmLabel: 'Save SOA Changes',
+      tone: 'primary',
+      onConfirm: async () => {
+        await updateSoaRecord(
+          dbConfig,
+          targetRow,
+          form,
+          DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+          snapshot?.soaHeaders
+        );
+        setStatusNotice(`Updated SOA ${form.soaId} (row #${targetRow}).`);
+        if (snapshot) {
+          const next = patchSnapshotAfterUpdateSoa(
+            dbConfig,
+            snapshot,
+            targetRow,
+            form,
+            DEFAULT_OPERATIONAL_SPREADSHEET_ID
+          );
+          setSnapshot(next);
+          const updatedRec = next.soaAll.find((r) => r.rowIndex === targetRow) || null;
+          setSelectedRecord(updatedRec);
+          if (updatedRec) {
+            setForm(buildFormFromSoaRecord(updatedRec));
+            setModalMode('view');
+          }
+        } else {
+          await loadDirectory(true);
+        }
+      },
+    });
+  };
+
+  const handleCancelSoa = () => {
+    if (!selectedRecord || !canEdit || selectedRecord.isCancelled) return;
+    const record = selectedRecord;
+    onRequestConfirm({
+      title: `Cancel SOA ${record.soaId}`,
+      description:
+        'Marks this SOA record Type as "Cancel" in Google Sheets while preserving the row for audit history. Cancelled SOAs are excluded from duplicate checks.',
+      details: [
+        `Target: Utility Bill V2027 / SOA (Row #${record.rowIndex})`,
+        `Account: ${record.accountNo} · ${record.month} ${record.year}`,
+        `Current Type: ${record.type} → New Type: ${SOA_CANCELLED_TYPE}`,
+      ],
+      confirmLabel: 'Mark as Cancelled',
+      tone: 'danger',
+      onConfirm: async () => {
+        await cancelSoaRecord(
+          dbConfig,
+          record.rowIndex,
+          DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+          snapshot?.soaHeaders
+        );
+        setStatusNotice(`Marked SOA ${record.soaId} as Cancelled.`);
+        if (snapshot) {
+          const next = patchSnapshotAfterCancelSoa(
+            dbConfig,
+            snapshot,
+            record.rowIndex,
+            DEFAULT_OPERATIONAL_SPREADSHEET_ID
+          );
+          setSnapshot(next);
+          const updatedRec = next.soaAll.find((r) => r.rowIndex === record.rowIndex) || null;
+          setSelectedRecord(updatedRec);
+          if (updatedRec) {
+            setForm(buildFormFromSoaRecord(updatedRec));
+            setModalMode('view');
+          }
+        } else {
+          await loadDirectory(true);
+        }
+      },
+    });
+  };
+
+  const renderStatusBadge = (record: SoaRecord) => {
+    if (record.isCancelled) {
+      return (
+        <span className="inline-flex items-center rounded border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-medium text-red-700 whitespace-nowrap">
+          Cancelled
+        </span>
+      );
+    }
+    if (record.hasRfp) {
+      return (
+        <span className="inline-flex items-center rounded border border-slate-200 bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-medium text-slate-700 whitespace-nowrap">
+          RFP: {record.matchedRfpRef || 'Tagged'}
+        </span>
+      );
+    }
+    if (record.isInOnlinePayment) {
+      return (
+        <span className="inline-flex items-center rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 whitespace-nowrap">
+          Online_Payment
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700 whitespace-nowrap">
+        No RFP
+      </span>
+    );
+  };
+
+  return (
+    <main className="mx-auto flex max-w-[1600px] flex-col px-4 py-4 lg:h-[calc(100vh-4rem)] lg:px-6">
+      {/* Compact Header Toolbar */}
+      <header className="flex flex-col justify-between gap-3 border-b border-slate-200 pb-3.5 md:flex-row md:items-center shrink-0">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            <h1 className="font-display text-lg font-semibold tracking-tight text-slate-900">
+              SOA Directory
+            </h1>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">
+              <span>{snapshot ? summaryCounts.total : '—'} Total SOAs</span>
+              <span aria-hidden="true">·</span>
+              <span>{snapshot ? summaryCounts.noRfp : '—'} No RFP</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-emerald-700">
+                {snapshot ? summaryCounts.inOnlinePayment : '—'} In Online Payment
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>{snapshot ? summaryCounts.withRfp : '—'} With RFP</span>
+              {summaryCounts.cancelled > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-red-700">{summaryCounts.cancelled} Cancelled</span>
+                </>
+              )}
+              {snapshot && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono font-semibold text-slate-900">
+                    Active Sum {formatPesoDisplay(filteredTotalAmount.toFixed(2))}
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => void loadDirectory(true)}
+            disabled={isLoading}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} />
+            Sync
+          </button>
+        </div>
+      </header>
+
+      {/* Inline Feedback Banners */}
+      {loadError && (
+        <div
+          role="alert"
+          className="mt-3 flex items-center justify-between gap-4 rounded-md border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-800 shrink-0"
+        >
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={() => void loadDirectory(true)}
+            className="font-medium underline underline-offset-2 whitespace-nowrap"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {statusNotice && (
+        <div
+          role="status"
+          className="mt-3 flex items-center justify-between gap-4 rounded-md border border-emerald-200 bg-emerald-50/80 px-4 py-2 text-xs text-emerald-900 shrink-0"
+        >
+          <span className="inline-flex items-center gap-2">
+            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700 shrink-0" />
+            {statusNotice}
+          </span>
+          <button
+            type="button"
+            onClick={() => setStatusNotice(null)}
+            className="text-emerald-700 hover:text-emerald-950 whitespace-nowrap"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Search & Filters Container */}
+      <section
+        aria-label="Search and filter SOA records"
+        className="mt-3.5 rounded-lg border border-slate-200 bg-white px-4 py-3 shrink-0"
+      >
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          {/* Search Input */}
+          <div className="relative flex-1 lg:max-w-md">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search SOA ID, account no, payee, developer, period, RFP..."
+              aria-label="Search SOA records"
+              className="w-full rounded-md border border-slate-300 bg-white py-1.5 pr-8 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Clear search"
+                className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+
+          {/* Dropdown Filters */}
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Filter by year"
+              value={yearFilter}
+              onChange={(e) => setYearFilter(e.target.value)}
+              className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-blue-700 focus:outline-none"
+            >
+              <option value="">All Years</option>
+              {filterOptions.years.map((y) => (
+                <option key={y} value={y}>
+                  {y}
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="Filter by month"
+              value={monthFilter}
+              onChange={(e) => setMonthFilter(e.target.value)}
+              className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-blue-700 focus:outline-none"
+            >
+              <option value="">All Months</option>
+              {filterOptions.months.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="Filter by transaction type"
+              value={typeFilter}
+              onChange={(e) => setTypeFilter(e.target.value)}
+              className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-blue-700 focus:outline-none"
+            >
+              <option value="">All Types</option>
+              {filterOptions.types.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="Filter by pay method"
+              value={payMethodFilter}
+              onChange={(e) => setPayMethodFilter(e.target.value)}
+              className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-blue-700 focus:outline-none"
+            >
+              <option value="">All Pay Methods</option>
+              {filterOptions.payMethods.map((pm) => (
+                <option key={pm} value={pm}>
+                  {pm}
+                </option>
+              ))}
+              <option value="__UNASSIGNED__">Unassigned</option>
+            </select>
+
+            <select
+              aria-label="Filter by developer"
+              value={developerFilter}
+              onChange={(e) => setDeveloperFilter(e.target.value)}
+              className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-blue-700 focus:outline-none"
+            >
+              <option value="">All Developers</option>
+              {filterOptions.developers.map((d) => (
+                <option key={d} value={d}>
+                  {d}
+                </option>
+              ))}
+            </select>
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap"
+              >
+                <RotateCcw className="h-3 w-3" />
+                Reset
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Status Filter Pills */}
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {STATUS_PILLS.map((pill) => (
+              <button
+                key={pill.key}
+                type="button"
+                onClick={() => setStatusFilter(pill.key)}
+                className={`rounded border px-2.5 py-0.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                  statusFilter === pill.key
+                    ? 'border-blue-700 bg-blue-700 text-white'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                {pill.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
+            <span>Sorted by Due Date → Payee → Developer → Pay Method</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono tabular-nums">
+              Showing {filteredRecords.length} of {soaAll.length} SOA record
+              {soaAll.length === 1 ? '' : 's'}
+            </span>
+          </div>
+        </div>
+      </section>
+
+      {/* Main SOA Table */}
+      <section
+        aria-label="SOA worksheet records"
+        className="mt-3.5 flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-slate-200 bg-white"
+      >
+        <div className="min-h-0 flex-1 overflow-auto">
+          {isLoading && !snapshot ? (
+            <div className="space-y-2.5 p-5">
+              <div className="h-9 animate-pulse rounded bg-slate-100" />
+              <div className="h-9 animate-pulse rounded bg-slate-100" />
+              <div className="h-9 animate-pulse rounded bg-slate-100" />
+            </div>
+          ) : filteredRecords.length === 0 ? (
+            <div className="flex h-full min-h-[280px] flex-col items-center justify-center p-8 text-center">
+              <p className="font-display text-sm font-semibold text-slate-900">
+                {hasActiveFilters ? 'No SOA records match your filters' : 'No SOA records found'}
+              </p>
+              <p className="mt-1 max-w-sm text-xs text-slate-500">
+                {hasActiveFilters
+                  ? 'Try clearing your search query or resetting the filter dropdowns.'
+                  : 'Transfer requests from SOA Processing to populate the SOA worksheet.'}
+              </p>
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="mt-3 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Reset Filters
+                </button>
+              )}
+            </div>
+          ) : (
+            <table className="w-full border-collapse text-left text-xs">
+              <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50">
+                <tr>
+                  <th className="px-3.5 py-2.5 text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+                    Account No
+                  </th>
+                  <th className="px-3.5 py-2.5 text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+                    Period
+                  </th>
+                  <th className="px-3.5 py-2.5 text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+                    Type
+                  </th>
+                  <th className="px-3.5 py-2.5 text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+                    Payee
+                  </th>
+                  <th className="px-3.5 py-2.5 text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+                    Site
+                  </th>
+                  <th className="px-3.5 py-2.5 text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+                    Developer
+                  </th>
+                  <th className="px-3.5 py-2.5 text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+                    Date Submitted
+                  </th>
+                  <th className="px-3.5 py-2.5 text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+                    Due Date
+                  </th>
+                  <th className="px-3.5 py-2.5 text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+                    Pay Method
+                  </th>
+                  <th className="px-3.5 py-2.5 text-right text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+                    Total Due
+                  </th>
+                  <th className="px-3.5 py-2.5 text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+                    Status
+                  </th>
+                  <th className="px-3.5 py-2.5 text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+                    Scan
+                  </th>
+                  <th className="px-3.5 py-2.5 text-right text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+                    Actions
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 bg-white">
+                {filteredRecords.map((record) => (
+                  <tr
+                    key={`soa-dir-${record.rowIndex}-${record.soaId}`}
+                    onClick={() => openModal(record, 'view')}
+                    className={`cursor-pointer transition-colors hover:bg-slate-50/90 ${
+                      record.isCancelled ? 'bg-slate-50/50 text-slate-400' : ''
+                    }`}
+                  >
+                    <td className="px-3.5 py-2.5 font-mono font-semibold text-slate-900 whitespace-nowrap">
+                      {record.accountNo || '—'}
+                    </td>
+                    <td className="px-3.5 py-2.5 text-slate-700 tabular-nums whitespace-nowrap">
+                      {[record.month, record.year].filter(Boolean).join(' ') || '—'}
+                    </td>
+                    <td
+                      className={`px-3.5 py-2.5 whitespace-nowrap ${
+                        record.isCancelled ? 'font-semibold text-red-700' : 'text-slate-700'
+                      }`}
+                    >
+                      {record.type || '—'}
+                    </td>
+                    <td className="max-w-[200px] truncate px-3.5 py-2.5 text-slate-800">
+                      {record.payee || '—'}
+                    </td>
+                    <td className="px-3.5 py-2.5 text-slate-700 whitespace-nowrap">
+                      {record.site || '—'}
+                    </td>
+                    <td className="px-3.5 py-2.5 text-slate-700 whitespace-nowrap">
+                      {record.developer || '—'}
+                    </td>
+                    <td className="px-3.5 py-2.5 font-mono text-slate-700 tabular-nums whitespace-nowrap">
+                      {record.dateSubmitted || '—'}
+                    </td>
+                    <td className="px-3.5 py-2.5 font-mono text-slate-700 tabular-nums whitespace-nowrap">
+                      {record.dueDate || '—'}
+                    </td>
+                    <td className="px-3.5 py-2.5 whitespace-nowrap">
+                      <span
+                        className={
+                          isOnlinePayMethod(record.recommendedPayType)
+                            ? 'font-medium text-emerald-700'
+                            : record.recommendedPayType
+                            ? 'text-slate-700'
+                            : 'text-slate-400'
+                        }
+                      >
+                        {record.recommendedPayType || 'Unassigned'}
+                      </span>
+                    </td>
+                    <td
+                      className={`px-3.5 py-2.5 text-right font-mono font-semibold tabular-nums whitespace-nowrap ${
+                        record.isCancelled ? 'text-slate-400 line-through' : 'text-slate-900'
+                      }`}
+                    >
+                      {formatPesoDisplay(record.totalDue)}
+                    </td>
+                    <td className="px-3.5 py-2.5 whitespace-nowrap">
+                      {renderStatusBadge(record)}
+                    </td>
+                    <td
+                      className="px-3.5 py-2.5 whitespace-nowrap"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {/^https?:\/\//i.test(record.link) ? (
+                        <a
+                          href={record.link}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 font-medium text-blue-700 hover:underline"
+                        >
+                          View
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      ) : (
+                        <span className="text-slate-400">—</span>
+                      )}
+                    </td>
+                    <td
+                      className="px-3.5 py-2.5 text-right whitespace-nowrap"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openModal(record, 'view')}
+                          className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:border-slate-500 hover:text-slate-900"
+                        >
+                          <Eye className="h-3 w-3" />
+                          View
+                        </button>
+                        {canEdit && (
+                          <button
+                            type="button"
+                            onClick={() => openModal(record, 'edit')}
+                            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-800 hover:border-blue-700 hover:text-blue-700"
+                          >
+                            <Pencil className="h-3 w-3" />
+                            Edit
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </section>
+
+      {/* VIEW / EDIT SOA MODAL (z-40 so ConfirmModal z-50 stacks cleanly above) */}
+      {selectedRecord && form && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="soa-directory-modal-title"
+          className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/50 p-3 sm:p-5"
+          onClick={closeModal}
+        >
+          <div
+            className="flex h-[90vh] max-h-[860px] w-full max-w-6xl flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-5 py-3.5 shrink-0">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2
+                    id="soa-directory-modal-title"
+                    className="font-display text-base font-semibold tracking-tight text-slate-900"
+                  >
+                    {modalMode === 'edit' ? 'Edit SOA Record' : 'SOA Record Details'}
+                  </h2>
+                  <span className="font-mono text-xs font-medium text-slate-500">
+                    {selectedRecord.soaId}
+                  </span>
+                  <span className="text-slate-300" aria-hidden="true">·</span>
+                  <span className="font-mono text-xs text-slate-500 tabular-nums">
+                    SOA Row #{selectedRecord.rowIndex}
+                  </span>
+                  {renderStatusBadge(selectedRecord)}
+                </div>
+                <p className="mt-0.5 truncate text-xs text-slate-500">
+                  {selectedRecord.payee || 'Unassigned Payee'} ·{' '}
+                  <span className="font-mono text-slate-700">{selectedRecord.accountNo}</span> ·{' '}
+                  {selectedRecord.month} {selectedRecord.year}
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {canEdit && (
+                  <div className="inline-flex rounded-md border border-slate-200 bg-slate-100 p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setForm(buildFormFromSoaRecord(selectedRecord));
+                        setFormError(null);
+                        setModalMode('view');
+                      }}
+                      className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                        modalMode === 'view'
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      View
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setModalMode('edit')}
+                      className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                        modalMode === 'edit'
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Edit
+                    </button>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={closeModal}
+                  aria-label="Close SOA modal"
+                  className="rounded-md p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Modal Split Body */}
+            <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)]">
+              {/* Left Column: Read-Only Details OR Edit Form */}
+              <div className="overflow-y-auto border-b border-slate-200 bg-white p-5 lg:border-r lg:border-b-0">
+                {modalMode === 'view' ? (
+                  <div className="space-y-5">
+                    {/* Financial Summary Strip */}
+                    <div className="grid grid-cols-2 gap-4 rounded-lg border border-slate-200 bg-slate-50/70 p-4">
+                      <div>
+                        <p className="text-[11px] font-medium text-slate-500">Total Due</p>
+                        <p className="mt-0.5 font-mono text-lg font-semibold text-slate-900 tabular-nums">
+                          {formatPesoDisplay(selectedRecord.totalDue)}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[11px] font-medium text-slate-500">Pay Method</p>
+                        <p
+                          className={`mt-1 text-sm font-semibold ${
+                            isOnlinePayMethod(selectedRecord.recommendedPayType)
+                              ? 'text-emerald-700'
+                              : selectedRecord.recommendedPayType
+                              ? 'text-slate-800'
+                              : 'text-slate-400'
+                          }`}
+                        >
+                          {selectedRecord.recommendedPayType || 'Unassigned'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="divide-y divide-slate-100">
+                      <div className="pb-3.5">
+                        <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                          Account &amp; Statement Info
+                        </h3>
+                        <dl className="mt-2.5 grid grid-cols-1 gap-y-2 text-xs sm:grid-cols-2 sm:gap-x-6">
+                          <div>
+                            <dt className="text-slate-500">SOA ID</dt>
+                            <dd className="font-mono font-medium text-slate-900">
+                              {selectedRecord.soaId || '—'}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-slate-500">Transaction Type</dt>
+                            <dd className="font-medium text-slate-900">
+                              {selectedRecord.type || '—'}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-slate-500">Account No</dt>
+                            <dd className="font-mono font-semibold text-slate-900">
+                              {selectedRecord.accountNo || '—'}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-slate-500">Billing Period</dt>
+                            <dd className="font-medium text-slate-900 tabular-nums">
+                              {[selectedRecord.month, selectedRecord.year].filter(Boolean).join(' ') || '—'}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-slate-500">Payee / Biller</dt>
+                            <dd className="font-medium text-slate-900">
+                              {selectedRecord.payee || '—'}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-slate-500">Site</dt>
+                            <dd className="font-medium text-slate-900">
+                              {selectedRecord.site || '—'}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-slate-500">Developer</dt>
+                            <dd className="font-medium text-slate-900">
+                              {selectedRecord.developer || '—'}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-slate-500">Date Submitted</dt>
+                            <dd className="font-mono text-slate-800 tabular-nums">
+                              {selectedRecord.dateSubmitted || '—'}
+                            </dd>
+                          </div>
+                        </dl>
+                      </div>
+
+                      <div className="py-3.5">
+                        <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                          Billing Dates &amp; Usage
+                        </h3>
+                        <dl className="mt-2.5 grid grid-cols-1 gap-y-2 text-xs sm:grid-cols-2 sm:gap-x-6">
+                          <div>
+                            <dt className="text-slate-500">Cycle From</dt>
+                            <dd className="font-mono text-slate-800 tabular-nums">
+                              {selectedRecord.from || '—'}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-slate-500">Cycle To</dt>
+                            <dd className="font-mono text-slate-800 tabular-nums">
+                              {selectedRecord.to || '—'}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-slate-500">Due Date</dt>
+                            <dd className="font-mono font-semibold text-slate-900 tabular-nums">
+                              {selectedRecord.dueDate || '—'}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-slate-500">Grace Period</dt>
+                            <dd className="font-mono text-slate-800 tabular-nums">
+                              {selectedRecord.gracePeriod || '—'}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-slate-500">Consumption</dt>
+                            <dd className="font-mono text-slate-800 tabular-nums">
+                              {selectedRecord.consumption || '—'}
+                            </dd>
+                          </div>
+                        </dl>
+                      </div>
+
+                      <div className="pt-3.5">
+                        <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                          Amount Breakdown
+                        </h3>
+                        <dl className="mt-2.5 grid grid-cols-2 gap-4 text-xs">
+                          <div>
+                            <dt className="text-slate-500">Arrear</dt>
+                            <dd className="font-mono text-slate-800 tabular-nums">
+                              {formatPesoDisplay(selectedRecord.arrear)}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-slate-500">Current Due</dt>
+                            <dd className="font-mono text-slate-800 tabular-nums">
+                              {formatPesoDisplay(selectedRecord.currentDue)}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-slate-500">Amount Before Due</dt>
+                            <dd className="font-mono text-slate-800 tabular-nums">
+                              {formatPesoDisplay(selectedRecord.amountBeforeDue)}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="font-semibold text-slate-900">Total Due</dt>
+                            <dd className="font-mono font-semibold text-slate-900 tabular-nums">
+                              {formatPesoDisplay(selectedRecord.totalDue)}
+                            </dd>
+                          </div>
+                        </dl>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div>
+                    {(selectedRecord.hasRfp || selectedRecord.isInOnlinePayment) && (
+                      <div className="mb-4 rounded-md border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs text-blue-950">
+                        This SOA is already linked ({selectedRecord.hasRfp ? `RFP ${selectedRecord.matchedRfpRef}` : 'Online_Payment'}). Saving edits updates only the{' '}
+                        <span className="font-mono font-semibold">SOA</span> sheet row.
+                      </div>
+                    )}
+
+                    {liveDuplicateMatches.length > 0 && (
+                      <div
+                        role="alert"
+                        className="mb-4 rounded-md border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950"
+                      >
+                        <div className="flex items-start gap-2">
+                          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                          <div>
+                            <p className="font-semibold">
+                              Duplicate Key Detected ({form.accountNo} · {form.year} · {form.month} ·{' '}
+                              {form.type})
+                            </p>
+                            <ul className="mt-1 space-y-0.5 text-amber-900">
+                              {liveDuplicateMatches.map((m, idx) => (
+                                <li key={`${m.source}-${m.rowIndex}-${idx}`}>
+                                  Found in <span className="font-mono">{m.source}</span> —{' '}
+                                  <span className="font-mono">{m.referenceId}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {mathCheck && (
+                      <div
+                        role="status"
+                        className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-red-200 bg-red-50 px-3.5 py-2 text-xs text-red-900"
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <Calculator className="h-3.5 w-3.5 text-red-700 shrink-0" />
+                          Arrear + Current Due ={' '}
+                          <strong className="font-mono tabular-nums">
+                            {formatPesoDisplay(String(mathCheck.expected))}
+                          </strong>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => updateField('totalDue', mathCheck.expected.toFixed(2))}
+                          className="rounded border border-red-300 bg-white px-2 py-0.5 text-[11px] font-medium text-red-800 hover:bg-red-100"
+                        >
+                          Set Total
+                        </button>
+                      </div>
+                    )}
+
+                    {formError && (
+                      <div
+                        role="alert"
+                        className="mb-4 rounded-md border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-medium text-red-800"
+                      >
+                        {formError}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
+                      <div>
+                        <label htmlFor="dir-soa-id" className="block text-xs font-medium text-slate-700">
+                          SOA ID <span className="text-red-600">*</span>
+                        </label>
+                        <input
+                          id="dir-soa-id"
+                          type="text"
+                          value={form.soaId}
+                          onChange={(e) => updateField('soaId', e.target.value)}
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        />
+                      </div>
+
+                      <div>
+                        <label htmlFor="dir-soa-type" className="block text-xs font-medium text-slate-700">
+                          Transaction Type <span className="text-red-600">*</span>
+                        </label>
+                        <select
+                          id="dir-soa-type"
+                          value={form.type}
+                          onChange={(e) => updateField('type', e.target.value)}
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        >
+                          {transactionTypeOptions.map((opt) => (
+                            <option key={opt} value={opt}>
+                              {opt}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label htmlFor="dir-soa-year" className="block text-xs font-medium text-slate-700">
+                          Year <span className="text-red-600">*</span>
+                        </label>
+                        <input
+                          id="dir-soa-year"
+                          type="number"
+                          min={2020}
+                          max={2099}
+                          value={form.year}
+                          onChange={(e) => updateField('year', e.target.value)}
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        />
+                      </div>
+
+                      <div>
+                        <label htmlFor="dir-soa-month" className="block text-xs font-medium text-slate-700">
+                          Month <span className="text-red-600">*</span>
+                        </label>
+                        <select
+                          id="dir-soa-month"
+                          value={form.month}
+                          onChange={(e) => updateField('month', e.target.value)}
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        >
+                          {!form.month && <option value="">Select month...</option>}
+                          {SOA_MONTH_OPTIONS.map((m) => (
+                            <option key={m} value={m}>
+                              {m}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label htmlFor="dir-soa-account" className="block text-xs font-medium text-slate-700">
+                          Account No <span className="text-red-600">*</span>
+                        </label>
+                        <input
+                          id="dir-soa-account"
+                          type="text"
+                          list="ubpp-dir-account-list"
+                          value={form.accountNo}
+                          onChange={(e) => updateField('accountNo', e.target.value)}
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        />
+                        <datalist id="ubpp-dir-account-list">
+                          {(snapshot?.accountLookups || []).map((acc) => (
+                            <option key={acc.accountNo} value={acc.accountNo}>
+                              {acc.developer ? `${acc.developer} · ` : ''}
+                              {acc.payee || acc.site}
+                            </option>
+                          ))}
+                        </datalist>
+                      </div>
+
+                      <div>
+                        <label htmlFor="dir-soa-developer" className="block text-xs font-medium text-slate-700">
+                          Developer <span className="text-red-600">*</span>
+                        </label>
+                        <input
+                          id="dir-soa-developer"
+                          type="text"
+                          value={form.developer}
+                          onChange={(e) => updateField('developer', e.target.value)}
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <label htmlFor="dir-soa-payee" className="block text-xs font-medium text-slate-700">
+                            Payee <span className="text-red-600">*</span>
+                          </label>
+                          {liveRecommendedPayMethod && (
+                            <span
+                              className={`text-[11px] font-medium ${
+                                isOnlinePayMethod(liveRecommendedPayMethod)
+                                  ? 'text-emerald-700'
+                                  : 'text-slate-600'
+                              }`}
+                            >
+                              Recommended Pay Method: {liveRecommendedPayMethod}
+                            </span>
+                          )}
+                        </div>
+                        <input
+                          id="dir-soa-payee"
+                          type="text"
+                          list="ubpp-dir-payee-list"
+                          value={form.payee}
+                          onChange={(e) => updateField('payee', e.target.value)}
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        />
+                        <datalist id="ubpp-dir-payee-list">
+                          {payeeSuggestions.map((p) => (
+                            <option key={p} value={p} />
+                          ))}
+                        </datalist>
+                      </div>
+
+                      <div>
+                        <label htmlFor="dir-soa-site" className="block text-xs font-medium text-slate-700">
+                          Site
+                        </label>
+                        <input
+                          id="dir-soa-site"
+                          type="text"
+                          value={form.site}
+                          onChange={(e) => updateField('site', e.target.value)}
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        />
+                      </div>
+
+                      <div>
+                        <label htmlFor="dir-soa-date-submitted" className="block text-xs font-medium text-slate-700">
+                          Date Submitted
+                        </label>
+                        <input
+                          id="dir-soa-date-submitted"
+                          type="date"
+                          value={form.dateSubmitted}
+                          onChange={(e) => updateField('dateSubmitted', e.target.value)}
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <label htmlFor="dir-soa-link" className="block text-xs font-medium text-slate-700">
+                          Scanned Bill / Drive Link
+                        </label>
+                        <input
+                          id="dir-soa-link"
+                          type="url"
+                          value={form.link}
+                          onChange={(e) => updateField('link', e.target.value)}
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        />
+                      </div>
+
+                      <div>
+                        <label htmlFor="dir-soa-from" className="block text-xs font-medium text-slate-700">
+                          From <span className="text-red-600">*</span>
+                        </label>
+                        <input
+                          id="dir-soa-from"
+                          type="date"
+                          value={form.from}
+                          onChange={(e) => updateField('from', e.target.value)}
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        />
+                      </div>
+
+                      <div>
+                        <label htmlFor="dir-soa-to" className="block text-xs font-medium text-slate-700">
+                          To <span className="text-red-600">*</span>
+                        </label>
+                        <input
+                          id="dir-soa-to"
+                          type="date"
+                          value={form.to}
+                          onChange={(e) => updateField('to', e.target.value)}
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        />
+                      </div>
+
+                      <div>
+                        <label htmlFor="dir-soa-due" className="block text-xs font-medium text-slate-700">
+                          Due Date <span className="text-red-600">*</span>
+                        </label>
+                        <input
+                          id="dir-soa-due"
+                          type="date"
+                          value={form.dueDate}
+                          onChange={(e) => updateField('dueDate', e.target.value)}
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        />
+                      </div>
+
+                      <div>
+                        <label htmlFor="dir-soa-grace" className="block text-xs font-medium text-slate-700">
+                          Grace Period
+                        </label>
+                        <input
+                          id="dir-soa-grace"
+                          type="date"
+                          value={form.gracePeriod}
+                          onChange={(e) => updateField('gracePeriod', e.target.value)}
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        />
+                      </div>
+
+                      <div>
+                        <label htmlFor="dir-soa-consumption" className="block text-xs font-medium text-slate-700">
+                          Consumption
+                        </label>
+                        <input
+                          id="dir-soa-consumption"
+                          type="text"
+                          value={form.consumption}
+                          onChange={(e) => updateField('consumption', e.target.value)}
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        />
+                      </div>
+
+                      <div>
+                        <label htmlFor="dir-soa-arrear" className="block text-xs font-medium text-slate-700">
+                          Arrear (₱)
+                        </label>
+                        <input
+                          id="dir-soa-arrear"
+                          type="text"
+                          inputMode="decimal"
+                          value={form.arrear}
+                          onChange={(e) => updateField('arrear', e.target.value)}
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-right font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        />
+                      </div>
+
+                      <div>
+                        <label htmlFor="dir-soa-current" className="block text-xs font-medium text-slate-700">
+                          Current Due (₱) <span className="text-red-600">*</span>
+                        </label>
+                        <input
+                          id="dir-soa-current"
+                          type="text"
+                          inputMode="decimal"
+                          value={form.currentDue}
+                          onChange={(e) => updateField('currentDue', e.target.value)}
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-right font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        />
+                      </div>
+
+                      <div>
+                        <label htmlFor="dir-soa-before-due" className="block text-xs font-medium text-slate-700">
+                          Amount Before Due (₱)
+                        </label>
+                        <input
+                          id="dir-soa-before-due"
+                          type="text"
+                          inputMode="decimal"
+                          value={form.amountBeforeDue}
+                          onChange={(e) => updateField('amountBeforeDue', e.target.value)}
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-right font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <label htmlFor="dir-soa-total" className="block text-xs font-medium text-slate-700">
+                            Total Due (₱) <span className="text-red-600">*</span>
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const sum =
+                                (parseMoneyNumber(form.arrear) ?? 0) +
+                                (parseMoneyNumber(form.currentDue) ?? 0);
+                              updateField('totalDue', sum.toFixed(2));
+                            }}
+                            className="text-[11px] font-medium text-blue-700 hover:underline"
+                          >
+                            Auto-sum (Arrear + Current)
+                          </button>
+                        </div>
+                        <input
+                          id="dir-soa-total"
+                          type="text"
+                          inputMode="decimal"
+                          value={form.totalDue}
+                          onChange={(e) => updateField('totalDue', e.target.value)}
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-right font-mono text-sm font-semibold text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Right Column: Scanned Bill Viewer */}
+              <div className="min-h-[340px] min-w-0 bg-slate-50">
+                <ScannedBillViewer
+                  link={modalMode === 'edit' ? form.link : selectedRecord.link}
+                  title={`${selectedRecord.accountNo} — ${selectedRecord.payee || selectedRecord.type}`}
+                  subtitle={`${selectedRecord.month} ${selectedRecord.year} · ${selectedRecord.soaId}`}
+                />
+              </div>
+            </div>
+
+            {/* Modal Footer */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-5 py-3 shrink-0">
+              <div className="flex items-center gap-2">
+                {modalMode === 'edit' && canEdit && !selectedRecord.isCancelled && (
+                  <button
+                    type="button"
+                    onClick={handleCancelSoa}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-red-200 bg-white px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 whitespace-nowrap"
+                  >
+                    <Ban className="h-3.5 w-3.5" />
+                    Cancel SOA
+                  </button>
+                )}
+                <span className="text-xs text-slate-500">
+                  {modalMode === 'edit'
+                    ? 'Changes require confirmation and write directly to SOA.'
+                    : 'Read-only inspection of the SOA worksheet record.'}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={closeModal}
+                  className="rounded-md border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap"
+                >
+                  Close
+                </button>
+                {modalMode === 'view' && canEdit && (
+                  <button
+                    type="button"
+                    onClick={() => setModalMode('edit')}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-slate-800 whitespace-nowrap"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    Edit SOA
+                  </button>
+                )}
+                {modalMode === 'edit' && canEdit && (
+                  <button
+                    type="button"
+                    onClick={handleSaveSoaEdit}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-4 py-1.5 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    Save Changes
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </main>
+  );
+}

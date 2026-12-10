@@ -5,6 +5,7 @@ import {
   DuplicateMatch,
   ForProcessItem,
   OPERATIONAL_BILLING_TABS,
+  OnlinePaymentOverride,
   OnlinePaymentRecord,
   PayMethodLookupEntry,
   SOA_ACTIVE_TRANSACTION_TYPES,
@@ -1037,7 +1038,10 @@ function buildBillingSnapshotFromTabs(
   // 5. Parse LUT_Accnts & IR_SiteSub so SOA records reliably resolve Payee/Biller & Developer
   //    even when live SOA has 16 columns (A:P) without a dedicated Payee column.
   const accountLookupMap = new Map<string, AccountLookupEntry>();
-  const requestIdBillerMap = new Map<string, { payee: string; site: string; developer: string }>();
+  const requestIdBillerMap = new Map<
+    string,
+    { payee: string; site: string; developer: string; dateSubmitted: string }
+  >();
 
   // Seed from Online_Payment (already stores SOA ID -> Payee)
   for (const op of onlinePaymentRows) {
@@ -1046,6 +1050,7 @@ function buildBillingSnapshotFromTabs(
         payee: op.payee,
         site: '',
         developer: op.developer,
+        dateSubmitted: '',
       });
     }
     if (op.accountNo && op.payee && !accountLookupMap.has(normalizeAccountKey(op.accountNo))) {
@@ -1093,7 +1098,7 @@ function buildBillingSnapshotFromTabs(
     }
   }
 
-  // Parse IR_SiteSub (Col A = Request ID, Col H = Site, Col I = Biller, Col J = Account Number)
+  // Parse IR_SiteSub (Col A = Request ID, Col H = Site, Col I = Biller, Col J = Account Number, Col N = Submitted At)
   if (irSiteSubTab && irSiteSubTab.rows.length > 0) {
     const hIdx = buildHeaderIndex(irSiteSubTab.headers);
     for (const row of irSiteSubTab.rows) {
@@ -1104,11 +1109,24 @@ function buildBillingSnapshotFromTabs(
       const composite =
         getCellByAliases(row, hIdx, ['Account Number', 'AccountNo']) ||
         (row.values[9] || '').trim();
+      const submittedAtRaw =
+        getCellByAliases(row, hIdx, ['Submitted At', 'Date Submitted', 'Submitted Date', 'Submitted']) ||
+        (row.values[13] || '').trim();
+      const dateSubmitted = isNotOnBillOrBlank(submittedAtRaw)
+        ? ''
+        : parseSheetDateToIso(submittedAtRaw) || submittedAtRaw;
       const baseAcc = extractBaseAccountNo(composite);
       const developer = site ? siteDeveloperMap.get(site.toLowerCase()) || '' : '';
 
-      if (reqId && biller) {
-        requestIdBillerMap.set(reqId.trim().toLowerCase(), { payee: biller, site, developer });
+      if (reqId) {
+        const reqKey = reqId.trim().toLowerCase();
+        const prev = requestIdBillerMap.get(reqKey);
+        requestIdBillerMap.set(reqKey, {
+          payee: biller || prev?.payee || '',
+          site: site || prev?.site || '',
+          developer: developer || prev?.developer || '',
+          dateSubmitted: dateSubmitted || prev?.dateSubmitted || '',
+        });
       }
       if (baseAcc && !accountLookupMap.has(normalizeAccountKey(baseAcc))) {
         accountLookupMap.set(normalizeAccountKey(baseAcc), {
@@ -1141,6 +1159,13 @@ function buildBillingSnapshotFromTabs(
       const accountNo =
         getCellByAliases(row, hIdx, ['Account No', 'Account_No', 'AccountNo']) || pos(row, 4);
       const explicitPayee = getCellByAliases(row, hIdx, ['Payee', 'Biller', 'Utility', 'Provider']);
+      const explicitSite = getCellByAliases(row, hIdx, ['Site', 'Site Code', 'SiteCode']);
+      const explicitDateSubmittedRaw = getCellByAliases(row, hIdx, [
+        'Date Submitted',
+        'Submitted At',
+        'Submitted Date',
+        'Submitted',
+      ]);
       const link = getCellByAliases(row, hIdx, ['Link', 'Drive Folder Link'], true) || pos(row, 5);
       const developer = getCellByAliases(row, hIdx, ['Developer']) || pos(row, 6);
       const fromRaw = getCellByAliases(row, hIdx, ['From', 'Cycle From']) || pos(row, 7);
@@ -1177,11 +1202,22 @@ function buildBillingSnapshotFromTabs(
 
       const reqMatch = soaId ? requestIdBillerMap.get(soaId.trim().toLowerCase()) : undefined;
       const lookupEntry = accountLookupMap.get(normalizeAccountKey(accountNo));
+      const inferredCompositeSite = accountNo.includes('_')
+        ? (accountNo.split('_')[1] || '').trim()
+        : '';
       const inferredCompositeBiller = accountNo.includes('_')
         ? accountNo.split('_').slice(2).join('_').trim()
         : '';
       const resolvedPayee =
         explicitPayee || reqMatch?.payee || lookupEntry?.payee || inferredCompositeBiller;
+      const resolvedSite =
+        explicitSite || reqMatch?.site || lookupEntry?.site || inferredCompositeSite;
+      const resolvedDateSubmitted = isNotOnBillOrBlank(explicitDateSubmittedRaw)
+        ? reqMatch?.dateSubmitted || ''
+        : parseSheetDateToIso(explicitDateSubmittedRaw) ||
+          explicitDateSubmittedRaw ||
+          reqMatch?.dateSubmitted ||
+          '';
 
       const record: SoaRecord = {
         rowIndex: row.rowIndex,
@@ -1191,6 +1227,8 @@ function buildBillingSnapshotFromTabs(
         month,
         accountNo,
         payee: resolvedPayee,
+        site: resolvedSite,
+        dateSubmitted: resolvedDateSubmitted,
         link,
         developer,
         from: parseSheetDateToIso(fromRaw) || fromRaw,
@@ -1231,8 +1269,12 @@ function buildBillingSnapshotFromTabs(
     }
   }
 
-  // 7. Parse For_Process tab (read-only QUERY-generated tab, A:R with Col E = Bill Month & Col F = Bill Year)
+  // 7. Parse For_Process tab (read-only QUERY-generated tab, A:S with Col D = Submitted At, Col E = Bill Month & Col F = Bill Year)
   const forProcessAll: ForProcessItem[] = [];
+  const forProcessMetaByReqId = new Map<
+    string,
+    { payee: string; site: string; developer: string; dateSubmitted: string }
+  >();
   const defaultTransactionType = transactionTypes[0] || 'Bills';
 
   if (forProcessTab && forProcessTab.rows.length > 0) {
@@ -1246,7 +1288,16 @@ function buildBillingSnapshotFromTabs(
       const driveLink =
         getCellByAliases(row, hIdx, ['Drive Folder Link', 'Link'], true) || pos(row, 2);
 
-      // Inserted columns after C: Col E (index 4) = Bill Month, Col F (index 5) = Bill Year
+      // Col D (index 3) = Submitted At; Col E (index 4) = Bill Month, Col F (index 5) = Bill Year
+      const rawSubmittedAt = getCellByAliasesOrIndex(
+        row,
+        hIdx,
+        ['Submitted At', 'Date Submitted', 'Submitted Date', 'Submitted'],
+        3
+      );
+      const dateSubmitted = isNotOnBillOrBlank(rawSubmittedAt)
+        ? ''
+        : parseSheetDateToIso(rawSubmittedAt) || rawSubmittedAt;
       const rawBillMonth = getCellByAliasesOrIndex(
         row,
         hIdx,
@@ -1365,6 +1416,15 @@ function buildBillingSnapshotFromTabs(
         });
       }
 
+      if (requestId) {
+        forProcessMetaByReqId.set(requestId.trim().toLowerCase(), {
+          payee,
+          site,
+          developer,
+          dateSubmitted,
+        });
+      }
+
       forProcessAll.push({
         rowIndex: row.rowIndex,
         requestId,
@@ -1375,6 +1435,8 @@ function buildBillingSnapshotFromTabs(
         payee,
         developer,
         recommendedPayType: lookupRecommendedPayMethod(payee, recommendedPayMethodMap),
+        rawSubmittedAt,
+        dateSubmitted,
         rawBillMonth,
         rawBillYear,
         rawCycleFrom,
@@ -1406,13 +1468,26 @@ function buildBillingSnapshotFromTabs(
     }
   }
 
-  // Backfill SOA payee & recommendedPayType from For_Process accounts when SOA/LUT_Accnts didn't have it
+  // Backfill SOA payee, site, dateSubmitted & recommendedPayType from For_Process / lookup maps
   for (const soa of soaAll) {
+    const fpMeta = soa.soaId ? forProcessMetaByReqId.get(soa.soaId.trim().toLowerCase()) : undefined;
+    const found = accountLookupMap.get(normalizeAccountKey(soa.accountNo));
     if (!soa.payee) {
-      const found = accountLookupMap.get(normalizeAccountKey(soa.accountNo));
-      if (found?.payee) {
+      if (fpMeta?.payee) {
+        soa.payee = fpMeta.payee;
+      } else if (found?.payee) {
         soa.payee = found.payee;
       }
+    }
+    if (!soa.site) {
+      if (fpMeta?.site) {
+        soa.site = fpMeta.site;
+      } else if (found?.site) {
+        soa.site = found.site;
+      }
+    }
+    if (!soa.dateSubmitted && fpMeta?.dateSubmitted) {
+      soa.dateSubmitted = fpMeta.dateSubmitted;
     }
     if (!soa.recommendedPayType && soa.payee) {
       soa.recommendedPayType = lookupRecommendedPayMethod(soa.payee, recommendedPayMethodMap);
@@ -1574,6 +1649,11 @@ function buildSoaRecordPayload(
     { aliases: ['Month', 'Billing Month'], value: normalizeMonthName(form.month) },
     { aliases: ['Account No', 'Account_No', 'AccountNo', 'Account Number'], value: form.accountNo.trim() },
     { aliases: ['Payee', 'Biller', 'Utility', 'Provider'], value: form.payee.trim() },
+    { aliases: ['Site', 'Site Code', 'SiteCode'], value: form.site.trim() },
+    {
+      aliases: ['Date Submitted', 'Submitted At', 'Submitted Date', 'Submitted'],
+      value: formatIsoDateForSheet(form.dateSubmitted),
+    },
     { aliases: ['Link', 'Drive Folder Link', 'Drive Link'], value: form.link.trim() },
     { aliases: ['Developer', 'Company'], value: form.developer.trim() },
     { aliases: ['From', 'Cycle From'], value: formatIsoDateForSheet(form.from) },
@@ -1704,18 +1784,65 @@ export async function cancelSoaRecord(
   );
 }
 
+const ONLINE_PAYMENT_DUE_DATE_ALIASES = ['Due Date', 'AI Due Date'];
+const ONLINE_PAYMENT_BEFORE_DUE_ALIASES = ['Amount Before Due', 'Before Due'];
+const ONLINE_PAYMENT_TOTAL_DUE_ALIASES = [
+  'Total Due',
+  'Total Amount',
+  'Amount',
+  'Amount Due',
+  'Payable',
+];
+const ONLINE_PAYMENT_PAY_TYPE_ALIASES = [
+  'Pay Type',
+  'Payment Type',
+  'Payment Method',
+  'Pay Method',
+  'Mode of Payment',
+  'Reco Pay Method',
+  'Suggested Pay Type',
+];
+const ONLINE_PAYMENT_STATUS_ALIASES = ['Status', 'Payment Status'];
+
+function findMatchedHeaderName(
+  liveHeaders: string[],
+  headerIndex: Map<string, number>,
+  aliases: string[]
+): string | null {
+  for (const alias of aliases) {
+    const idx = headerIndex.get(normalizeHeader(alias));
+    if (idx !== undefined && liveHeaders[idx]) {
+      return liveHeaders[idx];
+    }
+  }
+  return null;
+}
+
 /**
  * Builds a header-mapped payload for `Online_Payment` dynamically matched to live sheet headers.
+ * Accepts optional per-field overrides so Online_Payment can differ from the original SOA record.
  */
 function buildOnlinePaymentRecordPayload(
   soa: SoaRecord,
   liveHeaders: string[],
-  actorUsername: string
+  actorUsername: string,
+  override?: OnlinePaymentOverride
 ): Record<string, string | number> {
   const today = new Date();
   const todayFormatted = `${today.getMonth() + 1}/${today.getDate()}/${today.getFullYear()}`;
   const yearNum = Number(normalizeYearValue(soa.year));
-  const resolvedPayType = soa.recommendedPayType || 'Online';
+  const effectiveDueDate = override?.dueDate !== undefined ? override.dueDate : soa.dueDate;
+  const effectiveAmountBeforeDue =
+    override?.amountBeforeDue !== undefined ? override.amountBeforeDue : soa.amountBeforeDue;
+  const effectiveTotalDue = override?.totalDue !== undefined ? override.totalDue : soa.totalDue;
+  const effectivePayType =
+    override?.payType !== undefined && override.payType.trim()
+      ? override.payType.trim()
+      : soa.recommendedPayType || 'Online';
+  const effectiveStatus =
+    override?.status !== undefined && override.status.trim()
+      ? override.status.trim()
+      : 'Pending';
 
   const specs: Array<{ aliases: string[]; value: string | number }> = [
     { aliases: ['SOA ID', 'SOA_ID', 'SOA Ref', 'SOA', 'Reference ID', 'Request ID'], value: soa.soaId },
@@ -1731,33 +1858,25 @@ function buildOnlinePaymentRecordPayload(
     { aliases: ['Developer', 'Company', 'Entity'], value: soa.developer },
     { aliases: ['From', 'Cycle From'], value: formatIsoDateForSheet(soa.from) },
     { aliases: ['To', 'Cycle To'], value: formatIsoDateForSheet(soa.to) },
-    { aliases: ['Due Date', 'AI Due Date'], value: formatIsoDateForSheet(soa.dueDate) },
+    { aliases: ONLINE_PAYMENT_DUE_DATE_ALIASES, value: formatIsoDateForSheet(effectiveDueDate) },
     { aliases: ['Grace Period'], value: formatIsoDateForSheet(soa.gracePeriod) },
     { aliases: ['Consumption'], value: soa.consumption },
     { aliases: ['Arrear', 'Arrears'], value: formatOptionalNumericForSheet(soa.arrear) },
     { aliases: ['Current Due', 'Current Amount'], value: formatOptionalNumericForSheet(soa.currentDue) },
     {
-      aliases: ['Amount Before Due', 'Before Due'],
-      value: formatOptionalNumericForSheet(soa.amountBeforeDue),
+      aliases: ONLINE_PAYMENT_BEFORE_DUE_ALIASES,
+      value: formatOptionalNumericForSheet(effectiveAmountBeforeDue),
     },
     {
-      aliases: ['Total Due', 'Total Amount', 'Amount', 'Amount Due', 'Payable'],
-      value: formatOptionalNumericForSheet(soa.totalDue),
+      aliases: ONLINE_PAYMENT_TOTAL_DUE_ALIASES,
+      value: formatOptionalNumericForSheet(effectiveTotalDue),
     },
     {
-      aliases: [
-        'Pay Type',
-        'Payment Type',
-        'Payment Method',
-        'Pay Method',
-        'Mode of Payment',
-        'Reco Pay Method',
-        'Suggested Pay Type',
-      ],
-      value: resolvedPayType,
+      aliases: ONLINE_PAYMENT_PAY_TYPE_ALIASES,
+      value: effectivePayType,
     },
     { aliases: ['Link', 'Drive Folder Link', 'Drive Link', 'Bill Link', 'Scan Link'], value: soa.link },
-    { aliases: ['Status', 'Payment Status'], value: 'Pending' },
+    { aliases: ONLINE_PAYMENT_STATUS_ALIASES, value: effectiveStatus },
     { aliases: ['Date Added', 'Added Date', 'Created At', 'Timestamp', 'Date'], value: todayFormatted },
     { aliases: ['Added By', 'Encoded By', 'Prepared By', 'User'], value: actorUsername },
   ];
@@ -1771,7 +1890,10 @@ export async function appendOnlinePaymentRecords(
   liveHeaders: string[],
   actorUsername: string,
   spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID,
-  options?: { needsHeaderRow?: boolean }
+  options?: {
+    needsHeaderRow?: boolean;
+    overridesByRowIndex?: Record<number, OnlinePaymentOverride>;
+  }
 ): Promise<{ createdCount: number; startRowIndex: number }> {
   if (records.length === 0) {
     return { createdCount: 0, startRowIndex: 2 };
@@ -1782,7 +1904,12 @@ export async function appendOnlinePaymentRecords(
       ? liveHeaders
       : Array.from(DEFAULT_ONLINE_PAYMENT_HEADERS);
   const payloads = records.map((soa) =>
-    buildOnlinePaymentRecordPayload(soa, effectiveHeaders, actorUsername)
+    buildOnlinePaymentRecordPayload(
+      soa,
+      effectiveHeaders,
+      actorUsername,
+      options?.overridesByRowIndex?.[soa.rowIndex]
+    )
   );
 
   if (dbConfig.mode === 'apps_script' && dbConfig.appsScriptUrl) {
@@ -1827,6 +1954,89 @@ export async function appendOnlinePaymentRecords(
   };
 }
 
+function buildOnlinePaymentPatchRecord(
+  updates: OnlinePaymentOverride,
+  effectiveHeaders: string[]
+): Record<string, string | number> {
+  const headerIndex = buildHeaderIndex(effectiveHeaders);
+  const patchRecord: Record<string, string | number> = {};
+
+  const assignField = (aliases: string[], value: string | number) => {
+    const matched = findMatchedHeaderName(effectiveHeaders, headerIndex, aliases);
+    if (matched) {
+      patchRecord[matched] = value;
+    }
+  };
+
+  if (updates.dueDate !== undefined) {
+    assignField(ONLINE_PAYMENT_DUE_DATE_ALIASES, formatIsoDateForSheet(updates.dueDate));
+  }
+  if (updates.amountBeforeDue !== undefined) {
+    assignField(
+      ONLINE_PAYMENT_BEFORE_DUE_ALIASES,
+      formatOptionalNumericForSheet(updates.amountBeforeDue)
+    );
+  }
+  if (updates.totalDue !== undefined) {
+    assignField(ONLINE_PAYMENT_TOTAL_DUE_ALIASES, formatOptionalNumericForSheet(updates.totalDue));
+  }
+  if (updates.payType !== undefined) {
+    assignField(ONLINE_PAYMENT_PAY_TYPE_ALIASES, updates.payType.trim());
+  }
+  if (updates.status !== undefined) {
+    assignField(ONLINE_PAYMENT_STATUS_ALIASES, updates.status.trim());
+  }
+
+  return patchRecord;
+}
+
+/**
+ * Updates only the Online_Payment row (e.g. Due Date, Total Due) without touching the original SOA sheet.
+ */
+export async function updateOnlinePaymentRecord(
+  dbConfig: DatabaseConfig,
+  existingRow: OnlinePaymentRecord,
+  updates: OnlinePaymentOverride,
+  liveHeaders: string[],
+  spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID
+): Promise<void> {
+  const effectiveHeaders =
+    liveHeaders && liveHeaders.length > 0
+      ? liveHeaders
+      : Array.from(DEFAULT_ONLINE_PAYMENT_HEADERS);
+  const patchRecord = buildOnlinePaymentPatchRecord(updates, effectiveHeaders);
+  if (Object.keys(patchRecord).length === 0) {
+    throw new Error('No matching editable headers were found in Online_Payment.');
+  }
+
+  if (dbConfig.mode === 'apps_script' && dbConfig.appsScriptUrl) {
+    await appsScriptPost(dbConfig.appsScriptUrl, {
+      action: 'opsUpdateRow',
+      spreadsheetId,
+      sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
+      rowIndex: existingRow.rowIndex,
+      record: patchRecord,
+    });
+    return;
+  }
+
+  const rowValues = effectiveHeaders.map((header) =>
+    Object.prototype.hasOwnProperty.call(patchRecord, header)
+      ? patchRecord[header]
+      : existingRow.cells[header] ?? ''
+  );
+  const endCol = indexToColumnLetter(effectiveHeaders.length - 1);
+  await sheetsOAuthFetch(
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(
+      `'${OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT}'!A${existingRow.rowIndex}:${endCol}${existingRow.rowIndex}`
+    )}?valueInputOption=USER_ENTERED`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ values: [rowValues] }),
+    }
+  );
+}
+
 /* ======================= INSTANT POST-WRITE SNAPSHOT PATCHERS ======================= */
 
 export function patchSnapshotAfterAppendSoa(
@@ -1847,6 +2057,8 @@ export function patchSnapshotAfterAppendSoa(
     month: normalizedMonth,
     accountNo: form.accountNo.trim(),
     payee: form.payee.trim(),
+    site: form.site.trim(),
+    dateSubmitted: parseSheetDateToIso(form.dateSubmitted) || form.dateSubmitted.trim(),
     link: form.link.trim(),
     developer: form.developer.trim(),
     from: form.from.trim(),
@@ -1939,6 +2151,8 @@ export function patchSnapshotAfterUpdateSoa(
       month: normalizeMonthName(form.month),
       accountNo: form.accountNo.trim(),
       payee,
+      site: form.site.trim(),
+      dateSubmitted: parseSheetDateToIso(form.dateSubmitted) || form.dateSubmitted.trim(),
       link: form.link.trim(),
       developer: form.developer.trim(),
       from: form.from.trim(),
@@ -2027,7 +2241,8 @@ export function patchSnapshotAfterAppendOnlinePayments(
   records: SoaRecord[],
   actorUsername: string,
   startRowIndex: number,
-  spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID
+  spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+  overridesByRowIndex?: Record<number, OnlinePaymentOverride>
 ): BillingWorkspaceSnapshot {
   const effectiveHeaders =
     snapshot.onlinePaymentHeaders.length > 0
@@ -2038,7 +2253,21 @@ export function patchSnapshotAfterAppendOnlinePayments(
   const addedRowIndices = new Set(records.map((r) => r.rowIndex));
 
   const appendedRows: OnlinePaymentRecord[] = records.map((soa, idx) => {
-    const payload = buildOnlinePaymentRecordPayload(soa, effectiveHeaders, actorUsername);
+    const override = overridesByRowIndex?.[soa.rowIndex];
+    const effectiveDueDate = override?.dueDate !== undefined ? override.dueDate : soa.dueDate;
+    const effectiveAmountBeforeDue =
+      override?.amountBeforeDue !== undefined ? override.amountBeforeDue : soa.amountBeforeDue;
+    const effectiveTotalDue = override?.totalDue !== undefined ? override.totalDue : soa.totalDue;
+    const effectivePayType =
+      override?.payType !== undefined && override.payType.trim()
+        ? override.payType.trim()
+        : soa.recommendedPayType || 'Online';
+    const effectiveStatus =
+      override?.status !== undefined && override.status.trim()
+        ? override.status.trim()
+        : 'Pending';
+
+    const payload = buildOnlinePaymentRecordPayload(soa, effectiveHeaders, actorUsername, override);
     const cells: Record<string, string> = {};
     for (const h of effectiveHeaders) {
       const val = payload[h];
@@ -2053,11 +2282,11 @@ export function patchSnapshotAfterAppendOnlinePayments(
       accountNo: soa.accountNo,
       payee: soa.payee,
       developer: soa.developer,
-      dueDate: soa.dueDate,
-      amountBeforeDue: soa.amountBeforeDue,
-      totalDue: soa.totalDue,
-      payType: soa.recommendedPayType || 'Online',
-      status: 'Pending',
+      dueDate: parseSheetDateToIso(effectiveDueDate) || effectiveDueDate,
+      amountBeforeDue: parseMoneyString(effectiveAmountBeforeDue),
+      totalDue: parseMoneyString(effectiveTotalDue),
+      payType: effectivePayType,
+      status: effectiveStatus,
       link: soa.link,
       dateAdded: todayFormatted,
       addedBy: actorUsername,
@@ -2078,6 +2307,80 @@ export function patchSnapshotAfterAppendOnlinePayments(
     onlinePaymentHeaders: effectiveHeaders,
     onlinePaymentTabMissing: false,
     onlinePaymentHeadersEmpty: false,
+    loadedAt: new Date().toISOString(),
+  };
+  return storeBillingSnapshotCache(dbConfig, spreadsheetId, next);
+}
+
+export function patchSnapshotAfterUpdateOnlinePayment(
+  dbConfig: DatabaseConfig,
+  snapshot: BillingWorkspaceSnapshot,
+  rowIndex: number,
+  updates: OnlinePaymentOverride,
+  spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID
+): BillingWorkspaceSnapshot {
+  const effectiveHeaders =
+    snapshot.onlinePaymentHeaders.length > 0
+      ? snapshot.onlinePaymentHeaders
+      : Array.from(DEFAULT_ONLINE_PAYMENT_HEADERS);
+  const headerIndex = buildHeaderIndex(effectiveHeaders);
+
+  const onlinePaymentRows = snapshot.onlinePaymentRows.map((row) => {
+    if (row.rowIndex !== rowIndex) return row;
+
+    const nextCells = { ...row.cells };
+    const setCell = (aliases: string[], displayVal: string) => {
+      const matched = findMatchedHeaderName(effectiveHeaders, headerIndex, aliases);
+      if (matched) {
+        nextCells[matched] = displayVal;
+      }
+    };
+
+    const nextDueDate =
+      updates.dueDate !== undefined
+        ? parseSheetDateToIso(updates.dueDate) || updates.dueDate.trim()
+        : row.dueDate;
+    const nextAmountBeforeDue =
+      updates.amountBeforeDue !== undefined
+        ? parseMoneyString(updates.amountBeforeDue)
+        : row.amountBeforeDue;
+    const nextTotalDue =
+      updates.totalDue !== undefined ? parseMoneyString(updates.totalDue) : row.totalDue;
+    const nextPayType =
+      updates.payType !== undefined ? updates.payType.trim() : row.payType;
+    const nextStatus =
+      updates.status !== undefined ? updates.status.trim() : row.status;
+
+    if (updates.dueDate !== undefined) {
+      setCell(ONLINE_PAYMENT_DUE_DATE_ALIASES, formatIsoDateForSheet(updates.dueDate));
+    }
+    if (updates.amountBeforeDue !== undefined) {
+      setCell(ONLINE_PAYMENT_BEFORE_DUE_ALIASES, nextAmountBeforeDue);
+    }
+    if (updates.totalDue !== undefined) {
+      setCell(ONLINE_PAYMENT_TOTAL_DUE_ALIASES, nextTotalDue);
+    }
+    if (updates.payType !== undefined) {
+      setCell(ONLINE_PAYMENT_PAY_TYPE_ALIASES, nextPayType);
+    }
+    if (updates.status !== undefined) {
+      setCell(ONLINE_PAYMENT_STATUS_ALIASES, nextStatus);
+    }
+
+    return {
+      ...row,
+      dueDate: nextDueDate,
+      amountBeforeDue: nextAmountBeforeDue,
+      totalDue: nextTotalDue,
+      payType: nextPayType,
+      status: nextStatus,
+      cells: nextCells,
+    };
+  });
+
+  const next: BillingWorkspaceSnapshot = {
+    ...snapshot,
+    onlinePaymentRows,
     loadedAt: new Date().toISOString(),
   };
   return storeBillingSnapshotCache(dbConfig, spreadsheetId, next);
