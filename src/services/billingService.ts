@@ -517,7 +517,61 @@ function addDuplicateToIndex(
   }
 }
 
-/* ======================= SNAPSHOT BUILDER ======================= */
+/* ======================= SNAPSHOT CACHE & BUILDER ======================= */
+
+const SNAPSHOT_CACHE_TTL_MS = 45_000;
+
+let cachedSnapshotKey: string | null = null;
+let cachedSnapshotValue: BillingWorkspaceSnapshot | null = null;
+let cachedSnapshotAt = 0;
+let inflightSnapshotKey: string | null = null;
+let inflightSnapshotPromise: Promise<BillingWorkspaceSnapshot> | null = null;
+
+function buildSnapshotCacheKey(dbConfig: DatabaseConfig, spreadsheetId: string): string {
+  return `${dbConfig.mode}|${dbConfig.appsScriptUrl || ''}|${spreadsheetId}`;
+}
+
+export function getCachedBillingSnapshot(
+  dbConfig: DatabaseConfig,
+  spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID
+): BillingWorkspaceSnapshot | null {
+  const key = buildSnapshotCacheKey(dbConfig, spreadsheetId);
+  if (cachedSnapshotKey === key && cachedSnapshotValue) {
+    return cachedSnapshotValue;
+  }
+  return null;
+}
+
+function storeBillingSnapshotCache(
+  dbConfig: DatabaseConfig,
+  spreadsheetId: string,
+  snapshot: BillingWorkspaceSnapshot
+): BillingWorkspaceSnapshot {
+  cachedSnapshotKey = buildSnapshotCacheKey(dbConfig, spreadsheetId);
+  cachedSnapshotValue = snapshot;
+  cachedSnapshotAt = Date.now();
+  return snapshot;
+}
+
+function compareTextAscHelper(a: string, b: string): number {
+  const normA = (a || '').trim();
+  const normB = (b || '').trim();
+  if (!normA && !normB) return 0;
+  if (!normA) return 1;
+  if (!normB) return -1;
+  return normA.localeCompare(normB, undefined, { numeric: true, sensitivity: 'base' });
+}
+
+function sortByPayeeThenDeveloper(
+  a: { payee: string; developer: string; accountNo: string },
+  b: { payee: string; developer: string; accountNo: string }
+): number {
+  return (
+    compareTextAscHelper(a.payee, b.payee) ||
+    compareTextAscHelper(a.developer, b.developer) ||
+    compareTextAscHelper(a.accountNo, b.accountNo)
+  );
+}
 
 function indexToColumnLetter(index: number): string {
   let n = index;
@@ -531,7 +585,8 @@ function indexToColumnLetter(index: number): string {
 
 async function readAllOperationalTabs(
   dbConfig: DatabaseConfig,
-  spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID
+  spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+  bypassCache = false
 ): Promise<Record<string, RawOperationalTabData>> {
   const sheetNames = [
     OPERATIONAL_BILLING_TABS.FOR_PROCESS,
@@ -549,6 +604,7 @@ async function readAllOperationalTabs(
       action: 'opsReadMultiple',
       spreadsheetId,
       sheetNames,
+      bypassCache,
       linkSheets: [
         OPERATIONAL_BILLING_TABS.FOR_PROCESS,
         OPERATIONAL_BILLING_TABS.SOA,
@@ -628,9 +684,46 @@ async function readAllOperationalTabs(
 
 export async function fetchBillingWorkspaceSnapshot(
   dbConfig: DatabaseConfig,
-  spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID
+  spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+  options?: { forceRefresh?: boolean }
 ): Promise<BillingWorkspaceSnapshot> {
-  const tabs = await readAllOperationalTabs(dbConfig, spreadsheetId);
+  const forceRefresh = Boolean(options?.forceRefresh);
+  const cacheKey = buildSnapshotCacheKey(dbConfig, spreadsheetId);
+
+  if (
+    !forceRefresh &&
+    cachedSnapshotKey === cacheKey &&
+    cachedSnapshotValue &&
+    Date.now() - cachedSnapshotAt < SNAPSHOT_CACHE_TTL_MS
+  ) {
+    return cachedSnapshotValue;
+  }
+
+  if (!forceRefresh && inflightSnapshotKey === cacheKey && inflightSnapshotPromise) {
+    return inflightSnapshotPromise;
+  }
+
+  const runFetch = async (): Promise<BillingWorkspaceSnapshot> => {
+    const tabs = await readAllOperationalTabs(dbConfig, spreadsheetId, forceRefresh);
+    const built = buildBillingSnapshotFromTabs(tabs);
+    return storeBillingSnapshotCache(dbConfig, spreadsheetId, built);
+  };
+
+  const promise = runFetch().finally(() => {
+    if (inflightSnapshotPromise === promise) {
+      inflightSnapshotKey = null;
+      inflightSnapshotPromise = null;
+    }
+  });
+
+  inflightSnapshotKey = cacheKey;
+  inflightSnapshotPromise = promise;
+  return promise;
+}
+
+function buildBillingSnapshotFromTabs(
+  tabs: Record<string, RawOperationalTabData>
+): BillingWorkspaceSnapshot {
 
   const forProcessTab = tabs[OPERATIONAL_BILLING_TABS.FOR_PROCESS];
   const soaTab = tabs[OPERATIONAL_BILLING_TABS.SOA];
@@ -1592,9 +1685,9 @@ export async function appendOnlinePaymentRecords(
   liveHeaders: string[],
   actorUsername: string,
   spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID
-): Promise<{ createdCount: number }> {
+): Promise<{ createdCount: number; startRowIndex: number }> {
   if (records.length === 0) {
-    return { createdCount: 0 };
+    return { createdCount: 0, startRowIndex: 2 };
   }
 
   const effectiveHeaders =
@@ -1606,18 +1699,24 @@ export async function appendOnlinePaymentRecords(
   );
 
   if (dbConfig.mode === 'apps_script' && dbConfig.appsScriptUrl) {
-    const res = await appsScriptPost<{ createdCount: number }>(dbConfig.appsScriptUrl, {
-      action: 'opsBatchAppendRows',
-      spreadsheetId,
-      sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
-      records: payloads,
-    });
-    return { createdCount: res.createdCount ?? payloads.length };
+    const res = await appsScriptPost<{ createdCount: number; startRowIndex?: number }>(
+      dbConfig.appsScriptUrl,
+      {
+        action: 'opsBatchAppendRows',
+        spreadsheetId,
+        sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
+        records: payloads,
+      }
+    );
+    return {
+      createdCount: res.createdCount ?? payloads.length,
+      startRowIndex: res.startRowIndex ?? 2,
+    };
   }
 
   const rowsMatrix = payloads.map((rec) => buildRowValuesFromHeaders(effectiveHeaders, rec));
   const endCol = indexToColumnLetter(effectiveHeaders.length - 1);
-  await sheetsOAuthFetch(
+  const res = await sheetsOAuthFetch<{ updates?: { updatedRange?: string } }>(
     `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(
       `'${OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT}'!A:${endCol}`
     )}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
@@ -1626,7 +1725,264 @@ export async function appendOnlinePaymentRecords(
       body: JSON.stringify({ values: rowsMatrix }),
     }
   );
-  return { createdCount: payloads.length };
+  const rangeMatch = /![A-Z]+(\d+)/i.exec(res.updates?.updatedRange || '');
+  return {
+    createdCount: payloads.length,
+    startRowIndex: rangeMatch ? Number(rangeMatch[1]) : 2,
+  };
+}
+
+/* ======================= INSTANT POST-WRITE SNAPSHOT PATCHERS ======================= */
+
+export function patchSnapshotAfterAppendSoa(
+  dbConfig: DatabaseConfig,
+  snapshot: BillingWorkspaceSnapshot,
+  form: SoaFormValues,
+  rowIndex: number,
+  spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID
+): BillingWorkspaceSnapshot {
+  const isCancelled = form.type.trim().toLowerCase() === SOA_CANCELLED_TYPE.toLowerCase();
+  const normalizedMonth = normalizeMonthName(form.month);
+  const normalizedYear = normalizeYearValue(form.year);
+  const newRecord: SoaRecord = {
+    rowIndex,
+    soaId: form.soaId.trim(),
+    type: form.type.trim(),
+    year: normalizedYear,
+    month: normalizedMonth,
+    accountNo: form.accountNo.trim(),
+    payee: form.payee.trim(),
+    link: form.link.trim(),
+    developer: form.developer.trim(),
+    from: form.from.trim(),
+    to: form.to.trim(),
+    dueDate: form.dueDate.trim(),
+    gracePeriod: form.gracePeriod.trim(),
+    consumption: form.consumption.trim(),
+    arrear: parseMoneyString(form.arrear),
+    currentDue: parseMoneyString(form.currentDue),
+    amountBeforeDue: parseMoneyString(form.amountBeforeDue),
+    totalDue: parseMoneyString(form.totalDue),
+    recommendedPayType: lookupRecommendedPayMethod(
+      form.payee.trim(),
+      snapshot.recommendedPayMethodMap
+    ),
+    isCancelled,
+    hasRfp: false,
+    matchedRfpRef: null,
+    isInOnlinePayment: false,
+  };
+
+  const soaAll = [...snapshot.soaAll, newRecord];
+  const soaWithoutRfp = soaAll.filter((r) => !r.hasRfp).sort(sortByPayeeThenDeveloper);
+
+  const duplicateIndex = new Map<string, DuplicateMatch[]>();
+  snapshot.duplicateIndex.forEach((list, k) => duplicateIndex.set(k, [...list]));
+  if (!isCancelled) {
+    const key = buildDuplicateKey(
+      newRecord.accountNo,
+      newRecord.year,
+      newRecord.month,
+      newRecord.type
+    );
+    if (key) {
+      addDuplicateToIndex(duplicateIndex, key, {
+        source: 'SOA',
+        referenceId: newRecord.soaId || `SOA Row #${rowIndex}`,
+        rowIndex,
+        accountNo: extractBaseAccountNo(newRecord.accountNo),
+        year: newRecord.year,
+        month: newRecord.month,
+        type: newRecord.type,
+      });
+    }
+  }
+
+  const encodedIdLower = newRecord.soaId.toLowerCase();
+  const forProcessAll = snapshot.forProcessAll.map((item) =>
+    !isCancelled && encodedIdLower && item.requestId.trim().toLowerCase() === encodedIdLower
+      ? { ...item, alreadyEncodedSoaId: newRecord.soaId }
+      : item
+  );
+  const forProcessQueue = snapshot.forProcessQueue.filter(
+    (item) => !(encodedIdLower && item.requestId.trim().toLowerCase() === encodedIdLower)
+  );
+  const forProcessDuplicates = snapshot.forProcessDuplicates.filter(
+    (item) => !(encodedIdLower && item.requestId.trim().toLowerCase() === encodedIdLower)
+  );
+
+  const next: BillingWorkspaceSnapshot = {
+    ...snapshot,
+    forProcessAll,
+    forProcessQueue,
+    forProcessDuplicates,
+    soaAll,
+    soaWithoutRfp,
+    duplicateIndex,
+    loadedAt: new Date().toISOString(),
+  };
+
+  return storeBillingSnapshotCache(dbConfig, spreadsheetId, next);
+}
+
+export function patchSnapshotAfterUpdateSoa(
+  dbConfig: DatabaseConfig,
+  snapshot: BillingWorkspaceSnapshot,
+  rowIndex: number,
+  form: SoaFormValues,
+  spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID
+): BillingWorkspaceSnapshot {
+  const isCancelled = form.type.trim().toLowerCase() === SOA_CANCELLED_TYPE.toLowerCase();
+  const soaAll = snapshot.soaAll.map((rec) => {
+    if (rec.rowIndex !== rowIndex) return rec;
+    const payee = form.payee.trim();
+    return {
+      ...rec,
+      soaId: form.soaId.trim(),
+      type: form.type.trim(),
+      year: normalizeYearValue(form.year),
+      month: normalizeMonthName(form.month),
+      accountNo: form.accountNo.trim(),
+      payee,
+      link: form.link.trim(),
+      developer: form.developer.trim(),
+      from: form.from.trim(),
+      to: form.to.trim(),
+      dueDate: form.dueDate.trim(),
+      gracePeriod: form.gracePeriod.trim(),
+      consumption: form.consumption.trim(),
+      arrear: parseMoneyString(form.arrear),
+      currentDue: parseMoneyString(form.currentDue),
+      amountBeforeDue: parseMoneyString(form.amountBeforeDue),
+      totalDue: parseMoneyString(form.totalDue),
+      recommendedPayType: lookupRecommendedPayMethod(payee, snapshot.recommendedPayMethodMap),
+      isCancelled,
+    };
+  });
+  const soaWithoutRfp = soaAll.filter((r) => !r.hasRfp).sort(sortByPayeeThenDeveloper);
+
+  const duplicateIndex = new Map<string, DuplicateMatch[]>();
+  snapshot.duplicateIndex.forEach((list, k) => {
+    const filtered = list.filter((m) => !(m.source === 'SOA' && m.rowIndex === rowIndex));
+    if (filtered.length > 0) duplicateIndex.set(k, filtered);
+  });
+  if (!isCancelled) {
+    const updatedRec = soaAll.find((r) => r.rowIndex === rowIndex);
+    if (updatedRec) {
+      const key = buildDuplicateKey(
+        updatedRec.accountNo,
+        updatedRec.year,
+        updatedRec.month,
+        updatedRec.type
+      );
+      if (key) {
+        addDuplicateToIndex(duplicateIndex, key, {
+          source: 'SOA',
+          referenceId: updatedRec.soaId || `SOA Row #${rowIndex}`,
+          rowIndex,
+          accountNo: extractBaseAccountNo(updatedRec.accountNo),
+          year: updatedRec.year,
+          month: updatedRec.month,
+          type: updatedRec.type,
+        });
+      }
+    }
+  }
+
+  const next: BillingWorkspaceSnapshot = {
+    ...snapshot,
+    soaAll,
+    soaWithoutRfp,
+    duplicateIndex,
+    loadedAt: new Date().toISOString(),
+  };
+  return storeBillingSnapshotCache(dbConfig, spreadsheetId, next);
+}
+
+export function patchSnapshotAfterCancelSoa(
+  dbConfig: DatabaseConfig,
+  snapshot: BillingWorkspaceSnapshot,
+  rowIndex: number,
+  spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID
+): BillingWorkspaceSnapshot {
+  const soaAll = snapshot.soaAll.map((rec) =>
+    rec.rowIndex === rowIndex ? { ...rec, type: SOA_CANCELLED_TYPE, isCancelled: true } : rec
+  );
+  const soaWithoutRfp = soaAll.filter((r) => !r.hasRfp).sort(sortByPayeeThenDeveloper);
+
+  const duplicateIndex = new Map<string, DuplicateMatch[]>();
+  snapshot.duplicateIndex.forEach((list, k) => {
+    const filtered = list.filter((m) => !(m.source === 'SOA' && m.rowIndex === rowIndex));
+    if (filtered.length > 0) duplicateIndex.set(k, filtered);
+  });
+
+  const next: BillingWorkspaceSnapshot = {
+    ...snapshot,
+    soaAll,
+    soaWithoutRfp,
+    duplicateIndex,
+    loadedAt: new Date().toISOString(),
+  };
+  return storeBillingSnapshotCache(dbConfig, spreadsheetId, next);
+}
+
+export function patchSnapshotAfterAppendOnlinePayments(
+  dbConfig: DatabaseConfig,
+  snapshot: BillingWorkspaceSnapshot,
+  records: SoaRecord[],
+  actorUsername: string,
+  startRowIndex: number,
+  spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID
+): BillingWorkspaceSnapshot {
+  const effectiveHeaders =
+    snapshot.onlinePaymentHeaders.length > 0
+      ? snapshot.onlinePaymentHeaders
+      : Array.from(DEFAULT_ONLINE_PAYMENT_HEADERS);
+  const today = new Date();
+  const todayFormatted = `${today.getMonth() + 1}/${today.getDate()}/${today.getFullYear()}`;
+  const addedRowIndices = new Set(records.map((r) => r.rowIndex));
+
+  const appendedRows: OnlinePaymentRecord[] = records.map((soa, idx) => {
+    const payload = buildOnlinePaymentRecordPayload(soa, effectiveHeaders, actorUsername);
+    const cells: Record<string, string> = {};
+    for (const h of effectiveHeaders) {
+      const val = payload[h];
+      cells[h] = val !== undefined && val !== null ? String(val) : '';
+    }
+    return {
+      rowIndex: startRowIndex + idx,
+      soaId: soa.soaId,
+      type: soa.type,
+      year: soa.year,
+      month: soa.month,
+      accountNo: soa.accountNo,
+      payee: soa.payee,
+      developer: soa.developer,
+      dueDate: soa.dueDate,
+      amountBeforeDue: soa.amountBeforeDue,
+      totalDue: soa.totalDue,
+      payType: soa.recommendedPayType || 'Online',
+      status: 'Pending',
+      link: soa.link,
+      dateAdded: todayFormatted,
+      addedBy: actorUsername,
+      cells,
+    };
+  });
+
+  const soaAll = snapshot.soaAll.map((rec) =>
+    addedRowIndices.has(rec.rowIndex) ? { ...rec, isInOnlinePayment: true } : rec
+  );
+  const soaWithoutRfp = soaAll.filter((r) => !r.hasRfp).sort(sortByPayeeThenDeveloper);
+
+  const next: BillingWorkspaceSnapshot = {
+    ...snapshot,
+    soaAll,
+    soaWithoutRfp,
+    onlinePaymentRows: [...snapshot.onlinePaymentRows, ...appendedRows],
+    loadedAt: new Date().toISOString(),
+  };
+  return storeBillingSnapshotCache(dbConfig, spreadsheetId, next);
 }
 
 /* ======================= DRIVE / SCAN LINK PARSER ======================= */

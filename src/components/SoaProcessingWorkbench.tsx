@@ -29,10 +29,14 @@ import {
   findDuplicatesForForm,
   formatPesoDisplay,
   generateManualSoaId,
+  getCachedBillingSnapshot,
   isOnlinePayMethod,
   lookupRecommendedPayMethod,
   normalizeAccountKey,
   parseMoneyNumber,
+  patchSnapshotAfterAppendSoa,
+  patchSnapshotAfterCancelSoa,
+  patchSnapshotAfterUpdateSoa,
   updateSoaRecord,
 } from '../services/billingService';
 import { DatabaseConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID } from '../services/sheetsDatabase';
@@ -129,8 +133,12 @@ export function SoaProcessingWorkbench({
   dbConfig,
   onRequestConfirm,
 }: SoaProcessingWorkbenchProps) {
-  const [snapshot, setSnapshot] = useState<BillingWorkspaceSnapshot | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const [snapshot, setSnapshot] = useState<BillingWorkspaceSnapshot | null>(() =>
+    getCachedBillingSnapshot(dbConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID)
+  );
+  const [isLoading, setIsLoading] = useState(() =>
+    !getCachedBillingSnapshot(dbConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID)
+  );
   const [loadError, setLoadError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
@@ -142,19 +150,42 @@ export function SoaProcessingWorkbench({
     encoded: boolean;
   }>({ forProcess: false, duplicates: false, encoded: false });
 
-  const [selection, setSelection] = useState<SelectionState>({ mode: 'none' });
-  const [form, setForm] = useState<SoaFormValues>(() => buildEmptyManualForm(new Set()));
+  const [selection, setSelection] = useState<SelectionState>(() => {
+    const cached = getCachedBillingSnapshot(dbConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID);
+    if (cached) {
+      if (cached.forProcessQueue.length > 0) {
+        return { mode: 'for_process', item: cached.forProcessQueue[0], isDuplicatePane: false };
+      }
+      if (cached.soaWithoutRfp.length > 0) {
+        return { mode: 'encoded_soa', record: cached.soaWithoutRfp[0] };
+      }
+    }
+    return { mode: 'none' };
+  });
+  const [form, setForm] = useState<SoaFormValues>(() => {
+    const cached = getCachedBillingSnapshot(dbConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID);
+    if (cached) {
+      if (cached.forProcessQueue.length > 0) {
+        return buildPrefillFormFromForProcess(cached.forProcessQueue[0]);
+      }
+      if (cached.soaWithoutRfp.length > 0) {
+        return buildFormFromSoaRecord(cached.soaWithoutRfp[0]);
+      }
+    }
+    return buildEmptyManualForm(new Set());
+  });
   const [formError, setFormError] = useState<string | null>(null);
   const [rightLayout, setRightLayout] = useState<RightPaneLayout>('split');
 
   const loadWorkspace = useCallback(
-    async (preserveSelection = false) => {
+    async (preserveSelection = false, forceRefresh = false) => {
       setIsLoading(true);
       setLoadError(null);
       try {
         const next = await fetchBillingWorkspaceSnapshot(
           dbConfig,
-          DEFAULT_OPERATIONAL_SPREADSHEET_ID
+          DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+          { forceRefresh }
         );
         setSnapshot(next);
 
@@ -209,7 +240,8 @@ export function SoaProcessingWorkbench({
   );
 
   useEffect(() => {
-    void loadWorkspace(false);
+    void loadWorkspace(Boolean(snapshot), false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadWorkspace]);
 
   const existingSoaIdSet = useMemo(() => {
@@ -439,7 +471,7 @@ export function SoaProcessingWorkbench({
       confirmLabel: isForProcess ? 'Transfer to SOA' : 'Add to SOA',
       tone: liveDuplicateMatches.length > 0 ? 'danger' : 'primary',
       onConfirm: async () => {
-        await appendSoaRecord(
+        const { rowIndex } = await appendSoaRecord(
           dbConfig,
           form,
           DEFAULT_OPERATIONAL_SPREADSHEET_ID,
@@ -450,7 +482,29 @@ export function SoaProcessingWorkbench({
             ? `Transferred ${form.soaId} to SOA (encoded by ${currentUser.username}).`
             : `Added manual SOA ${form.soaId} to the SOA tab.`
         );
-        await loadWorkspace(false);
+        if (snapshot) {
+          const next = patchSnapshotAfterAppendSoa(
+            dbConfig,
+            snapshot,
+            form,
+            rowIndex,
+            DEFAULT_OPERATIONAL_SPREADSHEET_ID
+          );
+          setSnapshot(next);
+          if (next.forProcessQueue.length > 0) {
+            const first = next.forProcessQueue[0];
+            setSelection({ mode: 'for_process', item: first, isDuplicatePane: false });
+            setForm(buildPrefillFormFromForProcess(first));
+          } else if (next.soaWithoutRfp.length > 0) {
+            const created = next.soaAll.find((r) => r.rowIndex === rowIndex) || next.soaWithoutRfp[0];
+            setSelection({ mode: 'encoded_soa', record: created });
+            setForm(buildFormFromSoaRecord(created));
+          } else {
+            setSelection({ mode: 'none' });
+          }
+        } else {
+          await loadWorkspace(false, true);
+        }
       },
     });
   };
@@ -484,7 +538,23 @@ export function SoaProcessingWorkbench({
           snapshot?.soaHeaders
         );
         setStatusNotice(`Updated SOA ${form.soaId} (row #${targetRow}).`);
-        await loadWorkspace(true);
+        if (snapshot) {
+          const next = patchSnapshotAfterUpdateSoa(
+            dbConfig,
+            snapshot,
+            targetRow,
+            form,
+            DEFAULT_OPERATIONAL_SPREADSHEET_ID
+          );
+          setSnapshot(next);
+          const updatedRec = next.soaAll.find((r) => r.rowIndex === targetRow);
+          if (updatedRec) {
+            setSelection({ mode: 'encoded_soa', record: updatedRec });
+            setForm(buildFormFromSoaRecord(updatedRec));
+          }
+        } else {
+          await loadWorkspace(true, true);
+        }
       },
     });
   };
@@ -511,7 +581,22 @@ export function SoaProcessingWorkbench({
           snapshot?.soaHeaders
         );
         setStatusNotice(`Marked SOA ${record.soaId} as Cancelled.`);
-        await loadWorkspace(true);
+        if (snapshot) {
+          const next = patchSnapshotAfterCancelSoa(
+            dbConfig,
+            snapshot,
+            record.rowIndex,
+            DEFAULT_OPERATIONAL_SPREADSHEET_ID
+          );
+          setSnapshot(next);
+          const updatedRec = next.soaAll.find((r) => r.rowIndex === record.rowIndex);
+          if (updatedRec) {
+            setSelection({ mode: 'encoded_soa', record: updatedRec });
+            setForm(buildFormFromSoaRecord(updatedRec));
+          }
+        } else {
+          await loadWorkspace(true, true);
+        }
       },
     });
   };
@@ -582,7 +667,7 @@ export function SoaProcessingWorkbench({
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
-            onClick={() => void loadWorkspace(true)}
+            onClick={() => void loadWorkspace(true, true)}
             disabled={isLoading}
             className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
           >
@@ -610,7 +695,7 @@ export function SoaProcessingWorkbench({
           <span>{loadError}</span>
           <button
             type="button"
-            onClick={() => void loadWorkspace(false)}
+            onClick={() => void loadWorkspace(false, true)}
             className="font-medium underline underline-offset-2 whitespace-nowrap"
           >
             Retry

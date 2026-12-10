@@ -1,7 +1,7 @@
 {
-  "schemaVersion": "1.5.1",
+  "schemaVersion": "1.5.2",
   "project": "Utility Bills Processing Portal",
-  "version": "1.5.1",
+  "version": "1.5.2",
   "syncedFrom": "Google AI Studio",
   "lastUpdated": "2026-12-09",
   "status": "phase_2_soa_and_online_payment_active",
@@ -147,10 +147,11 @@
           "mappingStrategy": "Dynamic live header mapping via opsBatchAppendRows (supports SOA ID, Type, Year, Month, Period, Account No, Payee, Developer, Due Date, Amount Before Due, Total Due, Pay Type, Link, Status, Date Added, Added By)",
           "leftPaneSource": "Active non-cancelled SOA records without RFP_Request tag",
           "defaultFilter": "Online (auto-filtered by LUT_Dropdown H:I suggested pay type)",
-          "sorting": "Suggested Pay Type (Online first, then alphabetical) -> Payee -> Developer -> Account No"
+          "sorting": "Suggested Pay Type (Online first, then alphabetical) -> Payee -> Developer -> Account No",
+          "inspectModal": "Inspect button opens split modal with full SOA breakdown, embedded ScannedBillViewer, and Add to Online Payment confirmation action"
         }
       },
-      "appsScriptBridge": "scripts/google-apps-script/Code.gs (unified v2.1.1, deployed live, targeted link-column RichText extraction, opsBatchAppendRows)",
+      "appsScriptBridge": "scripts/google-apps-script/Code.gs (unified v2.2.0: single-RPC opsUpdateRow, 120s ScriptCache for lookup tabs, plain-URL fast path, openSpreadsheetFast_, opsBatchAppendRows)",
       "accessStatus": "private_served_by_unified_apps_script",
       "inspectorComponent": "src/components/OperationalSheetInspector.tsx",
       "workbenchComponent": "src/components/SoaProcessingWorkbench.tsx",
@@ -188,7 +189,11 @@
     "appsScriptAutoConnectMaskedStatus": true,
     "batchedSyncAllWithParallelFallback": true,
     "lockFreeAppsScriptReads": true,
-    "immediatePostWriteStateUpdate": true
+    "immediatePostWriteStateUpdate": true,
+    "sharedClientBillingSnapshotCache": true,
+    "appsScriptLookupTabScriptCache": true,
+    "singleRpcOperationalRowUpdate": true,
+    "onlinePaymentPrePostingInspectPopup": true
   },
   "accessLevels": [
     "administrator",

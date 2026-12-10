@@ -1,5 +1,5 @@
 /**
- * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.1.1)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.2.0)
  *
  * Single Web App deployment serving TWO strictly isolated Google Spreadsheets:
  *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
@@ -8,22 +8,22 @@
  *                 deleteUser, readAccessDefaults, writeAccessDefaults
  *
  *   2. Operational Billing DB:  1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc
- *        Focus Tabs: For_Process, SOA, RFP_Request, Migrated_Bills_2025, LUT_*
+ *        Focus Tabs: For_Process, SOA, Online_Payment, RFP_Request, Migrated_Bills_2025, LUT_*
  *        Actions: opsInspect, opsReadSheet, opsReadMultiple, opsAppendRow,
  *                 opsBatchAppendRows, opsUpdateRow, opsDeleteRow
  *
- * Performance & Safety:
+ * Performance & Safety (v2.2.0):
  *   - Lock-free reads (LockService acquired ONLY for mutating write/delete actions)
- *   - Strict spreadsheet ID isolation per action group (User DB actions can never touch Billing DB and vice versa)
- *   - Automatic RichText / Smart Chip / =HYPERLINK() URL extraction on operational reads (Drive Folder Links)
- *   - Formula-safe partial updates (`opsUpdateRow` with `record` updates only target cells, preserving formulas)
- *   - Formula-injection sanitization on plain text writes
+ *   - Single-RPC row updates in `opsUpdateRow` (1 `setValues` instead of 17 sequential `setValue` calls)
+ *   - Short-TTL ScriptCache (120s) for lookup tabs (`LUT_*`, `Migrated_Bills_2025`), bypassed on manual Sync
+ *   - Plain-URL fast path skips redundant `getFormulas`/`getRichTextValues` RPCs when URLs are plain text
+ *   - Container-bound fast path (`getActiveSpreadsheet()` when bound to the target file, `openById` otherwise)
+ *   - Strict spreadsheet ID isolation per action group & formula-injection sanitization
  *
  * Updating your existing deployment (keeps the EXACT SAME /exec URL — no secret changes needed):
- *   1. Open Extensions -> Apps Script in your User DB spreadsheet.
+ *   1. Open Extensions -> Apps Script in your spreadsheet.
  *   2. Replace Code.gs with this entire file and click Save.
- *   3. (Optional quick test) Select `testInspectOperationalSheet` in toolbar -> Run -> authorize if prompted.
- *   4. Click Deploy -> Manage deployments -> pencil icon (Edit) -> Version: New version -> Deploy.
+ *   3. Click Deploy -> Manage deployments -> pencil icon (Edit) -> Version: New version -> Deploy.
  */
 
 var USER_DB_SPREADSHEET_ID = '1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY';
@@ -32,6 +32,13 @@ var BILLING_DB_SPREADSHEET_ID = '1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc';
 var DEFAULT_USERS_SHEET = 'Users';
 var DEFAULTS_SHEET = 'AccessLevelDefaults';
 var DEFAULT_BILLING_FOCUS_TABS = ['For_Process', 'SOA'];
+var LOOKUP_CACHE_TTL_SECONDS = 120;
+var CACHEABLE_LOOKUP_TABS = {
+  lut_accnts: true,
+  lut_sites: true,
+  lut_dropdown: true,
+  migrated_bills_2025: true
+};
 
 var USERS_HEADERS = [
   'user_id',
@@ -172,7 +179,7 @@ function doPost(e) {
       if (billingId !== BILLING_DB_SPREADSHEET_ID) {
         throw new Error('Operational billing actions are restricted to spreadsheet ' + BILLING_DB_SPREADSHEET_ID + '.');
       }
-      var billingSs = SpreadsheetApp.openById(billingId);
+      var billingSs = openSpreadsheetFast_(billingId);
       return handleBillingAction_(billingSs, action, body);
     }
 
@@ -184,7 +191,7 @@ function doPost(e) {
       throw new Error('User directory actions are restricted to spreadsheet ' + USER_DB_SPREADSHEET_ID + '.');
     }
 
-    var userSs = SpreadsheetApp.openById(userDbId);
+    var userSs = openSpreadsheetFast_(userDbId);
     return handleUserDbAction_(userSs, usersSheetName, action, body);
   } catch (err) {
     return jsonResponse_({
@@ -416,6 +423,7 @@ function handleBillingAction_(ss, action, body) {
         ? body.sheetNames
         : DEFAULT_BILLING_FOCUS_TABS;
       var multiLimit = Math.max(0, Number(body.limit || 0));
+      var bypassCache = Boolean(body.bypassCache);
       var linkSheetsList = Array.isArray(body.linkSheets)
         ? body.linkSheets
         : DEFAULT_BILLING_FOCUS_TABS;
@@ -427,9 +435,24 @@ function handleBillingAction_(ss, action, body) {
       var results = {};
       for (var i = 0; i < reqSheets.length; i++) {
         var name = String(reqSheets[i]);
-        var shouldExtractLinks = Boolean(linkSheetMap[name.trim().toLowerCase()]);
+        var normName = name.trim().toLowerCase();
+        var shouldExtractLinks = Boolean(linkSheetMap[normName]);
+        var canUseCache = !bypassCache && multiLimit === 0 && Boolean(CACHEABLE_LOOKUP_TABS[normName]);
+
+        if (canUseCache) {
+          var cached = getCachedTabPayload_(ss.getId(), normName);
+          if (cached) {
+            results[name] = cached;
+            continue;
+          }
+        }
+
         try {
-          results[name] = readOperationalSheet_(ss, name, 0, 0, multiLimit, shouldExtractLinks);
+          var tabData = readOperationalSheet_(ss, name, 0, 0, multiLimit, shouldExtractLinks);
+          results[name] = tabData;
+          if (canUseCache) {
+            putCachedTabPayload_(ss.getId(), normName, tabData);
+          }
         } catch (tabErr) {
           results[name] = {
             sheetName: name,
@@ -448,12 +471,14 @@ function handleBillingAction_(ss, action, body) {
     case 'opsAppendRow': {
       var appendSheetName = String(body.sheetName || '');
       var appended = appendOperationalRow_(ss, appendSheetName, body.values, body.record, Number(body.headerRowIndex || 0));
+      invalidateCachedTabPayload_(ss.getId(), appendSheetName);
       return jsonResponse_({ ok: true, data: appended });
     }
 
     case 'opsBatchAppendRows': {
       var batchSheetName = String(body.sheetName || '');
       var batchResult = batchAppendOperationalRows_(ss, batchSheetName, body.rows, body.records, Number(body.headerRowIndex || 0));
+      invalidateCachedTabPayload_(ss.getId(), batchSheetName);
       return jsonResponse_({ ok: true, data: batchResult });
     }
 
@@ -461,6 +486,7 @@ function handleBillingAction_(ss, action, body) {
       var updateSheetName = String(body.sheetName || '');
       var targetRow = Number(body.rowIndex || 0);
       var updated = updateOperationalRow_(ss, updateSheetName, targetRow, body.values, body.record, Number(body.headerRowIndex || 0));
+      invalidateCachedTabPayload_(ss.getId(), updateSheetName);
       return jsonResponse_({ ok: true, data: updated });
     }
 
@@ -468,6 +494,7 @@ function handleBillingAction_(ss, action, body) {
       var deleteSheetName = String(body.sheetName || '');
       var deleteRowIndex = Number(body.rowIndex || 0);
       var deleted = deleteOperationalRow_(ss, deleteSheetName, deleteRowIndex, Number(body.headerRowIndex || 0));
+      invalidateCachedTabPayload_(ss.getId(), deleteSheetName);
       return jsonResponse_({ ok: true, data: deleted });
     }
 
@@ -697,6 +724,29 @@ function readOperationalSheet_(ss, sheetName, headerRowOverride, offset, limit, 
     var spanRows = maxDataOffset + 1;
     for (var lc = 0; lc < linkColIndices.length; lc++) {
       var colIdx = linkColIndices[lc];
+
+      // Fast path: if every non-empty row already has a plain http(s) URL in display values,
+      // skip extra getFormulas() & getRichTextValues() RPC calls completely.
+      var needsDeepExtract = false;
+      for (var chk = 0; chk < nonEmpty.length; chk++) {
+        var existingDisp = String(nonEmpty[chk].values[colIdx] || '').trim();
+        if (!/^https?:\/\//i.test(existingDisp)) {
+          needsDeepExtract = true;
+          break;
+        }
+      }
+
+      if (!needsDeepExtract) {
+        for (var pk = 0; pk < nonEmpty.length; pk++) {
+          var plainUrl = String(nonEmpty[pk].values[colIdx] || '').trim();
+          if (plainUrl) {
+            if (!nonEmpty[pk].links) nonEmpty[pk].links = {};
+            nonEmpty[pk].links[String(colIdx)] = plainUrl;
+          }
+        }
+        continue;
+      }
+
       var colRange = sheet.getRange(headerRowIndex + 1, colIdx + 1, spanRows, 1);
       var colFormulas = colRange.getFormulas();
       var colRichText = null;
@@ -838,19 +888,35 @@ function updateOperationalRow_(ss, sheetName, rowIndex, values, record, headerRo
     throw new Error('Invalid rowIndex: must be greater than header row #' + meta.headerRowIndex + '.');
   }
 
-  // Partial record patch: touches ONLY specified columns so existing formulas stay intact.
+  // Fast single-RPC partial record patch: reads formulas + values once, merges specified columns
+  // (skipping formula-protected cells), and writes the row in ONE setValues() call (~5x faster).
   if (record && typeof record === 'object' && !Array.isArray(record)) {
+    var colCount = meta.headers.length;
+    var rowRange = sheet.getRange(rowIndex, 1, 1, colCount);
+    var currentValues = rowRange.getValues()[0];
+    var currentFormulas = rowRange.getFormulas()[0];
+    var mergedRow = [];
+    for (var c = 0; c < colCount; c++) {
+      var existingFormula = String(currentFormulas[c] || '').trim();
+      mergedRow.push(existingFormula.indexOf('=') === 0 ? existingFormula : currentValues[c]);
+    }
+
     var updatedColumns = [];
     Object.keys(record).forEach(function (key) {
       var colIdx = findHeaderColumnIndex_(meta.headers, key);
       if (colIdx !== -1) {
-        sheet.getRange(rowIndex, colIdx + 1).setValue(sanitizeTypedCell_(record[key]));
-        updatedColumns.push(meta.headers[colIdx]);
+        var existingFormula = String(currentFormulas[colIdx] || '').trim();
+        if (existingFormula.indexOf('=') !== 0) {
+          mergedRow[colIdx] = sanitizeTypedCell_(record[key]);
+          updatedColumns.push(meta.headers[colIdx]);
+        }
       }
     });
     if (updatedColumns.length === 0) {
-      throw new Error('None of the provided record keys matched headers in ' + sheet.getName() + '.');
+      throw new Error('None of the provided record keys matched editable headers in ' + sheet.getName() + '.');
     }
+
+    rowRange.setValues([mergedRow]);
     return {
       updated: true,
       sheetName: sheet.getName(),
@@ -890,6 +956,57 @@ function deleteOperationalRow_(ss, sheetName, rowIndex, headerRowOverride) {
 }
 
 /* =========================== SHARED HELPERS =========================== */
+
+function openSpreadsheetFast_(spreadsheetId) {
+  try {
+    var active = SpreadsheetApp.getActiveSpreadsheet();
+    if (active && active.getId() === spreadsheetId) {
+      return active;
+    }
+  } catch (_) {
+    // Standalone web app execution has no active spreadsheet; fall through to openById.
+  }
+  return SpreadsheetApp.openById(spreadsheetId);
+}
+
+function buildTabCacheKey_(spreadsheetId, normSheetName) {
+  return 'ubpp_tab_v1_' + spreadsheetId + '_' + normSheetName;
+}
+
+function getCachedTabPayload_(spreadsheetId, normSheetName) {
+  try {
+    var raw = CacheService.getScriptCache().get(buildTabCacheKey_(spreadsheetId, normSheetName));
+    return raw ? JSON.parse(raw) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function putCachedTabPayload_(spreadsheetId, normSheetName, payload) {
+  try {
+    var serialized = JSON.stringify(payload);
+    // ScriptCache limit is 100KB per entry; skip oversized tabs cleanly.
+    if (serialized.length < 92000) {
+      CacheService.getScriptCache().put(
+        buildTabCacheKey_(spreadsheetId, normSheetName),
+        serialized,
+        LOOKUP_CACHE_TTL_SECONDS
+      );
+    }
+  } catch (_) {
+    // Ignore cache write limits or transient errors
+  }
+}
+
+function invalidateCachedTabPayload_(spreadsheetId, sheetName) {
+  try {
+    var norm = String(sheetName || '').trim().toLowerCase();
+    if (!norm) return;
+    CacheService.getScriptCache().remove(buildTabCacheKey_(spreadsheetId, norm));
+  } catch (_) {
+    // Ignore cache eviction errors
+  }
+}
 
 function findSheetCaseInsensitive_(ss, name) {
   var exact = ss.getSheetByName(name);

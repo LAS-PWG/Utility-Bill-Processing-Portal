@@ -4,6 +4,19 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 
 ---
 
+## v1.5.2 — 2026-12-09
+
+### Improved — Faster Read/Write Pipeline (`Code.gs` v2.2.0 + Client Snapshot Cache) & Online Payment **Inspect** Popup
+- **Read & Write Speed Optimizations (`scripts/google-apps-script/Code.gs` v2.2.0, `src/services/billingService.ts`, `src/components/SoaProcessingWorkbench.tsx`, `src/components/OnlinePaymentWorkbench.tsx`)**
+  - **Single-RPC Row Updates (`Code.gs` v2.2.0):** Rewrote `updateOperationalRow_` from a cell-by-cell `setValue()` loop (up to ~17 RPCs) to a single `rowRange.setValues([mergedRow])` write while preserving formula cells.
+  - **Server-Side Lookup Tab Cache (`Code.gs` v2.2.0):** Added 120-second `CacheService.getScriptCache()` caching for `LUT_Accnts`, `LUT_Sites`, `LUT_Dropdown`, and `Migrated_Bills_2025` during `opsReadMultiple` (bypassed automatically on manual **Sync** and invalidated automatically on writes), plus a plain-URL fast path that skips `getFormulas()` / `getRichTextValues()` when link cells already contain plain URLs, and `openSpreadsheetFast_()` to reuse `getActiveSpreadsheet()` when container-bound.
+  - **Shared Client Snapshot Cache & Zero-Wait Post-Write Patching (`src/services/billingService.ts`):** Added a 45-second shared snapshot cache with in-flight deduplication so switching between **SOA Processing** and **Online Payment** renders immediately (0ms), plus instant post-write cache patchers (`patchSnapshotAfterAppendSoa`, `patchSnapshotAfterUpdateSoa`, `patchSnapshotAfterCancelSoa`, `patchSnapshotAfterAppendOnlinePayments`) eliminating the redundant second 8-tab read roundtrip after every write.
+- **Online Payment Pre-Posting Inspect Popup (`src/components/OnlinePaymentWorkbench.tsx`)**
+  - Added an **`Inspect`** button on every un-RFP'd SOA row in the **Online Payment** left pane.
+  - Opens a full split detail modal displaying all SOA fields (Total Due, Suggested Pay Type, Payee, Account No, Developer, Period, Type, Cycle Dates, Due Date, Grace Period, Consumption, Arrear, Current Due, Amount Before Due, Posting Status) side-by-side with the interactive **`ScannedBillViewer`**, and a direct **`Add to Online Payment`** button (confirmed via `ConfirmModal`) so processors can verify every bill before posting.
+
+---
+
 ## v1.5.1 — 2026-12-09
 
 ### Updated — `For_Process` Inserted Columns (`E: Bill Month`, `F: Bill Year`) & Shifted Data Alignment

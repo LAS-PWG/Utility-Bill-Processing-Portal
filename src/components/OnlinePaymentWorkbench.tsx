@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   ExternalLink,
+  Eye,
   Plus,
   RefreshCw,
   Search,
@@ -14,10 +15,13 @@ import {
   appendOnlinePaymentRecords,
   fetchBillingWorkspaceSnapshot,
   formatPesoDisplay,
+  getCachedBillingSnapshot,
   isOnlinePayMethod,
   parseMoneyNumber,
+  patchSnapshotAfterAppendOnlinePayments,
 } from '../services/billingService';
 import { DatabaseConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID } from '../services/sheetsDatabase';
+import { ScannedBillViewer } from './ScannedBillViewer';
 
 interface OnlinePaymentWorkbenchProps {
   currentUser: PortalUser;
@@ -62,8 +66,12 @@ export function OnlinePaymentWorkbench({
   dbConfig,
   onRequestConfirm,
 }: OnlinePaymentWorkbenchProps) {
-  const [snapshot, setSnapshot] = useState<BillingWorkspaceSnapshot | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const [snapshot, setSnapshot] = useState<BillingWorkspaceSnapshot | null>(() =>
+    getCachedBillingSnapshot(dbConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID)
+  );
+  const [isLoading, setIsLoading] = useState(() =>
+    !getCachedBillingSnapshot(dbConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID)
+  );
   const [loadError, setLoadError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
@@ -73,33 +81,55 @@ export function OnlinePaymentWorkbench({
   const [showAlreadyAdded, setShowAlreadyAdded] = useState(false);
   const [selectedRowKeys, setSelectedRowKeys] = useState<Set<string>>(() => new Set());
 
+  // Inspect detail popup modal before posting
+  const [inspectedSoa, setInspectedSoa] = useState<SoaRecord | null>(null);
+
   // Right pane search
   const [rightSearch, setRightSearch] = useState('');
 
-  const loadWorkspace = useCallback(async () => {
-    setIsLoading(true);
-    setLoadError(null);
-    try {
-      const next = await fetchBillingWorkspaceSnapshot(
-        dbConfig,
-        DEFAULT_OPERATIONAL_SPREADSHEET_ID
-      );
-      setSnapshot(next);
-      setSelectedRowKeys(new Set());
-    } catch (err) {
-      setLoadError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to load Online_Payment and SOA tabs from Utility Bill V2027.'
-      );
-    } finally {
-      setIsLoading(false);
-    }
-  }, [dbConfig]);
+  const loadWorkspace = useCallback(
+    async (forceRefresh = false) => {
+      setIsLoading(true);
+      setLoadError(null);
+      try {
+        const next = await fetchBillingWorkspaceSnapshot(
+          dbConfig,
+          DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+          { forceRefresh }
+        );
+        setSnapshot(next);
+        setSelectedRowKeys(new Set());
+        setInspectedSoa((prev) =>
+          prev ? next.soaAll.find((r) => r.rowIndex === prev.rowIndex) || null : null
+        );
+      } catch (err) {
+        setLoadError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to load Online_Payment and SOA tabs from Utility Bill V2027.'
+        );
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [dbConfig]
+  );
 
   useEffect(() => {
-    void loadWorkspace();
+    void loadWorkspace(false);
   }, [loadWorkspace]);
+
+  // Escape closes the Inspect detail modal
+  useEffect(() => {
+    if (!inspectedSoa) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setInspectedSoa(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [inspectedSoa]);
 
   // All active (non-cancelled) SOAs without an RFP tag, sorted by Suggested Pay Type -> Payee -> Developer
   const unRfpActiveSoas = useMemo(() => {
@@ -270,7 +300,25 @@ export function OnlinePaymentWorkbench({
         setStatusNotice(
           `Added ${res.createdCount} SOA record${res.createdCount === 1 ? '' : 's'} to Online_Payment.`
         );
-        await loadWorkspace();
+        if (snapshot) {
+          const next = patchSnapshotAfterAppendOnlinePayments(
+            dbConfig,
+            snapshot,
+            recordsToAdd,
+            currentUser.username,
+            res.startRowIndex,
+            DEFAULT_OPERATIONAL_SPREADSHEET_ID
+          );
+          setSnapshot(next);
+          setSelectedRowKeys(new Set());
+          setInspectedSoa((prev) => {
+            if (!prev) return null;
+            const wasAdded = recordsToAdd.some((r) => r.rowIndex === prev.rowIndex);
+            return wasAdded ? null : prev;
+          });
+        } else {
+          await loadWorkspace(true);
+        }
       },
     });
   };
@@ -332,7 +380,7 @@ export function OnlinePaymentWorkbench({
         <div className="flex items-center gap-2.5">
           <button
             type="button"
-            onClick={() => void loadWorkspace()}
+            onClick={() => void loadWorkspace(true)}
             disabled={isLoading}
             className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
           >
@@ -351,7 +399,7 @@ export function OnlinePaymentWorkbench({
           <span>{loadError}</span>
           <button
             type="button"
-            onClick={() => void loadWorkspace()}
+            onClick={() => void loadWorkspace(true)}
             className="font-medium underline underline-offset-2 whitespace-nowrap"
           >
             Retry
@@ -646,24 +694,38 @@ export function OnlinePaymentWorkbench({
                           )}
                         </div>
 
-                        {record.isInOnlinePayment ? (
-                          <span className="font-medium text-emerald-700 whitespace-nowrap shrink-0">
-                            In Online List
-                          </span>
-                        ) : (
+                        <div className="flex items-center gap-1.5 shrink-0">
                           <button
                             type="button"
-                            disabled={Boolean(snapshot?.onlinePaymentTabMissing)}
                             onClick={(e) => {
                               e.stopPropagation();
-                              requestAddRecordsToOnlinePayment([record]);
+                              setInspectedSoa(record);
                             }}
-                            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-800 transition-colors hover:border-blue-700 hover:text-blue-700 disabled:opacity-40 whitespace-nowrap shrink-0"
+                            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 transition-colors hover:border-slate-500 hover:text-slate-900 whitespace-nowrap shrink-0"
                           >
-                            <Plus className="h-3 w-3" />
-                            Add
+                            <Eye className="h-3 w-3" />
+                            Inspect
                           </button>
-                        )}
+
+                          {record.isInOnlinePayment ? (
+                            <span className="font-medium text-emerald-700 whitespace-nowrap shrink-0">
+                              In Online List
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={Boolean(snapshot?.onlinePaymentTabMissing)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                requestAddRecordsToOnlinePayment([record]);
+                              }}
+                              className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-800 transition-colors hover:border-blue-700 hover:text-blue-700 disabled:opacity-40 whitespace-nowrap shrink-0"
+                            >
+                              <Plus className="h-3 w-3" />
+                              Add
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -819,6 +881,275 @@ export function OnlinePaymentWorkbench({
           </div>
         </section>
       </div>
+
+      {/* INSPECT DETAIL & SCANNED BILL POPUP MODAL (z-40 so ConfirmModal z-50 stacks cleanly above) */}
+      {inspectedSoa && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="inspect-soa-modal-title"
+          className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/50 p-3 sm:p-5"
+          onClick={() => setInspectedSoa(null)}
+        >
+          <div
+            className="flex h-[88vh] max-h-[840px] w-full max-w-6xl flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className="flex items-center justify-between gap-4 border-b border-slate-200 bg-white px-5 py-3.5 shrink-0">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                  <h2
+                    id="inspect-soa-modal-title"
+                    className="font-display text-base font-semibold tracking-tight text-slate-900"
+                  >
+                    Inspect SOA Before Posting
+                  </h2>
+                  <span className="font-mono text-xs font-medium text-slate-500">
+                    {inspectedSoa.soaId}
+                  </span>
+                  <span className="text-slate-300" aria-hidden="true">·</span>
+                  <span className="font-mono text-xs text-slate-500 tabular-nums">
+                    SOA Row #{inspectedSoa.rowIndex}
+                  </span>
+                </div>
+                <p className="mt-0.5 truncate text-xs text-slate-500">
+                  {inspectedSoa.payee || 'Unassigned Payee'} ·{' '}
+                  <span className="font-mono text-slate-700">{inspectedSoa.accountNo}</span> ·{' '}
+                  {inspectedSoa.month} {inspectedSoa.year} ({inspectedSoa.type})
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setInspectedSoa(null)}
+                aria-label="Close inspection popup"
+                className="rounded-md p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 shrink-0"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Modal Split Body: Left = Structured Details, Right = Linked Scanned Bill */}
+            <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[410px_minmax(0,1fr)]">
+              {/* Left Detail Column */}
+              <div className="overflow-y-auto border-b border-slate-200 bg-white lg:border-r lg:border-b-0">
+                {/* Financial Summary Strip */}
+                <div className="grid grid-cols-2 gap-3 border-b border-slate-200 bg-slate-50/70 px-5 py-3.5">
+                  <div>
+                    <p className="text-[11px] font-medium text-slate-500">Total Due</p>
+                    <p className="mt-0.5 font-mono text-lg font-semibold text-slate-900 tabular-nums">
+                      {formatPesoDisplay(inspectedSoa.totalDue)}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] font-medium text-slate-500">Suggested Pay Type</p>
+                    <p
+                      className={`mt-1 text-sm font-semibold ${
+                        isOnlinePayMethod(inspectedSoa.recommendedPayType)
+                          ? 'text-emerald-700'
+                          : inspectedSoa.recommendedPayType
+                          ? 'text-slate-800'
+                          : 'text-slate-400'
+                      }`}
+                    >
+                      {inspectedSoa.recommendedPayType || 'Unassigned'}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Account & Payee Metadata */}
+                <div className="divide-y divide-slate-100 px-5 py-2">
+                  <div className="py-3">
+                    <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                      Account &amp; Payee
+                    </h3>
+                    <dl className="mt-2.5 space-y-2 text-xs">
+                      <div className="flex items-baseline justify-between gap-4">
+                        <dt className="text-slate-500 shrink-0">Payee / Biller</dt>
+                        <dd className="text-right font-medium text-slate-900">
+                          {inspectedSoa.payee || '—'}
+                        </dd>
+                      </div>
+                      <div className="flex items-baseline justify-between gap-4">
+                        <dt className="text-slate-500 shrink-0">Account No</dt>
+                        <dd className="text-right font-mono font-semibold text-slate-900">
+                          {inspectedSoa.accountNo || '—'}
+                        </dd>
+                      </div>
+                      <div className="flex items-baseline justify-between gap-4">
+                        <dt className="text-slate-500 shrink-0">Developer</dt>
+                        <dd className="text-right font-medium text-slate-800">
+                          {inspectedSoa.developer || '—'}
+                        </dd>
+                      </div>
+                      <div className="flex items-baseline justify-between gap-4">
+                        <dt className="text-slate-500 shrink-0">Billing Period</dt>
+                        <dd className="text-right font-medium text-slate-900 tabular-nums">
+                          {[inspectedSoa.month, inspectedSoa.year].filter(Boolean).join(' ') || '—'}
+                        </dd>
+                      </div>
+                      <div className="flex items-baseline justify-between gap-4">
+                        <dt className="text-slate-500 shrink-0">Transaction Type</dt>
+                        <dd className="text-right font-medium text-slate-800">
+                          {inspectedSoa.type || '—'}
+                        </dd>
+                      </div>
+                      <div className="flex items-baseline justify-between gap-4">
+                        <dt className="text-slate-500 shrink-0">SOA ID</dt>
+                        <dd className="text-right font-mono text-slate-700">
+                          {inspectedSoa.soaId || '—'}
+                        </dd>
+                      </div>
+                    </dl>
+                  </div>
+
+                  {/* Billing Cycle & Dates */}
+                  <div className="py-3">
+                    <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                      Billing Dates &amp; Usage
+                    </h3>
+                    <dl className="mt-2.5 space-y-2 text-xs">
+                      <div className="flex items-baseline justify-between gap-4">
+                        <dt className="text-slate-500 shrink-0">Cycle From</dt>
+                        <dd className="text-right font-mono text-slate-800 tabular-nums">
+                          {inspectedSoa.from || '—'}
+                        </dd>
+                      </div>
+                      <div className="flex items-baseline justify-between gap-4">
+                        <dt className="text-slate-500 shrink-0">Cycle To</dt>
+                        <dd className="text-right font-mono text-slate-800 tabular-nums">
+                          {inspectedSoa.to || '—'}
+                        </dd>
+                      </div>
+                      <div className="flex items-baseline justify-between gap-4">
+                        <dt className="text-slate-500 shrink-0">Due Date</dt>
+                        <dd className="text-right font-mono font-semibold text-slate-900 tabular-nums">
+                          {inspectedSoa.dueDate || '—'}
+                        </dd>
+                      </div>
+                      <div className="flex items-baseline justify-between gap-4">
+                        <dt className="text-slate-500 shrink-0">Grace Period</dt>
+                        <dd className="text-right font-mono text-slate-700 tabular-nums">
+                          {inspectedSoa.gracePeriod || '—'}
+                        </dd>
+                      </div>
+                      <div className="flex items-baseline justify-between gap-4">
+                        <dt className="text-slate-500 shrink-0">Consumption</dt>
+                        <dd className="text-right font-mono text-slate-800 tabular-nums">
+                          {inspectedSoa.consumption || '—'}
+                        </dd>
+                      </div>
+                    </dl>
+                  </div>
+
+                  {/* Amounts Breakdown */}
+                  <div className="py-3">
+                    <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                      Amount Breakdown
+                    </h3>
+                    <dl className="mt-2.5 space-y-2 text-xs">
+                      <div className="flex items-baseline justify-between gap-4">
+                        <dt className="text-slate-500 shrink-0">Arrear</dt>
+                        <dd className="text-right font-mono text-slate-800 tabular-nums">
+                          {formatPesoDisplay(inspectedSoa.arrear)}
+                        </dd>
+                      </div>
+                      <div className="flex items-baseline justify-between gap-4">
+                        <dt className="text-slate-500 shrink-0">Current Due</dt>
+                        <dd className="text-right font-mono text-slate-800 tabular-nums">
+                          {formatPesoDisplay(inspectedSoa.currentDue)}
+                        </dd>
+                      </div>
+                      <div className="flex items-baseline justify-between gap-4">
+                        <dt className="text-slate-500 shrink-0">Amount Before Due</dt>
+                        <dd className="text-right font-mono text-slate-800 tabular-nums">
+                          {formatPesoDisplay(inspectedSoa.amountBeforeDue)}
+                        </dd>
+                      </div>
+                      <div className="flex items-baseline justify-between gap-4 border-t border-slate-100 pt-2">
+                        <dt className="font-semibold text-slate-900 shrink-0">Total Due</dt>
+                        <dd className="text-right font-mono font-semibold text-slate-900 tabular-nums">
+                          {formatPesoDisplay(inspectedSoa.totalDue)}
+                        </dd>
+                      </div>
+                    </dl>
+                  </div>
+
+                  {/* Posting Eligibility */}
+                  <div className="py-3">
+                    <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                      Posting Status
+                    </h3>
+                    <dl className="mt-2.5 space-y-2 text-xs">
+                      <div className="flex items-baseline justify-between gap-4">
+                        <dt className="text-slate-500 shrink-0">RFP Tag</dt>
+                        <dd className="text-right font-medium text-slate-800">
+                          {inspectedSoa.hasRfp ? inspectedSoa.matchedRfpRef || 'Tagged' : 'None (Eligible)'}
+                        </dd>
+                      </div>
+                      <div className="flex items-baseline justify-between gap-4">
+                        <dt className="text-slate-500 shrink-0">Online_Payment</dt>
+                        <dd
+                          className={`text-right font-medium ${
+                            inspectedSoa.isInOnlinePayment ? 'text-emerald-700' : 'text-slate-700'
+                          }`}
+                        >
+                          {inspectedSoa.isInOnlinePayment ? 'Already Posted' : 'Not Yet Posted'}
+                        </dd>
+                      </div>
+                    </dl>
+                  </div>
+                </div>
+              </div>
+
+              {/* Right Column: Scanned Bill Viewer */}
+              <div className="min-h-[340px] min-w-0 bg-slate-50">
+                <ScannedBillViewer
+                  link={inspectedSoa.link}
+                  title={`${inspectedSoa.accountNo} — ${inspectedSoa.payee || inspectedSoa.type}`}
+                  subtitle={`${inspectedSoa.month} ${inspectedSoa.year} · ${inspectedSoa.soaId}`}
+                />
+              </div>
+            </div>
+
+            {/* Modal Footer */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-5 py-3 shrink-0">
+              <p className="text-xs text-slate-500">
+                Verify billing dates, payee, and scanned amount before posting to{' '}
+                <span className="font-mono text-slate-700">Online_Payment</span>.
+              </p>
+
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setInspectedSoa(null)}
+                  className="rounded-md border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap"
+                >
+                  Close
+                </button>
+
+                {inspectedSoa.isInOnlinePayment ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-3.5 py-1.5 text-xs font-medium text-emerald-800 whitespace-nowrap">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Already in Online_Payment
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={Boolean(snapshot?.onlinePaymentTabMissing)}
+                    onClick={() => requestAddRecordsToOnlinePayment([inspectedSoa])}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-4 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Add to Online Payment
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   );
 }
