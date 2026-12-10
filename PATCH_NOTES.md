@@ -4,6 +4,22 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 
 ---
 
+## v1.5.0 — 2026-12-09
+
+### Added — `LUT_Dropdown` Driven Lookups, `Payee` in `SOA`, and **Online Payment** Tab (`Online_Payment`)
+- **Authoritative SOA Type Tagger (`LUT_Dropdown` Column A) (`src/services/billingService.ts`, `src/components/SoaProcessingWorkbench.tsx`)**
+  - SOA Transaction Type dropdown now reads directly from **`LUT_Dropdown` Column A** (preserving sheet order, keeping `Cancelled` available for SOA cancellation, and falling back to defaults only if Column A is empty).
+- **`Payee` Added to `SOA` (`src/types/billing.ts`, `src/services/billingService.ts`, `src/components/SoaProcessingWorkbench.tsx`)**
+  - Added the `Payee` field to SOA form encoding, prefill from `For_Process`, account lookup autocomplete (`LUT_Accnts`), and header-mapped reads/writes to the `SOA` tab (safe regardless of which column `Payee` sits in).
+- **Recommended Payment Method Lookup (`LUT_Dropdown` Columns `H:I`) (`src/services/billingService.ts`)**
+  - Looks up each payee's recommended payment method from **`LUT_Dropdown` `H:I`** (`Payee` → `Recommended Pay Method`), displayed live while encoding in **SOA Processing** and tagged on every un-RFP'd SOA.
+- **New Online Payment Tab (`src/components/OnlinePaymentWorkbench.tsx`, `src/App.tsx`, `src/components/TopBar.tsx`, `src/config/modules.ts`)**
+  - Dedicated 2-pane **Online Payment** module backed by the **`Online_Payment`** sheet in `Utility Bill V2027` (using the existing `Code.gs` v2.1.1 `opsReadMultiple` + `opsBatchAppendRows` — no Apps Script redeploy required).
+  - **Left Pane:** Lists active encoded SOAs with **no RFP tag**, tags each row with its **suggested Pay Type** (`LUT_Dropdown H:I`), **sorts by Pay Type** (`Online` first, then alphabetical, then Payee → Developer), **auto-filters to `Online` by default** (with 1-click toggles for `All` or other pay types + search/clear), and supports single **Add** or multi-select **Add Selected** (with `ConfirmModal` approval).
+  - **Right Pane:** Live table view of `Online_Payment` rows with row count, total ₱ amount, filter/clear bar, and clickable bill links.
+
+---
+
 ## v1.4.2 — 2026-12-09
 
 ### Improved — SOA Processing Queue Sorting, Compact Search & Read-Only `For_Process` Safeguard

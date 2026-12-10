@@ -4,6 +4,7 @@ import { PortalLogo } from './PortalLogo';
 interface TopBarProps {
   activeRoute: PortalRoute;
   canAccessSoa: boolean;
+  canAccessOnlinePayment: boolean;
   canAccessAdmin: boolean;
   onNavigate: (route: PortalRoute) => void;
   onSignOut: () => void;
@@ -12,6 +13,7 @@ interface TopBarProps {
 export function TopBar({
   activeRoute,
   canAccessSoa,
+  canAccessOnlinePayment,
   canAccessAdmin,
   onNavigate,
   onSignOut,
@@ -19,6 +21,7 @@ export function TopBar({
   const navItems: Array<{ route: PortalRoute; label: string; visible: boolean }> = [
     { route: 'welcome', label: 'Welcome', visible: true },
     { route: 'soa_processing', label: 'SOA Processing', visible: canAccessSoa },
+    { route: 'online_payment', label: 'Online Payment', visible: canAccessOnlinePayment },
     { route: 'admin', label: 'Admin Dashboard', visible: canAccessAdmin },
     { route: 'password', label: 'Change Password', visible: true },
   ];

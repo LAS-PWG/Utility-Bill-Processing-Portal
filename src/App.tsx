@@ -28,6 +28,7 @@ import { AdminDashboard } from './components/AdminDashboard';
 import { BlankWelcomeView } from './components/BlankWelcomeView';
 import { ConfirmModal } from './components/ConfirmModal';
 import { LoginView } from './components/LoginView';
+import { OnlinePaymentWorkbench } from './components/OnlinePaymentWorkbench';
 import { PasswordChangeView } from './components/PasswordChangeView';
 import { SoaProcessingWorkbench } from './components/SoaProcessingWorkbench';
 import { TopBar } from './components/TopBar';
@@ -267,11 +268,14 @@ export default function App() {
 
   const canAccessAdmin = userHasModule(activeUser, defaultsMap, ModuleKey.AdminUsers);
   const canAccessSoa = userHasModule(activeUser, defaultsMap, ModuleKey.BillsIntake);
+  const canAccessOnlinePayment =
+    canAccessSoa || userHasModule(activeUser, defaultsMap, ModuleKey.PaymentBatching);
 
   // Guard module routes strictly by effective module access
   const resolvedRoute: PortalRoute =
     (activeRoute === 'admin' && !canAccessAdmin) ||
-    (activeRoute === 'soa_processing' && !canAccessSoa)
+    (activeRoute === 'soa_processing' && !canAccessSoa) ||
+    (activeRoute === 'online_payment' && !canAccessOnlinePayment)
       ? 'welcome'
       : activeRoute;
 
@@ -280,6 +284,7 @@ export default function App() {
       <TopBar
         activeRoute={resolvedRoute}
         canAccessSoa={canAccessSoa}
+        canAccessOnlinePayment={canAccessOnlinePayment}
         canAccessAdmin={canAccessAdmin}
         onNavigate={setActiveRoute}
         onSignOut={handlePortalSignOut}
@@ -295,6 +300,14 @@ export default function App() {
 
       {resolvedRoute === 'soa_processing' && canAccessSoa && (
         <SoaProcessingWorkbench
+          currentUser={activeUser}
+          dbConfig={dbConfig}
+          onRequestConfirm={setConfirmDialog}
+        />
+      )}
+
+      {resolvedRoute === 'online_payment' && canAccessOnlinePayment && (
+        <OnlinePaymentWorkbench
           currentUser={activeUser}
           dbConfig={dbConfig}
           onRequestConfirm={setConfirmDialog}

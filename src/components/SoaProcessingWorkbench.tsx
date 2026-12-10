@@ -29,6 +29,8 @@ import {
   findDuplicatesForForm,
   formatPesoDisplay,
   generateManualSoaId,
+  isOnlinePayMethod,
+  lookupRecommendedPayMethod,
   normalizeAccountKey,
   parseMoneyNumber,
   updateSoaRecord,
@@ -50,16 +52,20 @@ type SelectionState =
 
 type RightPaneLayout = 'split' | 'form' | 'scan';
 
-function buildEmptyManualForm(existingSoaIds: Set<string>): SoaFormValues {
+function buildEmptyManualForm(
+  existingSoaIds: Set<string>,
+  defaultType = 'Bills'
+): SoaFormValues {
   const now = new Date();
   const year = String(now.getFullYear());
   const month = SOA_MONTH_OPTIONS[now.getMonth()];
   return {
     soaId: generateManualSoaId(existingSoaIds, year, month),
-    type: 'Bills',
+    type: defaultType,
     year,
     month,
     accountNo: '',
+    payee: '',
     link: '',
     developer: '',
     from: '',
@@ -81,6 +87,7 @@ function buildPrefillFormFromForProcess(item: ForProcessItem): SoaFormValues {
     year: item.inferredYear,
     month: item.inferredMonth,
     accountNo: item.accountNo,
+    payee: item.payee,
     link: item.driveLink,
     developer: item.developer,
     from: item.prefillFrom,
@@ -102,6 +109,7 @@ function buildFormFromSoaRecord(record: SoaRecord): SoaFormValues {
     year: record.year,
     month: record.month || SOA_MONTH_OPTIONS[new Date().getMonth()],
     accountNo: record.accountNo,
+    payee: record.payee,
     link: record.link,
     developer: record.developer,
     from: record.from,
@@ -224,6 +232,25 @@ export function SoaProcessingWorkbench({
     return map;
   }, [snapshot]);
 
+  const payeeSuggestions = useMemo(() => {
+    const set = new Set<string>();
+    for (const entry of snapshot?.payMethodLookups || []) {
+      if (entry.payee) set.add(entry.payee);
+    }
+    for (const entry of snapshot?.accountLookups || []) {
+      if (entry.payee) set.add(entry.payee);
+    }
+    for (const item of snapshot?.forProcessAll || []) {
+      if (item.payee) set.add(item.payee);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [snapshot]);
+
+  const liveRecommendedPayMethod = useMemo(() => {
+    if (!snapshot) return '';
+    return lookupRecommendedPayMethod(form.payee, snapshot.recommendedPayMethodMap);
+  }, [snapshot, form.payee]);
+
   // Filtered 3 Left Panes
   const q = searchQuery.trim().toLowerCase();
 
@@ -269,7 +296,7 @@ export function SoaProcessingWorkbench({
     return base.filter(
       (r) =>
         r.accountNo.toLowerCase().includes(q) ||
-        r.biller.toLowerCase().includes(q) ||
+        r.payee.toLowerCase().includes(q) ||
         r.developer.toLowerCase().includes(q) ||
         r.type.toLowerCase().includes(q) ||
         r.month.toLowerCase().includes(q) ||
@@ -331,8 +358,9 @@ export function SoaProcessingWorkbench({
   };
 
   const handleStartManualSoa = () => {
+    const defaultType = snapshot?.transactionTypes[0] || 'Bills';
     setSelection({ mode: 'manual' });
-    setForm(buildEmptyManualForm(existingSoaIdSet));
+    setForm(buildEmptyManualForm(existingSoaIdSet, defaultType));
     setFormError(null);
     setStatusNotice(null);
   };
@@ -340,11 +368,16 @@ export function SoaProcessingWorkbench({
   const updateField = <K extends keyof SoaFormValues>(key: K, value: SoaFormValues[K]) => {
     setForm((prev) => {
       const next = { ...prev, [key]: value };
-      // Auto-populate Developer when Account No matches LUT_Accnts / known accounts
-      if (key === 'accountNo' && !prev.developer.trim()) {
+      // Auto-populate Developer and Payee when Account No matches LUT_Accnts / known accounts
+      if (key === 'accountNo') {
         const match = accountLookupByNorm.get(normalizeAccountKey(String(value)));
-        if (match?.developer) {
-          next.developer = match.developer;
+        if (match) {
+          if (!prev.developer.trim() && match.developer) {
+            next.developer = match.developer;
+          }
+          if (!prev.payee.trim() && match.payee) {
+            next.payee = match.payee;
+          }
         }
       }
       return next;
@@ -358,6 +391,7 @@ export function SoaProcessingWorkbench({
     if (!/^\d{4}$/.test(form.year.trim())) return 'Enter a valid 4-digit billing Year.';
     if (!form.month.trim()) return 'Select a billing Month.';
     if (!form.accountNo.trim()) return 'Account No is required.';
+    if (!form.payee.trim()) return 'Payee is required.';
     if (!form.developer.trim()) return 'Developer is required.';
 
     const isCancelled = form.type.trim().toLowerCase() === SOA_CANCELLED_TYPE.toLowerCase();
@@ -398,14 +432,19 @@ export function SoaProcessingWorkbench({
       details: [
         `Target: Utility Bill V2027 / SOA`,
         `SOA ID: ${form.soaId} · Type: ${form.type}`,
-        `Account: ${form.accountNo} (${form.developer}) · Period: ${form.month} ${form.year}`,
-        `Current Due: ${formatPesoDisplay(form.currentDue)} · Total Due: ${formatPesoDisplay(form.totalDue)}`,
+        `Payee: ${form.payee} · Account: ${form.accountNo} (${form.developer})`,
+        `Period: ${form.month} ${form.year} · Current Due: ${formatPesoDisplay(form.currentDue)} · Total Due: ${formatPesoDisplay(form.totalDue)}`,
         dupSummary,
       ],
       confirmLabel: isForProcess ? 'Transfer to SOA' : 'Add to SOA',
       tone: liveDuplicateMatches.length > 0 ? 'danger' : 'primary',
       onConfirm: async () => {
-        await appendSoaRecord(dbConfig, form, DEFAULT_OPERATIONAL_SPREADSHEET_ID);
+        await appendSoaRecord(
+          dbConfig,
+          form,
+          DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+          snapshot?.soaHeaders
+        );
         setStatusNotice(
           isForProcess
             ? `Transferred ${form.soaId} to SOA (encoded by ${currentUser.username}).`
@@ -431,13 +470,19 @@ export function SoaProcessingWorkbench({
       details: [
         `Target: Utility Bill V2027 / SOA (Row #${targetRow})`,
         `Type: ${form.type} · Period: ${form.month} ${form.year}`,
-        `Account: ${form.accountNo} (${form.developer})`,
+        `Payee: ${form.payee} · Account: ${form.accountNo} (${form.developer})`,
         `Total Due: ${formatPesoDisplay(form.totalDue)}`,
       ],
       confirmLabel: 'Save SOA Update',
       tone: 'primary',
       onConfirm: async () => {
-        await updateSoaRecord(dbConfig, targetRow, form, DEFAULT_OPERATIONAL_SPREADSHEET_ID);
+        await updateSoaRecord(
+          dbConfig,
+          targetRow,
+          form,
+          DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+          snapshot?.soaHeaders
+        );
         setStatusNotice(`Updated SOA ${form.soaId} (row #${targetRow}).`);
         await loadWorkspace(true);
       },
@@ -459,7 +504,12 @@ export function SoaProcessingWorkbench({
       confirmLabel: 'Mark as Cancelled',
       tone: 'danger',
       onConfirm: async () => {
-        await cancelSoaRecord(dbConfig, record.rowIndex, DEFAULT_OPERATIONAL_SPREADSHEET_ID);
+        await cancelSoaRecord(
+          dbConfig,
+          record.rowIndex,
+          DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+          snapshot?.soaHeaders
+        );
         setStatusNotice(`Marked SOA ${record.soaId} as Cancelled.`);
         await loadWorkspace(true);
       },
@@ -907,22 +957,38 @@ export function SoaProcessingWorkbench({
                         </div>
                         <div className="mt-0.5 flex items-baseline justify-between gap-2 text-xs">
                           <span className="truncate text-slate-700">
-                            {record.biller || record.type}
+                            {record.payee || record.type}
                           </span>
                           <span className="text-[11px] text-slate-500 whitespace-nowrap shrink-0">
                             {record.developer}
                           </span>
                         </div>
                         <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] text-slate-500">
-                          <span
-                            className={
-                              record.isCancelled
-                                ? 'font-semibold text-red-700'
-                                : 'font-medium text-slate-600'
-                            }
-                          >
-                            {record.type}
-                          </span>
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className={
+                                record.isCancelled
+                                  ? 'font-semibold text-red-700'
+                                  : 'font-medium text-slate-600'
+                              }
+                            >
+                              {record.type}
+                            </span>
+                            {record.recommendedPayType && (
+                              <>
+                                <span className="text-slate-300" aria-hidden="true">·</span>
+                                <span
+                                  className={
+                                    isOnlinePayMethod(record.recommendedPayType)
+                                      ? 'font-medium text-emerald-700'
+                                      : 'text-slate-500'
+                                  }
+                                >
+                                  {record.recommendedPayType}
+                                </span>
+                              </>
+                            )}
+                          </div>
                           {record.dueDate && (
                             <span className="font-mono tabular-nums whitespace-nowrap shrink-0">
                               Due {record.dueDate}
@@ -1313,6 +1379,47 @@ export function SoaProcessingWorkbench({
                           placeholder="e.g. CDC, TNADC"
                           className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
                         />
+                      </div>
+
+                      {/* Payee + Recommended Pay Method (LUT_Dropdown H:I) */}
+                      <div className="sm:col-span-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <label
+                            htmlFor="soa-payee"
+                            className="block text-xs font-medium text-slate-700"
+                          >
+                            Payee <span className="text-red-600">*</span>
+                          </label>
+                          {liveRecommendedPayMethod ? (
+                            <span
+                              className={`text-[11px] font-medium whitespace-nowrap ${
+                                isOnlinePayMethod(liveRecommendedPayMethod)
+                                  ? 'text-emerald-700'
+                                  : 'text-slate-600'
+                              }`}
+                            >
+                              Recommended Pay Method: {liveRecommendedPayMethod}
+                            </span>
+                          ) : form.payee.trim() ? (
+                            <span className="text-[11px] text-slate-400 whitespace-nowrap">
+                              No LUT_Dropdown H:I match
+                            </span>
+                          ) : null}
+                        </div>
+                        <input
+                          id="soa-payee"
+                          type="text"
+                          list="ubpp-payee-lookup-list"
+                          value={form.payee}
+                          onChange={(e) => updateField('payee', e.target.value)}
+                          placeholder="e.g. Meralco, Bocaue Water District"
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        />
+                        <datalist id="ubpp-payee-lookup-list">
+                          {payeeSuggestions.map((payeeName) => (
+                            <option key={payeeName} value={payeeName} />
+                          ))}
+                        </datalist>
                       </div>
 
                       {/* Link (Drive / Scanned Bill URL) */}

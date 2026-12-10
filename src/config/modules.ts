@@ -69,10 +69,11 @@ export const PORTAL_MODULES: PortalModuleDefinition[] = [
   },
   {
     key: ModuleKey.PaymentBatching,
-    label: 'Payment Batching',
+    label: 'Online Payment',
     category: 'Finance',
-    description: 'Group approved statements into scheduled disbursement batches.',
-    availableNow: false,
+    description:
+      'Filter un-RFP’d SOAs by suggested payment method (LUT_Dropdown H:I) and queue batches into Online_Payment.',
+    availableNow: true,
   },
   {
     key: ModuleKey.AccountLedger,

@@ -1,10 +1,10 @@
 {
-  "schemaVersion": "1.4.2",
+  "schemaVersion": "1.5.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.4.2",
+  "version": "1.5.0",
   "syncedFrom": "Google AI Studio",
   "lastUpdated": "2026-12-09",
-  "status": "phase_2_soa_processing_active",
+  "status": "phase_2_soa_and_online_payment_active",
   "branding": {
     "favicon": "public/favicon.svg",
     "logoComponent": "src/components/PortalLogo.tsx",
@@ -64,6 +64,7 @@
       "allTabs": [
         "For_Process",
         "SOA",
+        "Online_Payment",
         "IR_SiteSub",
         "IR_BillAIRead",
         "RFP_Request",
@@ -79,6 +80,7 @@
       "activePhase2Tabs": [
         "For_Process",
         "SOA",
+        "Online_Payment",
         "RFP_Request",
         "Migrated_Bills_2025",
         "LUT_Accnts",
@@ -116,6 +118,7 @@
             "Year",
             "Month",
             "Account No",
+            "Payee",
             "Link",
             "Developer",
             "From",
@@ -129,27 +132,24 @@
             "Total Due"
           ],
           "optionalFields": ["Grace Period", "Arrear", "Amount Before Due", "Link"],
-          "transactionTypes": [
-            "Bills",
-            "Transfer Fee",
-            "Transaction Fee",
-            "Recon Fee",
-            "Membership Fee",
-            "Surcharge",
-            "Penalties",
-            "SD Update",
-            "LBC",
-            "Cancelled"
-          ],
+          "transactionTypeSource": "LUT_Dropdown!A (plus Cancelled)",
+          "recommendedPayMethodSource": "LUT_Dropdown!H:I (Payee -> Recommended Payment Method)",
           "duplicateRule": "Account No + Year + Month + Type checked against RFP_Request, Migrated_Bills_2025, and active non-cancelled SOA rows",
           "queueSorting": "Biller (Payee) ascending, then Developer ascending across all 3 left panes"
+        },
+        "Online_Payment": {
+          "mappingStrategy": "Dynamic live header mapping via opsBatchAppendRows (supports SOA ID, Type, Year, Month, Period, Account No, Payee, Developer, Due Date, Amount Before Due, Total Due, Pay Type, Link, Status, Date Added, Added By)",
+          "leftPaneSource": "Active non-cancelled SOA records without RFP_Request tag",
+          "defaultFilter": "Online (auto-filtered by LUT_Dropdown H:I suggested pay type)",
+          "sorting": "Suggested Pay Type (Online first, then alphabetical) -> Payee -> Developer -> Account No"
         }
       },
-      "appsScriptBridge": "scripts/google-apps-script/Code.gs (unified v2.1.1, same VITE_APPS_SCRIPT_URL, targeted link-column RichText extraction)",
+      "appsScriptBridge": "scripts/google-apps-script/Code.gs (unified v2.1.1, deployed live, targeted link-column RichText extraction, opsBatchAppendRows)",
       "accessStatus": "private_served_by_unified_apps_script",
       "inspectorComponent": "src/components/OperationalSheetInspector.tsx",
       "workbenchComponent": "src/components/SoaProcessingWorkbench.tsx",
-      "status": "phase_2_soa_processing_live"
+      "onlinePaymentComponent": "src/components/OnlinePaymentWorkbench.tsx",
+      "status": "phase_2_soa_and_online_payment_live"
     }
   },
   "security": {
@@ -169,6 +169,10 @@
     "inAppScriptViewerInAdmin": true,
     "operationalSheetInspectorReadOnly": true,
     "fourPaneSoaProcessingWorkbench": true,
+    "lutDropdownColATransactionTypes": true,
+    "soaPayeeFieldHeaderMapped": true,
+    "lutDropdownHiRecommendedPayMethodLookup": true,
+    "onlinePaymentWorkbenchTab": true,
     "duplicateDetectionAgainstRfpAndMigrated": true,
     "manualOnHandSoaEntry": true,
     "soaCancellationWorkflow": true,
@@ -188,12 +192,11 @@
     "viewer"
   ],
   "modules": {
-    "active": ["bills_intake", "admin_users"],
+    "active": ["bills_intake", "payment_batching", "admin_users"],
     "planned": [
       "meter_validation",
       "tariff_computation",
       "invoice_approval",
-      "payment_batching",
       "account_ledger",
       "audit_reports"
     ]
@@ -222,8 +225,8 @@
     "scripts/hash-password.mjs"
   ],
   "nextMilestones": [
-    "Republish Code.gs v2.1.0 via Manage deployments -> New version so clickable Drive links in For_Process Col C auto-load in the Scanned Bill Viewer",
-    "Inspect RFP_Request and LUT_Accnts tabs to design the Phase 2B SOA -> RFP_Request batching module",
+    "Verify Payee column header in SOA and desired headers in Online_Payment tab inside Utility Bill V2027",
+    "Design Phase 2C SOA / Online_Payment -> RFP_Request -> CV_OR workflow",
     "Restore strict password policy (PASSWORD_POLICY_MODE = 'strict') before production release"
   ]
 }
