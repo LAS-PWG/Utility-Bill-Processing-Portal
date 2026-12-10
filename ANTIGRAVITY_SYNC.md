@@ -3,8 +3,8 @@
 > **Purpose:** Keep this file synced to GitHub so **Antigravity** can immediately read the current architecture, spreadsheet boundaries, verified operational schemas, authentication rules, completed milestones, and pending handoff tasks from Google AI Studio without re-discovering context.
 
 - **Project Name:** Utility Bills Processing Portal
-- **Current Version:** `v1.5.3` (Phase 2 — Verified 13-Tab Workbook Alignment + `Code.gs` v2.3.0 Fast 50,500-Row Trim)
-- **Last Updated (AI Studio):** `2026-12-10`
+- **Current Version:** `v1.6.0` (Phase 2 — Dedicated SOA Directory, Date Submitted, Online Payment Overrides & Dark Mode)
+- **Last Updated (Antigravity):** `2026-12-10`
 - **Frontend Stack:** React 19 + TypeScript + Vite 8 + Tailwind CSS v4 + Firebase Auth (Google OAuth)
 - **GitHub Sync & Hosting Status:** Live on GitHub Pages (`https://las-pwg.github.io/Utility-Bill-Processing-Portal/`)
 
@@ -36,7 +36,7 @@
 | A | `Request ID` | No (`=QUERY` output) | Web app submission ID (`REQ-YYYYMMDD-XXXX`) |
 | B | `Account Number` | No | Composite key `{AccountNo}_{Site}_{Payee}` |
 | C | `Drive Folder Link` | No | Clickable Drive URL / Smart Chip (extracted via RichText) |
-| D | `Submitted At` | No | Submission timestamp |
+| D | `Submitted At` | No | Submission timestamp (mapped to **Date Submitted** across `For_Process` and `SOA`) |
 | E | **`Bill Month`** | No | **Authoritative SOA Month** (normalized to full month name; left blank if `UNREADABLE`) |
 | F | **`Bill Year`** | **YES** | **Authoritative SOA Year** (4-digit year; left blank if `UNREADABLE`) |
 | G | `AccountNo` | **YES** | Extracted clean account number |
@@ -45,15 +45,19 @@
 | J | `Developer` | **YES** | Lookup from `LUT_Sites` |
 | K–S | `Cycle From`, `Cycle To`, `AI Due Date`, `Grace Period`, `Consumption`, `Arrears`, `Current Amount`, `Total Amount`, `Amount Before Due` | No | AI OCR billing fields (`UNREADABLE` / `NOT ON BILL` cleared to blank when prefilling SOA) |
 
-#### 2. `SOA` (`A:P`, 16 Live Columns — Header-Mapped)
+> **For_Process UI Display:** Queue cards and the review header show `recommendedPayType` (Pay Method from `LUT_Dropdown H:I`) and `Date Submitted` (Col D) alongside unreadable/math warnings.
+
+#### 2. `SOA` (`A:P`, 16 Live Columns — Header-Mapped + Dedicated **SOA** Directory Tab)
 - **Live Headers (`A:P`):** `SOA ID`, `Type`, `Year`, `Month`, `Account No`, `Link`, `Developer`, `From`, `To`, `Due Date`, `Grace Period`, `Consumption`, `Arrear`, `Current Due`, `Amount Before Due`, `Total Due`.
-- **Payee Resolution:** Because the live `SOA` sheet currently has 16 columns without a `Payee` column (and `LUT_Accnts` currently has 0 data rows), the portal resolves `SOA.payee` cleanly from `SOA.Payee` (if added later) → `IR_SiteSub` (`Request ID` / `Account Number` → `Biller`) → `Online_Payment` (`SOA ID` → `Payee`) → `For_Process` → `LUT_Accnts`.
-- **Optional Fields:** `Grace Period`, `Arrear`, `Amount Before Due`, `Link`.
+- **Payee, Site & Date Submitted Resolution:** Because the live `SOA` sheet currently has 16 columns without dedicated `Payee`, `Site`, or `Date Submitted` columns (and `LUT_Accnts` currently has 0 data rows), the portal resolves and backfills `SOA.payee`, `SOA.site`, and `SOA.dateSubmitted` cleanly from `SOA` (if columns are added later) → `IR_SiteSub` (`Request ID` / `Account Number` → `Biller`, `Site`, `Submitted At`) → `Online_Payment` (`SOA ID` → `Payee`) → `For_Process` (`Request ID` / `AccountNo`) → `LUT_Accnts`.
+- **Dedicated `SOA` Tab (`src/components/SoaDirectoryView.tsx`, route `soa_directory`):** Searchable, filterable view & edit directory of all `SOA` rows (read-only for `viewer`). Table removes `Row` and `SOA ID` columns, arranges columns as `Account No`, `Period`, `Type`, `Payee`, `Site`, `Developer`, `Date Submitted`, `Due Date`, `Pay Method`, `Total Due`, `Status`, `Scan`, `Actions`, and defaults to sorting by **`Due Date → Payee → Developer → Pay Method`**.
+- **Optional Fields:** `Site`, `Date Submitted`, `Grace Period`, `Arrear`, `Amount Before Due`, `Link`.
 - **Transaction Types:** Dynamically sourced from **`LUT_Dropdown` Column A** (`Bills`, `Transfer Fee`, `Transaction Fee`, `Recon Fee`, `Membership Fee`, `Surcharge`, `Penalties`, `SD Update`, `LBC`, `Cancel`). Cancelling an SOA sets `Type = 'Cancel'` (matching `LUT_Dropdown!A` verbatim; `isCancelledSoaType()` recognizes both `Cancel` and `Cancelled`).
 
-#### 3. `Online_Payment` (`A:O`, 15 Live Columns)
+#### 3. `Online_Payment` (`A:O`, 15 Live Columns — Non-Destructive Overrides, Temp Sorters & Collapsible Left Pane)
 - **Live Headers (`A:O`):** `SOA ID`, `Type`, `Year`, `Month`, `Account No`, `Payee`, `Developer`, `Due Date`, `Amount Before Due`, `Total Due`, `Pay Type`, `Link`, `Status`, `Date Added`, `Added By`.
-- **Left Pane:** Active non-cancelled SOAs with no active `RFP_Request`, tagged with their suggested Pay Type (`LUT_Dropdown H:I`), sorted by Pay Type (`Online` / `Online - GCash to Site` first, then alphabetical → Payee → Developer), auto-filtered to `Online` by default, with an **`Inspect`** modal (`ScannedBillViewer` + full SOA details) and single/batch Add (`ConfirmModal`).
+- **Left Pane:** Active non-cancelled SOAs with no active `RFP_Request`, tagged with their suggested Pay Type (`LUT_Dropdown H:I`), sorted by Pay Type (`Online` / `Online - GCash to Site` first, then alphabetical → Payee → Developer), auto-filtered to `Online` by default, with a collapsible toggle (`PanelLeftClose` / `Show Un-RFP'd SOAs`) and an **`Inspect`** modal (`ScannedBillViewer` + full SOA details + pre-posting overrides).
+- **Right Pane & Non-Destructive Overwrites:** Table hides `Row (#)` and `SOA ID` columns, moves `Account No` first, and includes view-only **Temporary In-Memory Sorters** (`Temp Sort` dropdown + clickable column headers without modifying Google Sheet order). Users can overwrite **Total Due**, **Due Date**, **Amount Before Due**, **Pay Type**, and **Status** pre-posting (in **Inspect**) or post-posting (via row **Edit** calling `opsUpdateRow` strictly on `Online_Payment`); the original `SOA` record is never modified, and modified rows display an **Overridden** badge comparing against the linked `SOA` record.
 
 #### 4. Other Verified Tabs
 - **`RFP_Request` (`A:AE`, 31 cols, 1,000 formula rows):** `Request ID`, `Account_No`, `Year`, `Month`, `Transaction Type`, `Account Status`, `Biller`, `Site`, `Developer`, `Type`, `Submitted`, `Link`, `View`, `Date From`, `Date To`, `Due Date`, `Consumption`, `Pay Type`, `RFP No`, `RFP Date`, `RFP Amount`, `RFP Cancel`, `RFP Status`, `Bill Code`, `RFP Code`, `CV Number`, `CV Date`, `Payment Date`, `Expected Ebanking`, `Duplicate`, `Multiple`. Duplicate and RFP-tag checks ignore rows cancelled via either `RFP Cancel` (Col V) or `RFP Status` (Col W).
@@ -93,9 +97,11 @@
 ## 4. Access Levels & Module Registry
 
 - **Active Modules:**
-  - `bills_intake` — **SOA Processing** (4-pane `For_Process` → `SOA` workbench, `LUT_Dropdown` Col A types with `Cancel`, `Payee` + `IR_SiteSub` backfill + `LUT_Dropdown H:I` recommended pay method, duplicate checking, manual on-hand SOA entry, SOA updates & cancellation, scanned bill viewer)
-  - `payment_batching` — **Online Payment** (2-pane un-RFP'd SOA → `Online_Payment` queue with `LUT_Dropdown H:I` suggested pay type tagging, Pay Type sorting, default `Online` auto-filter, pre-posting **Inspect** detail + scanned bill popup modal, Copy Row 1 Headers helper, and single/batch Add)
+  - `bills_intake` — **SOA Processing** (4-pane `For_Process` → `SOA` workbench showing Pay Method & Date Submitted, `LUT_Dropdown` Col A types with `Cancel`, `Payee`/`Site`/`Date Submitted` backfill, duplicate checking, manual on-hand SOA entry, SOA updates & cancellation, scanned bill viewer)
+  - `soa_directory` (**SOA** tab, `SoaDirectoryView`) — Dedicated searchable & filterable `SOA` view/edit directory sorted by `Due Date → Payee → Developer → Pay Method` (accessible to `bills_intake`, `payment_batching`, and `audit_reports`; editing restricted to non-`viewer` `bills_intake` users)
+  - `payment_batching` — **Online Payment** (collapsible 2-pane un-RFP'd SOA → `Online_Payment` queue with `LUT_Dropdown H:I` suggested pay type tagging, Pay Type sorting, default `Online` auto-filter, pre-posting **Inspect** & post-posting **Edit** non-destructive overrides without modifying `SOA`, view-only temporary sorters, `Account No` first column, Copy Row 1 Headers helper, and single/batch Add)
   - `admin_users` — **Admin Dashboard** (User accounts, password resets, Access Level Defaults matrix, Whole-File Operational Workbook Analyzer, Database & Scripts viewer, PBKDF2 hash generator)
+- **Global Theme:** Persisted **Dark Mode** toggle (`ubpp_theme`) in `TopBar` and `LoginView`.
 - **Upcoming Phase 2+ Modules:**
   - `meter_validation`, `tariff_computation`, `invoice_approval` (`RFP_Request`), `account_ledger` (`LUT_Accnts`), `audit_reports` (`CV_OR`)
 - **Effective Module Formula:**
@@ -108,8 +114,10 @@
 ### Completed
 - [x] Phase 1: Auth, PBKDF2-SHA256, forced default-password rotation, RBAC, Admin Dashboard, GitHub Pages live deploy
 - [x] Unified Dual-Spreadsheet `Code.gs` (`v2.3.0`) with fast `TextFinder` last-row trimming (50,500-row `For_Process` fix), 120s lookup + `IR_SiteSub` `ScriptCache`, whole-file `opsInspect`, auto-header initialization, single-RPC `opsUpdateRow`, plain-URL fast path, `openSpreadsheetFast_()`, and locked batch writes
-- [x] Phase 2A (`For_Process` → `SOA`): 4-pane SOA Processing Workbench aligned to verified 13-tab workbook schema
-- [x] Phase 2B (`SOA` → `Online_Payment`): 2-pane Online Payment tab verified live with pre-posting **Inspect** popup and `IR_SiteSub` payee resolution
+- [x] Phase 2A (`For_Process` → `SOA`): 4-pane SOA Processing Workbench aligned to verified 13-tab workbook schema, plus Pay Method & Date Submitted display
+- [x] Phase 2A+ (Dedicated `SOA` Directory): Full searchable/filterable `SOA` view & edit tab (`SoaDirectoryView`) sorted by `Due Date → Payee → Developer → Pay Method`
+- [x] Phase 2B (`SOA` → `Online_Payment`): Collapsible 2-pane Online Payment tab verified live with non-destructive Total Due & Due Date overwrites, temporary sorters, `Account No` first column, pre-posting **Inspect** popup, and `IR_SiteSub` payee resolution
+- [x] Global persisted Dark Mode toggle (`TopBar` & `LoginView`)
 
 ### Immediate Next Steps
 1. **Republish `Code.gs` v2.3.0:** Paste `scripts/google-apps-script/Code.gs` into Apps Script and deploy (`Deploy → Manage deployments → Edit → New version → Deploy`, same `/exec` URL) to activate fast 50,500-row `For_Process` trimming and `IR_SiteSub` server caching.

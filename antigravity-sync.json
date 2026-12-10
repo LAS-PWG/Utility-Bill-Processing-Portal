@@ -1,8 +1,8 @@
 {
-  "schemaVersion": "1.5.3",
+  "schemaVersion": "1.6.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.5.3",
-  "syncedFrom": "Google AI Studio",
+  "version": "1.6.0",
+  "syncedFrom": "Antigravity",
   "lastUpdated": "2026-12-10",
   "status": "phase_2_soa_and_online_payment_verified",
   "branding": {
@@ -114,6 +114,8 @@
             "month": "E (Bill Month)",
             "year": "F (Bill Year)"
           },
+          "dateSubmittedColumn": "D (Submitted At)",
+          "payMethodDisplayedInQueue": true,
           "formulaColumns": ["Bill Year", "AccountNo", "Developer"],
           "readOnlyQueryGenerated": true,
           "fastTrimming": "Code.gs v2.3.0 trims 50,500 drag-down formula rows to populated rows via TextFinder on A:E",
@@ -145,7 +147,20 @@
             "For_Process (AccountNo -> Payee)",
             "LUT_Accnts (AccountNo / AccountNoAlt -> Biller)"
           ],
-          "optionalFields": ["Grace Period", "Arrear", "Amount Before Due", "Link"],
+          "siteBackfillOrder": [
+            "SOA.Site (if column added)",
+            "IR_SiteSub (Request ID / Account Number -> Site)",
+            "For_Process (Request ID / AccountNo -> Site)",
+            "LUT_Accnts (AccountNo / AccountNoAlt -> Site)",
+            "Composite Account Number segment"
+          ],
+          "dateSubmittedBackfillOrder": [
+            "SOA.Date Submitted (if column added)",
+            "IR_SiteSub (Request ID -> Submitted At)",
+            "For_Process (Request ID -> Submitted At)"
+          ],
+          "directoryDefaultSort": "Due Date -> Payee -> Developer -> Pay Method",
+          "optionalFields": ["Site", "Date Submitted", "Grace Period", "Arrear", "Amount Before Due", "Link"],
           "transactionTypeSource": "LUT_Dropdown!A (includes Cancel)",
           "cancelledTypeValue": "Cancel",
           "recommendedPayMethodSource": "LUT_Dropdown!H:I (Biller -> Suggested Pay Type: Online, Cheque, Cheque-URGENT, Online - GCash to Site)",
@@ -171,6 +186,10 @@
             "Added By"
           ],
           "mappingStrategy": "Dynamic live header mapping via opsBatchAppendRows with auto-header initialization (ensureOperationalHeaders_)",
+          "nonDestructiveOverrides": "Pre-posting (Inspect modal) and post-posting (Edit modal via opsUpdateRow) overwrite Total Due, Due Date, Amount Before Due, Pay Type, and Status strictly in Online_Payment without modifying SOA",
+          "temporaryInMemorySorters": true,
+          "collapsibleLeftPanel": true,
+          "firstColumn": "Account No (Row # and SOA ID columns hidden in table)",
           "leftPaneSource": "Active non-cancelled SOA records without active RFP_Request tag",
           "defaultFilter": "Online (matches Online and Online - GCash to Site via LUT_Dropdown H:I)",
           "sorting": "Suggested Pay Type (Online first, then alphabetical) -> Payee -> Developer -> Account No",
@@ -230,6 +249,7 @@
       "accessStatus": "private_served_by_unified_apps_script",
       "inspectorComponent": "src/components/OperationalSheetInspector.tsx",
       "workbenchComponent": "src/components/SoaProcessingWorkbench.tsx",
+      "soaDirectoryComponent": "src/components/SoaDirectoryView.tsx",
       "onlinePaymentComponent": "src/components/OnlinePaymentWorkbench.tsx",
       "status": "phase_2_soa_and_online_payment_verified"
     }
@@ -270,7 +290,14 @@
     "appsScriptLookupTabScriptCache": true,
     "fastTextFinderLastRowTrim": true,
     "singleRpcOperationalRowUpdate": true,
-    "onlinePaymentPrePostingInspectPopup": true
+    "onlinePaymentPrePostingInspectPopup": true,
+    "forProcessPayMethodDisplay": true,
+    "dateSubmittedAndSiteBackfill": true,
+    "dedicatedSoaDirectoryTab": true,
+    "onlinePaymentNonDestructiveOverrides": true,
+    "onlinePaymentTemporarySorters": true,
+    "onlinePaymentCollapsibleLeftPane": true,
+    "globalDarkModeToggle": true
   },
   "accessLevels": [
     "administrator",

@@ -4,6 +4,23 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 
 ---
 
+## v1.6.0 — 2026-12-10
+
+### Added & Improved — Dedicated SOA Directory, `Date Submitted`, Non-Destructive Online Payment Overrides & Dark Mode
+- **Pay Method & `Date Submitted` (`Submitted At`) Across `For_Process` and `SOA` (`src/types/billing.ts`, `src/services/billingService.ts`, `src/components/SoaProcessingWorkbench.tsx`)**
+  - Surfaced `recommendedPayType` (`LUT_Dropdown H:I`) directly on **For Process** and **Duplicates** queue cards, the right-pane header subtitle, and queue search filters.
+  - Added `Date Submitted` (read from `For_Process` Col D `Submitted At` and backfilled from `IR_SiteSub` Col N `Submitted At`) and `Site` backfill across `For_Process`, **Encoded SOA · No RFP** cards, SOA forms, and dynamic header-mapped `SOA` writes.
+- **Dedicated `SOA` Directory Tab (`src/components/SoaDirectoryView.tsx`, `src/App.tsx`, `src/components/TopBar.tsx`, `src/components/BlankWelcomeView.tsx`, `src/types/navigation.ts`)**
+  - Added the `soa_directory` (**SOA**) route for viewing, searching, filtering (status pills plus Year, Month, Type, Pay Method, and Developer dropdowns), and editing SOA records via a split View/Edit modal paired with `ScannedBillViewer`, live duplicate detection, arithmetic checks, and `ConfirmModal`-protected updates/cancellations (read-only for `viewer` accounts).
+  - Removed `Row` and `SOA ID` columns from the table; arranged columns as **Account No**, **Period**, **Type**, **Payee**, **Site**, **Developer**, **Date Submitted**, **Due Date**, **Pay Method**, **Total Due**, **Status**, **Scan**, and **Actions**; set default sort to **Due Date → Payee → Developer → Pay Method**.
+- **Online Payment Non-Destructive Overrides, Table Cleanup, Temporary Sorters & Collapsible Left Panel (`src/components/OnlinePaymentWorkbench.tsx`, `src/services/billingService.ts`)**
+  - Added non-destructive **Total Due** and **Due Date** (plus optional `Amount Before Due`, `Pay Type`, `Status`) overwrites both pre-posting (inside the **Inspect** modal) and post-posting (via row **Edit** calling `updateOnlinePaymentRecord` / `opsUpdateRow` strictly on `Online_Payment`—the original `SOA` sheet row remains unchanged), with automatic **Overridden** diff badges against linked `SOA` rows.
+  - Removed `Row (#)` and `SOA ID` columns, moved **Account No** to the first column, added view-only temporary sorters (**Temp Sort** dropdown + clickable column headers without altering Google Sheet row order), and made the left **Un-RFP'd SOAs** panel collapsible.
+- **Global Persisted Dark Mode Toggle (`index.html`, `src/index.css`, `src/App.tsx`, `src/components/TopBar.tsx`, `src/components/LoginView.tsx`)**
+  - Added a persisted `ubpp_theme` light/dark toggle in `TopBar` and `LoginView` with pre-paint flash prevention and high-contrast Tailwind v4 `html.dark` theme overrides.
+
+---
+
 ## v1.5.3 — 2026-12-10
 
 ### Performance & Verified Full-Workbook Schema Alignment (`Code.gs` v2.3.0)
