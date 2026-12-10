@@ -201,7 +201,7 @@ export function ScannedBillViewer({ link, title, subtitle }: ScannedBillViewerPr
             </p>
             <p className="mt-2 max-w-sm text-[11px] leading-relaxed text-slate-400">
               Tip: If <span className="font-mono">For_Process</span> uses clickable Drive Smart
-              Chips, republish <span className="font-mono">Code.gs v2.1.0</span> in Apps Script to
+              Chips, republish <span className="font-mono">Code.gs v2.1.1</span> in Apps Script to
               auto-extract links.
             </p>
             <button

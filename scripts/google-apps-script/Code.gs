@@ -1,5 +1,5 @@
 /**
- * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.1.0)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.1.1)
  *
  * Single Web App deployment serving TWO strictly isolated Google Spreadsheets:
  *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
@@ -103,6 +103,23 @@ function testInspectOperationalSheet() {
   return report;
 }
 
+/**
+ * Quick benchmark helper callable from the Apps Script editor to verify SOA sync speed.
+ */
+function testBenchmarkSoaSync() {
+  var started = Date.now();
+  var ss = SpreadsheetApp.openById(BILLING_DB_SPREADSHEET_ID);
+  var tabs = ['For_Process', 'SOA', 'RFP_Request', 'Migrated_Bills_2025', 'LUT_Accnts', 'LUT_Sites', 'LUT_Dropdown'];
+  var out = {};
+  for (var i = 0; i < tabs.length; i++) {
+    var name = tabs[i];
+    var needLinks = name === 'For_Process' || name === 'SOA';
+    var res = readOperationalSheet_(ss, name, 0, 0, 0, needLinks);
+    out[name] = res.totalRows + ' rows';
+  }
+  Logger.log('Completed in ' + (Date.now() - started) + ' ms: ' + JSON.stringify(out));
+}
+
 function doGet(e) {
   try {
     var action = (e && e.parameter && e.parameter.action) ? String(e.parameter.action) : 'status';
@@ -119,7 +136,7 @@ function doGet(e) {
       ok: true,
       data: {
         service: 'Utility Bills Processing Portal Unified Sheets Bridge',
-        version: '2.1.0',
+        version: '2.1.1',
         userDbSpreadsheetId: USER_DB_SPREADSHEET_ID,
         billingDbSpreadsheetId: BILLING_DB_SPREADSHEET_ID,
         usersSheetName: DEFAULT_USERS_SHEET,
@@ -387,9 +404,10 @@ function handleBillingAction_(ss, action, body) {
       var headerRowOverride = body.headerRowIndex ? Number(body.headerRowIndex) : 0;
       var offset = Math.max(0, Number(body.offset || 0));
       var limit = Math.max(0, Number(body.limit || 0));
+      var includeLinks = body.includeLinks !== false;
       return jsonResponse_({
         ok: true,
-        data: readOperationalSheet_(ss, sheetName, headerRowOverride, offset, limit)
+        data: readOperationalSheet_(ss, sheetName, headerRowOverride, offset, limit, includeLinks)
       });
     }
 
@@ -398,11 +416,20 @@ function handleBillingAction_(ss, action, body) {
         ? body.sheetNames
         : DEFAULT_BILLING_FOCUS_TABS;
       var multiLimit = Math.max(0, Number(body.limit || 0));
+      var linkSheetsList = Array.isArray(body.linkSheets)
+        ? body.linkSheets
+        : DEFAULT_BILLING_FOCUS_TABS;
+      var linkSheetMap = {};
+      for (var l = 0; l < linkSheetsList.length; l++) {
+        linkSheetMap[String(linkSheetsList[l] || '').trim().toLowerCase()] = true;
+      }
+
       var results = {};
       for (var i = 0; i < reqSheets.length; i++) {
         var name = String(reqSheets[i]);
+        var shouldExtractLinks = Boolean(linkSheetMap[name.trim().toLowerCase()]);
         try {
-          results[name] = readOperationalSheet_(ss, name, 0, 0, multiLimit);
+          results[name] = readOperationalSheet_(ss, name, 0, 0, multiLimit, shouldExtractLinks);
         } catch (tabErr) {
           results[name] = {
             sheetName: name,
@@ -597,7 +624,7 @@ function inspectOperational_(ss, requestedTabs) {
   };
 }
 
-function readOperationalSheet_(ss, sheetName, headerRowOverride, offset, limit) {
+function readOperationalSheet_(ss, sheetName, headerRowOverride, offset, limit, extractLinks) {
   var sheet = findSheetCaseInsensitive_(ss, sheetName);
   if (!sheet) throw new Error('Sheet tab not found: ' + sheetName);
 
@@ -613,64 +640,108 @@ function readOperationalSheet_(ss, sheetName, headerRowOverride, offset, limit) 
     };
   }
 
-  var meta = resolveHeaders_(sheet, headerRowOverride);
-  if (lastRow <= meta.headerRowIndex) {
+  // Single RPC call reads both headers and data values cleanly
+  var allValues = sheet.getRange(1, 1, lastRow, lastCol).getDisplayValues();
+  var headerRowIndex = headerRowOverride >= 1
+    ? headerRowOverride
+    : detectHeaderRowIndex_(allValues) + 1;
+
+  var rawHeaderRow = allValues[headerRowIndex - 1] || [];
+  var headers = rawHeaderRow.map(function (h, idx) {
+    var trimmed = String(h || '').trim();
+    return trimmed || 'Column_' + indexToColumnLetter_(idx);
+  });
+
+  if (lastRow <= headerRowIndex) {
     return {
       sheetName: sheet.getName(),
-      headerRowIndex: meta.headerRowIndex,
-      headers: meta.headers,
+      headerRowIndex: headerRowIndex,
+      headers: headers,
       totalRows: 0,
       rows: []
     };
   }
 
-  var dataRange = sheet.getRange(meta.headerRowIndex + 1, 1, lastRow - meta.headerRowIndex, lastCol);
-  var allData = dataRange.getDisplayValues();
-  var allFormulas = dataRange.getFormulas();
-  var allRichText = null;
-  try {
-    allRichText = dataRange.getRichTextValues();
-  } catch (_) {
-    allRichText = null;
+  // Fast pure-JS pass to collect non-empty rows only
+  var nonEmpty = [];
+  var maxDataOffset = -1;
+  for (var r = headerRowIndex; r < allValues.length; r++) {
+    var rowVals = allValues[r];
+    var hasAny = false;
+    for (var c = 0; c < rowVals.length; c++) {
+      if (String(rowVals[c] || '').trim() !== '') {
+        hasAny = true;
+        break;
+      }
+    }
+    if (hasAny) {
+      var dataOffset = r - headerRowIndex;
+      maxDataOffset = dataOffset;
+      nonEmpty.push({
+        rowIndex: r + 1,
+        dataOffset: dataOffset,
+        values: rowVals.slice()
+      });
+    }
   }
 
-  var nonEmpty = [];
-  for (var i = 0; i < allData.length; i++) {
-    var rowVals = allData[i].slice();
-    var rowFormulas = allFormulas[i] || [];
-    var rowRich = allRichText ? (allRichText[i] || []) : [];
-    var rowLinks = {};
-    var hasLinks = false;
+  // Targeted hyperlink extraction: ONLY on link-named columns & ONLY up to the last non-empty row
+  if (extractLinks && nonEmpty.length > 0 && maxDataOffset >= 0) {
+    var linkColIndices = [];
+    for (var h = 0; h < headers.length; h++) {
+      if (/link|url|drive|scan|folder|file/i.test(headers[h])) {
+        linkColIndices.push(h);
+      }
+    }
 
-    for (var c = 0; c < rowVals.length; c++) {
-      var extractedUrl = extractCellUrl_(rowVals[c], rowFormulas[c], rowRich[c]);
-      if (extractedUrl) {
-        rowLinks[String(c)] = extractedUrl;
-        hasLinks = true;
-        if (!String(rowVals[c] || '').trim()) {
-          rowVals[c] = extractedUrl;
+    var spanRows = maxDataOffset + 1;
+    for (var lc = 0; lc < linkColIndices.length; lc++) {
+      var colIdx = linkColIndices[lc];
+      var colRange = sheet.getRange(headerRowIndex + 1, colIdx + 1, spanRows, 1);
+      var colFormulas = colRange.getFormulas();
+      var colRichText = null;
+      try {
+        colRichText = colRange.getRichTextValues();
+      } catch (_) {
+        colRichText = null;
+      }
+
+      for (var k = 0; k < nonEmpty.length; k++) {
+        var entry = nonEmpty[k];
+        var dOff = entry.dataOffset;
+        var disp = String(entry.values[colIdx] || '').trim();
+        var formula = (colFormulas[dOff] && colFormulas[dOff][0]) || '';
+        var rich = (colRichText && colRichText[dOff] && colRichText[dOff][0]) || null;
+        var url = extractCellUrl_(disp, formula, rich);
+        if (url) {
+          if (!entry.links) entry.links = {};
+          entry.links[String(colIdx)] = url;
+          if (!disp) {
+            entry.values[colIdx] = url;
+          }
         }
       }
     }
-
-    if (rowVals.some(function (cell) { return String(cell || '').trim() !== ''; }) || hasLinks) {
-      var entry = {
-        rowIndex: meta.headerRowIndex + 1 + i,
-        values: rowVals
-      };
-      if (hasLinks) {
-        entry.links = rowLinks;
-      }
-      nonEmpty.push(entry);
-    }
   }
 
-  var sliced = limit > 0 ? nonEmpty.slice(offset, offset + limit) : nonEmpty.slice(offset);
+  // Strip internal dataOffset before serializing
+  var cleaned = nonEmpty.map(function (item) {
+    var obj = {
+      rowIndex: item.rowIndex,
+      values: item.values
+    };
+    if (item.links) {
+      obj.links = item.links;
+    }
+    return obj;
+  });
+
+  var sliced = limit > 0 ? cleaned.slice(offset, offset + limit) : cleaned.slice(offset);
   return {
     sheetName: sheet.getName(),
-    headerRowIndex: meta.headerRowIndex,
-    headers: meta.headers,
-    totalRows: nonEmpty.length,
+    headerRowIndex: headerRowIndex,
+    headers: headers,
+    totalRows: cleaned.length,
     rows: sliced
   };
 }

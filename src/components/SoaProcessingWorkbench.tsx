@@ -11,7 +11,7 @@ import {
   RefreshCw,
   Save,
   Search,
-  Trash2,
+  X,
 } from 'lucide-react';
 import {
   BillingWorkspaceSnapshot,
@@ -25,7 +25,6 @@ import { ConfirmDialogState, PortalUser } from '../types/portal';
 import {
   appendSoaRecord,
   cancelSoaRecord,
-  deleteForProcessRow,
   fetchBillingWorkspaceSnapshot,
   findDuplicatesForForm,
   formatPesoDisplay,
@@ -137,7 +136,6 @@ export function SoaProcessingWorkbench({
 
   const [selection, setSelection] = useState<SelectionState>({ mode: 'none' });
   const [form, setForm] = useState<SoaFormValues>(() => buildEmptyManualForm(new Set()));
-  const [removeForProcessAfterTransfer, setRemoveForProcessAfterTransfer] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [rightLayout, setRightLayout] = useState<RightPaneLayout>('split');
 
@@ -234,12 +232,14 @@ export function SoaProcessingWorkbench({
     if (!q) return list;
     return list.filter(
       (item) =>
-        item.requestId.toLowerCase().includes(q) ||
         item.accountNo.toLowerCase().includes(q) ||
         item.compositeAccount.toLowerCase().includes(q) ||
         item.site.toLowerCase().includes(q) ||
         item.payee.toLowerCase().includes(q) ||
-        item.developer.toLowerCase().includes(q)
+        item.developer.toLowerCase().includes(q) ||
+        item.inferredMonth.toLowerCase().includes(q) ||
+        item.inferredYear.toLowerCase().includes(q) ||
+        item.requestId.toLowerCase().includes(q)
     );
   }, [snapshot, q]);
 
@@ -248,10 +248,12 @@ export function SoaProcessingWorkbench({
     if (!q) return list;
     return list.filter(
       (item) =>
-        item.requestId.toLowerCase().includes(q) ||
         item.accountNo.toLowerCase().includes(q) ||
         item.payee.toLowerCase().includes(q) ||
         item.developer.toLowerCase().includes(q) ||
+        item.inferredMonth.toLowerCase().includes(q) ||
+        item.inferredYear.toLowerCase().includes(q) ||
+        item.requestId.toLowerCase().includes(q) ||
         item.duplicateMatches.some(
           (m) =>
             m.source.toLowerCase().includes(q) || m.referenceId.toLowerCase().includes(q)
@@ -266,12 +268,13 @@ export function SoaProcessingWorkbench({
     if (!q) return base;
     return base.filter(
       (r) =>
-        r.soaId.toLowerCase().includes(q) ||
         r.accountNo.toLowerCase().includes(q) ||
+        r.biller.toLowerCase().includes(q) ||
         r.developer.toLowerCase().includes(q) ||
         r.type.toLowerCase().includes(q) ||
         r.month.toLowerCase().includes(q) ||
-        r.year.toLowerCase().includes(q)
+        r.year.toLowerCase().includes(q) ||
+        r.soaId.toLowerCase().includes(q)
     );
   }, [snapshot, showCancelledSoa, q]);
 
@@ -390,7 +393,7 @@ export function SoaProcessingWorkbench({
     onRequestConfirm({
       title: isForProcess ? `Transfer ${form.soaId} to SOA` : `Add Manual SOA ${form.soaId}`,
       description: isForProcess
-        ? 'Appends this verified Statement of Account row into the SOA tab of Utility Bill V2027.'
+        ? 'Appends this verified Statement of Account row into the SOA tab of Utility Bill V2027. For_Process is formula-generated and will not be modified.'
         : 'Appends this on-hand utility bill directly into the SOA tab of Utility Bill V2027.',
       details: [
         `Target: Utility Bill V2027 / SOA`,
@@ -398,21 +401,11 @@ export function SoaProcessingWorkbench({
         `Account: ${form.accountNo} (${form.developer}) · Period: ${form.month} ${form.year}`,
         `Current Due: ${formatPesoDisplay(form.currentDue)} · Total Due: ${formatPesoDisplay(form.totalDue)}`,
         dupSummary,
-        ...(isForProcess && removeForProcessAfterTransfer
-          ? [`Source cleanup: Also delete row #${selection.item.rowIndex} from For_Process`]
-          : []),
       ],
       confirmLabel: isForProcess ? 'Transfer to SOA' : 'Add to SOA',
       tone: liveDuplicateMatches.length > 0 ? 'danger' : 'primary',
       onConfirm: async () => {
         await appendSoaRecord(dbConfig, form, DEFAULT_OPERATIONAL_SPREADSHEET_ID);
-        if (isForProcess && removeForProcessAfterTransfer) {
-          await deleteForProcessRow(
-            dbConfig,
-            selection.item.rowIndex,
-            DEFAULT_OPERATIONAL_SPREADSHEET_ID
-          );
-        }
         setStatusNotice(
           isForProcess
             ? `Transferred ${form.soaId} to SOA (encoded by ${currentUser.username}).`
@@ -469,34 +462,6 @@ export function SoaProcessingWorkbench({
         await cancelSoaRecord(dbConfig, record.rowIndex, DEFAULT_OPERATIONAL_SPREADSHEET_ID);
         setStatusNotice(`Marked SOA ${record.soaId} as Cancelled.`);
         await loadWorkspace(true);
-      },
-    });
-  };
-
-  const handleRemoveForProcessRow = () => {
-    if (selection.mode !== 'for_process') return;
-    const item = selection.item;
-    onRequestConfirm({
-      title: `Remove ${item.requestId} from For_Process`,
-      description:
-        'Permanently deletes this submission row from the For_Process worksheet. Use this to clear confirmed duplicate submissions.',
-      details: [
-        `Target: Utility Bill V2027 / For_Process (Row #${item.rowIndex})`,
-        `Account: ${item.accountNo} (${item.payee || item.site})`,
-        ...(item.duplicateMatches.length > 0
-          ? [
-              `Matched duplicate in: ${item.duplicateMatches
-                .map((m) => `${m.source} (${m.referenceId})`)
-                .join(', ')}`,
-            ]
-          : []),
-      ],
-      confirmLabel: 'Remove Row',
-      tone: 'danger',
-      onConfirm: async () => {
-        await deleteForProcessRow(dbConfig, item.rowIndex, DEFAULT_OPERATIONAL_SPREADSHEET_ID);
-        setStatusNotice(`Removed ${item.requestId} from For_Process.`);
-        await loadWorkspace(false);
       },
     });
   };
@@ -565,17 +530,6 @@ export function SoaProcessingWorkbench({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <div className="relative w-full sm:w-64">
-            <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter queues by account, ID, site..."
-              className="w-full rounded-md border border-slate-300 bg-white py-1.5 pr-3 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
-            />
-          </div>
-
           <button
             type="button"
             onClick={() => void loadWorkspace(true)}
@@ -635,16 +589,45 @@ export function SoaProcessingWorkbench({
 
       {/* 4-PANE WORKBENCH GRID */}
       <div className="mt-3.5 grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[350px_minmax(0,1fr)] xl:grid-cols-[380px_minmax(0,1fr)]">
-        {/* LEFT COLUMN: 3 STACKED PANES */}
+        {/* LEFT COLUMN: COMPACT SEARCH + 3 STACKED PANES */}
         <aside
           aria-label="Billing queues"
-          className="flex min-h-0 flex-col gap-3"
+          className="flex min-h-0 flex-col gap-2.5"
         >
+          {/* Compact Search Bar with Clear Button */}
+          <div className="shrink-0">
+            <div className="relative">
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search biller, developer, account, month..."
+                aria-label="Search queues"
+                className="w-full rounded-md border border-slate-300 bg-white py-1.5 pr-8 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Clear search"
+                  title="Clear search"
+                  className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+            <p className="mt-1 px-0.5 text-[11px] text-slate-400">
+              Sorted by Biller · Developer
+            </p>
+          </div>
+
           {/* PANE 1: FOR PROCESS */}
           <section
             aria-label="For Process queue"
             className={`flex flex-col overflow-hidden rounded-lg border border-slate-200 bg-white ${
-              collapsedPanes.forProcess ? 'shrink-0' : 'min-h-[160px] flex-1'
+              collapsedPanes.forProcess ? 'shrink-0' : 'min-h-[150px] flex-1'
             }`}
           >
             <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3.5 py-2 shrink-0">
@@ -680,7 +663,7 @@ export function SoaProcessingWorkbench({
                 ) : filteredForProcess.length === 0 ? (
                   <div className="px-4 py-6 text-center text-xs text-slate-500">
                     {q
-                      ? 'No For Process requests match your filter.'
+                      ? 'No For Process requests match your search.'
                       : 'All web app submissions have been transferred or flagged.'}
                   </div>
                 ) : (
@@ -705,37 +688,33 @@ export function SoaProcessingWorkbench({
                           <span className="truncate font-mono text-xs font-semibold text-slate-900">
                             {item.accountNo || item.compositeAccount}
                           </span>
-                          <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap shrink-0">
-                            {item.developer || item.site}
-                            {item.developer && item.site && item.developer !== item.site
-                              ? ` · ${item.site}`
-                              : ''}
-                          </span>
-                        </div>
-                        <p className="mt-0.5 truncate text-xs text-slate-700">
-                          {item.payee || 'Utility Statement'}
-                        </p>
-                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
-                          <span className="font-mono">{item.requestId}</span>
-                          <span aria-hidden="true">·</span>
-                          <span>
+                          <span className="text-[11px] font-medium text-slate-600 tabular-nums whitespace-nowrap shrink-0">
                             {item.inferredMonth} {item.inferredYear}
                           </span>
-                          {item.unreadableFields.length > 0 && (
-                            <>
-                              <span aria-hidden="true">·</span>
+                        </div>
+                        <div className="mt-0.5 flex items-baseline justify-between gap-2 text-xs">
+                          <span className="truncate text-slate-700">
+                            {item.payee || 'Utility Statement'}
+                          </span>
+                          <span className="text-[11px] text-slate-500 whitespace-nowrap shrink-0">
+                            {item.developer || item.site}
+                          </span>
+                        </div>
+                        {(item.unreadableFields.length > 0 || item.hasMathWarning) && (
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+                            {item.unreadableFields.length > 0 && (
                               <span className="font-medium text-amber-700 tabular-nums">
                                 {item.unreadableFields.length} unreadable
                               </span>
-                            </>
-                          )}
-                          {item.hasMathWarning && (
-                            <>
-                              <span aria-hidden="true">·</span>
+                            )}
+                            {item.unreadableFields.length > 0 && item.hasMathWarning && (
+                              <span className="text-slate-300" aria-hidden="true">·</span>
+                            )}
+                            {item.hasMathWarning && (
                               <span className="font-medium text-red-700">Total mismatch</span>
-                            </>
-                          )}
-                        </div>
+                            )}
+                          </div>
+                        )}
                       </button>
                     );
                   })
@@ -748,7 +727,7 @@ export function SoaProcessingWorkbench({
           <section
             aria-label="Duplicate requests"
             className={`flex flex-col overflow-hidden rounded-lg border border-slate-200 bg-white ${
-              collapsedPanes.duplicates ? 'shrink-0' : 'min-h-[140px] flex-1'
+              collapsedPanes.duplicates ? 'shrink-0' : 'min-h-[135px] flex-1'
             }`}
           >
             <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3.5 py-2 shrink-0">
@@ -785,7 +764,7 @@ export function SoaProcessingWorkbench({
                 {filteredDuplicates.length === 0 ? (
                   <div className="px-4 py-6 text-center text-xs text-slate-500">
                     {q
-                      ? 'No duplicates match your filter.'
+                      ? 'No duplicates match your search.'
                       : 'No duplicate matches in RFP_Request, Migrated_Bills_2025, or SOA.'}
                   </div>
                 ) : (
@@ -811,13 +790,18 @@ export function SoaProcessingWorkbench({
                           <span className="truncate font-mono text-xs font-semibold text-slate-900">
                             {item.accountNo}
                           </span>
-                          <span className="text-[11px] text-slate-500 whitespace-nowrap shrink-0">
+                          <span className="text-[11px] font-medium text-slate-600 tabular-nums whitespace-nowrap shrink-0">
                             {item.inferredMonth} {item.inferredYear}
                           </span>
                         </div>
-                        <p className="mt-0.5 truncate text-xs text-slate-700">
-                          {item.payee || item.site} · <span className="font-mono text-[11px]">{item.requestId}</span>
-                        </p>
+                        <div className="mt-0.5 flex items-baseline justify-between gap-2 text-xs">
+                          <span className="truncate text-slate-700">
+                            {item.payee || item.site}
+                          </span>
+                          <span className="text-[11px] text-slate-500 whitespace-nowrap shrink-0">
+                            {item.developer || item.site}
+                          </span>
+                        </div>
                         {primaryMatch && (
                           <p className="mt-1 truncate text-[11px] font-medium text-amber-800">
                             Exists in {primaryMatch.source} · {primaryMatch.referenceId}
@@ -838,7 +822,7 @@ export function SoaProcessingWorkbench({
           <section
             aria-label="Encoded SOA without RFP"
             className={`flex flex-col overflow-hidden rounded-lg border border-slate-200 bg-white ${
-              collapsedPanes.encoded ? 'shrink-0' : 'min-h-[160px] flex-1'
+              collapsedPanes.encoded ? 'shrink-0' : 'min-h-[150px] flex-1'
             }`}
           >
             <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3.5 py-2 shrink-0">
@@ -882,7 +866,7 @@ export function SoaProcessingWorkbench({
                 {filteredEncodedSoa.length === 0 ? (
                   <div className="px-4 py-6 text-center text-xs text-slate-500">
                     {q
-                      ? 'No encoded SOAs match your filter.'
+                      ? 'No encoded SOAs match your search.'
                       : 'No encoded SOAs awaiting RFP yet.'}
                   </div>
                 ) : (
@@ -903,9 +887,14 @@ export function SoaProcessingWorkbench({
                         }`}
                       >
                         <div className="flex items-baseline justify-between gap-2">
-                          <span className="truncate font-mono text-xs font-semibold text-slate-900">
-                            {record.accountNo}
-                          </span>
+                          <div className="flex items-baseline gap-1.5 min-w-0">
+                            <span className="truncate font-mono text-xs font-semibold text-slate-900">
+                              {record.accountNo}
+                            </span>
+                            <span className="text-[11px] text-slate-500 tabular-nums whitespace-nowrap shrink-0">
+                              · {record.month} {record.year}
+                            </span>
+                          </div>
                           <span
                             className={`font-mono text-xs font-semibold tabular-nums whitespace-nowrap shrink-0 ${
                               record.isCancelled
@@ -916,25 +905,24 @@ export function SoaProcessingWorkbench({
                             {formatPesoDisplay(record.totalDue)}
                           </span>
                         </div>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
-                          <span className="font-mono text-slate-500">{record.soaId}</span>
-                          <span aria-hidden="true">·</span>
-                          <span>
-                            {record.month} {record.year}
+                        <div className="mt-0.5 flex items-baseline justify-between gap-2 text-xs">
+                          <span className="truncate text-slate-700">
+                            {record.biller || record.type}
                           </span>
-                          <span aria-hidden="true">·</span>
+                          <span className="text-[11px] text-slate-500 whitespace-nowrap shrink-0">
+                            {record.developer}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] text-slate-500">
                           <span
                             className={
                               record.isCancelled
                                 ? 'font-semibold text-red-700'
-                                : 'font-medium text-slate-700'
+                                : 'font-medium text-slate-600'
                             }
                           >
                             {record.type}
                           </span>
-                        </div>
-                        <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] text-slate-500">
-                          <span className="truncate">{record.developer}</span>
                           {record.dueDate && (
                             <span className="font-mono tabular-nums whitespace-nowrap shrink-0">
                               Due {record.dueDate}
@@ -1045,24 +1033,14 @@ export function SoaProcessingWorkbench({
                   </div>
 
                   {selection.mode === 'for_process' && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={handleRemoveForProcessRow}
-                        className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-red-700 hover:border-red-200 hover:bg-red-50 whitespace-nowrap"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        Remove
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleSubmitTransferOrManual}
-                        className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap"
-                      >
-                        {liveDuplicateMatches.length > 0 ? 'Transfer Override' : 'Transfer to SOA'}
-                        <ArrowRight className="h-3.5 w-3.5" />
-                      </button>
-                    </>
+                    <button
+                      type="button"
+                      onClick={handleSubmitTransferOrManual}
+                      className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap"
+                    >
+                      {liveDuplicateMatches.length > 0 ? 'Transfer Override' : 'Transfer to SOA'}
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </button>
                   )}
 
                   {selection.mode === 'manual' && (
@@ -1599,25 +1577,14 @@ export function SoaProcessingWorkbench({
                       </div>
                     </div>
 
-                    {/* Source Sheet Cleanup Toggle (For_Process transfers only) */}
+                    {/* Read-only For_Process workflow note */}
                     {selection.mode === 'for_process' && (
-                      <div className="mt-5 border-t border-slate-100 pt-4">
-                        <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-600 select-none">
-                          <input
-                            type="checkbox"
-                            checked={removeForProcessAfterTransfer}
-                            onChange={(e) =>
-                              setRemoveForProcessAfterTransfer(e.target.checked)
-                            }
-                            className="h-3.5 w-3.5 rounded border-slate-300 accent-blue-700"
-                          />
-                          <span>
-                            Also delete row #{selection.item.rowIndex} from{' '}
-                            <span className="font-mono">For_Process</span> after writing to{' '}
-                            <span className="font-mono">SOA</span>
-                          </span>
-                        </label>
-                      </div>
+                      <p className="mt-5 border-t border-slate-100 pt-3.5 text-[11px] leading-relaxed text-slate-500">
+                        <span className="font-mono text-slate-700">For_Process</span> is generated
+                        by formula (<span className="font-mono">A1</span>) and is never edited or
+                        deleted here. Once transferred to <span className="font-mono">SOA</span>,
+                        the submission web app clears its pending status automatically.
+                      </p>
                     )}
                   </div>
                 )}

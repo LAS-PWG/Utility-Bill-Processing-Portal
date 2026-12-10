@@ -121,6 +121,7 @@ export interface SoaRecord {
   year: string;
   month: string;
   accountNo: string;
+  biller: string;
   link: string;
   developer: string;
   from: string; // normalized YYYY-MM-DD if parseable, else raw

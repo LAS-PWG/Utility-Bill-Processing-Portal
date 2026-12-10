@@ -305,11 +305,27 @@ async function appsScriptPost<T>(
     );
   }
 
-  const response = await fetch(trimmed, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify(payload),
-  });
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 30000);
+
+  let response: Response;
+  try {
+    response = await fetch(trimmed, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error(
+        'Apps Script sync timed out after 30 seconds. Republish Code.gs v2.1.1 (Manage deployments -> New version) to fix slow RichText reads on 1,000-row tabs.'
+      );
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
 
   const text = await response.text();
   if (!response.ok) {
@@ -427,6 +443,7 @@ async function readAllOperationalTabs(
       action: 'opsReadMultiple',
       spreadsheetId,
       sheetNames,
+      linkSheets: [OPERATIONAL_BILLING_TABS.FOR_PROCESS, OPERATIONAL_BILLING_TABS.SOA],
     });
   }
 
@@ -613,7 +630,34 @@ export async function fetchBillingWorkspaceSnapshot(
     }
   }
 
-  // 4. Parse SOA tab (exact 16 columns A:P)
+  // 4. Parse LUT_Accnts early so SOA records can resolve Biller (Payee) for sorting & display
+  const accountLookupMap = new Map<string, AccountLookupEntry>();
+  if (lutAccntsTab && lutAccntsTab.rows.length > 0) {
+    const hIdx = buildHeaderIndex(lutAccntsTab.headers);
+    for (const row of lutAccntsTab.rows) {
+      const composite = getCellByAliases(row, hIdx, ['Account Number', 'Composite Account']);
+      const acc =
+        getCellByAliases(row, hIdx, ['AccountNo', 'Account No', 'Account_No']) ||
+        extractBaseAccountNo(composite);
+      const site = getCellByAliases(row, hIdx, ['Site', 'Site Code']);
+      const payee = getCellByAliases(row, hIdx, ['Payee', 'Biller', 'Utility', 'Provider']);
+      const developer =
+        getCellByAliases(row, hIdx, ['Developer']) ||
+        (site ? siteDeveloperMap.get(site.toLowerCase()) || '' : '');
+
+      if (acc) {
+        accountLookupMap.set(normalizeAccountKey(acc), {
+          accountNo: extractBaseAccountNo(acc),
+          compositeAccount: composite || acc,
+          site,
+          payee,
+          developer,
+        });
+      }
+    }
+  }
+
+  // 5. Parse SOA tab (exact 16 columns A:P)
   const soaAll: SoaRecord[] = [];
   const encodedSoaByRequestId = new Map<string, string>();
 
@@ -647,6 +691,11 @@ export async function fetchBillingWorkspaceSnapshot(
         (comboKey ? rfpComboMap.get(comboKey) : undefined) ||
         null;
 
+      const lookupEntry = accountLookupMap.get(normalizeAccountKey(accountNo));
+      const inferredCompositeBiller = accountNo.includes('_')
+        ? accountNo.split('_').slice(2).join('_').trim()
+        : '';
+
       const record: SoaRecord = {
         rowIndex: row.rowIndex,
         soaId,
@@ -654,6 +703,7 @@ export async function fetchBillingWorkspaceSnapshot(
         year,
         month,
         accountNo,
+        biller: lookupEntry?.payee || inferredCompositeBiller,
         link,
         developer,
         from: parseSheetDateToIso(fromRaw) || fromRaw,
@@ -692,34 +742,7 @@ export async function fetchBillingWorkspaceSnapshot(
     }
   }
 
-  // 5. Parse LUT_Accnts + For_Process accounts for autocomplete
-  const accountLookupMap = new Map<string, AccountLookupEntry>();
-  if (lutAccntsTab && lutAccntsTab.rows.length > 0) {
-    const hIdx = buildHeaderIndex(lutAccntsTab.headers);
-    for (const row of lutAccntsTab.rows) {
-      const composite = getCellByAliases(row, hIdx, ['Account Number', 'Composite Account']);
-      const acc =
-        getCellByAliases(row, hIdx, ['AccountNo', 'Account No', 'Account_No']) ||
-        extractBaseAccountNo(composite);
-      const site = getCellByAliases(row, hIdx, ['Site', 'Site Code']);
-      const payee = getCellByAliases(row, hIdx, ['Payee', 'Utility', 'Provider']);
-      const developer =
-        getCellByAliases(row, hIdx, ['Developer']) ||
-        (site ? siteDeveloperMap.get(site.toLowerCase()) || '' : '');
-
-      if (acc) {
-        accountLookupMap.set(normalizeAccountKey(acc), {
-          accountNo: extractBaseAccountNo(acc),
-          compositeAccount: composite || acc,
-          site,
-          payee,
-          developer,
-        });
-      }
-    }
-  }
-
-  // 6. Parse For_Process tab (exact 16 columns A:P)
+  // 6. Parse For_Process tab (read-only QUERY-generated tab, A:P)
   const forProcessAll: ForProcessItem[] = [];
   if (forProcessTab && forProcessTab.rows.length > 0) {
     const hIdx = buildHeaderIndex(forProcessTab.headers);
@@ -734,7 +757,7 @@ export async function fetchBillingWorkspaceSnapshot(
         getCellByAliases(row, hIdx, ['AccountNo', 'Account No']) ||
         extractBaseAccountNo(compositeAccount);
       const site = getCellByAliases(row, hIdx, ['Site']) || (row.values[4] || '').trim();
-      const payee = getCellByAliases(row, hIdx, ['Payee']) || (row.values[5] || '').trim();
+      const payee = getCellByAliases(row, hIdx, ['Payee', 'Biller']) || (row.values[5] || '').trim();
       const developer =
         getCellByAliases(row, hIdx, ['Developer']) ||
         (row.values[6] || '').trim() ||
@@ -785,7 +808,7 @@ export async function fetchBillingWorkspaceSnapshot(
       );
       const inferredType = 'Bills';
 
-      // Arithmetic anomaly detection (e.g., Meralco ₱716,157.21 vs ₱458.30 + ₱458.30)
+      // Arithmetic anomaly detection
       const arrNum = parseMoneyNumber(prefillArrear) ?? 0;
       const curNum = parseMoneyNumber(prefillCurrentDue);
       const totNum = parseMoneyNumber(prefillTotalDue);
@@ -799,7 +822,6 @@ export async function fetchBillingWorkspaceSnapshot(
 
       const dupKey = buildDuplicateKey(accountNo, inferredYear, inferredMonth, inferredType);
       const rawMatches = dupKey ? duplicateIndex.get(dupKey) || [] : [];
-      // Exclude self if already encoded via Request ID (so it routes to Encoded SOA pane, not Duplicates)
       const duplicateMatches = rawMatches.filter(
         (m) =>
           !(
@@ -809,7 +831,7 @@ export async function fetchBillingWorkspaceSnapshot(
           )
       );
 
-      // Register account for manual SOA autocomplete
+      // Register account for manual SOA autocomplete & enrich SOA biller
       if (accountNo && !accountLookupMap.has(normalizeAccountKey(accountNo))) {
         accountLookupMap.set(normalizeAccountKey(accountNo), {
           accountNo,
@@ -858,13 +880,40 @@ export async function fetchBillingWorkspaceSnapshot(
     }
   }
 
-  // Partition For_Process into Queue (non-encoded, non-duplicate) vs Duplicates (non-encoded, matched in RFP/Migrated/SOA)
+  // Backfill SOA biller from For_Process accounts when LUT_Accnts didn't have it
+  for (const soa of soaAll) {
+    if (!soa.biller) {
+      const found = accountLookupMap.get(normalizeAccountKey(soa.accountNo));
+      if (found?.payee) {
+        soa.biller = found.payee;
+      }
+    }
+  }
+
+  // Sort helper: Biller (Payee) ascending -> Developer ascending -> Account No ascending
+  const compareTextAsc = (a: string, b: string): number => {
+    const normA = (a || '').trim();
+    const normB = (b || '').trim();
+    if (!normA && !normB) return 0;
+    if (!normA) return 1;
+    if (!normB) return -1;
+    return normA.localeCompare(normB, undefined, { numeric: true, sensitivity: 'base' });
+  };
+
+  const sortByBillerThenDeveloper = (
+    a: { biller: string; developer: string; accountNo: string },
+    b: { biller: string; developer: string; accountNo: string }
+  ): number =>
+    compareTextAsc(a.biller, b.biller) ||
+    compareTextAsc(a.developer, b.developer) ||
+    compareTextAsc(a.accountNo, b.accountNo);
+
+  // Partition For_Process into Queue (non-encoded, non-duplicate) vs Duplicates
   const forProcessQueue: ForProcessItem[] = [];
   const forProcessDuplicates: ForProcessItem[] = [];
 
   for (const item of forProcessAll) {
     if (item.alreadyEncodedSoaId) {
-      // Already transferred to SOA — lives in Pane 3 (Encoded SOA)
       continue;
     }
     if (item.duplicateMatches.length > 0) {
@@ -874,8 +923,29 @@ export async function fetchBillingWorkspaceSnapshot(
     }
   }
 
-  // Pane 3: Encoded SOA without RFP_Request
-  const soaWithoutRfp = soaAll.filter((record) => !record.hasRfp);
+  forProcessQueue.sort((a, b) =>
+    sortByBillerThenDeveloper(
+      { biller: a.payee, developer: a.developer, accountNo: a.accountNo },
+      { biller: b.payee, developer: b.developer, accountNo: b.accountNo }
+    )
+  );
+
+  forProcessDuplicates.sort((a, b) =>
+    sortByBillerThenDeveloper(
+      { biller: a.payee, developer: a.developer, accountNo: a.accountNo },
+      { biller: b.payee, developer: b.developer, accountNo: b.accountNo }
+    )
+  );
+
+  // Pane 3: Encoded SOA without RFP_Request, sorted by Biller -> Developer
+  const soaWithoutRfp = soaAll
+    .filter((record) => !record.hasRfp)
+    .sort((a, b) =>
+      sortByBillerThenDeveloper(
+        { biller: a.biller, developer: a.developer, accountNo: a.accountNo },
+        { biller: b.biller, developer: b.developer, accountNo: b.accountNo }
+      )
+    );
 
   return {
     forProcessAll,
@@ -1041,52 +1111,6 @@ export async function cancelSoaRecord(
       body: JSON.stringify({ values: [[SOA_CANCELLED_TYPE]] }),
     }
   );
-}
-
-export async function deleteForProcessRow(
-  dbConfig: DatabaseConfig,
-  rowIndex: number,
-  spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID
-): Promise<void> {
-  if (dbConfig.mode === 'apps_script' && dbConfig.appsScriptUrl) {
-    await appsScriptPost(dbConfig.appsScriptUrl, {
-      action: 'opsDeleteRow',
-      spreadsheetId,
-      sheetName: OPERATIONAL_BILLING_TABS.FOR_PROCESS,
-      rowIndex,
-    });
-    return;
-  }
-
-  // Resolve numeric sheetId for For_Process via Sheets API metadata
-  const meta = await sheetsOAuthFetch<{
-    sheets?: Array<{ properties?: { title?: string; sheetId?: number } }>;
-  }>(`${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}?fields=sheets.properties(title,sheetId)`);
-
-  const target = (meta.sheets || []).find(
-    (s) => s.properties?.title?.toLowerCase() === OPERATIONAL_BILLING_TABS.FOR_PROCESS.toLowerCase()
-  );
-  if (target?.properties?.sheetId === undefined) {
-    throw new Error('Could not locate For_Process sheet tab for row removal.');
-  }
-
-  await sheetsOAuthFetch(`${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`, {
-    method: 'POST',
-    body: JSON.stringify({
-      requests: [
-        {
-          deleteDimension: {
-            range: {
-              sheetId: target.properties.sheetId,
-              dimension: 'ROWS',
-              startIndex: rowIndex - 1,
-              endIndex: rowIndex,
-            },
-          },
-        },
-      ],
-    }),
-  });
 }
 
 /* ======================= DRIVE / SCAN LINK PARSER ======================= */
