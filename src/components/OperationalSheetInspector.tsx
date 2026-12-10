@@ -1,5 +1,14 @@
-import { useState } from 'react';
-import { Check, Copy, FileSpreadsheet, RefreshCw } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  FileSpreadsheet,
+  RefreshCw,
+  Search,
+  X,
+} from 'lucide-react';
 import {
   DEFAULT_OPERATIONAL_SPREADSHEET_ID,
   OperationalSpreadsheetAnalysis,
@@ -29,53 +38,48 @@ export function OperationalSheetInspector({
   const [customScriptUrl, setCustomScriptUrl] = useState('');
   const [useCustomUrl, setUseCustomUrl] = useState(!portalAppsScriptUrl);
   const [spreadsheetId, setSpreadsheetId] = useState(DEFAULT_OPERATIONAL_SPREADSHEET_ID);
-  const [tabsInput, setTabsInput] = useState('For_Process, SOA');
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [analysis, setAnalysis] = useState<OperationalSpreadsheetAnalysis | null>(null);
   const [copiedJson, setCopiedJson] = useState(false);
+  const [tabFilter, setTabFilter] = useState('');
+  const [expandedTabs, setExpandedTabs] = useState<Set<string>>(() => new Set());
 
   const effectiveScriptUrl = useCustomUrl ? customScriptUrl.trim() : portalAppsScriptUrl.trim();
 
-  const handleAnalyze = async () => {
+  const handleAnalyzeWholeFile = async () => {
     setError(null);
-    const tabs = tabsInput
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-
-    if (tabs.length === 0) {
-      setError('Specify at least one tab name (e.g., For_Process, SOA).');
+    const cleanId = spreadsheetId.trim();
+    if (!cleanId) {
+      setError('Enter a valid Google Spreadsheet ID to analyze.');
       return;
     }
 
     setIsAnalyzing(true);
     try {
+      let result: OperationalSpreadsheetAnalysis;
       if (mode === 'apps_script') {
         if (!/^https:\/\/script\.google\.com\/macros\/s\/.+\/exec$/.test(effectiveScriptUrl)) {
-          setError(
-            'Connect your unified Code.gs v2.0.0 Web App URL ending in /exec first.'
-          );
+          setError('Connect your unified Code.gs Web App URL ending in /exec first.');
           return;
         }
-        const result = await inspectOperationalSpreadsheetViaAppsScript(
-          effectiveScriptUrl,
-          spreadsheetId,
-          tabs
-        );
-        setAnalysis(result);
+        result = await inspectOperationalSpreadsheetViaAppsScript(effectiveScriptUrl, cleanId);
       } else {
-        const result = await inspectOperationalSpreadsheet(spreadsheetId, tabs);
-        setAnalysis(result);
+        result = await inspectOperationalSpreadsheet(cleanId);
       }
+
+      setAnalysis(result);
+      setTabFilter('');
+      // Expand all tabs that contain columns so the entire file schema is immediately readable
+      setExpandedTabs(
+        new Set(result.focusTabs.filter((t) => t.columns.length > 0).map((t) => t.sheetName))
+      );
     } catch (err) {
       const message =
-        err instanceof Error
-          ? err.message
-          : 'Could not read the operational spreadsheet.';
+        err instanceof Error ? err.message : 'Could not analyze the spreadsheet workbook.';
       if (message.includes('Unsupported action: opsInspect')) {
         setError(
-          'Your deployed Apps Script is still on v1.x. Copy Code.gs (Unified Bridge v2.0) below into Apps Script and publish a New version under Manage deployments (same /exec URL).'
+          'Your deployed Apps Script is still on v1.x. Copy Code.gs below into Apps Script and publish a New version under Manage deployments (same /exec URL).'
         );
       } else {
         setError(message);
@@ -96,6 +100,38 @@ export function OperationalSheetInspector({
     }
   };
 
+  const toggleTabExpanded = (sheetName: string) => {
+    setExpandedTabs((prev) => {
+      const next = new Set(prev);
+      if (next.has(sheetName)) {
+        next.delete(sheetName);
+      } else {
+        next.add(sheetName);
+      }
+      return next;
+    });
+  };
+
+  const filteredTabs = useMemo(() => {
+    if (!analysis) return [];
+    const q = tabFilter.trim().toLowerCase();
+    if (!q) return analysis.focusTabs;
+    return analysis.focusTabs.filter(
+      (tab) =>
+        tab.sheetName.toLowerCase().includes(q) ||
+        tab.columns.some((c) => c.header.toLowerCase().includes(q))
+    );
+  }, [analysis, tabFilter]);
+
+  const summaryStats = useMemo(() => {
+    if (!analysis) return null;
+    const totalTabs = analysis.focusTabs.length;
+    const populatedTabs = analysis.focusTabs.filter((t) => t.columns.length > 0).length;
+    const emptyTabs = totalTabs - populatedTabs;
+    const totalColumns = analysis.focusTabs.reduce((acc, t) => acc + t.columns.length, 0);
+    return { totalTabs, populatedTabs, emptyTabs, totalColumns };
+  }, [analysis]);
+
   return (
     <div className="rounded-lg border border-slate-200 bg-white">
       <div className="flex flex-col justify-between gap-4 border-b border-slate-200 px-6 py-5 lg:flex-row lg:items-center">
@@ -103,12 +139,11 @@ export function OperationalSheetInspector({
           <FileSpreadsheet className="mt-0.5 h-5 w-5 shrink-0 text-slate-500" />
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              Operational Billing Sheet Inspector (Read-Only)
+              Workbook Schema Analyzer (Whole File · Read-Only)
             </h2>
             <p className="mt-0.5 text-xs text-slate-600">
-              Uses your single unified <span className="font-mono">Code.gs</span> bridge (or Google
-              OAuth) to inspect <span className="font-mono">For_Process</span> and{' '}
-              <span className="font-mono">SOA</span> headers, formulas, types, and shared keys.
+              Analyzes every worksheet tab in the entire Google Spreadsheet — headers, formulas,
+              column types, row counts, and shared keys across the whole file.
             </p>
           </div>
         </div>
@@ -156,7 +191,7 @@ export function OperationalSheetInspector({
               ) : (
                 <Copy className="h-3.5 w-3.5" />
               )}
-              {copiedJson ? 'Schema JSON Copied' : 'Copy Schema JSON'}
+              {copiedJson ? 'Full JSON Copied' : 'Copy Full JSON'}
             </button>
           )}
         </div>
@@ -194,12 +229,12 @@ export function OperationalSheetInspector({
         )}
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
-          <div className="md:col-span-6">
+          <div className="md:col-span-9">
             <label
               htmlFor="ops-sheet-id"
               className="block text-xs font-medium text-slate-700"
             >
-              Operational Spreadsheet ID
+              Google Spreadsheet ID (analyzes all tabs automatically)
             </label>
             <input
               id="ops-sheet-id"
@@ -210,33 +245,16 @@ export function OperationalSheetInspector({
             />
           </div>
 
-          <div className="md:col-span-4">
-            <label
-              htmlFor="ops-sheet-tabs"
-              className="block text-xs font-medium text-slate-700"
-            >
-              Focus Tabs (comma-separated)
-            </label>
-            <input
-              id="ops-sheet-tabs"
-              type="text"
-              value={tabsInput}
-              onChange={(e) => setTabsInput(e.target.value)}
-              placeholder="For_Process, SOA"
-              className="mt-1.5 w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
-            />
-          </div>
-
-          <div className="flex items-end md:col-span-2">
+          <div className="flex items-end md:col-span-3">
             {mode === 'apps_script' || googleConnected ? (
               <button
                 type="button"
-                onClick={() => void handleAnalyze()}
+                onClick={() => void handleAnalyzeWholeFile()}
                 disabled={isAnalyzing}
                 className="inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-slate-900 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${isAnalyzing ? 'animate-spin' : ''}`} />
-                {isAnalyzing ? 'Analyzing...' : 'Analyze'}
+                {isAnalyzing ? 'Analyzing Whole File...' : 'Analyze Whole File'}
               </button>
             ) : (
               <GoogleSignInButton
@@ -254,8 +272,8 @@ export function OperationalSheetInspector({
             <>
               <span>
                 {!useCustomUrl && portalAppsScriptUrl
-                  ? 'Using your already-connected portal Apps Script URL (requires Code.gs v2.0.0 deployed as New version).'
-                  : 'Enter your deployed Code.gs v2.0.0 Web App URL above.'}
+                  ? 'Using your connected portal Apps Script URL to profile every tab in the workbook.'
+                  : 'Enter your deployed Code.gs Web App URL above.'}
               </span>
               {!useCustomUrl && portalAppsScriptUrl && (
                 <button
@@ -277,7 +295,7 @@ export function OperationalSheetInspector({
             </span>
           ) : (
             <span>
-              Sign in with a Google account that has view access to inspect For_Process and SOA directly.
+              Sign in with a Google account that has view access to analyze the entire spreadsheet.
             </span>
           )}
         </div>
@@ -291,94 +309,177 @@ export function OperationalSheetInspector({
           </div>
         )}
 
-        {analysis && (
-          <div className="space-y-5 border-t border-slate-200 pt-5">
-            <div className="flex flex-wrap items-baseline justify-between gap-3">
-              <div>
-                <h3 className="text-sm font-semibold text-slate-900">
-                  {analysis.spreadsheetTitle}
-                </h3>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  All tabs detected ({analysis.allTabs.length}):{' '}
-                  <span className="font-mono text-slate-700">
-                    {analysis.allTabs.map((t) => t.title).join(', ')}
+        {analysis && summaryStats && (
+          <div className="space-y-4 border-t border-slate-200 pt-5">
+            {/* Workbook Summary & Filter Bar */}
+            <div className="flex flex-col justify-between gap-3 md:flex-row md:items-center">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    {analysis.spreadsheetTitle}
+                  </h3>
+                  <span className="text-xs text-slate-500 tabular-nums">
+                    {summaryStats.totalTabs} tabs ({summaryStats.populatedTabs} with headers/data ·{' '}
+                    {summaryStats.emptyTabs} empty) · {summaryStats.totalColumns} total columns
                   </span>
-                </p>
+                </div>
+                {analysis.sharedHeaders.length > 0 && (
+                  <p className="mt-1 text-xs text-slate-500">
+                    Shared headers across tabs:{' '}
+                    <span className="font-mono text-slate-700">
+                      {analysis.sharedHeaders.join(', ')}
+                    </span>
+                  </p>
+                )}
               </div>
-              {analysis.sharedHeaders.length > 0 && (
-                <p className="text-xs text-slate-600">
-                  Shared headers:{' '}
-                  <span className="font-mono font-medium text-slate-900">
-                    {analysis.sharedHeaders.join(', ')}
-                  </span>
-                </p>
-              )}
-            </div>
 
-            {analysis.focusTabs.map((tab) => (
-              <div key={tab.sheetName} className="overflow-hidden rounded-md border border-slate-200">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2.5">
-                  <span className="font-mono text-xs font-semibold text-slate-900">
-                    {tab.sheetName}
-                  </span>
-                  {tab.found ? (
-                    <span className="text-xs text-slate-500 tabular-nums">
-                      Header row #{tab.headerRowIndex} · {tab.columns.length} columns ·{' '}
-                      {tab.sampledDataRows} data rows sampled (grid {tab.gridRowCount}×
-                      {tab.gridColumnCount})
-                    </span>
-                  ) : (
-                    <span className="text-xs font-medium text-amber-700">
-                      Tab not found in spreadsheet
-                    </span>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <div className="relative w-56">
+                  <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={tabFilter}
+                    onChange={(e) => setTabFilter(e.target.value)}
+                    placeholder="Filter tabs or headers..."
+                    aria-label="Filter analyzed tabs or headers"
+                    className="w-full rounded-md border border-slate-300 bg-white py-1.5 pr-7 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                  />
+                  {tabFilter && (
+                    <button
+                      type="button"
+                      onClick={() => setTabFilter('')}
+                      aria-label="Clear filter"
+                      className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
                   )}
                 </div>
 
-                {tab.found && tab.columns.length > 0 && (
-                  <div className="overflow-x-auto">
-                    <table className="w-full border-collapse text-left text-xs">
-                      <thead>
-                        <tr className="border-b border-slate-200 bg-white text-slate-500">
-                          <th className="px-3.5 py-2 font-medium">Col</th>
-                          <th className="px-3.5 py-2 font-medium">Header</th>
-                          <th className="px-3.5 py-2 font-medium">Type</th>
-                          <th className="px-3.5 py-2 font-medium">Populated</th>
-                          <th className="px-3.5 py-2 font-medium">Samples / Distinct Values</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {tab.columns.map((col) => (
-                          <tr key={`${tab.sheetName}-${col.columnLetter}`} className="hover:bg-slate-50/60">
-                            <td className="px-3.5 py-2 font-mono text-slate-500">
-                              {col.columnLetter}
-                            </td>
-                            <td className="px-3.5 py-2 font-medium text-slate-900">
-                              {col.header}
-                              {col.hasFormulas && (
-                                <span className="ml-1.5 font-mono text-[11px] font-normal text-blue-700">
-                                  (formula)
-                                </span>
-                              )}
-                            </td>
-                            <td className="px-3.5 py-2 font-mono text-slate-600">
-                              {col.inferredType}
-                            </td>
-                            <td className="px-3.5 py-2 text-slate-600 tabular-nums">
-                              {col.nonEmptyCount}
-                            </td>
-                            <td className="px-3.5 py-2 text-slate-600">
-                              {col.distinctValues && col.distinctValues.length > 0
-                                ? col.distinctValues.join(' | ')
-                                : col.samples.join(' · ') || '—'}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setExpandedTabs(new Set(analysis.focusTabs.map((t) => t.sheetName)))
+                  }
+                  className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                >
+                  Expand All
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExpandedTabs(new Set())}
+                  className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                >
+                  Collapse All
+                </button>
               </div>
-            ))}
+            </div>
+
+            {/* Per-Tab Collapsible Schema Cards */}
+            <div className="space-y-2.5">
+              {filteredTabs.length === 0 ? (
+                <div className="rounded-md border border-slate-200 px-4 py-6 text-center text-xs text-slate-500">
+                  No tabs or column headers match &ldquo;{tabFilter}&rdquo;.
+                </div>
+              ) : (
+                filteredTabs.map((tab) => {
+                  const isExpanded = expandedTabs.has(tab.sheetName);
+                  const isEmpty = tab.columns.length === 0;
+
+                  return (
+                    <div
+                      key={tab.sheetName}
+                      className="overflow-hidden rounded-md border border-slate-200"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => toggleTabExpanded(tab.sheetName)}
+                        className="flex w-full flex-wrap items-center justify-between gap-2 bg-slate-50 px-4 py-2.5 text-left transition-colors hover:bg-slate-100/80"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          {isExpanded ? (
+                            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                          ) : (
+                            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                          )}
+                          <span className="font-mono text-xs font-semibold text-slate-900">
+                            {tab.sheetName}
+                          </span>
+                          {isEmpty && (
+                            <span className="text-[11px] font-medium text-amber-700">
+                              · Empty (no headers/rows)
+                            </span>
+                          )}
+                        </div>
+
+                        <span className="text-xs text-slate-500 tabular-nums">
+                          {isEmpty
+                            ? `Grid ${tab.gridRowCount}×${tab.gridColumnCount}`
+                            : `Header row #${tab.headerRowIndex} · ${tab.columns.length} cols · ${tab.sampledDataRows} sampled rows (grid ${tab.gridRowCount}×${tab.gridColumnCount})`}
+                        </span>
+                      </button>
+
+                      {isExpanded && (
+                        <div className="border-t border-slate-200 bg-white">
+                          {isEmpty ? (
+                            <p className="px-4 py-3 text-xs text-slate-500">
+                              This worksheet currently has no header row or populated data cells.
+                            </p>
+                          ) : (
+                            <div className="overflow-x-auto">
+                              <table className="w-full border-collapse text-left text-xs">
+                                <thead>
+                                  <tr className="border-b border-slate-200 bg-white text-slate-500">
+                                    <th className="px-3.5 py-2 font-medium">Col</th>
+                                    <th className="px-3.5 py-2 font-medium">Header</th>
+                                    <th className="px-3.5 py-2 font-medium">Type</th>
+                                    <th className="px-3.5 py-2 font-medium">Populated</th>
+                                    <th className="px-3.5 py-2 font-medium">
+                                      Samples / Distinct Values
+                                    </th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100">
+                                  {tab.columns.map((col) => (
+                                    <tr
+                                      key={`${tab.sheetName}-${col.columnLetter}`}
+                                      className="hover:bg-slate-50/60"
+                                    >
+                                      <td className="px-3.5 py-2 font-mono text-slate-500">
+                                        {col.columnLetter}
+                                      </td>
+                                      <td className="px-3.5 py-2 font-medium text-slate-900">
+                                        {col.header}
+                                        {col.hasFormulas && (
+                                          <span className="ml-1.5 font-mono text-[11px] font-normal text-blue-700">
+                                            (formula)
+                                          </span>
+                                        )}
+                                      </td>
+                                      <td className="px-3.5 py-2 font-mono text-slate-600">
+                                        {col.inferredType}
+                                      </td>
+                                      <td className="px-3.5 py-2 text-slate-600 tabular-nums">
+                                        {col.nonEmptyCount}
+                                      </td>
+                                      <td className="px-3.5 py-2 text-slate-600">
+                                        {col.distinctValues && col.distinctValues.length > 0
+                                          ? col.distinctValues.join(' | ')
+                                          : col.samples.join(' · ') || '—'}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
           </div>
         )}
       </div>

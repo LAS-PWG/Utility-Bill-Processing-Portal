@@ -20,6 +20,7 @@ import {
   SOA_MONTH_OPTIONS,
   SoaFormValues,
   SoaRecord,
+  isCancelledSoaType,
 } from '../types/billing';
 import { ConfirmDialogState, PortalUser } from '../types/portal';
 import {
@@ -426,7 +427,7 @@ export function SoaProcessingWorkbench({
     if (!form.payee.trim()) return 'Payee is required.';
     if (!form.developer.trim()) return 'Developer is required.';
 
-    const isCancelled = form.type.trim().toLowerCase() === SOA_CANCELLED_TYPE.toLowerCase();
+    const isCancelled = isCancelledSoaType(form.type);
     if (!isCancelled) {
       if (!form.from.trim()) return 'Billing Cycle From date is required.';
       if (!form.to.trim()) return 'Billing Cycle To date is required.';
@@ -617,7 +618,10 @@ export function SoaProcessingWorkbench({
     if (form.type && !set.has(form.type)) {
       set.add(form.type);
     }
-    set.add(SOA_CANCELLED_TYPE);
+    const hasCancelOption = Array.from(set).some((t) => isCancelledSoaType(t));
+    if (!hasCancelOption) {
+      set.add(SOA_CANCELLED_TYPE);
+    }
     return Array.from(set);
   }, [snapshot, form.type]);
 

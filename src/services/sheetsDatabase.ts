@@ -736,18 +736,42 @@ export interface OperationalSpreadsheetAnalysis {
 }
 
 /**
- * Inspects the operational billing spreadsheet via the unified Code.gs v2.0.0 Apps Script Web App URL.
+ * Inspects the ENTIRE operational billing spreadsheet (all tabs) via the unified Code.gs Web App URL.
+ * Automatically falls back to a second call with every discovered tab name if the deployed Code.gs
+ * predates v2.2.2 whole-file inspect support.
  */
 export async function inspectOperationalSpreadsheetViaAppsScript(
   appsScriptUrl: string,
   spreadsheetId: string,
-  requestedTabs: string[]
+  requestedTabs?: string[]
 ): Promise<OperationalSpreadsheetAnalysis> {
-  return appsScriptCall<OperationalSpreadsheetAnalysis>(appsScriptUrl, {
+  const cleanId = spreadsheetId.trim();
+  const hasExplicitTabs = Array.isArray(requestedTabs) && requestedTabs.length > 0;
+
+  const first = await appsScriptCall<OperationalSpreadsheetAnalysis>(appsScriptUrl, {
     action: 'opsInspect',
-    spreadsheetId: spreadsheetId.trim(),
-    tabs: requestedTabs,
+    spreadsheetId: cleanId,
+    inspectAll: !hasExplicitTabs,
+    ...(hasExplicitTabs ? { tabs: requestedTabs } : {}),
   });
+
+  if (
+    !hasExplicitTabs &&
+    first.allTabs &&
+    first.allTabs.length > 0 &&
+    first.focusTabs.length < first.allTabs.length
+  ) {
+    const allTabTitles = first.allTabs.map((t) => t.title).filter(Boolean);
+    if (allTabTitles.length > 0) {
+      return appsScriptCall<OperationalSpreadsheetAnalysis>(appsScriptUrl, {
+        action: 'opsInspect',
+        spreadsheetId: cleanId,
+        tabs: allTabTitles,
+      });
+    }
+  }
+
+  return first;
 }
 
 function indexToColumnLetter(idx: number): string {
@@ -812,12 +836,12 @@ function detectHeaderRowIndex(rows: string[][]): number {
 }
 
 /**
- * Strictly read-only inspection of an operational billing spreadsheet (e.g., For_Process and SOA)
+ * Strictly read-only inspection of an ENTIRE operational billing spreadsheet (all tabs)
  * using the authenticated user's Google Sheets OAuth token. Never mutates spreadsheet data.
  */
 export async function inspectOperationalSpreadsheet(
   spreadsheetId: string,
-  requestedTabs: string[]
+  requestedTabs?: string[]
 ): Promise<OperationalSpreadsheetAnalysis> {
   const cleanId = spreadsheetId.trim();
   if (!cleanId) {
@@ -842,7 +866,12 @@ export async function inspectOperationalSpreadsheet(
     columnCount: s.properties?.gridProperties?.columnCount || 0,
   }));
 
-  const resolvedTargets = requestedTabs.map((req) => {
+  const targetList =
+    Array.isArray(requestedTabs) && requestedTabs.length > 0
+      ? requestedTabs
+      : allTabs.map((t) => t.title);
+
+  const resolvedTargets = targetList.map((req) => {
     const exact = allTabs.find((t) => t.title === req);
     if (exact) return { requested: req, matched: exact };
     const ci = allTabs.find((t) => t.title.toLowerCase() === req.toLowerCase());
@@ -856,7 +885,7 @@ export async function inspectOperationalSpreadsheet(
     const query = existingTargets
       .map((t) => {
         const title = t.matched!.title.replace(/'/g, "''");
-        return `ranges=${encodeURIComponent(`'${title}'!A1:AZ200`)}`;
+        return `ranges=${encodeURIComponent(`'${title}'!A1:AZ100`)}`;
       })
       .join('&');
 

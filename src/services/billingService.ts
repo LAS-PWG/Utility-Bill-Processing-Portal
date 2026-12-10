@@ -13,6 +13,7 @@ import {
   SOA_SHEET_HEADERS,
   SoaFormValues,
   SoaRecord,
+  isCancelledSoaType,
 } from '../types/billing';
 import { getAccessToken } from './googleAuth';
 import { DatabaseConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID } from './sheetsDatabase';
@@ -594,6 +595,7 @@ async function readAllOperationalTabs(
     OPERATIONAL_BILLING_TABS.RFP_REQUEST,
     OPERATIONAL_BILLING_TABS.MIGRATED_BILLS_2025,
     OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
+    OPERATIONAL_BILLING_TABS.IR_SITE_SUB,
     OPERATIONAL_BILLING_TABS.LUT_ACCNTS,
     OPERATIONAL_BILLING_TABS.LUT_SITES,
     OPERATIONAL_BILLING_TABS.LUT_DROPDOWN,
@@ -730,17 +732,23 @@ function buildBillingSnapshotFromTabs(
   const rfpTab = tabs[OPERATIONAL_BILLING_TABS.RFP_REQUEST];
   const migratedTab = tabs[OPERATIONAL_BILLING_TABS.MIGRATED_BILLS_2025];
   const onlinePaymentTab = tabs[OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT];
+  const irSiteSubTab = tabs[OPERATIONAL_BILLING_TABS.IR_SITE_SUB];
   const lutAccntsTab = tabs[OPERATIONAL_BILLING_TABS.LUT_ACCNTS];
   const lutSitesTab = tabs[OPERATIONAL_BILLING_TABS.LUT_SITES];
   const lutDropdownTab = tabs[OPERATIONAL_BILLING_TABS.LUT_DROPDOWN];
 
-  // 1. Parse LUT_Sites (Site -> Developer)
+  // 1. Parse LUT_Sites (Col A = SiteCode, Col B = SiteName, Col C = Developer)
   const siteDeveloperMap = new Map<string, string>();
   if (lutSitesTab && lutSitesTab.rows.length > 0) {
     const hIdx = buildHeaderIndex(lutSitesTab.headers);
     for (const row of lutSitesTab.rows) {
-      const site = getCellByAliases(row, hIdx, ['Site', 'Site Code', 'Code']) || (row.values[0] || '').trim();
-      const dev = getCellByAliases(row, hIdx, ['Developer', 'Company', 'Entity']) || (row.values[1] || '').trim();
+      const site =
+        getCellByAliases(row, hIdx, ['SiteCode', 'Site Code', 'Site', 'Code']) ||
+        (row.values[0] || '').trim();
+      const dev =
+        getCellByAliases(row, hIdx, ['Developer', 'Company', 'Entity']) ||
+        (row.values[2] || '').trim() ||
+        (row.values[1] || '').trim();
       if (site && dev) {
         siteDeveloperMap.set(site.toLowerCase(), dev);
       }
@@ -748,15 +756,15 @@ function buildBillingSnapshotFromTabs(
   }
 
   // 2. Parse LUT_Dropdown:
-  //    - Column A (index 0): Authoritative SOA Transaction Types list
-  //    - Columns H:I (index 7 -> 8): Payee -> Recommended Payment Method lookup
+  //    - Column A (index 0): Authoritative SOA Transaction Types list (includes "Cancel")
+  //    - Columns H:I (index 7 -> 8): Biller -> Suggested Pay Type lookup
   const colATypes: string[] = [];
   const seenTypes = new Set<string>();
   const pushType = (raw: string) => {
     const val = (raw || '').trim();
     if (!val || /^column_[a-z]+$/i.test(val)) return;
     const low = val.toLowerCase();
-    if (low === SOA_CANCELLED_TYPE.toLowerCase() || seenTypes.has(low)) return;
+    if (isCancelledSoaType(val) || seenTypes.has(low)) return;
     seenTypes.add(low);
     colATypes.push(val);
   };
@@ -842,9 +850,18 @@ function buildBillingSnapshotFromTabs(
         getCellByAliases(row, hIdx, ['Transaction Type', 'Type', 'SOA Type', 'Bill Type']) ||
         'Bills';
 
-      // Ignore cancelled RFP rows if status column explicitly says Cancelled
-      const status = getCellByAliases(row, hIdx, ['Status', 'RFP Status']).toLowerCase();
-      if (status === 'cancelled' || status === 'canceled' || status === 'void') {
+      // Ignore cancelled RFP rows if RFP Cancel (Col V) or RFP Status (Col W) marks it cancelled
+      const status = getCellByAliases(row, hIdx, ['RFP Status', 'Status']).toLowerCase();
+      const rfpCancel = getCellByAliases(row, hIdx, ['RFP Cancel', 'Cancel']).toLowerCase();
+      if (
+        isCancelledSoaType(status) ||
+        status === 'void' ||
+        isCancelledSoaType(rfpCancel) ||
+        rfpCancel === 'yes' ||
+        rfpCancel === 'true' ||
+        rfpCancel === '1' ||
+        rfpCancel === 'x'
+      ) {
         continue;
       }
 
@@ -1017,27 +1034,88 @@ function buildBillingSnapshotFromTabs(
     }
   }
 
-  // 5. Parse LUT_Accnts early so SOA records can backfill Payee/Developer if blank
+  // 5. Parse LUT_Accnts & IR_SiteSub so SOA records reliably resolve Payee/Biller & Developer
+  //    even when live SOA has 16 columns (A:P) without a dedicated Payee column.
   const accountLookupMap = new Map<string, AccountLookupEntry>();
+  const requestIdBillerMap = new Map<string, { payee: string; site: string; developer: string }>();
+
+  // Seed from Online_Payment (already stores SOA ID -> Payee)
+  for (const op of onlinePaymentRows) {
+    if (op.soaId && op.payee) {
+      requestIdBillerMap.set(op.soaId.trim().toLowerCase(), {
+        payee: op.payee,
+        site: '',
+        developer: op.developer,
+      });
+    }
+    if (op.accountNo && op.payee && !accountLookupMap.has(normalizeAccountKey(op.accountNo))) {
+      accountLookupMap.set(normalizeAccountKey(op.accountNo), {
+        accountNo: extractBaseAccountNo(op.accountNo),
+        compositeAccount: op.accountNo,
+        site: '',
+        payee: op.payee,
+        developer: op.developer,
+      });
+    }
+  }
+
+  // Parse LUT_Accnts (Col F = Site, Col I = Biller, Col K = AccountRef, Col L = AccountNo, Col M = AccountNoAlt)
   if (lutAccntsTab && lutAccntsTab.rows.length > 0) {
     const hIdx = buildHeaderIndex(lutAccntsTab.headers);
     for (const row of lutAccntsTab.rows) {
-      const composite = getCellByAliases(row, hIdx, ['Account Number', 'Composite Account']);
+      const composite = getCellByAliases(row, hIdx, ['AccountRef', 'Account Number', 'Composite Account']);
       const acc =
         getCellByAliases(row, hIdx, ['AccountNo', 'Account No', 'Account_No']) ||
         extractBaseAccountNo(composite);
-      const site = getCellByAliases(row, hIdx, ['Site', 'Site Code']);
-      const payee = getCellByAliases(row, hIdx, ['Payee', 'Biller', 'Utility', 'Provider']);
+      const accAlt = getCellByAliases(row, hIdx, ['AccountNoAlt', 'Alt Account']);
+      const site = getCellByAliases(row, hIdx, ['Site', 'SiteCode', 'Site Code']);
+      const payee = getCellByAliases(row, hIdx, ['Biller', 'Payee', 'Utility', 'Provider']);
       const developer =
         getCellByAliases(row, hIdx, ['Developer']) ||
         (site ? siteDeveloperMap.get(site.toLowerCase()) || '' : '');
 
-      if (acc) {
-        accountLookupMap.set(normalizeAccountKey(acc), {
-          accountNo: extractBaseAccountNo(acc),
-          compositeAccount: composite || acc,
+      const entry: AccountLookupEntry | null = acc
+        ? {
+            accountNo: extractBaseAccountNo(acc),
+            compositeAccount: composite || acc,
+            site,
+            payee,
+            developer,
+          }
+        : null;
+
+      if (entry) {
+        accountLookupMap.set(normalizeAccountKey(acc), entry);
+        if (accAlt) {
+          accountLookupMap.set(normalizeAccountKey(accAlt), entry);
+        }
+      }
+    }
+  }
+
+  // Parse IR_SiteSub (Col A = Request ID, Col H = Site, Col I = Biller, Col J = Account Number)
+  if (irSiteSubTab && irSiteSubTab.rows.length > 0) {
+    const hIdx = buildHeaderIndex(irSiteSubTab.headers);
+    for (const row of irSiteSubTab.rows) {
+      const reqId = getCellByAliases(row, hIdx, ['Request ID']) || (row.values[0] || '').trim();
+      const site = getCellByAliases(row, hIdx, ['Site', 'SiteCode']) || (row.values[7] || '').trim();
+      const biller =
+        getCellByAliases(row, hIdx, ['Biller', 'Payee']) || (row.values[8] || '').trim();
+      const composite =
+        getCellByAliases(row, hIdx, ['Account Number', 'AccountNo']) ||
+        (row.values[9] || '').trim();
+      const baseAcc = extractBaseAccountNo(composite);
+      const developer = site ? siteDeveloperMap.get(site.toLowerCase()) || '' : '';
+
+      if (reqId && biller) {
+        requestIdBillerMap.set(reqId.trim().toLowerCase(), { payee: biller, site, developer });
+      }
+      if (baseAcc && !accountLookupMap.has(normalizeAccountKey(baseAcc))) {
+        accountLookupMap.set(normalizeAccountKey(baseAcc), {
+          accountNo: baseAcc,
+          compositeAccount: composite || baseAcc,
           site,
-          payee,
+          payee: biller,
           developer,
         });
       }
@@ -1085,7 +1163,7 @@ function buildBillingSnapshotFromTabs(
 
       if (!soaId && !accountNo && !totalDue) continue;
 
-      const isCancelled = type.trim().toLowerCase() === SOA_CANCELLED_TYPE.toLowerCase();
+      const isCancelled = isCancelledSoaType(type);
       const comboKey = buildDuplicateKey(accountNo, year, month, type);
 
       const matchedRfpRef =
@@ -1097,11 +1175,13 @@ function buildBillingSnapshotFromTabs(
         (soaId ? onlinePaymentSoaIds.has(soaId.trim().toLowerCase()) : false) ||
         (comboKey ? onlinePaymentCombos.has(comboKey) : false);
 
+      const reqMatch = soaId ? requestIdBillerMap.get(soaId.trim().toLowerCase()) : undefined;
       const lookupEntry = accountLookupMap.get(normalizeAccountKey(accountNo));
       const inferredCompositeBiller = accountNo.includes('_')
         ? accountNo.split('_').slice(2).join('_').trim()
         : '';
-      const resolvedPayee = explicitPayee || lookupEntry?.payee || inferredCompositeBiller;
+      const resolvedPayee =
+        explicitPayee || reqMatch?.payee || lookupEntry?.payee || inferredCompositeBiller;
 
       const record: SoaRecord = {
         rowIndex: row.rowIndex,
@@ -1180,32 +1260,33 @@ function buildBillingSnapshotFromTabs(
         5
       );
 
-      // Header-mapped reads automatically follow the shifted columns after C; positional fallbacks shifted +2
+      // Header-mapped reads dynamically track For_Process A:S (Col D = Submitted At, Col E = Bill Month, Col F = Bill Year, Col G = AccountNo, Col H..S = Site..Amount Before Due)
       const accountNo =
         getCellByAliases(row, hIdx, ['AccountNo', 'Account No', 'Account_No']) ||
+        pos(row, 6) ||
         extractBaseAccountNo(compositeAccount);
-      const site = getCellByAliases(row, hIdx, ['Site', 'Site Code']) || pos(row, 6);
+      const site = getCellByAliases(row, hIdx, ['Site', 'Site Code']) || pos(row, 7);
       const payee =
-        getCellByAliases(row, hIdx, ['Payee', 'Biller', 'Utility', 'Provider']) || pos(row, 7);
+        getCellByAliases(row, hIdx, ['Payee', 'Biller', 'Utility', 'Provider']) || pos(row, 8);
       const developer =
         getCellByAliases(row, hIdx, ['Developer']) ||
-        pos(row, 8) ||
+        pos(row, 9) ||
         (site ? siteDeveloperMap.get(site.toLowerCase()) || '' : '');
 
       if (!requestId && !accountNo && !compositeAccount) continue;
 
-      const rawCycleFrom = getCellByAliases(row, hIdx, ['Cycle From', 'From']) || pos(row, 9);
-      const rawCycleTo = getCellByAliases(row, hIdx, ['Cycle To', 'To']) || pos(row, 10);
-      const rawAiDueDate = getCellByAliases(row, hIdx, ['AI Due Date', 'Due Date']) || pos(row, 11);
-      const rawGracePeriod = getCellByAliases(row, hIdx, ['Grace Period']) || pos(row, 12);
-      const rawConsumption = getCellByAliases(row, hIdx, ['Consumption']) || pos(row, 13);
-      const rawArrears = getCellByAliases(row, hIdx, ['Arrears', 'Arrear']) || pos(row, 14);
+      const rawCycleFrom = getCellByAliases(row, hIdx, ['Cycle From', 'From']) || pos(row, 10);
+      const rawCycleTo = getCellByAliases(row, hIdx, ['Cycle To', 'To']) || pos(row, 11);
+      const rawAiDueDate = getCellByAliases(row, hIdx, ['AI Due Date', 'Due Date']) || pos(row, 12);
+      const rawGracePeriod = getCellByAliases(row, hIdx, ['Grace Period']) || pos(row, 13);
+      const rawConsumption = getCellByAliases(row, hIdx, ['Consumption']) || pos(row, 14);
+      const rawArrears = getCellByAliases(row, hIdx, ['Arrears', 'Arrear']) || pos(row, 15);
       const rawCurrentAmount =
-        getCellByAliases(row, hIdx, ['Current Amount', 'Current Due']) || pos(row, 15);
+        getCellByAliases(row, hIdx, ['Current Amount', 'Current Due']) || pos(row, 16);
       const rawTotalAmount =
-        getCellByAliases(row, hIdx, ['Total Amount', 'Total Due']) || pos(row, 16);
+        getCellByAliases(row, hIdx, ['Total Amount', 'Total Due']) || pos(row, 17);
       const rawAmountBeforeDue =
-        getCellByAliases(row, hIdx, ['Amount Before Due', 'Before Due']) || pos(row, 17);
+        getCellByAliases(row, hIdx, ['Amount Before Due', 'Before Due']) || pos(row, 18);
 
       const unreadableFields: string[] = [];
       if (isUnreadableText(rawBillMonth)) unreadableFields.push('Month');
@@ -1431,7 +1512,7 @@ export function findDuplicatesForForm(
   excludeSoaRowIndex?: number
 ): DuplicateMatch[] {
   if (!snapshot) return [];
-  if (type.trim().toLowerCase() === SOA_CANCELLED_TYPE.toLowerCase()) return [];
+  if (isCancelledSoaType(type)) return [];
 
   const key = buildDuplicateKey(accountNo, year, month, type);
   if (!key) return [];
@@ -1755,7 +1836,7 @@ export function patchSnapshotAfterAppendSoa(
   rowIndex: number,
   spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID
 ): BillingWorkspaceSnapshot {
-  const isCancelled = form.type.trim().toLowerCase() === SOA_CANCELLED_TYPE.toLowerCase();
+  const isCancelled = isCancelledSoaType(form.type);
   const normalizedMonth = normalizeMonthName(form.month);
   const normalizedYear = normalizeYearValue(form.year);
   const newRecord: SoaRecord = {
@@ -1846,7 +1927,7 @@ export function patchSnapshotAfterUpdateSoa(
   form: SoaFormValues,
   spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID
 ): BillingWorkspaceSnapshot {
-  const isCancelled = form.type.trim().toLowerCase() === SOA_CANCELLED_TYPE.toLowerCase();
+  const isCancelled = isCancelledSoaType(form.type);
   const soaAll = snapshot.soaAll.map((rec) => {
     if (rec.rowIndex !== rowIndex) return rec;
     const payee = form.payee.trim();

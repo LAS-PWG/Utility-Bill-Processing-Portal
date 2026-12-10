@@ -4,6 +4,8 @@ export const OPERATIONAL_BILLING_TABS = {
   RFP_REQUEST: 'RFP_Request',
   MIGRATED_BILLS_2025: 'Migrated_Bills_2025',
   ONLINE_PAYMENT: 'Online_Payment',
+  CV_OR: 'CV_OR',
+  IR_SITE_SUB: 'IR_SiteSub',
   LUT_ACCNTS: 'LUT_Accnts',
   LUT_SITES: 'LUT_Sites',
   LUT_DROPDOWN: 'LUT_Dropdown',
@@ -21,7 +23,12 @@ export const SOA_ACTIVE_TRANSACTION_TYPES = [
   'LBC',
 ] as const;
 
-export const SOA_CANCELLED_TYPE = 'Cancelled';
+export const SOA_CANCELLED_TYPE = 'Cancel';
+
+export function isCancelledSoaType(type: string | undefined): boolean {
+  const norm = (type || '').trim().toLowerCase();
+  return norm === 'cancel' || norm === 'cancelled' || norm === 'canceled';
+}
 
 export const SOA_ALL_TRANSACTION_TYPES = [
   ...SOA_ACTIVE_TRANSACTION_TYPES,

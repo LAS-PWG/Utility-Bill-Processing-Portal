@@ -1,0 +1,2103 @@
+{
+  "spreadsheetId": "1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc",
+  "spreadsheetTitle": "Utility Bill V2027",
+  "allTabs": [
+    {
+      "title": "For_Process",
+      "rowCount": 50500,
+      "columnCount": 19
+    },
+    {
+      "title": "SOA",
+      "rowCount": 6,
+      "columnCount": 16
+    },
+    {
+      "title": "RFP_Request",
+      "rowCount": 1000,
+      "columnCount": 31
+    },
+    {
+      "title": "Online_Payment",
+      "rowCount": 2,
+      "columnCount": 15
+    },
+    {
+      "title": "CV_OR",
+      "rowCount": 1,
+      "columnCount": 6
+    },
+    {
+      "title": "Migrated_Bills_2025",
+      "rowCount": 0,
+      "columnCount": 0
+    },
+    {
+      "title": "LUT_Accnts",
+      "rowCount": 1,
+      "columnCount": 15
+    },
+    {
+      "title": "LUT_AccntStatus",
+      "rowCount": 1,
+      "columnCount": 3
+    },
+    {
+      "title": "LUT_AccntUsage",
+      "rowCount": 1,
+      "columnCount": 4
+    },
+    {
+      "title": "LUT_Dropdown",
+      "rowCount": 24,
+      "columnCount": 9
+    },
+    {
+      "title": "LUT_Sites",
+      "rowCount": 97,
+      "columnCount": 3
+    },
+    {
+      "title": "IR_BillAIRead",
+      "rowCount": 323,
+      "columnCount": 22
+    },
+    {
+      "title": "IR_SiteSub",
+      "rowCount": 347,
+      "columnCount": 14
+    }
+  ],
+  "focusTabs": [
+    {
+      "sheetName": "For_Process",
+      "found": true,
+      "gridRowCount": 50500,
+      "gridColumnCount": 19,
+      "headerRowIndex": 1,
+      "sampledDataRows": 2,
+      "columns": [
+        {
+          "columnLetter": "A",
+          "header": "Request ID",
+          "inferredType": "text",
+          "nonEmptyCount": 2,
+          "hasFormulas": false,
+          "samples": [
+            "REQ-20261123-3269",
+            "REQ-20261210-8413"
+          ],
+          "distinctValues": [
+            "REQ-20261123-3269",
+            "REQ-20261210-8413"
+          ]
+        },
+        {
+          "columnLetter": "B",
+          "header": "Account Number",
+          "inferredType": "text",
+          "nonEmptyCount": 2,
+          "hasFormulas": false,
+          "samples": [
+            "416771840101_CDC_Meralco",
+            "484829760101_ZTA_Meralco"
+          ],
+          "distinctValues": [
+            "416771840101_CDC_Meralco",
+            "484829760101_ZTA_Meralco"
+          ]
+        },
+        {
+          "columnLetter": "C",
+          "header": "Drive Folder Link",
+          "inferredType": "text",
+          "nonEmptyCount": 2,
+          "hasFormulas": false,
+          "samples": [
+            "https://drive.google.com/file/d/1PKKLBiearccFwy6urhVS-ZlGdFjEavBZ/view",
+            "https://drive.google.com/file/d/1MflRARSKXJkba4_9wyW0tU6Al2O3D5q3/view"
+          ],
+          "distinctValues": [
+            "https://drive.google.com/file/d/1PKKLBiearccFwy6urhVS-ZlGdFjEavBZ/view",
+            "https://drive.google.com/file/d/1MflRARSKXJkba4_9wyW0tU6Al2O3D5q3/view"
+          ]
+        },
+        {
+          "columnLetter": "D",
+          "header": "Submitted At",
+          "inferredType": "text",
+          "nonEmptyCount": 2,
+          "hasFormulas": false,
+          "samples": [
+            "Nov 23, 2026, 12:43 PM",
+            "Dec 10, 2026, 4:51 PM"
+          ],
+          "distinctValues": [
+            "Nov 23, 2026, 12:43 PM",
+            "Dec 10, 2026, 4:51 PM"
+          ]
+        },
+        {
+          "columnLetter": "E",
+          "header": "Bill Month",
+          "inferredType": "text",
+          "nonEmptyCount": 2,
+          "hasFormulas": false,
+          "samples": [
+            "November",
+            "December"
+          ],
+          "distinctValues": [
+            "November",
+            "December"
+          ]
+        },
+        {
+          "columnLetter": "F",
+          "header": "Bill Year",
+          "inferredType": "number",
+          "nonEmptyCount": 2,
+          "hasFormulas": true,
+          "samples": [
+            "2026",
+            "2026"
+          ],
+          "distinctValues": [
+            "2026"
+          ]
+        },
+        {
+          "columnLetter": "G",
+          "header": "AccountNo",
+          "inferredType": "number",
+          "nonEmptyCount": 2,
+          "hasFormulas": true,
+          "samples": [
+            "416771840101",
+            "484829760101"
+          ],
+          "distinctValues": [
+            "416771840101",
+            "484829760101"
+          ]
+        },
+        {
+          "columnLetter": "H",
+          "header": "Site",
+          "inferredType": "text",
+          "nonEmptyCount": 2,
+          "hasFormulas": false,
+          "samples": [
+            "CDC",
+            "ZTA"
+          ],
+          "distinctValues": [
+            "CDC",
+            "ZTA"
+          ]
+        },
+        {
+          "columnLetter": "I",
+          "header": "Payee",
+          "inferredType": "text",
+          "nonEmptyCount": 2,
+          "hasFormulas": false,
+          "samples": [
+            "Meralco",
+            "Meralco"
+          ],
+          "distinctValues": [
+            "Meralco"
+          ]
+        },
+        {
+          "columnLetter": "J",
+          "header": "Developer",
+          "inferredType": "text",
+          "nonEmptyCount": 2,
+          "hasFormulas": true,
+          "samples": [
+            "CDC",
+            "CDC"
+          ],
+          "distinctValues": [
+            "CDC"
+          ]
+        },
+        {
+          "columnLetter": "K",
+          "header": "Cycle From",
+          "inferredType": "date",
+          "nonEmptyCount": 2,
+          "hasFormulas": false,
+          "samples": [
+            "5/2/2026",
+            "11/1/2026"
+          ],
+          "distinctValues": [
+            "5/2/2026",
+            "11/1/2026"
+          ]
+        },
+        {
+          "columnLetter": "L",
+          "header": "Cycle To",
+          "inferredType": "date",
+          "nonEmptyCount": 2,
+          "hasFormulas": false,
+          "samples": [
+            "5/2/2026",
+            "11/30/2026"
+          ],
+          "distinctValues": [
+            "5/2/2026",
+            "11/30/2026"
+          ]
+        },
+        {
+          "columnLetter": "M",
+          "header": "AI Due Date",
+          "inferredType": "mixed",
+          "nonEmptyCount": 2,
+          "hasFormulas": false,
+          "samples": [
+            "UNREADABLE",
+            "12/12/2026"
+          ],
+          "distinctValues": [
+            "UNREADABLE",
+            "12/12/2026"
+          ]
+        },
+        {
+          "columnLetter": "N",
+          "header": "Grace Period",
+          "inferredType": "text",
+          "nonEmptyCount": 2,
+          "hasFormulas": false,
+          "samples": [
+            "NOT ON BILL",
+            "NOT ON BILL"
+          ],
+          "distinctValues": [
+            "NOT ON BILL"
+          ]
+        },
+        {
+          "columnLetter": "O",
+          "header": "Consumption",
+          "inferredType": "text",
+          "nonEmptyCount": 2,
+          "hasFormulas": false,
+          "samples": [
+            "2 kWh",
+            "450 kWh"
+          ],
+          "distinctValues": [
+            "2 kWh",
+            "450 kWh"
+          ]
+        },
+        {
+          "columnLetter": "P",
+          "header": "Arrears",
+          "inferredType": "mixed",
+          "nonEmptyCount": 2,
+          "hasFormulas": false,
+          "samples": [
+            "₱458.30",
+            "NOT ON BILL"
+          ],
+          "distinctValues": [
+            "₱458.30",
+            "NOT ON BILL"
+          ]
+        },
+        {
+          "columnLetter": "Q",
+          "header": "Current Amount",
+          "inferredType": "number",
+          "nonEmptyCount": 2,
+          "hasFormulas": false,
+          "samples": [
+            "₱458.30",
+            "₱9,330.79"
+          ],
+          "distinctValues": [
+            "₱458.30",
+            "₱9,330.79"
+          ]
+        },
+        {
+          "columnLetter": "R",
+          "header": "Total Amount",
+          "inferredType": "number",
+          "nonEmptyCount": 2,
+          "hasFormulas": false,
+          "samples": [
+            "₱716,157.21",
+            "₱26,036.74"
+          ],
+          "distinctValues": [
+            "₱716,157.21",
+            "₱26,036.74"
+          ]
+        },
+        {
+          "columnLetter": "S",
+          "header": "Amount Before Due",
+          "inferredType": "text",
+          "nonEmptyCount": 2,
+          "hasFormulas": false,
+          "samples": [
+            "NOT ON BILL",
+            "NOT ON BILL"
+          ],
+          "distinctValues": [
+            "NOT ON BILL"
+          ]
+        }
+      ]
+    },
+    {
+      "sheetName": "SOA",
+      "found": true,
+      "gridRowCount": 6,
+      "gridColumnCount": 16,
+      "headerRowIndex": 1,
+      "sampledDataRows": 5,
+      "columns": [
+        {
+          "columnLetter": "A",
+          "header": "SOA ID",
+          "inferredType": "text",
+          "nonEmptyCount": 5,
+          "hasFormulas": false,
+          "samples": [
+            "REQ-20261207-2251",
+            "REQ-20261207-2087",
+            "REQ-20261123-3269"
+          ],
+          "distinctValues": [
+            "REQ-20261207-2251",
+            "REQ-20261207-2087",
+            "REQ-20261123-3269",
+            "REQ-20261210-4570",
+            "REQ-20261210-5697"
+          ]
+        },
+        {
+          "columnLetter": "B",
+          "header": "Type",
+          "inferredType": "text",
+          "nonEmptyCount": 5,
+          "hasFormulas": false,
+          "samples": [
+            "Bills",
+            "Bills",
+            "Bills"
+          ],
+          "distinctValues": [
+            "Bills"
+          ]
+        },
+        {
+          "columnLetter": "C",
+          "header": "Year",
+          "inferredType": "number",
+          "nonEmptyCount": 5,
+          "hasFormulas": false,
+          "samples": [
+            "2026",
+            "2026",
+            "2026"
+          ],
+          "distinctValues": [
+            "2026"
+          ]
+        },
+        {
+          "columnLetter": "D",
+          "header": "Month",
+          "inferredType": "text",
+          "nonEmptyCount": 5,
+          "hasFormulas": false,
+          "samples": [
+            "December",
+            "December",
+            "May"
+          ],
+          "distinctValues": [
+            "December",
+            "May"
+          ]
+        },
+        {
+          "columnLetter": "E",
+          "header": "Account No",
+          "inferredType": "text",
+          "nonEmptyCount": 5,
+          "hasFormulas": false,
+          "samples": [
+            "202505-070",
+            "D724-512-429-1",
+            "416771840101"
+          ],
+          "distinctValues": [
+            "202505-070",
+            "D724-512-429-1",
+            "416771840101",
+            "901-0000-000",
+            "907-0115-000"
+          ]
+        },
+        {
+          "columnLetter": "F",
+          "header": "Link",
+          "inferredType": "text",
+          "nonEmptyCount": 5,
+          "hasFormulas": false,
+          "samples": [
+            "https://drive.google.com/file/d/1XiaK4jD344VuOfcVVTi9hBe4FzgiDqk5/view",
+            "https://drive.google.com/file/d/1C6JPhR6uM_lvoL5HR7DHmheji4Lgtuwa/view",
+            "https://drive.google.com/file/d/1PKKLBiearccFwy6urhVS-ZlGdFjEavBZ/view"
+          ],
+          "distinctValues": [
+            "https://drive.google.com/file/d/1XiaK4jD344VuOfcVVTi9hBe4FzgiDqk5/view",
+            "https://drive.google.com/file/d/1C6JPhR6uM_lvoL5HR7DHmheji4Lgtuwa/view",
+            "https://drive.google.com/file/d/1PKKLBiearccFwy6urhVS-ZlGdFjEavBZ/view",
+            "https://drive.google.com/file/d/1Cep9Ktv-mSaaTbbiYKtCEFUupb6YA2jv/view",
+            "https://drive.google.com/file/d/1rjB9I48GxdGCyjbIfUEiK4YCPi2TSyRI/view"
+          ]
+        },
+        {
+          "columnLetter": "G",
+          "header": "Developer",
+          "inferredType": "text",
+          "nonEmptyCount": 5,
+          "hasFormulas": false,
+          "samples": [
+            "TNADC",
+            "TNADC",
+            "CDC"
+          ],
+          "distinctValues": [
+            "TNADC",
+            "CDC",
+            "ALC"
+          ]
+        },
+        {
+          "columnLetter": "H",
+          "header": "From",
+          "inferredType": "date",
+          "nonEmptyCount": 5,
+          "hasFormulas": false,
+          "samples": [
+            "11/6/2026",
+            "11/3/2026",
+            "10/12/2026"
+          ],
+          "distinctValues": [
+            "11/6/2026",
+            "11/3/2026",
+            "10/12/2026",
+            "10/26/2026"
+          ]
+        },
+        {
+          "columnLetter": "I",
+          "header": "To",
+          "inferredType": "date",
+          "nonEmptyCount": 5,
+          "hasFormulas": false,
+          "samples": [
+            "12/6/2026",
+            "12/5/2026",
+            "11/11/2026"
+          ],
+          "distinctValues": [
+            "12/6/2026",
+            "12/5/2026",
+            "11/11/2026",
+            "11/26/2026"
+          ]
+        },
+        {
+          "columnLetter": "J",
+          "header": "Due Date",
+          "inferredType": "date",
+          "nonEmptyCount": 5,
+          "hasFormulas": false,
+          "samples": [
+            "12/15/2026",
+            "12/19/2026",
+            "11/25/2026"
+          ],
+          "distinctValues": [
+            "12/15/2026",
+            "12/19/2026",
+            "11/25/2026",
+            "12/20/2026"
+          ]
+        },
+        {
+          "columnLetter": "K",
+          "header": "Grace Period",
+          "inferredType": "date",
+          "nonEmptyCount": 1,
+          "hasFormulas": false,
+          "samples": [
+            "12/21/2026"
+          ],
+          "distinctValues": [
+            "12/21/2026"
+          ]
+        },
+        {
+          "columnLetter": "L",
+          "header": "Consumption",
+          "inferredType": "number",
+          "nonEmptyCount": 5,
+          "hasFormulas": false,
+          "samples": [
+            "34",
+            "9",
+            "28"
+          ],
+          "distinctValues": [
+            "34",
+            "9",
+            "28",
+            "2008",
+            "1756"
+          ]
+        },
+        {
+          "columnLetter": "M",
+          "header": "Arrear",
+          "inferredType": "number",
+          "nonEmptyCount": 5,
+          "hasFormulas": false,
+          "samples": [
+            "0",
+            "0",
+            "15698.91"
+          ],
+          "distinctValues": [
+            "0",
+            "15698.91",
+            "-23063.54"
+          ]
+        },
+        {
+          "columnLetter": "N",
+          "header": "Current Due",
+          "inferredType": "number",
+          "nonEmptyCount": 5,
+          "hasFormulas": false,
+          "samples": [
+            "1062.4",
+            "224.8",
+            "458.3"
+          ],
+          "distinctValues": [
+            "1062.4",
+            "224.8",
+            "458.3",
+            "23063.54",
+            "26748.26"
+          ]
+        },
+        {
+          "columnLetter": "O",
+          "header": "Amount Before Due",
+          "inferredType": "number",
+          "nonEmptyCount": 2,
+          "hasFormulas": false,
+          "samples": [
+            "1062.4",
+            "220.8"
+          ],
+          "distinctValues": [
+            "1062.4",
+            "220.8"
+          ]
+        },
+        {
+          "columnLetter": "P",
+          "header": "Total Due",
+          "inferredType": "number",
+          "nonEmptyCount": 5,
+          "hasFormulas": false,
+          "samples": [
+            "1062.4",
+            "224.8",
+            "16157.21"
+          ],
+          "distinctValues": [
+            "1062.4",
+            "224.8",
+            "16157.21",
+            "0",
+            "26748.26"
+          ]
+        }
+      ]
+    },
+    {
+      "sheetName": "RFP_Request",
+      "found": true,
+      "gridRowCount": 1000,
+      "gridColumnCount": 31,
+      "headerRowIndex": 1,
+      "sampledDataRows": 2,
+      "columns": [
+        {
+          "columnLetter": "A",
+          "header": "Request ID",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "B",
+          "header": "Account_No",
+          "inferredType": "number",
+          "nonEmptyCount": 2,
+          "hasFormulas": false,
+          "samples": [
+            "123456",
+            "987654"
+          ],
+          "distinctValues": [
+            "123456",
+            "987654"
+          ]
+        },
+        {
+          "columnLetter": "C",
+          "header": "Year",
+          "inferredType": "number",
+          "nonEmptyCount": 2,
+          "hasFormulas": false,
+          "samples": [
+            "2026",
+            "2026"
+          ],
+          "distinctValues": [
+            "2026"
+          ]
+        },
+        {
+          "columnLetter": "D",
+          "header": "Month",
+          "inferredType": "text",
+          "nonEmptyCount": 2,
+          "hasFormulas": false,
+          "samples": [
+            "January",
+            "January"
+          ],
+          "distinctValues": [
+            "January"
+          ]
+        },
+        {
+          "columnLetter": "E",
+          "header": "Transaction Type",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "F",
+          "header": "Account Status",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "G",
+          "header": "Biller",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "H",
+          "header": "Site",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "I",
+          "header": "Developer",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "J",
+          "header": "Type",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "K",
+          "header": "Submitted",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "L",
+          "header": "Link",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "M",
+          "header": "View",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "N",
+          "header": "Date From",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "O",
+          "header": "Date To",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "P",
+          "header": "Due Date",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "Q",
+          "header": "Consumption",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "R",
+          "header": "Pay Type",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "S",
+          "header": "RFP No",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "T",
+          "header": "RFP Date",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "U",
+          "header": "RFP Amount",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "V",
+          "header": "RFP Cancel",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "W",
+          "header": "RFP Status",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "X",
+          "header": "Bill Code",
+          "inferredType": "text",
+          "nonEmptyCount": 2,
+          "hasFormulas": true,
+          "samples": [
+            "January-2026-123456",
+            "January-2026-987654"
+          ],
+          "distinctValues": [
+            "January-2026-123456",
+            "January-2026-987654"
+          ]
+        },
+        {
+          "columnLetter": "Y",
+          "header": "RFP Code",
+          "inferredType": "text",
+          "nonEmptyCount": 2,
+          "hasFormulas": true,
+          "samples": [
+            "-",
+            "-"
+          ],
+          "distinctValues": [
+            "-"
+          ]
+        },
+        {
+          "columnLetter": "Z",
+          "header": "CV Number",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "AA",
+          "header": "CV Date",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "AB",
+          "header": "Payment Date",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "AC",
+          "header": "Expected Ebanking",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": true,
+          "samples": []
+        },
+        {
+          "columnLetter": "AD",
+          "header": "Duplicate",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": true,
+          "samples": []
+        },
+        {
+          "columnLetter": "AE",
+          "header": "Multiple",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": true,
+          "samples": []
+        }
+      ]
+    },
+    {
+      "sheetName": "Online_Payment",
+      "found": true,
+      "gridRowCount": 2,
+      "gridColumnCount": 15,
+      "headerRowIndex": 1,
+      "sampledDataRows": 1,
+      "columns": [
+        {
+          "columnLetter": "A",
+          "header": "SOA ID",
+          "inferredType": "text",
+          "nonEmptyCount": 1,
+          "hasFormulas": false,
+          "samples": [
+            "REQ-20261207-2087"
+          ],
+          "distinctValues": [
+            "REQ-20261207-2087"
+          ]
+        },
+        {
+          "columnLetter": "B",
+          "header": "Type",
+          "inferredType": "text",
+          "nonEmptyCount": 1,
+          "hasFormulas": false,
+          "samples": [
+            "Bills"
+          ],
+          "distinctValues": [
+            "Bills"
+          ]
+        },
+        {
+          "columnLetter": "C",
+          "header": "Year",
+          "inferredType": "number",
+          "nonEmptyCount": 1,
+          "hasFormulas": false,
+          "samples": [
+            "2026"
+          ],
+          "distinctValues": [
+            "2026"
+          ]
+        },
+        {
+          "columnLetter": "D",
+          "header": "Month",
+          "inferredType": "text",
+          "nonEmptyCount": 1,
+          "hasFormulas": false,
+          "samples": [
+            "December"
+          ],
+          "distinctValues": [
+            "December"
+          ]
+        },
+        {
+          "columnLetter": "E",
+          "header": "Account No",
+          "inferredType": "text",
+          "nonEmptyCount": 1,
+          "hasFormulas": false,
+          "samples": [
+            "D724-512-429-1"
+          ],
+          "distinctValues": [
+            "D724-512-429-1"
+          ]
+        },
+        {
+          "columnLetter": "F",
+          "header": "Payee",
+          "inferredType": "text",
+          "nonEmptyCount": 1,
+          "hasFormulas": false,
+          "samples": [
+            "General Trias Water Corporation"
+          ],
+          "distinctValues": [
+            "General Trias Water Corporation"
+          ]
+        },
+        {
+          "columnLetter": "G",
+          "header": "Developer",
+          "inferredType": "text",
+          "nonEmptyCount": 1,
+          "hasFormulas": false,
+          "samples": [
+            "TNADC"
+          ],
+          "distinctValues": [
+            "TNADC"
+          ]
+        },
+        {
+          "columnLetter": "H",
+          "header": "Due Date",
+          "inferredType": "date",
+          "nonEmptyCount": 1,
+          "hasFormulas": false,
+          "samples": [
+            "12/19/2026"
+          ],
+          "distinctValues": [
+            "12/19/2026"
+          ]
+        },
+        {
+          "columnLetter": "I",
+          "header": "Amount Before Due",
+          "inferredType": "number",
+          "nonEmptyCount": 1,
+          "hasFormulas": false,
+          "samples": [
+            "220.8"
+          ],
+          "distinctValues": [
+            "220.8"
+          ]
+        },
+        {
+          "columnLetter": "J",
+          "header": "Total Due",
+          "inferredType": "number",
+          "nonEmptyCount": 1,
+          "hasFormulas": false,
+          "samples": [
+            "224.8"
+          ],
+          "distinctValues": [
+            "224.8"
+          ]
+        },
+        {
+          "columnLetter": "K",
+          "header": "Pay Type",
+          "inferredType": "text",
+          "nonEmptyCount": 1,
+          "hasFormulas": false,
+          "samples": [
+            "Online"
+          ],
+          "distinctValues": [
+            "Online"
+          ]
+        },
+        {
+          "columnLetter": "L",
+          "header": "Link",
+          "inferredType": "text",
+          "nonEmptyCount": 1,
+          "hasFormulas": false,
+          "samples": [
+            "https://drive.google.com/file/d/1C6JPhR6uM_lvoL5HR7DHmheji4Lgtuwa/view"
+          ],
+          "distinctValues": [
+            "https://drive.google.com/file/d/1C6JPhR6uM_lvoL5HR7DHmheji4Lgtuwa/view"
+          ]
+        },
+        {
+          "columnLetter": "M",
+          "header": "Status",
+          "inferredType": "text",
+          "nonEmptyCount": 1,
+          "hasFormulas": false,
+          "samples": [
+            "Pending"
+          ],
+          "distinctValues": [
+            "Pending"
+          ]
+        },
+        {
+          "columnLetter": "N",
+          "header": "Date Added",
+          "inferredType": "date",
+          "nonEmptyCount": 1,
+          "hasFormulas": false,
+          "samples": [
+            "12/10/2026"
+          ],
+          "distinctValues": [
+            "12/10/2026"
+          ]
+        },
+        {
+          "columnLetter": "O",
+          "header": "Added By",
+          "inferredType": "text",
+          "nonEmptyCount": 1,
+          "hasFormulas": false,
+          "samples": [
+            "LSarmiento"
+          ],
+          "distinctValues": [
+            "LSarmiento"
+          ]
+        }
+      ]
+    },
+    {
+      "sheetName": "CV_OR",
+      "found": true,
+      "gridRowCount": 1,
+      "gridColumnCount": 6,
+      "headerRowIndex": 1,
+      "sampledDataRows": 0,
+      "columns": [
+        {
+          "columnLetter": "A",
+          "header": "Developer",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "B",
+          "header": "RFP No",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "C",
+          "header": "CV No",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "D",
+          "header": "CV Date",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "E",
+          "header": "Receipt Type",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "F",
+          "header": "Receipt Date",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        }
+      ]
+    },
+    {
+      "sheetName": "Migrated_Bills_2025",
+      "found": true,
+      "gridRowCount": 0,
+      "gridColumnCount": 0,
+      "headerRowIndex": 1,
+      "sampledDataRows": 0,
+      "columns": []
+    },
+    {
+      "sheetName": "LUT_Accnts",
+      "found": true,
+      "gridRowCount": 1,
+      "gridColumnCount": 15,
+      "headerRowIndex": 1,
+      "sampledDataRows": 0,
+      "columns": [
+        {
+          "columnLetter": "A",
+          "header": "Date",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "B",
+          "header": "AccntID",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "C",
+          "header": "Type",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "D",
+          "header": "Group",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "E",
+          "header": "Area",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "F",
+          "header": "Site",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "G",
+          "header": "Block",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "H",
+          "header": "Lot",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "I",
+          "header": "Biller",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "J",
+          "header": "Modifier",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "K",
+          "header": "AccountRef",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "L",
+          "header": "AccountNo",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "M",
+          "header": "AccountNoAlt",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "N",
+          "header": "Status",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "O",
+          "header": "User",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        }
+      ]
+    },
+    {
+      "sheetName": "LUT_AccntStatus",
+      "found": true,
+      "gridRowCount": 1,
+      "gridColumnCount": 3,
+      "headerRowIndex": 1,
+      "sampledDataRows": 0,
+      "columns": [
+        {
+          "columnLetter": "A",
+          "header": "Date",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "B",
+          "header": "AccountNo",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "C",
+          "header": "Status",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        }
+      ]
+    },
+    {
+      "sheetName": "LUT_AccntUsage",
+      "found": true,
+      "gridRowCount": 1,
+      "gridColumnCount": 4,
+      "headerRowIndex": 1,
+      "sampledDataRows": 0,
+      "columns": [
+        {
+          "columnLetter": "A",
+          "header": "Date",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "B",
+          "header": "Account ID",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "C",
+          "header": "AccountNo",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "D",
+          "header": "Used For",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        }
+      ]
+    },
+    {
+      "sheetName": "LUT_Dropdown",
+      "found": true,
+      "gridRowCount": 24,
+      "gridColumnCount": 9,
+      "headerRowIndex": 1,
+      "sampledDataRows": 23,
+      "columns": [
+        {
+          "columnLetter": "A",
+          "header": "Transaction Type",
+          "inferredType": "text",
+          "nonEmptyCount": 10,
+          "hasFormulas": false,
+          "samples": [
+            "Bills",
+            "Transfer Fee",
+            "Transaction Fee"
+          ],
+          "distinctValues": [
+            "Bills",
+            "Transfer Fee",
+            "Transaction Fee",
+            "Recon Fee",
+            "Membership Fee",
+            "Surcharge",
+            "Penalties",
+            "SD Update",
+            "LBC",
+            "Cancel"
+          ]
+        },
+        {
+          "columnLetter": "C",
+          "header": "Biller Code",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "D",
+          "header": "Biller Name",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "F",
+          "header": "Bill Months",
+          "inferredType": "text",
+          "nonEmptyCount": 12,
+          "hasFormulas": false,
+          "samples": [
+            "January",
+            "February",
+            "March"
+          ],
+          "distinctValues": [
+            "January",
+            "February",
+            "March",
+            "April",
+            "May",
+            "June",
+            "July",
+            "August",
+            "September",
+            "October",
+            "November",
+            "December"
+          ]
+        },
+        {
+          "columnLetter": "H",
+          "header": "Biller",
+          "inferredType": "text",
+          "nonEmptyCount": 23,
+          "hasFormulas": false,
+          "samples": [
+            "Teresa Water District",
+            "Meralco",
+            "Pampanga Rural Electric Service Cooperative, Inc."
+          ]
+        },
+        {
+          "columnLetter": "I",
+          "header": "Suggested Pay Type",
+          "inferredType": "text",
+          "nonEmptyCount": 23,
+          "hasFormulas": false,
+          "samples": [
+            "Online",
+            "Cheque",
+            "Online"
+          ],
+          "distinctValues": [
+            "Online",
+            "Cheque",
+            "Cheque-URGENT",
+            "Online - GCash to Site"
+          ]
+        }
+      ]
+    },
+    {
+      "sheetName": "LUT_Sites",
+      "found": true,
+      "gridRowCount": 97,
+      "gridColumnCount": 3,
+      "headerRowIndex": 1,
+      "sampledDataRows": 96,
+      "columns": [
+        {
+          "columnLetter": "A",
+          "header": "SiteCode",
+          "inferredType": "text",
+          "nonEmptyCount": 96,
+          "hasFormulas": false,
+          "samples": [
+            "AHC2",
+            "AHT",
+            "ARS"
+          ]
+        },
+        {
+          "columnLetter": "B",
+          "header": "SiteName",
+          "inferredType": "empty",
+          "nonEmptyCount": 0,
+          "hasFormulas": false,
+          "samples": []
+        },
+        {
+          "columnLetter": "C",
+          "header": "Developer",
+          "inferredType": "text",
+          "nonEmptyCount": 96,
+          "hasFormulas": false,
+          "samples": [
+            "TNADC",
+            "TNADC",
+            "TNADC"
+          ],
+          "distinctValues": [
+            "TNADC",
+            "ALC",
+            "CDC"
+          ]
+        }
+      ]
+    },
+    {
+      "sheetName": "IR_BillAIRead",
+      "found": true,
+      "gridRowCount": 323,
+      "gridColumnCount": 22,
+      "headerRowIndex": 1,
+      "sampledDataRows": 99,
+      "columns": [
+        {
+          "columnLetter": "A",
+          "header": "Request ID",
+          "inferredType": "text",
+          "nonEmptyCount": 99,
+          "hasFormulas": false,
+          "samples": [
+            "REQ-20261103-1972",
+            "REQ-20261103-8176",
+            "REQ-20261103-4154"
+          ]
+        },
+        {
+          "columnLetter": "B",
+          "header": "Account Number",
+          "inferredType": "text",
+          "nonEmptyCount": 99,
+          "hasFormulas": false,
+          "samples": [
+            "477965760101_LJR_Meralco",
+            "469903150101_MHS_Meralco",
+            "480509960101_MTS_Meralco"
+          ]
+        },
+        {
+          "columnLetter": "C",
+          "header": "Site",
+          "inferredType": "text",
+          "nonEmptyCount": 99,
+          "hasFormulas": false,
+          "samples": [
+            "LJR",
+            "MHS",
+            "MTS"
+          ]
+        },
+        {
+          "columnLetter": "D",
+          "header": "Biller",
+          "inferredType": "text",
+          "nonEmptyCount": 99,
+          "hasFormulas": false,
+          "samples": [
+            "Meralco",
+            "Meralco",
+            "Meralco"
+          ]
+        },
+        {
+          "columnLetter": "E",
+          "header": "Cycle From",
+          "inferredType": "mixed",
+          "nonEmptyCount": 99,
+          "hasFormulas": false,
+          "samples": [
+            "01 Oct 2026",
+            "01 Oct 2026",
+            "01 Oct 2026"
+          ]
+        },
+        {
+          "columnLetter": "F",
+          "header": "Cycle To",
+          "inferredType": "mixed",
+          "nonEmptyCount": 99,
+          "hasFormulas": false,
+          "samples": [
+            "31 Oct 2026",
+            "31 Oct 2026",
+            "31 Oct 2026"
+          ]
+        },
+        {
+          "columnLetter": "G",
+          "header": "AI Due Date",
+          "inferredType": "mixed",
+          "nonEmptyCount": 99,
+          "hasFormulas": false,
+          "samples": [
+            "1 Nov 2026",
+            "11 Nov 2026",
+            "11 Nov 2026"
+          ]
+        },
+        {
+          "columnLetter": "H",
+          "header": "Grace Period",
+          "inferredType": "text",
+          "nonEmptyCount": 99,
+          "hasFormulas": false,
+          "samples": [
+            "NOT ON BILL",
+            "NOT ON BILL",
+            "NOT ON BILL"
+          ],
+          "distinctValues": [
+            "NOT ON BILL",
+            "11/23/2026"
+          ]
+        },
+        {
+          "columnLetter": "I",
+          "header": "Consumption",
+          "inferredType": "text",
+          "nonEmptyCount": 99,
+          "hasFormulas": false,
+          "samples": [
+            "2,226 kWh",
+            "1,176 kWh",
+            "2,562 kWh"
+          ]
+        },
+        {
+          "columnLetter": "J",
+          "header": "Arrears",
+          "inferredType": "mixed",
+          "nonEmptyCount": 99,
+          "hasFormulas": false,
+          "samples": [
+            "₱0.00",
+            "₱0.00",
+            "₱0.00"
+          ]
+        },
+        {
+          "columnLetter": "K",
+          "header": "Current Amount",
+          "inferredType": "mixed",
+          "nonEmptyCount": 99,
+          "hasFormulas": false,
+          "samples": [
+            "₱36,081.40",
+            "₱18,670.11",
+            "₱40,678.79"
+          ]
+        },
+        {
+          "columnLetter": "L",
+          "header": "Total Amount",
+          "inferredType": "mixed",
+          "nonEmptyCount": 99,
+          "hasFormulas": false,
+          "samples": [
+            "36,081.40",
+            "₱18,670.11",
+            "₱40,678.79"
+          ]
+        },
+        {
+          "columnLetter": "M",
+          "header": "Amount Before Due",
+          "inferredType": "text",
+          "nonEmptyCount": 99,
+          "hasFormulas": false,
+          "samples": [
+            "NOT ON BILL",
+            "NOT ON BILL",
+            "NOT ON BILL"
+          ],
+          "distinctValues": [
+            "NOT ON BILL",
+            "30,775.40",
+            "19,921.50",
+            "220.8",
+            "₱220.60",
+            "9,672.00"
+          ]
+        },
+        {
+          "columnLetter": "N",
+          "header": "Detected Format",
+          "inferredType": "text",
+          "nonEmptyCount": 99,
+          "hasFormulas": false,
+          "samples": [
+            "Meralco Electric Statement",
+            "Meralco Electric Statement (2-Page PDF)",
+            "Meralco Electric Statement (2-Page PDF)"
+          ]
+        },
+        {
+          "columnLetter": "O",
+          "header": "Legibility",
+          "inferredType": "text",
+          "nonEmptyCount": 99,
+          "hasFormulas": false,
+          "samples": [
+            "READABLE",
+            "READABLE",
+            "READABLE"
+          ],
+          "distinctValues": [
+            "READABLE",
+            "PARTIALLY_READABLE",
+            "CLEAR",
+            "UNREADABLE"
+          ]
+        },
+        {
+          "columnLetter": "P",
+          "header": "Pages Scanned",
+          "inferredType": "number",
+          "nonEmptyCount": 99,
+          "hasFormulas": false,
+          "samples": [
+            "2",
+            "2",
+            "2"
+          ],
+          "distinctValues": [
+            "2",
+            "1"
+          ]
+        },
+        {
+          "columnLetter": "Q",
+          "header": "Scanned At",
+          "inferredType": "mixed",
+          "nonEmptyCount": 99,
+          "hasFormulas": false,
+          "samples": [
+            "9:27:45 PM",
+            "11/22/2026, 12:59:34 PM",
+            "11/22/2026, 12:59:57 PM"
+          ]
+        },
+        {
+          "columnLetter": "R",
+          "header": "Extracted Account / SIN",
+          "inferredType": "text",
+          "nonEmptyCount": 60,
+          "hasFormulas": false,
+          "samples": [
+            "477965760101",
+            "021CS-7182",
+            "0227-0407"
+          ]
+        },
+        {
+          "columnLetter": "S",
+          "header": "All Extracted Refs",
+          "inferredType": "text",
+          "nonEmptyCount": 49,
+          "hasFormulas": false,
+          "samples": [
+            "4779657601011, 477965760101, 261012438392, 1153019996, 26070114592",
+            "021CS-7182, 000-543-815, CAS-2024-11",
+            "0227-0407, 045-923-1000, 0919-056-1000, 000-543-815, CAS-2024-11"
+          ]
+        },
+        {
+          "columnLetter": "T",
+          "header": "Account Match Status",
+          "inferredType": "text",
+          "nonEmptyCount": 60,
+          "hasFormulas": false,
+          "samples": [
+            "MATCHED",
+            "WRONG_ATTACHMENT",
+            "MATCHED"
+          ],
+          "distinctValues": [
+            "MATCHED",
+            "WRONG_ATTACHMENT",
+            "UNREADABLE_ACCOUNT"
+          ]
+        },
+        {
+          "columnLetter": "U",
+          "header": "Wrong Attachment Tag",
+          "inferredType": "text",
+          "nonEmptyCount": 43,
+          "hasFormulas": false,
+          "samples": [
+            "OK",
+            "WRONG ATTACHMENT",
+            "OK"
+          ],
+          "distinctValues": [
+            "OK",
+            "WRONG ATTACHMENT"
+          ]
+        },
+        {
+          "columnLetter": "V",
+          "header": "Match Explanation",
+          "inferredType": "text",
+          "nonEmptyCount": 60,
+          "hasFormulas": false,
+          "samples": [
+            "Matched attached account 477965760101 against extracted reference \"477965760101\" (5 total ref(s) scanned).",
+            "WRONG ATTACHMENT: Attached to 02ICS-7182, but none of the 3 extracted reference(s) [021CS-7182, 000-543-815, CAS-2024-11] matched.",
+            "Matched attached account 0227-0407 against extracted reference \"0227-0407\" (5 total ref(s) scanned)."
+          ]
+        }
+      ]
+    },
+    {
+      "sheetName": "IR_SiteSub",
+      "found": true,
+      "gridRowCount": 347,
+      "gridColumnCount": 14,
+      "headerRowIndex": 1,
+      "sampledDataRows": 99,
+      "columns": [
+        {
+          "columnLetter": "A",
+          "header": "Request ID",
+          "inferredType": "text",
+          "nonEmptyCount": 99,
+          "hasFormulas": false,
+          "samples": [
+            "REQ-20261103-1972",
+            "REQ-20261103-8176",
+            "REQ-20261103-4154"
+          ]
+        },
+        {
+          "columnLetter": "B",
+          "header": "User ID",
+          "inferredType": "text",
+          "nonEmptyCount": 98,
+          "hasFormulas": false,
+          "samples": [
+            "Site-User-013",
+            "Site-User-003",
+            "Site-User-012"
+          ]
+        },
+        {
+          "columnLetter": "C",
+          "header": "Requestor Name",
+          "inferredType": "text",
+          "nonEmptyCount": 99,
+          "hasFormulas": false,
+          "samples": [
+            "Chiqui Uy",
+            "Jessa Doria",
+            "Dianne Ebdane"
+          ]
+        },
+        {
+          "columnLetter": "D",
+          "header": "Viber Number",
+          "inferredType": "number",
+          "nonEmptyCount": 99,
+          "hasFormulas": false,
+          "samples": [
+            "9178745983",
+            "9178744961",
+            "9171230000"
+          ]
+        },
+        {
+          "columnLetter": "E",
+          "header": "Bill Month",
+          "inferredType": "text",
+          "nonEmptyCount": 99,
+          "hasFormulas": false,
+          "samples": [
+            "October",
+            "October",
+            "October"
+          ],
+          "distinctValues": [
+            "October",
+            "November"
+          ]
+        },
+        {
+          "columnLetter": "F",
+          "header": "Bill Type",
+          "inferredType": "text",
+          "nonEmptyCount": 99,
+          "hasFormulas": false,
+          "samples": [
+            "Power",
+            "Power",
+            "Power"
+          ],
+          "distinctValues": [
+            "Power",
+            "Water"
+          ]
+        },
+        {
+          "columnLetter": "G",
+          "header": "Due Date",
+          "inferredType": "date",
+          "nonEmptyCount": 99,
+          "hasFormulas": false,
+          "samples": [
+            "2026-11-11",
+            "2026-11-11",
+            "2026-11-11"
+          ]
+        },
+        {
+          "columnLetter": "H",
+          "header": "Site",
+          "inferredType": "text",
+          "nonEmptyCount": 99,
+          "hasFormulas": false,
+          "samples": [
+            "LJR",
+            "MHS",
+            "MTS"
+          ]
+        },
+        {
+          "columnLetter": "I",
+          "header": "Biller",
+          "inferredType": "text",
+          "nonEmptyCount": 99,
+          "hasFormulas": false,
+          "samples": [
+            "Meralco",
+            "Meralco",
+            "Meralco"
+          ]
+        },
+        {
+          "columnLetter": "J",
+          "header": "Account Number",
+          "inferredType": "text",
+          "nonEmptyCount": 99,
+          "hasFormulas": false,
+          "samples": [
+            "477965760101_LJR_Meralco",
+            "469903150101_MHS_Meralco",
+            "480509960101_MTS_Meralco"
+          ]
+        },
+        {
+          "columnLetter": "K",
+          "header": "Attachment / File",
+          "inferredType": "text",
+          "nonEmptyCount": 99,
+          "hasFormulas": false,
+          "samples": [
+            "october_477965760101_2026-11-11_REQ-20261103-1972_1793667332554.pdf",
+            "october_469903150101_2026-11-11_REQ-20261103-8176_1793667587831.pdf",
+            "october_480509960101_2026-11-11_REQ-20261103-4154_1793668746131.pdf"
+          ]
+        },
+        {
+          "columnLetter": "L",
+          "header": "Drive Folder Link",
+          "inferredType": "text",
+          "nonEmptyCount": 99,
+          "hasFormulas": false,
+          "samples": [
+            "https://drive.google.com/file/d/1QLQmljOFR3pZsbUTRzcDdGMOS--l8EeT/view",
+            "https://drive.google.com/file/d/191Kh5mRgaWB4ZLgmt4WdXx17f_0lSLsW/view",
+            "https://drive.google.com/file/d/142Up3_SWzdjTJtLHFi2h0OUpPtcOR5ri/view"
+          ]
+        },
+        {
+          "columnLetter": "M",
+          "header": "Status",
+          "inferredType": "text",
+          "nonEmptyCount": 99,
+          "hasFormulas": false,
+          "samples": [
+            "PAID",
+            "WITH RFP",
+            "WITH RFP"
+          ],
+          "distinctValues": [
+            "PAID",
+            "WITH RFP",
+            "REJECTED",
+            "UNDER REVIEW"
+          ]
+        },
+        {
+          "columnLetter": "N",
+          "header": "Submitted At",
+          "inferredType": "text",
+          "nonEmptyCount": 99,
+          "hasFormulas": false,
+          "samples": [
+            "Nov 3, 2026, 8:55 AM",
+            "Nov 3, 2026, 8:59 AM",
+            "Nov 3, 2026, 9:19 AM"
+          ]
+        }
+      ]
+    }
+  ],
+  "sharedHeaders": [
+    "Request ID",
+    "Account Number",
+    "Drive Folder Link",
+    "Submitted At",
+    "Bill Month",
+    "AccountNo",
+    "Site",
+    "Payee",
+    "Developer",
+    "Cycle From",
+    "Cycle To",
+    "AI Due Date",
+    "Grace Period",
+    "Consumption",
+    "Arrears",
+    "Current Amount",
+    "Total Amount",
+    "Amount Before Due",
+    "SOA ID",
+    "Type",
+    "Year",
+    "Month",
+    "Account No",
+    "Link",
+    "Due Date",
+    "Total Due",
+    "Transaction Type",
+    "Biller",
+    "Pay Type",
+    "RFP No",
+    "CV Date",
+    "Status",
+    "Date"
+  ],
+  "analyzedAt": "2026-12-10T09:45:55.846Z"
+}

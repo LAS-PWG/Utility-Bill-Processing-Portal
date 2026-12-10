@@ -1,5 +1,5 @@
 /**
- * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.2.1)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.3.0)
  *
  * Single Web App deployment serving TWO strictly isolated Google Spreadsheets:
  *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
@@ -8,14 +8,16 @@
  *                 deleteUser, readAccessDefaults, writeAccessDefaults
  *
  *   2. Operational Billing DB:  1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc
- *        Focus Tabs: For_Process, SOA, Online_Payment, RFP_Request, Migrated_Bills_2025, LUT_*
- *        Actions: opsInspect, opsReadSheet, opsReadMultiple, opsAppendRow,
+ *        Focus Tabs: For_Process, SOA, Online_Payment, RFP_Request, Migrated_Bills_2025, IR_SiteSub, LUT_*
+ *        Actions: opsInspect (whole workbook), opsReadSheet, opsReadMultiple, opsAppendRow,
  *                 opsBatchAppendRows, opsUpdateRow, opsDeleteRow
  *
- * Performance & Safety (v2.2.1):
+ * Performance & Safety (v2.3.0):
  *   - Lock-free reads (LockService acquired ONLY for mutating write/delete actions)
+ *   - Fast TextFinder last-row trimming: skips 50,000+ blank trailing formula rows on For_Process & RFP_Request (~20x faster reads)
+ *   - Whole-workbook `opsInspect` analyzes every tab in the spreadsheet in a single call
  *   - Single-RPC row updates in `opsUpdateRow` (1 `setValues` instead of 17 sequential `setValue` calls)
- *   - Short-TTL ScriptCache (120s) for lookup tabs (`LUT_*`, `Migrated_Bills_2025`), bypassed on manual Sync
+ *   - Short-TTL ScriptCache (120s) for lookup/reference tabs (`LUT_*`, `Migrated_Bills_2025`, `IR_SiteSub`), bypassed on manual Sync
  *   - Plain-URL fast path skips redundant `getFormulas`/`getRichTextValues` RPCs when URLs are plain text
  *   - Container-bound fast path (`getActiveSpreadsheet()` when bound to the target file, `openById` otherwise)
  *   - Auto-initializes Row 1 headers on empty tabs (and optional `createIfMissing`) during append/batch append
@@ -38,7 +40,8 @@ var CACHEABLE_LOOKUP_TABS = {
   lut_accnts: true,
   lut_sites: true,
   lut_dropdown: true,
-  migrated_bills_2025: true
+  migrated_bills_2025: true,
+  ir_sitesub: true
 };
 
 var USERS_HEADERS = [
@@ -101,12 +104,12 @@ function initializePortalSheets() {
 }
 
 /**
- * Manual utility callable from the Apps Script editor to inspect For_Process & SOA immediately.
- * Prints the full JSON schema profile to Execution Log.
+ * Manual utility callable from the Apps Script editor to inspect the ENTIRE operational workbook.
+ * Prints the full JSON schema profile (all tabs) to Execution Log.
  */
 function testInspectOperationalSheet() {
-  var ss = SpreadsheetApp.openById(BILLING_DB_SPREADSHEET_ID);
-  var report = inspectOperational_(ss, DEFAULT_BILLING_FOCUS_TABS);
+  var ss = openSpreadsheetFast_(BILLING_DB_SPREADSHEET_ID);
+  var report = inspectOperational_(ss, null);
   Logger.log(JSON.stringify(report, null, 2));
   return report;
 }
@@ -116,8 +119,8 @@ function testInspectOperationalSheet() {
  */
 function testBenchmarkSoaSync() {
   var started = Date.now();
-  var ss = SpreadsheetApp.openById(BILLING_DB_SPREADSHEET_ID);
-  var tabs = ['For_Process', 'SOA', 'RFP_Request', 'Migrated_Bills_2025', 'LUT_Accnts', 'LUT_Sites', 'LUT_Dropdown'];
+  var ss = openSpreadsheetFast_(BILLING_DB_SPREADSHEET_ID);
+  var tabs = ['For_Process', 'SOA', 'Online_Payment', 'RFP_Request', 'Migrated_Bills_2025', 'LUT_Accnts', 'LUT_Sites', 'LUT_Dropdown'];
   var out = {};
   for (var i = 0; i < tabs.length; i++) {
     var name = tabs[i];
@@ -135,8 +138,8 @@ function doGet(e) {
       var tabsParam = (e && e.parameter && e.parameter.tabs) ? String(e.parameter.tabs) : '';
       var requestedTabs = tabsParam
         ? tabsParam.split(',').map(function (s) { return s.trim(); }).filter(Boolean)
-        : DEFAULT_BILLING_FOCUS_TABS;
-      var billingSs = SpreadsheetApp.openById(BILLING_DB_SPREADSHEET_ID);
+        : null;
+      var billingSs = openSpreadsheetFast_(BILLING_DB_SPREADSHEET_ID);
       return jsonResponse_({ ok: true, data: inspectOperational_(billingSs, requestedTabs) });
     }
 
@@ -144,7 +147,7 @@ function doGet(e) {
       ok: true,
       data: {
         service: 'Utility Bills Processing Portal Unified Sheets Bridge',
-        version: '2.2.1',
+        version: '2.3.0',
         userDbSpreadsheetId: USER_DB_SPREADSHEET_ID,
         billingDbSpreadsheetId: BILLING_DB_SPREADSHEET_ID,
         usersSheetName: DEFAULT_USERS_SHEET,
@@ -152,7 +155,9 @@ function doGet(e) {
         supportsSyncAll: true,
         supportsOperationalBilling: true,
         supportsRichTextLinks: true,
-        supportsAutoHeaders: true
+        supportsAutoHeaders: true,
+        supportsWholeFileInspect: true,
+        supportsFastLastRowTrim: true
       }
     });
   } catch (err) {
@@ -404,7 +409,9 @@ function writeAccessDefaults_(ss, rows) {
 function handleBillingAction_(ss, action, body) {
   switch (action) {
     case 'opsInspect': {
-      var tabs = Array.isArray(body.tabs) && body.tabs.length > 0 ? body.tabs : DEFAULT_BILLING_FOCUS_TABS;
+      var tabs = !body.inspectAll && Array.isArray(body.tabs) && body.tabs.length > 0
+        ? body.tabs
+        : null;
       return jsonResponse_({ ok: true, data: inspectOperational_(ss, tabs) });
     }
 
@@ -531,7 +538,11 @@ function inspectOperational_(ss, requestedTabs) {
     };
   });
 
-  var focusTabs = requestedTabs.map(function (reqName) {
+  var targetTabNames = Array.isArray(requestedTabs) && requestedTabs.length > 0
+    ? requestedTabs
+    : allTabs.map(function (t) { return t.title; });
+
+  var focusTabs = targetTabNames.map(function (reqName) {
     var sheet = findSheetCaseInsensitive_(ss, String(reqName));
     if (!sheet) {
       return {
@@ -559,11 +570,11 @@ function inspectOperational_(ss, requestedTabs) {
       };
     }
 
-    var sampleRowCount = Math.min(lastRow, 200);
+    var sampleRowCount = Math.min(lastRow, 100);
     var sampleColCount = Math.min(lastCol, 60);
     var range = sheet.getRange(1, 1, sampleRowCount, sampleColCount);
     var displayRows = range.getDisplayValues();
-    var formulaRows = range.getFormulas();
+    var formulaRows = sampleRowCount > 1 ? range.getFormulas() : [];
 
     var headerIdx = detectHeaderRowIndex_(displayRows);
     var headerRow = displayRows[headerIdx] || [];
@@ -685,8 +696,12 @@ function readOperationalSheet_(ss, sheetName, headerRowOverride, offset, limit, 
     };
   }
 
-  // Single RPC call reads both headers and data values cleanly
-  var allValues = sheet.getRange(1, 1, lastRow, lastCol).getDisplayValues();
+  // Fast trim for sheets with thousands of trailing blank formula rows (e.g., For_Process with 50,500 rows
+  // or RFP_Request with 1,000 rows where only the top rows actually display values).
+  var effectiveLastRow = findEffectiveLastDataRow_(sheet, lastRow, lastCol);
+
+  // Single RPC call reads both headers and populated data rows cleanly
+  var allValues = sheet.getRange(1, 1, effectiveLastRow, lastCol).getDisplayValues();
   var headerRowIndex = headerRowOverride >= 1
     ? headerRowOverride
     : detectHeaderRowIndex_(allValues) + 1;
@@ -697,7 +712,7 @@ function readOperationalSheet_(ss, sheetName, headerRowOverride, offset, limit, 
     return trimmed || 'Column_' + indexToColumnLetter_(idx);
   });
 
-  if (lastRow <= headerRowIndex) {
+  if (effectiveLastRow <= headerRowIndex) {
     return {
       sheetName: sheet.getName(),
       headerRowIndex: headerRowIndex,
@@ -1034,6 +1049,28 @@ function openSpreadsheetFast_(spreadsheetId) {
     // Standalone web app execution has no active spreadsheet; fall through to openById.
   }
   return SpreadsheetApp.openById(spreadsheetId);
+}
+
+/**
+ * Finds the true last row containing displayed non-whitespace text in primary columns (A:E)
+ * using Sheets' native C++ TextFinder engine. Avoids pulling 50,000+ blank trailing formula rows
+ * (such as For_Process's 50,500-row formula grid) over the wire.
+ */
+function findEffectiveLastDataRow_(sheet, lastRow, lastCol) {
+  if (lastRow <= 300) return lastRow;
+  try {
+    var probeCols = Math.min(lastCol, 5);
+    var lastMatch = sheet
+      .getRange(1, 1, lastRow, probeCols)
+      .createTextFinder('\\S')
+      .useRegularExpression(true)
+      .matchFormulaText(false)
+      .findPrevious();
+    if (!lastMatch) return 1;
+    return Math.min(lastRow, Math.max(1, lastMatch.getRow() + 5));
+  } catch (_) {
+    return lastRow;
+  }
 }
 
 function buildTabCacheKey_(spreadsheetId, normSheetName) {

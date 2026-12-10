@@ -1,10 +1,10 @@
 # Antigravity Synchronization Manifest (AI Studio → GitHub)
 
-> **Purpose:** Keep this file synced to GitHub so **Antigravity** can immediately read the current architecture, spreadsheet boundaries, operational schemas, authentication rules, completed milestones, and pending handoff tasks from Google AI Studio without re-discovering context.
+> **Purpose:** Keep this file synced to GitHub so **Antigravity** can immediately read the current architecture, spreadsheet boundaries, verified operational schemas, authentication rules, completed milestones, and pending handoff tasks from Google AI Studio without re-discovering context.
 
 - **Project Name:** Utility Bills Processing Portal
-- **Current Version:** `v1.5.2` (Phase 2 — Fast Read/Write Cache + `Code.gs` v2.2.0 + **Online Payment** Inspect Popup)
-- **Last Updated (AI Studio):** `2026-12-09`
+- **Current Version:** `v1.5.3` (Phase 2 — Verified 13-Tab Workbook Alignment + `Code.gs` v2.3.0 Fast 50,500-Row Trim)
+- **Last Updated (AI Studio):** `2026-12-10`
 - **Frontend Stack:** React 19 + TypeScript + Vite 8 + Tailwind CSS v4 + Firebase Auth (Google OAuth)
 - **GitHub Sync & Hosting Status:** Live on GitHub Pages (`https://las-pwg.github.io/Utility-Bill-Processing-Portal/`)
 
@@ -13,68 +13,64 @@
 ## 1. Multi-Spreadsheet Database Architecture
 
 > **Strict Architectural Isolation:**
-> Spreadsheet `1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY` is dedicated **exclusively to the User & Permissions Database** (`Users` and `AccessLevelDefaults`). Operational utility billing data lives strictly in `1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc` (`Utility Bill V2027`). Both are served by a single unified `Code.gs` (`v2.2.0`) deployment with strict per-action-group spreadsheet ID allowlists.
+> Spreadsheet `1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY` is dedicated **exclusively to the User & Permissions Database** (`Users` and `AccessLevelDefaults`). Operational utility billing data lives strictly in `1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc` (`Utility Bill V2027`). Both are served by a single unified `Code.gs` (`v2.3.0`) deployment with strict per-action-group spreadsheet ID allowlists.
 
 - **User DB Google Spreadsheet ID:** `1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY`
   - **Tabs:** `Users` (`A:M`), `AccessLevelDefaults` (`A:D`)
   - **Status:** Initialized, deployed, and verified end-to-end
 - **Operational Billing Spreadsheet ID (`Utility Bill V2027`):** `1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc`
-  - **All Workbook Tabs:** `For_Process`, `SOA`, `Online_Payment`, `IR_SiteSub`, `IR_BillAIRead`, `RFP_Request`, `PRF`, `CV_OR`, `Migrated_Bills_2025`, `LUT_Accnts`, `LUT_AccntStatus`, `LUT_AccntUsage`, `LUT_Dropdown`, `LUT_Sites`
-  - **Active Phase 2 Tabs:** `For_Process`, `SOA`, `Online_Payment`, `RFP_Request`, `Migrated_Bills_2025`, `LUT_Accnts`, `LUT_Sites`, `LUT_Dropdown`
-  - **Unified Apps Script Bridge:** `scripts/google-apps-script/Code.gs` (`v2.2.0`, same `VITE_APPS_SCRIPT_URL` `/exec` endpoint) with single-RPC `getDisplayValues()` reads, 120s `ScriptCache` for lookup/archive tabs (`LUT_Accnts`, `LUT_Sites`, `LUT_Dropdown`, `Migrated_Bills_2025`), plain-URL fast path + targeted link-column RichText/Smart-Chip/`=HYPERLINK()` Drive URL extraction, `openSpreadsheetFast_()` active-spreadsheet reuse, single-RPC formula-preserving `opsUpdateRow`, and locked batch writes (`opsAppendRow`, `opsBatchAppendRows`, `opsUpdateRow`, `opsDeleteRow`).
+  - **Verified Live Workbook Tabs (13 Tabs Total):** `For_Process` (50,500×19), `SOA` (6×16), `RFP_Request` (1,000×31), `Online_Payment` (2×15), `CV_OR` (1×6), `Migrated_Bills_2025` (0×0), `LUT_Accnts` (1×15), `LUT_AccntStatus` (1×3), `LUT_AccntUsage` (1×4), `LUT_Dropdown` (24×9), `LUT_Sites` (97×3), `IR_BillAIRead` (323×22), `IR_SiteSub` (347×14)
+  - **Active Phase 2 Read/Write Tabs:** `For_Process`, `SOA`, `Online_Payment`, `RFP_Request`, `Migrated_Bills_2025`, `LUT_Accnts`, `LUT_Sites`, `LUT_Dropdown`, `IR_SiteSub`
+  - **Unified Apps Script Bridge:** `scripts/google-apps-script/Code.gs` (`v2.3.0`, same `VITE_APPS_SCRIPT_URL` `/exec` endpoint) with native `TextFinder` fast last-row trimming (`findEffectiveLastDataRow_`, eliminating 50,500-row drag-down formula scans on `For_Process` and 1,000-row scans on `RFP_Request`), 120s `ScriptCache` for lookup/archive tabs (`LUT_Accnts`, `LUT_Sites`, `LUT_Dropdown`, `Migrated_Bills_2025`, `IR_SiteSub`), whole-file `opsInspect`, auto-header initialization (`ensureOperationalHeaders_`), plain-URL fast path + targeted link-column RichText/Smart-Chip/`=HYPERLINK()` Drive URL extraction, `openSpreadsheetFast_()` active-spreadsheet reuse, single-RPC formula-preserving `opsUpdateRow`, and locked batch writes.
 - **Connection Modes Supported:**
-  1. `apps_script` *(Default when `VITE_APPS_SCRIPT_URL` is configured)*: Unified `Code.gs` v2.2.0 serving both User DB (`syncAll` + CRUD) and Operational Billing DB (`ops*` actions) under one `/exec` URL (backward compatible with v2.1.1).
+  1. `apps_script` *(Default when `VITE_APPS_SCRIPT_URL` is configured)*: Unified `Code.gs` v2.3.0 serving both User DB (`syncAll` + CRUD) and Operational Billing DB (`ops*` actions) under one `/exec` URL.
   2. `sheets_oauth`: Direct Google Sheets API v4 using `values:batchGet` and Firebase Auth (`https://www.googleapis.com/auth/spreadsheets`, in-memory token cache).
 
-### Operational Billing Schema — `For_Process` (`A:R`, Header-Mapped) — STRICTLY READ-ONLY (`=QUERY` in `A1`)
+### Verified Live Operational Schemas (`Utility Bill V2027`)
 
-> **Important:** `For_Process` is dynamically generated by a `=QUERY(...)` formula in cell `A1`. **Never write to or delete rows from `For_Process`.** Once a request is appended to `SOA`, the upstream submission web app checks `SOA`, untags the request from pending, and the `QUERY` formula automatically drops it from `For_Process`.
+#### 1. `For_Process` (`A:S`, 19 Columns — STRICTLY READ-ONLY `=QUERY` in `A1`)
+> **Important:** `For_Process` is generated by a `=QUERY(...)` formula in `A1` and has drag-down formulas down to row 50,500 (`F: Bill Year`, `G: AccountNo`, `J: Developer`). **Never write to or delete rows from `For_Process`.** `Code.gs` v2.3.0 trims reads to populated rows via `TextFinder` on `A:E`.
 
-| Col | Header | Formula Protected? | Notes |
+| Col | Header | Formula? | Notes |
 | :---: | :--- | :---: | :--- |
-| A | `Request ID` | No | Web app submission ID (`REQ-YYYYMMDD-XXXX`) |
+| A | `Request ID` | No (`=QUERY` output) | Web app submission ID (`REQ-YYYYMMDD-XXXX`) |
 | B | `Account Number` | No | Composite key `{AccountNo}_{Site}_{Payee}` |
-| C | `Drive Folder Link` | No | Clickable Drive URL / Smart Chip (extracted via RichText in `Code.gs` v2.1.1) |
-| D | `AccountNo` / Inserted | **YES** | Header-mapped cleanly regardless of position |
+| C | `Drive Folder Link` | No | Clickable Drive URL / Smart Chip (extracted via RichText) |
+| D | `Submitted At` | No | Submission timestamp |
 | E | **`Bill Month`** | No | **Authoritative SOA Month** (normalized to full month name; left blank if `UNREADABLE`) |
-| F | **`Bill Year`** | No | **Authoritative SOA Year** (4-digit year; left blank if `UNREADABLE`) |
-| G–I | `Site`, `Payee`, `Developer` | **YES** (`Developer`) | Shifted columns after `C` — read by header name (`Site`, `Payee`, `Developer`) |
-| J–R | `Cycle From`, `Cycle To`, `AI Due Date`, `Grace Period`, `Consumption`, `Arrears`, `Current Amount`, `Total Amount`, `Amount Before Due` | No | Shifted AI OCR billing fields — read dynamically by header name (`UNREADABLE` / `NOT ON BILL` cleared to blank when prefilling SOA) |
+| F | **`Bill Year`** | **YES** | **Authoritative SOA Year** (4-digit year; left blank if `UNREADABLE`) |
+| G | `AccountNo` | **YES** | Extracted clean account number |
+| H | `Site` | No | Site code |
+| I | `Payee` | No | Utility biller/payee |
+| J | `Developer` | **YES** | Lookup from `LUT_Sites` |
+| K–S | `Cycle From`, `Cycle To`, `AI Due Date`, `Grace Period`, `Consumption`, `Arrears`, `Current Amount`, `Total Amount`, `Amount Before Due` | No | AI OCR billing fields (`UNREADABLE` / `NOT ON BILL` cleared to blank when prefilling SOA) |
 
-### Operational Billing Schema — `SOA` (Header-Mapped, Including `Payee`)
+#### 2. `SOA` (`A:P`, 16 Live Columns — Header-Mapped)
+- **Live Headers (`A:P`):** `SOA ID`, `Type`, `Year`, `Month`, `Account No`, `Link`, `Developer`, `From`, `To`, `Due Date`, `Grace Period`, `Consumption`, `Arrear`, `Current Due`, `Amount Before Due`, `Total Due`.
+- **Payee Resolution:** Because the live `SOA` sheet currently has 16 columns without a `Payee` column (and `LUT_Accnts` currently has 0 data rows), the portal resolves `SOA.payee` cleanly from `SOA.Payee` (if added later) → `IR_SiteSub` (`Request ID` / `Account Number` → `Biller`) → `Online_Payment` (`SOA ID` → `Payee`) → `For_Process` → `LUT_Accnts`.
+- **Optional Fields:** `Grace Period`, `Arrear`, `Amount Before Due`, `Link`.
+- **Transaction Types:** Dynamically sourced from **`LUT_Dropdown` Column A** (`Bills`, `Transfer Fee`, `Transaction Fee`, `Recon Fee`, `Membership Fee`, `Surcharge`, `Penalties`, `SD Update`, `LBC`, `Cancel`). Cancelling an SOA sets `Type = 'Cancel'` (matching `LUT_Dropdown!A` verbatim; `isCancelledSoaType()` recognizes both `Cancel` and `Cancelled`).
 
-| Field | Required / Optional | Notes |
-| :--- | :---: | :--- |
-| `SOA ID` | Required | Prefilled from `Request ID` or auto-generated (`SOA-YYYYMM-XXXX`) for manual on-hand entries |
-| `Type` | Required | Dynamically sourced from **`LUT_Dropdown` Column A**, plus `Cancelled` |
-| `Year` | Required | 4-digit billing year (e.g., `2026`) |
-| `Month` | Required | Full month name (`January` .. `December`) |
-| `Account No` | Required | Clean utility account number (autocomplete via `LUT_Accnts`) |
-| `Payee` | Required | Utility biller/payee (prefilled from `For_Process` / `LUT_Accnts`; drives `LUT_Dropdown H:I` pay method lookup) |
-| `Link` | Optional | Google Drive file/folder link for scanned bill viewer |
-| `Developer` | Required | Developer entity code (e.g., `CDC`, `TNADC`) |
-| `From`, `To`, `Due Date` | Required | Verified billing cycle and due dates |
-| `Grace Period` | **Optional** | May not exist on bill |
-| `Consumption` | Optional/Bills | Meter usage with unit (e.g., `28 kWh`, `9 cu.m`) |
-| `Arrear` | **Optional** | Previous unpaid balance |
-| `Current Due` | Required | Current billing period amount |
-| `Amount Before Due` | **Optional** | Header-mapped safely alongside `Total Due` regardless of column position |
-| `Total Due` | Required | Final payable amount |
+#### 3. `Online_Payment` (`A:O`, 15 Live Columns)
+- **Live Headers (`A:O`):** `SOA ID`, `Type`, `Year`, `Month`, `Account No`, `Payee`, `Developer`, `Due Date`, `Amount Before Due`, `Total Due`, `Pay Type`, `Link`, `Status`, `Date Added`, `Added By`.
+- **Left Pane:** Active non-cancelled SOAs with no active `RFP_Request`, tagged with their suggested Pay Type (`LUT_Dropdown H:I`), sorted by Pay Type (`Online` / `Online - GCash to Site` first, then alphabetical → Payee → Developer), auto-filtered to `Online` by default, with an **`Inspect`** modal (`ScannedBillViewer` + full SOA details) and single/batch Add (`ConfirmModal`).
 
-### Lookup Rules (`LUT_Dropdown`) & Phase 2 Workflows (`src/services/billingService.ts`)
+#### 4. Other Verified Tabs
+- **`RFP_Request` (`A:AE`, 31 cols, 1,000 formula rows):** `Request ID`, `Account_No`, `Year`, `Month`, `Transaction Type`, `Account Status`, `Biller`, `Site`, `Developer`, `Type`, `Submitted`, `Link`, `View`, `Date From`, `Date To`, `Due Date`, `Consumption`, `Pay Type`, `RFP No`, `RFP Date`, `RFP Amount`, `RFP Cancel`, `RFP Status`, `Bill Code`, `RFP Code`, `CV Number`, `CV Date`, `Payment Date`, `Expected Ebanking`, `Duplicate`, `Multiple`. Duplicate and RFP-tag checks ignore rows cancelled via either `RFP Cancel` (Col V) or `RFP Status` (Col W).
+- **`CV_OR` (`A:F`, 6 cols):** `Developer`, `RFP No`, `CV No`, `CV Date`, `Receipt Type`, `Receipt Date`.
+- **`LUT_Dropdown` (`A:I`):** Col A `Transaction Type` (includes `Cancel`), Col F `Bill Months` (`January`..`December`), Col H `Biller` → Col I `Suggested Pay Type` (`Online`, `Cheque`, `Cheque-URGENT`, `Online - GCash to Site`).
+- **`LUT_Sites` (`A:C`, 96 rows):** Col A `SiteCode`, Col B `SiteName` (empty), Col C `Developer` (`TNADC`, `ALC`, `CDC`).
+- **`LUT_Accnts` (`A:O`, header only):** `Date`, `AccntID`, `Type`, `Group`, `Area`, `Site`, `Block`, `Lot`, `Biller`, `Modifier`, `AccountRef`, `AccountNo`, `AccountNoAlt`, `Status`, `User`.
+- **`IR_SiteSub` (`A:N`, 347 rows):** `Request ID`, `User ID`, `Requestor Name`, `Viber Number`, `Bill Month`, `Bill Type`, `Due Date`, `Site`, `Biller`, `Account Number`, `Attachment / File`, `Drive Folder Link`, `Status`, `Submitted At`.
+- **`IR_BillAIRead` (`A:V`, 323 rows):** AI OCR extraction + `Account Match Status`, `Wrong Attachment Tag`, `Match Explanation`, `Legibility`.
+- **`Migrated_Bills_2025`:** Currently empty (0×0); supported automatically once populated.
 
-- **`LUT_Dropdown` Column A:** Authoritative list of SOA Transaction Types for the SOA type tagger (`Cancelled` always remains available for cancellation).
-- **`LUT_Dropdown` Columns `H:I`:** `Payee` (`Col H`) → `Recommended Payment Method` (`Col I`, e.g., `Online`, `Check`), resolved onto every SOA record.
-- **Duplicate Key Rule:** Strictly dictated by the 4-field combination **`Account No + Year + Month + Type`** checked against `RFP_Request`, `Migrated_Bills_2025`, and active non-cancelled `SOA` rows.
-- **4-Pane SOA Processing (`src/components/SoaProcessingWorkbench.tsx`):**
-  - Left 3 stacked panes (sorted by **Biller/Payee → Developer**, compact search + Clear `×` button, `Month Year` inline with `Account No`, `Request ID` removed from list rows): **For Process**, **Duplicates**, and **Encoded SOA · No RFP**.
-  - Right main pane: Split **SOA Details Editor** (with `Payee`, `LUT_Dropdown` Col A types, live `H:I` recommended pay method indicator, manual on-hand entry, live duplicate & arithmetic checks, Cancel SOA; read-only toward `For_Process`) + **Scanned Bill Viewer**.
-- **2-Pane Online Payment Workbench (`src/components/OnlinePaymentWorkbench.tsx`):**
-  - Backed by the **`Online_Payment`** tab in `Utility Bill V2027` via dynamic header-mapped `opsBatchAppendRows` + instant client snapshot patching.
-  - **Left Pane:** Un-RFP'd active SOAs tagged with their suggested Pay Type (`LUT_Dropdown H:I`), **sorted by Pay Type** (`Online` first, then alphabetical → Payee → Developer), **auto-filtered to `Online` by default** (with 1-click `All` / other pay-type toggles + search/clear), an **`Inspect`** button opening a split SOA detail + **`ScannedBillViewer`** popup modal before posting, and single **Add** or multi-select **Add Selected** with `ConfirmModal` approval.
-  - **Right Pane:** Live `Online_Payment` sheet table with count, combined ₱ total, search/clear filter, and direct bill links.
-- **Performance Architecture (`src/services/billingService.ts` + `Code.gs` v2.2.0):**
-  - Shared 45-second client snapshot cache with in-flight deduplication (0ms tab switching between SOA Processing and Online Payment), instant post-write snapshot patchers eliminating redundant full-workbook re-reads, manual **Sync** (`bypassCache: true`), server-side 120s `ScriptCache` on lookup/archive tabs, and single-RPC `opsUpdateRow`.
+### Duplicate Key & Performance Rules (`src/services/billingService.ts`)
+- **Duplicate Key Rule:** Strictly **`Account No + Year + Month + Type`** checked against active `RFP_Request`, `Migrated_Bills_2025`, and active non-cancelled `SOA` rows.
+- **Performance Architecture (`src/services/billingService.ts` + `Code.gs` v2.3.0):**
+  - Native `TextFinder` last-row trimming in `Code.gs` v2.3.0 (50,500-row `For_Process` → populated rows only).
+  - Server-side 120s `ScriptCache` on `LUT_Accnts`, `LUT_Sites`, `LUT_Dropdown`, `Migrated_Bills_2025`, and `IR_SiteSub`.
+  - Shared 45s client snapshot cache with in-flight deduplication (0ms tab switching between SOA Processing and Online Payment) + instant post-write snapshot patchers + manual **Sync** (`bypassCache: true`).
 
 ---
 
@@ -97,11 +93,11 @@
 ## 4. Access Levels & Module Registry
 
 - **Active Modules:**
-  - `bills_intake` — **SOA Processing** (4-pane `For_Process` → `SOA` workbench, `LUT_Dropdown` Col A types, `Payee` + `H:I` recommended pay method, duplicate checking, manual on-hand SOA entry, SOA updates & cancellation, scanned bill viewer)
-  - `payment_batching` — **Online Payment** (2-pane un-RFP'd SOA → `Online_Payment` queue with `LUT_Dropdown H:I` suggested pay type tagging, Pay Type sorting, default `Online` auto-filter, and single/batch Add)
-  - `admin_users` — **Admin Dashboard** (User accounts, password resets, Access Level Defaults matrix, Operational Sheet Inspector, Database & Scripts viewer, PBKDF2 hash generator)
+  - `bills_intake` — **SOA Processing** (4-pane `For_Process` → `SOA` workbench, `LUT_Dropdown` Col A types with `Cancel`, `Payee` + `IR_SiteSub` backfill + `LUT_Dropdown H:I` recommended pay method, duplicate checking, manual on-hand SOA entry, SOA updates & cancellation, scanned bill viewer)
+  - `payment_batching` — **Online Payment** (2-pane un-RFP'd SOA → `Online_Payment` queue with `LUT_Dropdown H:I` suggested pay type tagging, Pay Type sorting, default `Online` auto-filter, pre-posting **Inspect** detail + scanned bill popup modal, Copy Row 1 Headers helper, and single/batch Add)
+  - `admin_users` — **Admin Dashboard** (User accounts, password resets, Access Level Defaults matrix, Whole-File Operational Workbook Analyzer, Database & Scripts viewer, PBKDF2 hash generator)
 - **Upcoming Phase 2+ Modules:**
-  - `meter_validation`, `tariff_computation`, `invoice_approval` (`RFP_Request`), `account_ledger` (`LUT_Accnts`), `audit_reports`
+  - `meter_validation`, `tariff_computation`, `invoice_approval` (`RFP_Request`), `account_ledger` (`LUT_Accnts`), `audit_reports` (`CV_OR`)
 - **Effective Module Formula:**
   `Effective(user) = (AccessLevelDefaults[user.accessLevel] ∪ user.addedModules) \ user.removedModules`
 
@@ -111,11 +107,11 @@
 
 ### Completed
 - [x] Phase 1: Auth, PBKDF2-SHA256, forced default-password rotation, RBAC, Admin Dashboard, GitHub Pages live deploy
-- [x] Unified Dual-Spreadsheet `Code.gs` (`v2.2.0`) with single-RPC reads/updates, 120s lookup `ScriptCache`, plain-URL fast path, `openSpreadsheetFast_()`, and locked batch writes
-- [x] Phase 2A (`For_Process` → `SOA`): 4-pane SOA Processing Workbench, `LUT_Dropdown` Col A transaction types, `Payee` field + `LUT_Dropdown H:I` recommended pay method lookup, duplicate engine, manual on-hand SOA entry, Cancel workflow, Scanned Bill Viewer, and instant post-write state patching
-- [x] Phase 2B (`SOA` → `Online_Payment`): 2-pane Online Payment tab with un-RFP'd SOA list, suggested pay type tagging, Pay Type sorting, default `Online` auto-filter, pre-posting **Inspect** detail + scanned bill popup modal, and single/batch Add into `Online_Payment`
+- [x] Unified Dual-Spreadsheet `Code.gs` (`v2.3.0`) with fast `TextFinder` last-row trimming (50,500-row `For_Process` fix), 120s lookup + `IR_SiteSub` `ScriptCache`, whole-file `opsInspect`, auto-header initialization, single-RPC `opsUpdateRow`, plain-URL fast path, `openSpreadsheetFast_()`, and locked batch writes
+- [x] Phase 2A (`For_Process` → `SOA`): 4-pane SOA Processing Workbench aligned to verified 13-tab workbook schema
+- [x] Phase 2B (`SOA` → `Online_Payment`): 2-pane Online Payment tab verified live with pre-posting **Inspect** popup and `IR_SiteSub` payee resolution
 
 ### Immediate Next Steps
-1. **Optional Apps Script Republish (`Code.gs` v2.2.0):** Republish `Code.gs` (`Deploy → Manage deployments → Edit → New version → Deploy`, same `/exec` URL) to activate server-side `ScriptCache`, plain-URL fast path, and single-RPC `opsUpdateRow` (client-side caching and instant post-write updates work immediately with `v2.1.1`).
-2. **Next Operational Stage (`SOA` / `Online_Payment` → `RFP_Request` → `CV_OR`):** Build the RFP generation and disbursement tracking workflow.
+1. **Republish `Code.gs` v2.3.0:** Paste `scripts/google-apps-script/Code.gs` into Apps Script and deploy (`Deploy → Manage deployments → Edit → New version → Deploy`, same `/exec` URL) to activate fast 50,500-row `For_Process` trimming and `IR_SiteSub` server caching.
+2. **Next Operational Stage (`SOA` / `Online_Payment` → `RFP_Request` → `CV_OR`):** Build the RFP generation and CV/OR disbursement tracking workflow.
 3. **Restore Strict Password Policy Before Production:** Switch `PASSWORD_POLICY_MODE` in `src/utils/crypto.ts` back to `'strict'` (prompt automatically whenever the user says *"remove temporary and placeholder"*).

@@ -4,6 +4,23 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 
 ---
 
+## v1.5.3 — 2026-12-10
+
+### Performance & Verified Full-Workbook Schema Alignment (`Code.gs` v2.3.0)
+- **50,500-Row Sheet Read Speedup (`scripts/google-apps-script/Code.gs` v2.3.0)**
+  - Whole-workbook analysis revealed `For_Process` has **50,500 drag-down formula rows** (`F: Bill Year`, `G: AccountNo`, `J: Developer`) with only 2 populated records (~959,500 cells scanned per sync), and `RFP_Request` has 1,000 formula rows with 2 populated records.
+  - Added `findEffectiveLastDataRow_()` using Google Sheets' native C++ `createTextFinder('\\S').useRegularExpression(true).matchFormulaText(false).findPrevious()` across primary columns `A:E` when `lastRow > 300`, reducing `For_Process` sync reads from ~959,500 cells down to only the populated rows.
+  - Added `IR_SiteSub` to the 120-second `ScriptCache` lookup set alongside `LUT_Accnts`, `LUT_Sites`, `LUT_Dropdown`, and `Migrated_Bills_2025`.
+- **Whole-File Workbook Schema Analyzer & `Online_Payment` Auto-Headers (`Code.gs` v2.2.1–v2.2.2, `src/components/OperationalSheetInspector.tsx`, `src/components/OnlinePaymentWorkbench.tsx`)**
+  - Replaced the focus-tab sheet analyzer with a **Whole-File Workbook Schema Analyzer** (`Analyze Whole File`) inspecting every tab in `Utility Bill V2027` (dimensions, populated row counts, headers, formulas, and sample rows).
+  - Added automatic Row 1 header initialization (`ensureOperationalHeaders_`) and optional sheet creation on `opsAppendRow` / `opsBatchAppendRows`, plus a **Copy Row 1 Headers** button in **Online Payment** (eliminating empty-header posting failures).
+- **Verified 13-Tab Live Schema Alignment (`src/types/billing.ts`, `src/services/billingService.ts`, `src/components/SoaProcessingWorkbench.tsx`)**
+  - **Exact `Cancel` Type Match:** Aligned `SOA_CANCELLED_TYPE` to `'Cancel'` (matching `LUT_Dropdown` Column A verbatim) and added `isCancelledSoaType()` so `'Cancel'` / `'Cancelled'` are handled cleanly without duplicate dropdown options.
+  - **`IR_SiteSub` Payee Backfill for 16-Column `SOA`:** Added `IR_SiteSub` (`Request ID → Biller`, `Account Number → Biller`) and `Online_Payment` (`SOA ID → Payee`) fallback lookups so encoded SOAs always resolve their `Payee` and `LUT_Dropdown H:I` suggested pay type (including both `Online` and `Online - GCash to Site`) even while the live `SOA` tab spans 16 columns (`A:P`) without a `Payee` column and `LUT_Accnts` has 0 data rows.
+  - **Exact Column Mapping:** Aligned `For_Process` positional fallbacks to exact live 19 columns (`A:S`, including `D: Submitted At`, `E: Bill Month`, `F: Bill Year`, `G: AccountNo`), fixed `LUT_Sites` to read `Developer` from Column C (`SiteCode` in Col A, skipping blank `SiteName` Col B), added `AccountRef` / `AccountNoAlt` support for `LUT_Accnts`, and updated `RFP_Request` active-row checks to respect `RFP Cancel` (Col V) in addition to `RFP Status` (Col W).
+
+---
+
 ## v1.5.2 — 2026-12-09
 
 ### Improved — Faster Read/Write Pipeline (`Code.gs` v2.2.0 + Client Snapshot Cache) & Online Payment **Inspect** Popup
