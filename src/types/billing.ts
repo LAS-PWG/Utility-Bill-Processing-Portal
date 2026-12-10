@@ -226,6 +226,7 @@ export interface BillingWorkspaceSnapshot {
   onlinePaymentRows: OnlinePaymentRecord[];
   onlinePaymentHeaders: string[];
   onlinePaymentTabMissing: boolean;
+  onlinePaymentHeadersEmpty: boolean;
   rfpCount: number;
   migratedCount: number;
   duplicateIndex: Map<string, DuplicateMatch[]>;

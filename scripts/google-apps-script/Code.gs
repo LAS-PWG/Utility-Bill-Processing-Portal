@@ -1,5 +1,5 @@
 /**
- * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.2.0)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.2.1)
  *
  * Single Web App deployment serving TWO strictly isolated Google Spreadsheets:
  *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
@@ -12,12 +12,13 @@
  *        Actions: opsInspect, opsReadSheet, opsReadMultiple, opsAppendRow,
  *                 opsBatchAppendRows, opsUpdateRow, opsDeleteRow
  *
- * Performance & Safety (v2.2.0):
+ * Performance & Safety (v2.2.1):
  *   - Lock-free reads (LockService acquired ONLY for mutating write/delete actions)
  *   - Single-RPC row updates in `opsUpdateRow` (1 `setValues` instead of 17 sequential `setValue` calls)
  *   - Short-TTL ScriptCache (120s) for lookup tabs (`LUT_*`, `Migrated_Bills_2025`), bypassed on manual Sync
  *   - Plain-URL fast path skips redundant `getFormulas`/`getRichTextValues` RPCs when URLs are plain text
  *   - Container-bound fast path (`getActiveSpreadsheet()` when bound to the target file, `openById` otherwise)
+ *   - Auto-initializes Row 1 headers on empty tabs (and optional `createIfMissing`) during append/batch append
  *   - Strict spreadsheet ID isolation per action group & formula-injection sanitization
  *
  * Updating your existing deployment (keeps the EXACT SAME /exec URL — no secret changes needed):
@@ -143,14 +144,15 @@ function doGet(e) {
       ok: true,
       data: {
         service: 'Utility Bills Processing Portal Unified Sheets Bridge',
-        version: '2.1.1',
+        version: '2.2.1',
         userDbSpreadsheetId: USER_DB_SPREADSHEET_ID,
         billingDbSpreadsheetId: BILLING_DB_SPREADSHEET_ID,
         usersSheetName: DEFAULT_USERS_SHEET,
         billingFocusTabs: DEFAULT_BILLING_FOCUS_TABS,
         supportsSyncAll: true,
         supportsOperationalBilling: true,
-        supportsRichTextLinks: true
+        supportsRichTextLinks: true,
+        supportsAutoHeaders: true
       }
     });
   } catch (err) {
@@ -470,14 +472,30 @@ function handleBillingAction_(ss, action, body) {
 
     case 'opsAppendRow': {
       var appendSheetName = String(body.sheetName || '');
-      var appended = appendOperationalRow_(ss, appendSheetName, body.values, body.record, Number(body.headerRowIndex || 0));
+      var appended = appendOperationalRow_(
+        ss,
+        appendSheetName,
+        body.values,
+        body.record,
+        Number(body.headerRowIndex || 0),
+        body.headers,
+        Boolean(body.createIfMissing)
+      );
       invalidateCachedTabPayload_(ss.getId(), appendSheetName);
       return jsonResponse_({ ok: true, data: appended });
     }
 
     case 'opsBatchAppendRows': {
       var batchSheetName = String(body.sheetName || '');
-      var batchResult = batchAppendOperationalRows_(ss, batchSheetName, body.rows, body.records, Number(body.headerRowIndex || 0));
+      var batchResult = batchAppendOperationalRows_(
+        ss,
+        batchSheetName,
+        body.rows,
+        body.records,
+        Number(body.headerRowIndex || 0),
+        body.headers,
+        Boolean(body.createIfMissing)
+      );
       invalidateCachedTabPayload_(ss.getId(), batchSheetName);
       return jsonResponse_({ ok: true, data: batchResult });
     }
@@ -833,11 +851,57 @@ function extractCellUrl_(displayVal, formulaVal, richTextVal) {
   return '';
 }
 
-function appendOperationalRow_(ss, sheetName, values, record, headerRowOverride) {
+function ensureOperationalHeaders_(ss, sheetName, fallbackHeaders, sampleRecord, createIfMissing, headerRowOverride) {
   var sheet = findSheetCaseInsensitive_(ss, sheetName);
-  if (!sheet) throw new Error('Sheet tab not found: ' + sheetName);
+  if (!sheet) {
+    if (createIfMissing && sheetName) {
+      sheet = ss.insertSheet(sheetName);
+    } else {
+      throw new Error('Sheet tab not found: ' + sheetName);
+    }
+  }
+
+  if (sheet.getLastRow() === 0) {
+    var initHeaders = [];
+    if (Array.isArray(fallbackHeaders) && fallbackHeaders.length > 0) {
+      for (var i = 0; i < fallbackHeaders.length; i++) {
+        var h = String(fallbackHeaders[i] || '').trim();
+        if (h) initHeaders.push(h);
+      }
+    }
+    if (initHeaders.length === 0 && sampleRecord && typeof sampleRecord === 'object' && !Array.isArray(sampleRecord)) {
+      initHeaders = Object.keys(sampleRecord).filter(function (k) {
+        return String(k || '').trim() !== '';
+      });
+    }
+    if (initHeaders.length === 0) {
+      throw new Error('Sheet "' + sheet.getName() + '" has no header row yet.');
+    }
+
+    var headerRange = sheet.getRange(1, 1, 1, initHeaders.length);
+    headerRange.setValues([initHeaders]);
+    headerRange.setFontWeight('bold');
+    sheet.setFrozenRows(1);
+    return {
+      sheet: sheet,
+      headerRowIndex: 1,
+      headers: initHeaders,
+      initializedHeaders: true
+    };
+  }
 
   var meta = resolveHeaders_(sheet, headerRowOverride);
+  return {
+    sheet: sheet,
+    headerRowIndex: meta.headerRowIndex,
+    headers: meta.headers,
+    initializedHeaders: false
+  };
+}
+
+function appendOperationalRow_(ss, sheetName, values, record, headerRowOverride, fallbackHeaders, createIfMissing) {
+  var meta = ensureOperationalHeaders_(ss, sheetName, fallbackHeaders, record, createIfMissing, headerRowOverride);
+  var sheet = meta.sheet;
   var rowArray = buildRowArray_(meta.headers, values, record);
   var nextRow = Math.max(sheet.getLastRow() + 1, meta.headerRowIndex + 1);
 
@@ -845,15 +909,16 @@ function appendOperationalRow_(ss, sheetName, values, record, headerRowOverride)
   return {
     created: true,
     sheetName: sheet.getName(),
-    rowIndex: nextRow
+    rowIndex: nextRow,
+    initializedHeaders: meta.initializedHeaders,
+    headers: meta.headers
   };
 }
 
-function batchAppendOperationalRows_(ss, sheetName, rows, records, headerRowOverride) {
-  var sheet = findSheetCaseInsensitive_(ss, sheetName);
-  if (!sheet) throw new Error('Sheet tab not found: ' + sheetName);
-
-  var meta = resolveHeaders_(sheet, headerRowOverride);
+function batchAppendOperationalRows_(ss, sheetName, rows, records, headerRowOverride, fallbackHeaders, createIfMissing) {
+  var sampleRec = Array.isArray(records) && records.length > 0 ? records[0] : null;
+  var meta = ensureOperationalHeaders_(ss, sheetName, fallbackHeaders, sampleRec, createIfMissing, headerRowOverride);
+  var sheet = meta.sheet;
   var built = [];
 
   if (Array.isArray(rows) && rows.length > 0) {
@@ -875,7 +940,9 @@ function batchAppendOperationalRows_(ss, sheetName, rows, records, headerRowOver
     createdCount: built.length,
     sheetName: sheet.getName(),
     startRowIndex: startRow,
-    endRowIndex: startRow + built.length - 1
+    endRowIndex: startRow + built.length - 1,
+    initializedHeaders: meta.initializedHeaders,
+    headers: meta.headers
   };
 }
 

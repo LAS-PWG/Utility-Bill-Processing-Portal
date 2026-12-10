@@ -912,6 +912,9 @@ function buildBillingSnapshotFromTabs(
 
   // 4. Parse Online_Payment tab so SOA records know if they are already queued for online payment
   const onlinePaymentTabMissing = Boolean(onlinePaymentTab?.missing);
+  const onlinePaymentHeadersEmpty = Boolean(
+    !onlinePaymentTabMissing && (!onlinePaymentTab || onlinePaymentTab.headers.length === 0)
+  );
   const onlinePaymentHeaders =
     onlinePaymentTab && onlinePaymentTab.headers.length > 0
       ? onlinePaymentTab.headers
@@ -1402,6 +1405,7 @@ function buildBillingSnapshotFromTabs(
     onlinePaymentRows,
     onlinePaymentHeaders,
     onlinePaymentTabMissing,
+    onlinePaymentHeadersEmpty,
     rfpCount,
     migratedCount,
     duplicateIndex,
@@ -1531,6 +1535,7 @@ export async function appendSoaRecord(
       spreadsheetId,
       sheetName: OPERATIONAL_BILLING_TABS.SOA,
       record,
+      headers: effectiveHeaders,
     });
     return { rowIndex: res.rowIndex };
   }
@@ -1684,7 +1689,8 @@ export async function appendOnlinePaymentRecords(
   records: SoaRecord[],
   liveHeaders: string[],
   actorUsername: string,
-  spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID
+  spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+  options?: { needsHeaderRow?: boolean }
 ): Promise<{ createdCount: number; startRowIndex: number }> {
   if (records.length === 0) {
     return { createdCount: 0, startRowIndex: 2 };
@@ -1706,6 +1712,8 @@ export async function appendOnlinePaymentRecords(
         spreadsheetId,
         sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
         records: payloads,
+        headers: effectiveHeaders,
+        createIfMissing: true,
       }
     );
     return {
@@ -1714,7 +1722,12 @@ export async function appendOnlinePaymentRecords(
     };
   }
 
-  const rowsMatrix = payloads.map((rec) => buildRowValuesFromHeaders(effectiveHeaders, rec));
+  const rowsMatrix: Array<Array<string | number>> = payloads.map((rec) =>
+    buildRowValuesFromHeaders(effectiveHeaders, rec)
+  );
+  if (options?.needsHeaderRow) {
+    rowsMatrix.unshift(effectiveHeaders);
+  }
   const endCol = indexToColumnLetter(effectiveHeaders.length - 1);
   const res = await sheetsOAuthFetch<{ updates?: { updatedRange?: string } }>(
     `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(
@@ -1726,9 +1739,10 @@ export async function appendOnlinePaymentRecords(
     }
   );
   const rangeMatch = /![A-Z]+(\d+)/i.exec(res.updates?.updatedRange || '');
+  const baseRow = rangeMatch ? Number(rangeMatch[1]) : 2;
   return {
     createdCount: payloads.length,
-    startRowIndex: rangeMatch ? Number(rangeMatch[1]) : 2,
+    startRowIndex: options?.needsHeaderRow ? baseRow + 1 : baseRow,
   };
 }
 
@@ -1980,6 +1994,9 @@ export function patchSnapshotAfterAppendOnlinePayments(
     soaAll,
     soaWithoutRfp,
     onlinePaymentRows: [...snapshot.onlinePaymentRows, ...appendedRows],
+    onlinePaymentHeaders: effectiveHeaders,
+    onlinePaymentTabMissing: false,
+    onlinePaymentHeadersEmpty: false,
     loadedAt: new Date().toISOString(),
   };
   return storeBillingSnapshotCache(dbConfig, spreadsheetId, next);

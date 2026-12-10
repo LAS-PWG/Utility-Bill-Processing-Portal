@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
+  Copy,
   ExternalLink,
   Eye,
   Plus,
@@ -9,7 +11,11 @@ import {
   Search,
   X,
 } from 'lucide-react';
-import { BillingWorkspaceSnapshot, SoaRecord } from '../types/billing';
+import {
+  BillingWorkspaceSnapshot,
+  DEFAULT_ONLINE_PAYMENT_HEADERS,
+  SoaRecord,
+} from '../types/billing';
 import { ConfirmDialogState, PortalUser } from '../types/portal';
 import {
   appendOnlinePaymentRecords,
@@ -83,9 +89,20 @@ export function OnlinePaymentWorkbench({
 
   // Inspect detail popup modal before posting
   const [inspectedSoa, setInspectedSoa] = useState<SoaRecord | null>(null);
+  const [copiedHeaders, setCopiedHeaders] = useState(false);
 
   // Right pane search
   const [rightSearch, setRightSearch] = useState('');
+
+  const handleCopyDefaultHeaders = () => {
+    const tsv = DEFAULT_ONLINE_PAYMENT_HEADERS.join('\t');
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(tsv).then(() => {
+        setCopiedHeaders(true);
+        window.setTimeout(() => setCopiedHeaders(false), 2500);
+      });
+    }
+  };
 
   const loadWorkspace = useCallback(
     async (forceRefresh = false) => {
@@ -295,7 +312,8 @@ export function OnlinePaymentWorkbench({
           recordsToAdd,
           snapshot?.onlinePaymentHeaders || [],
           currentUser.username,
-          DEFAULT_OPERATIONAL_SPREADSHEET_ID
+          DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+          { needsHeaderRow: Boolean(snapshot?.onlinePaymentHeadersEmpty) }
         );
         setStatusNotice(
           `Added ${res.createdCount} SOA record${res.createdCount === 1 ? '' : 's'} to Online_Payment.`
@@ -426,18 +444,49 @@ export function OnlinePaymentWorkbench({
         </div>
       )}
 
-      {snapshot?.onlinePaymentTabMissing && (
+      {(snapshot?.onlinePaymentTabMissing || snapshot?.onlinePaymentHeadersEmpty) && (
         <div
-          role="alert"
-          className="mt-3 flex items-center gap-2.5 rounded-md border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-950 shrink-0"
+          role="status"
+          className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-md border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-950 shrink-0"
         >
-          <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700" />
-          <span>
-            The <span className="font-mono font-semibold">Online_Payment</span> worksheet tab was
-            not found in <span className="font-medium">Utility Bill V2027</span>. Create the{' '}
-            <span className="font-mono">Online_Payment</span> tab with column headers, then click{' '}
-            <span className="font-medium">Sync</span>.
-          </span>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700" />
+            <span>
+              {snapshot.onlinePaymentTabMissing ? (
+                <>
+                  The <span className="font-mono font-semibold">Online_Payment</span> tab is not
+                  created yet — posting will auto-create it with Row 1 headers (with{' '}
+                  <span className="font-mono">Code.gs v2.2.1</span>), or create the tab and paste
+                  headers into <span className="font-mono">A1</span>.
+                </>
+              ) : (
+                <>
+                  <span className="font-mono font-semibold">Online_Payment</span> has no header row
+                  yet — posting will auto-write Row 1 headers (with{' '}
+                  <span className="font-mono">Code.gs v2.2.1</span>), or paste them into{' '}
+                  <span className="font-mono">A1</span> now.
+                </>
+              )}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleCopyDefaultHeaders}
+            className="inline-flex items-center gap-1.5 rounded-md border border-amber-400 bg-white px-2.5 py-1 text-xs font-medium text-amber-950 transition-colors hover:bg-amber-100/60 whitespace-nowrap shrink-0"
+          >
+            {copiedHeaders ? (
+              <>
+                <Check className="h-3.5 w-3.5 text-emerald-700" />
+                Copied for A1
+              </>
+            ) : (
+              <>
+                <Copy className="h-3.5 w-3.5" />
+                Copy Row 1 Headers
+              </>
+            )}
+          </button>
         </div>
       )}
 
@@ -572,9 +621,7 @@ export function OnlinePaymentWorkbench({
 
             <button
               type="button"
-              disabled={
-                selectedVisibleRecords.length === 0 || Boolean(snapshot?.onlinePaymentTabMissing)
-              }
+              disabled={selectedVisibleRecords.length === 0}
               onClick={() => requestAddRecordsToOnlinePayment(selectedVisibleRecords)}
               className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap shrink-0 tabular-nums"
             >
@@ -714,12 +761,11 @@ export function OnlinePaymentWorkbench({
                           ) : (
                             <button
                               type="button"
-                              disabled={Boolean(snapshot?.onlinePaymentTabMissing)}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 requestAddRecordsToOnlinePayment([record]);
                               }}
-                              className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-800 transition-colors hover:border-blue-700 hover:text-blue-700 disabled:opacity-40 whitespace-nowrap shrink-0"
+                              className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-800 transition-colors hover:border-blue-700 hover:text-blue-700 whitespace-nowrap shrink-0"
                             >
                               <Plus className="h-3 w-3" />
                               Add
@@ -1137,9 +1183,8 @@ export function OnlinePaymentWorkbench({
                 ) : (
                   <button
                     type="button"
-                    disabled={Boolean(snapshot?.onlinePaymentTabMissing)}
                     onClick={() => requestAddRecordsToOnlinePayment([inspectedSoa])}
-                    className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-4 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-4 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-800 whitespace-nowrap"
                   >
                     <Plus className="h-3.5 w-3.5" />
                     Add to Online Payment
