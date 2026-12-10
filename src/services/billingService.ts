@@ -140,6 +140,45 @@ export function normalizeYearValue(rawYear: string): string {
   return match ? match[1] : (rawYear || '').trim();
 }
 
+export function parseBillMonthValue(raw: string | undefined): string {
+  if (isNotOnBillOrBlank(raw)) return '';
+  const trimmed = (raw || '').trim();
+  const direct = normalizeMonthName(trimmed);
+  if (SOA_MONTH_OPTIONS.some((m) => m.toLowerCase() === direct.toLowerCase())) {
+    return SOA_MONTH_OPTIONS.find((m) => m.toLowerCase() === direct.toLowerCase()) || direct;
+  }
+  // Check if string contains a month name or abbreviation (e.g. "December 2026" or "Dec-2026")
+  const lower = trimmed.toLowerCase();
+  for (const month of SOA_MONTH_OPTIONS) {
+    if (lower.includes(month.toLowerCase()) || lower.includes(month.slice(0, 3).toLowerCase())) {
+      return month;
+    }
+  }
+  // Check if it is a parseable date string (e.g. "12/1/2026")
+  const iso = parseSheetDateToIso(trimmed);
+  if (iso) {
+    const mMatch = /^\d{4}-(\d{2})-/.exec(iso);
+    if (mMatch) {
+      const idx = Number(mMatch[1]) - 1;
+      if (idx >= 0 && idx < 12) return SOA_MONTH_OPTIONS[idx];
+    }
+  }
+  return '';
+}
+
+export function parseBillYearValue(raw: string | undefined): string {
+  if (isNotOnBillOrBlank(raw)) return '';
+  const trimmed = (raw || '').trim();
+  const yrMatch = /\b(20\d{2})\b/.exec(trimmed);
+  if (yrMatch) return yrMatch[1];
+  const iso = parseSheetDateToIso(trimmed);
+  if (iso) {
+    const isoMatch = /^(\d{4})-/.exec(iso);
+    if (isoMatch) return isoMatch[1];
+  }
+  return '';
+}
+
 export function normalizeTypeKey(rawType: string): string {
   return (rawType || '').trim().toLowerCase();
 }
@@ -435,6 +474,33 @@ function getCellByAliases(
     }
   }
   return '';
+}
+
+function getCellByAliasesOrIndex(
+  row: RawSheetRow,
+  headerIndex: Map<string, number>,
+  aliases: string[],
+  fallbackIndex: number,
+  preferLink = false
+): string {
+  for (const alias of aliases) {
+    const idx = headerIndex.get(normalizeHeader(alias));
+    if (idx !== undefined) {
+      if (preferLink && row.links && row.links[String(idx)]) {
+        return row.links[String(idx)];
+      }
+      const val = (row.values[idx] || '').trim();
+      if (val) return val;
+      if (row.links && row.links[String(idx)]) {
+        return row.links[String(idx)];
+      }
+      return '';
+    }
+  }
+  if (preferLink && row.links && row.links[String(fallbackIndex)]) {
+    return row.links[String(fallbackIndex)];
+  }
+  return (row.values[fallbackIndex] || '').trim();
 }
 
 function addDuplicateToIndex(
@@ -989,7 +1055,7 @@ export async function fetchBillingWorkspaceSnapshot(
     }
   }
 
-  // 7. Parse For_Process tab (read-only QUERY-generated tab, A:P)
+  // 7. Parse For_Process tab (read-only QUERY-generated tab, A:R with Col E = Bill Month & Col F = Bill Year)
   const forProcessAll: ForProcessItem[] = [];
   const defaultTransactionType = transactionTypes[0] || 'Bills';
 
@@ -1003,32 +1069,51 @@ export async function fetchBillingWorkspaceSnapshot(
       const compositeAccount = getCellByAliases(row, hIdx, ['Account Number']) || pos(row, 1);
       const driveLink =
         getCellByAliases(row, hIdx, ['Drive Folder Link', 'Link'], true) || pos(row, 2);
+
+      // Inserted columns after C: Col E (index 4) = Bill Month, Col F (index 5) = Bill Year
+      const rawBillMonth = getCellByAliasesOrIndex(
+        row,
+        hIdx,
+        ['Bill Month', 'Billing Month', 'BillMonth', 'Month'],
+        4
+      );
+      const rawBillYear = getCellByAliasesOrIndex(
+        row,
+        hIdx,
+        ['Bill Year', 'Billing Year', 'BillYear', 'Year'],
+        5
+      );
+
+      // Header-mapped reads automatically follow the shifted columns after C; positional fallbacks shifted +2
       const accountNo =
-        getCellByAliases(row, hIdx, ['AccountNo', 'Account No']) ||
+        getCellByAliases(row, hIdx, ['AccountNo', 'Account No', 'Account_No']) ||
         extractBaseAccountNo(compositeAccount);
-      const site = getCellByAliases(row, hIdx, ['Site']) || pos(row, 4);
-      const payee = getCellByAliases(row, hIdx, ['Payee', 'Biller']) || pos(row, 5);
+      const site = getCellByAliases(row, hIdx, ['Site', 'Site Code']) || pos(row, 6);
+      const payee =
+        getCellByAliases(row, hIdx, ['Payee', 'Biller', 'Utility', 'Provider']) || pos(row, 7);
       const developer =
         getCellByAliases(row, hIdx, ['Developer']) ||
-        pos(row, 6) ||
+        pos(row, 8) ||
         (site ? siteDeveloperMap.get(site.toLowerCase()) || '' : '');
 
       if (!requestId && !accountNo && !compositeAccount) continue;
 
-      const rawCycleFrom = getCellByAliases(row, hIdx, ['Cycle From']) || pos(row, 7);
-      const rawCycleTo = getCellByAliases(row, hIdx, ['Cycle To']) || pos(row, 8);
-      const rawAiDueDate = getCellByAliases(row, hIdx, ['AI Due Date', 'Due Date']) || pos(row, 9);
-      const rawGracePeriod = getCellByAliases(row, hIdx, ['Grace Period']) || pos(row, 10);
-      const rawConsumption = getCellByAliases(row, hIdx, ['Consumption']) || pos(row, 11);
-      const rawArrears = getCellByAliases(row, hIdx, ['Arrears', 'Arrear']) || pos(row, 12);
+      const rawCycleFrom = getCellByAliases(row, hIdx, ['Cycle From', 'From']) || pos(row, 9);
+      const rawCycleTo = getCellByAliases(row, hIdx, ['Cycle To', 'To']) || pos(row, 10);
+      const rawAiDueDate = getCellByAliases(row, hIdx, ['AI Due Date', 'Due Date']) || pos(row, 11);
+      const rawGracePeriod = getCellByAliases(row, hIdx, ['Grace Period']) || pos(row, 12);
+      const rawConsumption = getCellByAliases(row, hIdx, ['Consumption']) || pos(row, 13);
+      const rawArrears = getCellByAliases(row, hIdx, ['Arrears', 'Arrear']) || pos(row, 14);
       const rawCurrentAmount =
-        getCellByAliases(row, hIdx, ['Current Amount', 'Current Due']) || pos(row, 13);
+        getCellByAliases(row, hIdx, ['Current Amount', 'Current Due']) || pos(row, 15);
       const rawTotalAmount =
-        getCellByAliases(row, hIdx, ['Total Amount', 'Total Due']) || pos(row, 14);
+        getCellByAliases(row, hIdx, ['Total Amount', 'Total Due']) || pos(row, 16);
       const rawAmountBeforeDue =
-        getCellByAliases(row, hIdx, ['Amount Before Due']) || pos(row, 15);
+        getCellByAliases(row, hIdx, ['Amount Before Due', 'Before Due']) || pos(row, 17);
 
       const unreadableFields: string[] = [];
+      if (isUnreadableText(rawBillMonth)) unreadableFields.push('Month');
+      if (isUnreadableText(rawBillYear)) unreadableFields.push('Year');
       if (isUnreadableText(rawCycleFrom)) unreadableFields.push('From');
       if (isUnreadableText(rawCycleTo)) unreadableFields.push('To');
       if (isUnreadableText(rawAiDueDate)) unreadableFields.push('Due Date');
@@ -1050,12 +1135,23 @@ export async function fetchBillingWorkspaceSnapshot(
       const prefillAmountBeforeDue = parseMoneyString(rawAmountBeforeDue);
       const prefillTotalDue = parseMoneyString(rawTotalAmount);
 
-      const { year: inferredYear, month: inferredMonth } = inferPeriodFromForProcess(
+      // Authoritative Bill Month (Col E) and Bill Year (Col F); leave blank if explicitly UNREADABLE,
+      // and fall back to date/Request ID inference only when Bill Month/Year cell is empty.
+      const fallbackPeriod = inferPeriodFromForProcess(
         requestId,
         prefillTo,
         prefillDueDate,
         prefillFrom
       );
+      const parsedBillMonth = parseBillMonthValue(rawBillMonth);
+      const parsedBillYear = parseBillYearValue(rawBillYear);
+
+      const inferredMonth = isUnreadableText(rawBillMonth)
+        ? ''
+        : parsedBillMonth || fallbackPeriod.month;
+      const inferredYear = isUnreadableText(rawBillYear)
+        ? ''
+        : parsedBillYear || fallbackPeriod.year;
       const inferredType = defaultTransactionType;
 
       // Arithmetic anomaly detection
@@ -1102,6 +1198,8 @@ export async function fetchBillingWorkspaceSnapshot(
         payee,
         developer,
         recommendedPayType: lookupRecommendedPayMethod(payee, recommendedPayMethodMap),
+        rawBillMonth,
+        rawBillYear,
         rawCycleFrom,
         rawCycleTo,
         rawAiDueDate,

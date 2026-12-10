@@ -4,6 +4,17 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 
 ---
 
+## v1.5.1 — 2026-12-09
+
+### Updated — `For_Process` Inserted Columns (`E: Bill Month`, `F: Bill Year`) & Shifted Data Alignment
+- **Authoritative Bill Period (`src/services/billingService.ts`, `src/types/billing.ts`)**
+  - Updated `For_Process` parsing to read **`Bill Month` (Column E)** and **`Bill Year` (Column F)** directly (via header lookup with Col E/F fallback) and use them as the authoritative SOA **Month** and **Year** for prefill, queue display, and 4-key duplicate detection (`Account No + Year + Month + Type`).
+  - Preserves blank/unreadable behavior if `Bill Month` or `Bill Year` is marked `UNREADABLE` (highlighted in the SOA editor), falling back to date/Request ID inference only when a cell is blank.
+- **Shifted Column Alignment (`src/services/billingService.ts`, `src/components/SoaProcessingWorkbench.tsx`)**
+  - Header-mapped reads dynamically track all columns shifted after Column C (`AccountNo`, `Site`, `Payee`, `Developer`, `Cycle From`, `Cycle To`, `AI Due Date`, `Grace Period`, `Consumption`, `Arrears`, `Current Amount`, `Total Amount`, `Amount Before Due`), with positional fallbacks shifted `+2` accordingly.
+
+---
+
 ## v1.5.0 — 2026-12-09
 
 ### Added — `LUT_Dropdown` Driven Lookups, `Payee` in `SOA`, and **Online Payment** Tab (`Online_Payment`)

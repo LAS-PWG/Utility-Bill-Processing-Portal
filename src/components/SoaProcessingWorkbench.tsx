@@ -739,7 +739,7 @@ export function SoaProcessingWorkbench({
                             {item.accountNo || item.compositeAccount}
                           </span>
                           <span className="text-[11px] font-medium text-slate-600 tabular-nums whitespace-nowrap shrink-0">
-                            {item.inferredMonth} {item.inferredYear}
+                            {[item.inferredMonth, item.inferredYear].filter(Boolean).join(' ') || 'Period blank'}
                           </span>
                         </div>
                         <div className="mt-0.5 flex items-baseline justify-between gap-2 text-xs">
@@ -841,7 +841,7 @@ export function SoaProcessingWorkbench({
                             {item.accountNo}
                           </span>
                           <span className="text-[11px] font-medium text-slate-600 tabular-nums whitespace-nowrap shrink-0">
-                            {item.inferredMonth} {item.inferredYear}
+                            {[item.inferredMonth, item.inferredYear].filter(Boolean).join(' ') || 'Period blank'}
                           </span>
                         </div>
                         <div className="mt-0.5 flex items-baseline justify-between gap-2 text-xs">
@@ -1310,8 +1310,17 @@ export function SoaProcessingWorkbench({
                           max={2099}
                           value={form.year}
                           onChange={(e) => updateField('year', e.target.value)}
-                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                          className={`mt-1 w-full rounded-md border bg-white px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700 ${
+                            unreadableFieldSet.has('Year') && !form.year
+                              ? 'border-amber-400 bg-amber-50/40'
+                              : 'border-slate-300'
+                          }`}
                         />
+                        {unreadableFieldSet.has('Year') && !form.year && (
+                          <p className="mt-0.5 text-[11px] text-amber-700">
+                            Left blank — Bill Year was UNREADABLE
+                          </p>
+                        )}
                       </div>
 
                       {/* Month */}
@@ -1326,14 +1335,24 @@ export function SoaProcessingWorkbench({
                           id="soa-month"
                           value={form.month}
                           onChange={(e) => updateField('month', e.target.value)}
-                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                          className={`mt-1 w-full rounded-md border bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700 ${
+                            unreadableFieldSet.has('Month') && !form.month
+                              ? 'border-amber-400 bg-amber-50/40'
+                              : 'border-slate-300'
+                          }`}
                         >
+                          {!form.month && <option value="">Select month...</option>}
                           {SOA_MONTH_OPTIONS.map((m) => (
                             <option key={m} value={m}>
                               {m}
                             </option>
                           ))}
                         </select>
+                        {unreadableFieldSet.has('Month') && !form.month && (
+                          <p className="mt-0.5 text-[11px] text-amber-700">
+                            Left blank — Bill Month was UNREADABLE
+                          </p>
+                        )}
                       </div>
 
                       {/* Account No */}

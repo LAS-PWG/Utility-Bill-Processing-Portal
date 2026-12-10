@@ -104,6 +104,8 @@ export interface ForProcessItem {
   developer: string;
   recommendedPayType: string;
   // Raw sheet display strings (for audit reference)
+  rawBillMonth: string;
+  rawBillYear: string;
   rawCycleFrom: string;
   rawCycleTo: string;
   rawAiDueDate: string;
