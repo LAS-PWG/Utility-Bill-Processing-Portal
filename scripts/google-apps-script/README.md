@@ -1,4 +1,4 @@
-# Unified Google Apps Script Database Bridge (`Code.gs` v2.4.1)
+# Unified Google Apps Script Database Bridge (`Code.gs` v2.4.2)
 
 This single Apps Script Web App (`Code.gs`) lets static deployments (such as **GitHub Pages**) securely read and write THREE strictly isolated Google Spreadsheets under **one** `/exec` URL (`VITE_APPS_SCRIPT_URL`):
 
@@ -20,8 +20,8 @@ This single Apps Script Web App (`Code.gs`) lets static deployments (such as **G
 
 ## Updating an Existing Deployment (Keeps the Exact Same `/exec` URL)
 
-1. Paste the updated `Code.gs` (`v2.4.1` — 3-spreadsheet isolation, safe additive header updating via `syncMissingHeaders_`/`opsSyncHeaders`/`syncAllPortalHeaders`, server-side read-only guard on `For_Process` & lookup tabs, 10x faster clustered `opsBatchUpdateRows`, chunked 120s lookup `ScriptCache`, execution-scoped `Spreadsheet` memoization, exact `TextFinder` revert lookup, 1–14d audit read window fix, blank-cell rollback fix, frozen-row-safe deletion, and formula-grid-safe `RFP_Request` inserts) into Apps Script and click **Save**.
+1. Paste the updated `Code.gs` (`v2.4.2` — includes dedicated `analyzeLutDropdownColKtoO()` / `opsInspectLutKtoO` for `LUT_Dropdown` Columns K:O + expanded 500-row / 100-distinct-values `LUT_*` inspection, plus 3-spreadsheet isolation, safe additive header sync, read-only tab guards, clustered `opsBatchUpdateRows`, chunked 120s lookup cache, and conflict-checked audit revert) into Apps Script and click **Save**.
 2. Confirm your deployer Google account has **Editor** access to the dedicated Change Log spreadsheet (`1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY`).
 3. Select `setupDailyChangeLogPruneTrigger` in the editor toolbar and click **Run** once to verify/sync portal headers, initialize `Audit_Change_Log`, and schedule automatic daily 2:00 AM pruning.
 4. Click **Deploy → Manage deployments → Edit (pencil icon)** → choose **New version** → click **Deploy**.
-5. Your existing `VITE_APPS_SCRIPT_URL` remains unchanged — refresh the portal to use `v2.4.1` immediately.
+5. Your existing `VITE_APPS_SCRIPT_URL` remains unchanged — refresh the portal to use `v2.4.2` immediately (you can also run `analyzeLutDropdownColKtoO` in the editor to dump `LUT_Dropdown` Columns K:O directly to Execution Log).

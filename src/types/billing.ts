@@ -7,6 +7,7 @@ export const OPERATIONAL_BILLING_TABS = {
   CV_OR: 'CV_OR',
   IR_SITE_SUB: 'IR_SiteSub',
   LUT_ACCNTS: 'LUT_Accnts',
+  LUT_ACCNT_USAGE: 'LUT_AccntUsage',
   LUT_SITES: 'LUT_Sites',
   LUT_DROPDOWN: 'LUT_Dropdown',
 } as const;
@@ -249,6 +250,7 @@ export interface RfpRecord {
   cvNumber: string;
   cvDate: string;
   paymentDate: string;
+  expectedEbanking: string;
   isCancelled: boolean;
   isOnlineLiquidation: boolean;
 }
@@ -298,6 +300,8 @@ export interface RfpBatchGroup {
   cvNumber: string;
   cvDate: string;
   paymentDate: string;
+  expectedEbanking: string;
+  cancelReason: string;
   stage: RfpStage;
   rows: RfpRecord[];
   orReceipts: CvOrRecord[];
@@ -312,12 +316,15 @@ export interface AccountLedgerRow {
   periodLabel: string;
   cycleFrom: string;
   cycleTo: string;
+  dueDate: string;
+  siteSubDate: string;
   consumption: string;
   amount: string;
   rfpNo: string;
   rfpDate: string;
   cvNo: string;
   cvDate: string;
+  paymentDate: string;
   orSummary: string;
   status: string;
   isCurrentTarget?: boolean;
@@ -347,6 +354,7 @@ export interface CreateRfpPayload {
   rfpDate: string;
   payType: string;
   sourceKind: 'soa_regular' | 'online_liquidation';
+  expectedEbanking?: string;
   lines: CreateRfpLineInput[];
 }
 
@@ -363,12 +371,29 @@ export interface PayMethodLookupEntry {
   payMethod: string;
 }
 
+export interface RfpFormatTemplate {
+  id: string;
+  label: string;
+  categoryHint: 'electricity' | 'water' | 'streetlights' | 'general';
+  template: string;
+}
+
+export interface EBankingLookupEntry {
+  remark: string;
+  accountName: string;
+  accountNo: string;
+}
+
 export interface AccountLookupEntry {
   accountNo: string;
   compositeAccount: string;
   site: string;
   payee: string;
   developer: string;
+  accountType?: string;
+  group?: string;
+  serviceRate?: string;
+  usedFor?: string;
 }
 
 export interface SoaFormValues {
@@ -460,5 +485,7 @@ export interface BillingWorkspaceSnapshot {
   transactionTypes: string[];
   recommendedPayMethodMap: Record<string, string>;
   payMethodLookups: PayMethodLookupEntry[];
+  rfpFormatTemplates: RfpFormatTemplate[];
+  ebankingLookups: EBankingLookupEntry[];
   loadedAt: string;
 }

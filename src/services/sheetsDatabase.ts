@@ -914,7 +914,8 @@ export async function inspectOperationalSpreadsheet(
     const query = existingTargets
       .map((t) => {
         const title = t.matched!.title.replace(/'/g, "''");
-        return `ranges=${encodeURIComponent(`'${title}'!A1:AZ100`)}`;
+        const isLookup = t.matched!.title.trim().toLowerCase().startsWith('lut_');
+        return `ranges=${encodeURIComponent(`'${title}'!A1:AZ${isLookup ? 500 : 100}`)}`;
       })
       .join('&');
 
@@ -959,9 +960,11 @@ export async function inspectOperationalSpreadsheet(
       .slice(headerIdx + 1)
       .filter((r) => r.some((cell) => (cell || '').trim() !== ''));
 
+    const isLookupTab = target.matched.title.trim().toLowerCase().startsWith('lut_');
+    const distinctCap = isLookupTab ? 100 : 12;
     const maxCols = Math.max(
       headerRow.length,
-      ...dataRows.slice(0, 50).map((r) => r.length)
+      ...dataRows.slice(0, isLookupTab ? 200 : 50).map((r) => r.length)
     );
 
     const columns: OperationalColumnProfile[] = [];
@@ -975,8 +978,8 @@ export async function inspectOperationalSpreadsheet(
 
       const uniqueSet = new Set(colValues);
       const distinctValues =
-        uniqueSet.size > 0 && uniqueSet.size <= 12
-          ? Array.from(uniqueSet).slice(0, 12)
+        uniqueSet.size > 0 && uniqueSet.size <= distinctCap
+          ? Array.from(uniqueSet).slice(0, distinctCap)
           : undefined;
 
       columns.push({
@@ -985,7 +988,7 @@ export async function inspectOperationalSpreadsheet(
         inferredType: inferColumnType(colValues),
         nonEmptyCount: colValues.length,
         distinctValues,
-        samples: colValues.slice(0, 3),
+        samples: colValues.slice(0, isLookupTab ? 10 : 3),
       });
     }
 

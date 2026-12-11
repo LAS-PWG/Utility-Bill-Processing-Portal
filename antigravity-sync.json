@@ -84,6 +84,7 @@
         "CV_OR",
         "Migrated_Bills_2025",
         "LUT_Accnts",
+        "LUT_AccntUsage",
         "LUT_Sites",
         "LUT_Dropdown",
         "IR_SiteSub"
@@ -227,6 +228,27 @@
             "User"
           ]
         },
+        "LUT_AccntUsage": {
+          "columns": ["Date", "Account ID", "AccountNo", "Used For"]
+        },
+        "LUT_Dropdown": {
+          "columns": {
+            "A": "Transaction Type",
+            "F": "Bill Months",
+            "H": "Biller",
+            "I": "Suggested Pay Type",
+            "K_to_O": ["RFP Format", "EBanking Remark", "Ebanking Name", "EBanking Account"]
+          },
+          "rfpFormatTemplates": [
+            "SME COMPANY USE ELECTRICITY EXPENSE AT [SITE] / FOR: [YEAR][MONTH] / ACCOUNT NUMBER:",
+            "SME COMPANY USE WATER EXPENSE AT [SITE] / FOR: [YEAR][MONTH] / ACCOUNT NUMBER:",
+            "SME STREETLIGHTS EXPENSE AT [SITE] / FOR: [YEAR][MONTH] / ACCOUNT NUMBER:"
+          ],
+          "ebankingAccounts": [
+            { "remark": "EO Funds", "accountName": "JONATHAN MERQUIADO", "accountNo": "6583922148520" },
+            { "remark": "ELouie Payroll", "accountName": "LOUIE SARMIENTO", "accountNo": "6583796473690" }
+          ]
+        },
         "IR_SiteSub": {
           "columns": [
             "Request ID",
@@ -246,7 +268,7 @@
           ]
         }
       },
-      "appsScriptBridge": "scripts/google-apps-script/Code.gs (unified v2.4.1: 3-spreadsheet strict isolation, safe additive header sync, server-side read-only tab guards, 10x faster clustered opsBatchUpdateRows, chunked 120s ScriptCache up to 340KB, execution-scoped spreadsheet memoization, exact TextFinder revert lookup + blank-cell rollback fix, 1-14d read window fix, frozen-row-safe deletion, formula-grid-safe RFP_Request inserts, SpreadsheetApp.flush under tryLock)",
+      "appsScriptBridge": "scripts/google-apps-script/Code.gs (unified v2.4.2: 3-spreadsheet strict isolation, dedicated LUT_Dropdown Col K:O analyzer analyzeLutDropdownColKtoO/opsInspectLutKtoO + 500-row/100-distinct LUT_* inspection, safe additive header sync, server-side read-only tab guards, 10x faster clustered opsBatchUpdateRows, chunked 120s ScriptCache up to 340KB, execution-scoped spreadsheet memoization, exact TextFinder revert lookup + blank-cell rollback fix, 1-14d read window fix, frozen-row-safe deletion, formula-grid-safe RFP_Request inserts, SpreadsheetApp.flush under tryLock)",
       "accessStatus": "private_served_by_unified_apps_script",
       "inspectorComponent": "src/components/OperationalSheetInspector.tsx",
       "workbenchComponent": "src/components/SoaProcessingWorkbench.tsx",
@@ -268,7 +290,7 @@
         "max": 14,
         "default": 14
       },
-      "status": "implemented_hardened_awaiting_code_gs_v2_4_1_deploy_and_trigger"
+      "status": "implemented_hardened_awaiting_code_gs_v2_4_2_deploy_and_trigger"
     }
   },
   "security": {
@@ -331,6 +353,10 @@
     "regularCvChequeReleaseAndMultiOrEncoding": true,
     "onlineLiquidationCvOnlyRelease": true,
     "halfLetterPrintableAccountLedgerAndMultiAccountSummary": true,
+    "corporateThreeFormHalfLetterRfpPacket": true,
+    "lutDropdownRfpFormatAndEbankingIntegration": true,
+    "rfpTypeChequeOrEbankingWithRemarkLookup": true,
+    "cancelledRfpHistoricalRegisterAndAutomaticSoaReturn": true,
     "soaLiveDisbursementLifecycleStatuses": true
   },
   "accessLevels": [
@@ -414,7 +440,7 @@
     }
   },
   "pendingUserActions": [
-    "Paste & republish Code.gs v2.4.1 (Deploy -> Manage deployments -> Edit -> New version -> Deploy; keeps the same /exec URL)",
+    "Paste & republish Code.gs v2.4.2 (if not already deployed — Deploy -> Manage deployments -> Edit -> New version -> Deploy; keeps the same /exec URL)",
     "Verify the Google account running Code.gs has Editor access to the dedicated Change Log spreadsheet (1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY)",
     "Run setupDailyChangeLogPruneTrigger() once from the Apps Script editor to verify/sync portal headers, initialize Audit_Change_Log, and enable the automatic daily 14-day retention pruner"
   ],

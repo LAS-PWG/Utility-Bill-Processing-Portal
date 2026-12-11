@@ -1,5 +1,5 @@
 /**
- * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.4.1)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.4.2)
  *
  * Single Web App deployment serving THREE strictly isolated Google Spreadsheets:
  *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
@@ -10,8 +10,9 @@
  *   2. Operational Billing DB:  1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc
  *        Focus Tabs: For_Process (READ-ONLY), SOA, Online_Payment, RFP_Request, CV_OR,
  *                    Migrated_Bills_2025, IR_SiteSub, LUT_*
- *        Actions: opsInspect (whole workbook), opsReadSheet, opsReadMultiple, opsAppendRow,
- *                 opsBatchAppendRows, opsUpdateRow, opsBatchUpdateRows, opsDeleteRow, opsSyncHeaders
+ *        Actions: opsInspect (whole workbook), opsInspectLutKtoO (LUT_Dropdown K:O),
+ *                 opsReadSheet, opsReadMultiple, opsAppendRow, opsBatchAppendRows,
+ *                 opsUpdateRow, opsBatchUpdateRows, opsDeleteRow, opsSyncHeaders
  *
  *   3. Dedicated Audit & Change Log DB: 1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY
  *        Tab: Audit_Change_Log (7-14 day rolling retention, daily pruning & safe revert)
@@ -130,6 +131,7 @@ var READ_ONLY_ACTIONS = {
   readUsers: true,
   readAccessDefaults: true,
   opsInspect: true,
+  opsInspectLutKtoO: true,
   opsReadSheet: true,
   opsReadMultiple: true,
   auditReadLogs: true
@@ -137,6 +139,7 @@ var READ_ONLY_ACTIONS = {
 
 var BILLING_ACTIONS = {
   opsInspect: true,
+  opsInspectLutKtoO: true,
   opsReadSheet: true,
   opsReadMultiple: true,
   opsAppendRow: true,
@@ -227,6 +230,17 @@ function testInspectOperationalSheet() {
 }
 
 /**
+ * Manual utility callable from the Apps Script editor to specifically analyze
+ * `LUT_Dropdown` Columns K through O (headers, formulas, distinct values, and row-by-row mappings).
+ */
+function analyzeLutDropdownColKtoO() {
+  var ss = openSpreadsheetFast_(BILLING_DB_SPREADSHEET_ID);
+  var report = inspectLutDropdownRange_(ss, 11, 15); // Col K (11) to Col O (15)
+  Logger.log(JSON.stringify(report, null, 2));
+  return report;
+}
+
+/**
  * Quick benchmark helper callable from the Apps Script editor to verify SOA sync speed.
  */
 function testBenchmarkSoaSync() {
@@ -254,12 +268,16 @@ function doGet(e) {
       var billingSs = openSpreadsheetFast_(BILLING_DB_SPREADSHEET_ID);
       return jsonResponse_({ ok: true, data: inspectOperational_(billingSs, requestedTabs) });
     }
+    if (action === 'opsInspectLutKtoO') {
+      var lutSs = openSpreadsheetFast_(BILLING_DB_SPREADSHEET_ID);
+      return jsonResponse_({ ok: true, data: inspectLutDropdownRange_(lutSs, 11, 15) });
+    }
 
     return jsonResponse_({
       ok: true,
       data: {
         service: 'Utility Bills Processing Portal Unified Sheets Bridge',
-        version: '2.4.1',
+        version: '2.4.2',
         userDbSpreadsheetId: USER_DB_SPREADSHEET_ID,
         billingDbSpreadsheetId: BILLING_DB_SPREADSHEET_ID,
         auditLogSpreadsheetId: AUDIT_LOG_SPREADSHEET_ID,
@@ -630,6 +648,12 @@ function handleBillingAction_(ss, action, body) {
         ? body.tabs
         : null;
       return jsonResponse_({ ok: true, data: inspectOperational_(ss, tabs) });
+    }
+
+    case 'opsInspectLutKtoO': {
+      var startCol = Math.max(1, Number(body.startCol || 11)); // Col K = 11
+      var endCol = Math.max(startCol, Number(body.endCol || 15)); // Col O = 15
+      return jsonResponse_({ ok: true, data: inspectLutDropdownRange_(ss, startCol, endCol) });
     }
 
     case 'opsReadSheet': {
@@ -1496,7 +1520,18 @@ function inspectOperational_(ss, requestedTabs) {
 
     var lastRow = sheet.getLastRow();
     var lastCol = sheet.getLastColumn();
-    if (lastRow === 0 || lastCol === 0) {
+    var maxRows = sheet.getMaxRows();
+    var maxCols = sheet.getMaxColumns();
+    var normSheetName = sheet.getName().trim().toLowerCase();
+    var isLookupTab = normSheetName.indexOf('lut_') === 0;
+    var isLutDropdown = normSheetName === 'lut_dropdown';
+
+    // For LUT_Dropdown and other LUT_* tabs, probe deeper rows (up to 500) and guarantee scanning
+    // at least through Column O / Z (up to maxCols) so sparse/newly added columns (e.g. K:O) are never missed.
+    var effectiveLastRow = isLookupTab ? Math.min(Math.max(lastRow, 200), maxRows) : lastRow;
+    var effectiveLastCol = isLutDropdown ? Math.min(Math.max(lastCol, 15), maxCols) : lastCol;
+
+    if (effectiveLastRow === 0 || effectiveLastCol === 0) {
       return {
         sheetName: sheet.getName(),
         found: true,
@@ -1508,8 +1543,9 @@ function inspectOperational_(ss, requestedTabs) {
       };
     }
 
-    var sampleRowCount = Math.min(lastRow, 100);
-    var sampleColCount = Math.min(lastCol, 60);
+    var sampleRowCount = Math.min(effectiveLastRow, isLookupTab ? 500 : 100);
+    var sampleColCount = Math.min(effectiveLastCol, 60);
+    var distinctCap = isLookupTab ? 100 : 12;
     var range = sheet.getRange(1, 1, sampleRowCount, sampleColCount);
     var displayRows = range.getDisplayValues();
     var formulaRows = sampleRowCount > 1 ? range.getFormulas() : [];
@@ -1554,7 +1590,7 @@ function inspectOperational_(ss, requestedTabs) {
         if (!uniqueMap[colValues[u]]) {
           uniqueMap[colValues[u]] = true;
           uniqueList.push(colValues[u]);
-          if (uniqueList.length > 13) break;
+          if (uniqueList.length > distinctCap + 1) break;
         }
       }
 
@@ -1564,25 +1600,31 @@ function inspectOperational_(ss, requestedTabs) {
         inferredType: inferColumnType_(colValues),
         nonEmptyCount: colValues.length,
         hasFormulas: hasFormula,
-        samples: colValues.slice(0, 3)
+        samples: colValues.slice(0, isLookupTab ? 10 : 3)
       };
 
-      if (uniqueList.length > 0 && uniqueList.length <= 12) {
+      if (uniqueList.length > 0 && uniqueList.length <= distinctCap) {
         colProfile.distinctValues = uniqueList;
       }
 
       columns.push(colProfile);
     }
 
-    return {
+    var tabResult = {
       sheetName: sheet.getName(),
       found: true,
       gridRowCount: lastRow,
-      gridColumnCount: lastCol,
+      gridColumnCount: Math.max(lastCol, effectiveLastCol),
       headerRowIndex: headerIdx + 1,
       sampledDataRows: dataDisplayRows.length,
       columns: columns
     };
+
+    if (isLutDropdown) {
+      tabResult.colKtoO = extractRangeColumnDetails_(displayRows, formulaRows, headerIdx, 10, 14);
+    }
+
+    return tabResult;
   });
 
   var freq = {};
@@ -1614,6 +1656,127 @@ function inspectOperational_(ss, requestedTabs) {
     allTabs: allTabs,
     focusTabs: focusTabs,
     sharedHeaders: sharedHeaders,
+    analyzedAt: new Date().toISOString()
+  };
+}
+
+/**
+ * Extracts full column metadata + row-aligned records for a specific 0-based column slice
+ * (e.g., Col K..O = indices 10..14) from already-fetched display/formula matrices.
+ */
+function extractRangeColumnDetails_(displayRows, formulaRows, headerIdx, startColIdx, endColIdx) {
+  var headerRow = displayRows[headerIdx] || [];
+  var cols = [];
+  var rows = [];
+
+  for (var c = startColIdx; c <= endColIdx; c++) {
+    var letter = indexToColumnLetter_(c);
+    var headerText = String(headerRow[c] || '').trim();
+    var values = [];
+    var uniqueMap = {};
+    var distinctValues = [];
+    var formulaSamples = [];
+
+    for (var r = headerIdx + 1; r < displayRows.length; r++) {
+      var disp = String((displayRows[r] && displayRows[r][c]) || '').trim();
+      var form = String((formulaRows[r] && formulaRows[r][c]) || '').trim();
+      if (disp !== '') {
+        values.push(disp);
+        if (!uniqueMap[disp]) {
+          uniqueMap[disp] = true;
+          distinctValues.push(disp);
+        }
+      }
+      if (form.indexOf('=') === 0 && formulaSamples.length < 3) {
+        formulaSamples.push(form);
+      }
+    }
+
+    cols.push({
+      columnLetter: letter,
+      header: headerText || '(Empty Header ' + letter + ')',
+      inferredType: inferColumnType_(values),
+      nonEmptyCount: values.length,
+      hasFormulas: formulaSamples.length > 0,
+      formulaSamples: formulaSamples,
+      distinctValues: distinctValues
+    });
+  }
+
+  for (var r2 = headerIdx + 1; r2 < displayRows.length; r2++) {
+    var rowObj = { rowIndex: r2 + 1 };
+    var anyPopulated = false;
+    for (var c2 = startColIdx; c2 <= endColIdx; c2++) {
+      var l2 = indexToColumnLetter_(c2);
+      var h2 = String(headerRow[c2] || '').trim() || ('Col_' + l2);
+      var v2 = String((displayRows[r2] && displayRows[r2][c2]) || '').trim();
+      if (v2 !== '') anyPopulated = true;
+      rowObj[h2] = v2;
+    }
+    if (anyPopulated) {
+      rows.push(rowObj);
+    }
+  }
+
+  return {
+    range: indexToColumnLetter_(startColIdx) + ':' + indexToColumnLetter_(endColIdx),
+    headerRowIndex: headerIdx + 1,
+    columns: cols,
+    rowCount: rows.length,
+    rows: rows
+  };
+}
+
+/**
+ * Directly inspects `LUT_Dropdown` for a 1-based column span (default Col K=11 to Col O=15).
+ */
+function inspectLutDropdownRange_(ss, startCol1Based, endCol1Based) {
+  var sheet = findSheetCaseInsensitive_(ss, 'LUT_Dropdown');
+  if (!sheet) {
+    throw new Error('Sheet tab "LUT_Dropdown" not found in spreadsheet ' + ss.getId() + '.');
+  }
+  var maxRows = sheet.getMaxRows();
+  var maxCols = sheet.getMaxColumns();
+  var lastRow = sheet.getLastRow();
+  var probeRows = Math.min(Math.max(lastRow, 200), maxRows, 500);
+  var probeCols = Math.min(Math.max(sheet.getLastColumn(), endCol1Based), maxCols);
+
+  if (probeRows === 0 || probeCols < startCol1Based) {
+    return {
+      spreadsheetId: ss.getId(),
+      sheetName: sheet.getName(),
+      range: indexToColumnLetter_(startCol1Based - 1) + ':' + indexToColumnLetter_(endCol1Based - 1),
+      empty: true,
+      columns: [],
+      rowCount: 0,
+      rows: [],
+      analyzedAt: new Date().toISOString()
+    };
+  }
+
+  var range = sheet.getRange(1, 1, probeRows, probeCols);
+  var displayRows = range.getDisplayValues();
+  var formulaRows = probeRows > 1 ? range.getFormulas() : [];
+  var headerIdx = detectHeaderRowIndex_(displayRows);
+  var details = extractRangeColumnDetails_(
+    displayRows,
+    formulaRows,
+    headerIdx,
+    startCol1Based - 1,
+    Math.min(endCol1Based - 1, probeCols - 1)
+  );
+
+  return {
+    spreadsheetId: ss.getId(),
+    spreadsheetTitle: ss.getName(),
+    sheetName: sheet.getName(),
+    sheetLastRow: lastRow,
+    sheetLastColumn: sheet.getLastColumn(),
+    range: details.range,
+    headerRowIndex: details.headerRowIndex,
+    columns: details.columns,
+    rowCount: details.rowCount,
+    rows: details.rows,
     analyzedAt: new Date().toISOString()
   };
 }

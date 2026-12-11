@@ -17,6 +17,29 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 
 ## v1.8.0 — 2026-12-10
 
+### Added — Cancelled RFPs Historical Archive, Automatic SOA Return & Strict `Cheque` / `E-Banking` RFP Types
+- **Cancelled RFPs Historical Register (`4. Cancelled RFPs` tab in `src/components/RfpDisbursementWorkbench.tsx`, `src/services/billingService.ts`):**
+  - Added a dedicated **Cancel RFP** modal capturing an optional cancellation reason (stored as `Cancelled (YYYY-MM-DD by user): <reason>` in `RFP_Request!RFP Cancel`) before confirmation.
+  - Cancelling any RFP permanently preserves the full record in the new **`4. Cancelled RFPs`** historical archive (complete line-by-line account breakdown, billing cycles, consumption, amounts, previous CV, RFP Type/E-Banking details, live SOA re-processing status, **Print Cancelled Copy** with `CANCELLED COPY` stamp, and **Export History CSV**).
+  - Every SOA linked to a cancelled RFP automatically returns to **`Without RFP`** (`No RFP`) across **SOA Directory**, **Online Payment**, and **RFP → From SOA (Regular)** for re-processing; cancelling an Online Liquidation RFP also unlocks linked `Online_Payment` rows from `RFP Created` back to `Paid`.
+- **Strict `Cheque` vs `E-Banking` RFP Type Rules (`src/components/RfpDisbursementWorkbench.tsx`, `src/components/RfpPrintableModal.tsx`):**
+  - Standardized **RFP Type** to **`Cheque`** or **`E-Banking`** across Regular and Online Liquidation RFPs and the print preview toolbar:
+    - **`Cheque`:** Automatically sets **Check Payable To** = **Payee / Biller**.
+    - **`E-Banking`:** Prompts for an **`E-Banking Remark`** from `LUT_Dropdown` (`EO Funds`, `ELouie Payroll`, etc.) and automatically populates the corresponding **Payee Name** (`Ebanking Name`) and **Account Number** (`EBanking Account`) on the builder, `RFP_Request!Expected Ebanking`, and the half-letter RFP Cover Slip.
+
+### Added — Corporate 3-Form Half-Letter Print Packet & `LUT_Dropdown` Columns `K:O` Integration
+- **Dynamic `LUT_Dropdown` `K:O` & `LUT_AccntUsage` Parsing (`src/types/billing.ts`, `src/services/billingService.ts`):**
+  - Parsed **`RFP Format`** templates (`SME COMPANY USE ELECTRICITY`, `SME COMPANY USE WATER`, `SME STREETLIGHTS`) and **`EBanking Remark` / `Ebanking Name` / `EBanking Account`** lookups (`EO Funds` → `JONATHAN MERQUIADO` / `6583922148520`, `ELouie Payroll` → `LOUIE SARMIENTO` / `6583796473690`) directly from `LUT_Dropdown`, plus **`LUT_AccntUsage`** (`Used For`) and `LUT_Accnts` (`Type`, `Group`, `Modifier`/`Service Rate`).
+  - Wired **`Expected E-Banking Account`** selection into the **Online Liquidation RFP Builder** (`src/components/RfpDisbursementWorkbench.tsx`), writing to `RFP_Request!Expected Ebanking` (Col AC) and fixing the `Pending CV` stage check for newly created online liquidation RFPs.
+- **Exact Corporate Half-Letter (`8.5in × 5.5in`) 3-Form Print Packet (`src/components/RfpPrintableModal.tsx`, `src/index.css`):**
+  - **Form 1 — Request For Payment Cover Slip:** Developer legal header (`THE NEW APEC DEVELOPMENT CORPORATION`, etc.), `RFP No.`/`RFP Date`, boxed Payee/Mode/Payable To (automatically switching to E-Banking Name, Account No & Remark on Online Liquidation RFPs), `Date Needed`, live **`LUT_Dropdown` `RFP Format`** Particulars substitution with an editable pre-print bar, and 4-cell `Prepared By`/`Checked By`/`Approved By`/`Received By` sign-off grid.
+  - **Form 2 — Multi-Account RFP Summary:** Top charcoal bar + 2-row `RFP No`/`Developer`/`Total Consumption`/`Total Amount` grid, inline `Prepared By`/`Checked By` header, and dark-header 8-column breakdown table (`No`, `Account Number`, `Year`, `Month`, `Site`, `Type`, `Consumption`, `RFP Amount`).
+  - **Form 3 — 12-Month Jan–Dec Account Historical Ledger:** Per-account `Last Submission` header, 2-tier charcoal metadata box (`Account Name`, `Provider`, `Category`, `SME Type`, `Service Rate`, `Used for`), fixed January–December 10-column table (`YYYY-MMM-DD` dates, `Consumption`, `Amount`, `Payment`, `Status`), and charcoal footer bar (`Total Requested`, `Total Paid`, `Total Bill Amount`), with white-paper Dark Mode print preview protection.
+
+### Added (`Code.gs v2.4.2`) — `LUT_Dropdown` Columns `K:O` Analyzer & Expanded `LUT_*` Inspection
+- Added **`analyzeLutDropdownColKtoO()`** (callable directly from the Apps Script editor toolbar) and read-only HTTP action **`opsInspectLutKtoO`** (`GET` & `POST`) to inspect `LUT_Dropdown` Columns **K through O** (headers, formula flags, full distinct values, and row-aligned `K:O` records).
+- Upgraded whole-file **`opsInspect`** (and Google OAuth `inspectOperationalSpreadsheet` in `src/services/sheetsDatabase.ts`) so `LUT_Dropdown` and all `LUT_*` tabs scan up to **500 rows**, guarantee scanning through Column **O** even across blank spacer columns, return up to **100 distinct values**, and embed `colKtoO` directly on `LUT_Dropdown` JSON exports.
+
 ### Hardened (`Code.gs v2.4.1`) — Pre-Deployment Audit: Additive Header Updating, Speed & Reliability
 - **Safe Non-Destructive Header Updating (`syncMissingHeaders_`, `opsSyncHeaders`, `syncAllPortalHeaders`):**
   - Auto-initializes blank header rows and safely appends missing trailing columns to the right of existing headers on `Users`, `AccessLevelDefaults`, `Audit_Change_Log`, and writable operational tabs (`SOA`, `Online_Payment`, `RFP_Request`, `CV_OR`) without ever reordering, renaming, or shifting existing data or spreadsheet formulas.

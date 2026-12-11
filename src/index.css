@@ -434,12 +434,24 @@ html.dark {
 }
 
 /* ==================== HALF-LETTER PRINTABLES (8.5in x 5.5in) ==================== */
-.half-letter-sheet {
+.half-letter-sheet,
+html.dark .half-letter-sheet {
   width: 8.5in;
   min-height: 5.5in;
-  background: #ffffff;
-  color: #0f172a;
+  background: #ffffff !important;
+  color: #0a0a0a !important;
   box-sizing: border-box;
+}
+
+html.dark .half-letter-sheet .bg-white {
+  background-color: #ffffff !important;
+}
+
+html.dark .half-letter-sheet .text-neutral-950,
+html.dark .half-letter-sheet .text-neutral-900,
+html.dark .half-letter-sheet .text-neutral-800,
+html.dark .half-letter-sheet .text-neutral-700 {
+  color: #0a0a0a !important;
 }
 
 @media print {
