@@ -330,6 +330,26 @@ export interface AccountLedgerRow {
   orSummary: string;
   status: string;
   isCurrentTarget?: boolean;
+  // Detailed RFP, CV & Payment metadata for Account Ledger Report
+  soaId?: string;
+  transactionType?: string;
+  biller?: string;
+  site?: string;
+  developer?: string;
+  rfpCategory?: string;
+  payType?: string;
+  rfpAmount?: string;
+  rfpStatus?: string;
+  expectedEbanking?: string;
+  cvReceivedDate?: string;
+  orReceipts?: CvOrRecord[];
+  onlinePaymentStatus?: string;
+  onlinePaymentDateAdded?: string;
+  onlinePayType?: string;
+  isOnlineLiquidation?: boolean;
+  isCancelled?: boolean;
+  cancelReason?: string;
+  link?: string;
 }
 
 export interface CreateRfpLineInput {

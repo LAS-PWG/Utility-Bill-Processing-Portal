@@ -371,7 +371,10 @@
     "soaLiveDisbursementLifecycleStatuses": true,
     "rfpSmartPrintLetterPortraitAutoPacking": true,
     "rfpVariableHalfOrFullCoverSlip": true,
-    "rfpCleanFullPageAttachedSoaBills": true
+    "rfpCleanFullPageAttachedSoaBills": true,
+    "reportsTabWithAccountLedgerReport": true,
+    "reportsAccountLedgerWithRfpCvAndPaymentDetails": true,
+    "reportsLeftAccountsPanelSmartSearchAndClear": true
   },
   "accessLevels": [
     "administrator",

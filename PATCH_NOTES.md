@@ -19,6 +19,16 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 
 ## v1.8.0 — 2026-12-10
 
+### Added — Reports Tab & Account Historical Ledger Report
+- **New `Reports` TopBar Tab & Route (`src/components/ReportsView.tsx`, `src/types/navigation.ts`, `src/App.tsx`, `src/components/TopBar.tsx`, `src/components/BlankWelcomeView.tsx`):**
+  - Added a dedicated **`Reports`** tab accessible to all operational, finance, oversight, and admin roles (`reports` route persisted across reloads).
+- **Compact Left Accounts Panel with Smart Search & Clear Search:**
+  - Lists **all registered accounts** consolidated from `LUT_Accnts`, `SOA`, `RFP_Request`, `Online_Payment`, and `Migrated_Bills_2025` (sorted by Developer → Payee → Account No), with an **`All` / `With History`** scope switcher.
+  - Supports **multi-token Smart Search** across Account No, Payee/Biller, Developer, Site, Used For/Category/SME Type, SOA ID, RFP No, and CV No, paired with a quick **`Clear`** button (and `Escape`-key clear).
+- **Account Ledger Report (RFP Attachment Format + Actual RFP, CV & Payment Details) (`src/services/billingService.ts`, `src/types/billing.ts`, `src/components/ReportsView.tsx`, `src/index.css`):**
+  - Mirrors the corporate **RFP Attachment Ledger** header, 2-band metadata block (`Account Name`, `Provider`, `Category`, `SME Type`, `Service Rate`, `Used for`), 12-month Jan–Dec billing grid (with year switcher + **`All Years`** and optional **`Include cancelled RFPs`** toggle), and charcoal summary totals bar (`Total Requested`, `Total Paid`, `Total Bill Amount`, `Total Consumption`).
+  - Extends every ledger row and a companion **Actual RFP, CV & Payment Breakdown** table with full actual disbursement details: **RFP No & Date**, **Pay Type / E-Banking Account Name & Account Number**, **CV Number, CV Date & Date Received**, **Payment Date**, **Official Receipts (`CV_OR` Receipt Type, Receipt No, Receipt Date & Amount)**, **Online Payment Status**, direct scanned SOA link, **Export CSV**, and clean white-paper **Print Ledger**.
+
 ### Added — Smart Print Engine (Letter Portrait, Auto 2-Up Packing, Variable RFP & Clean Full-Page SOA Bills)
 - **Letter Portrait (`8.5in × 11in`) Default Print Sheet (`src/index.css`, `src/components/RfpPrintableModal.tsx`):**
   - Switched `@page` and Print Window page geometry to **Letter Portrait (`8.5in × 11in`, `0.25in` margins)** so all forms and attachments print cleanly on standard Letter paper without clipping or custom paper setup.

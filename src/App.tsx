@@ -36,6 +36,7 @@ import { ConfirmModal } from './components/ConfirmModal';
 import { LoginView } from './components/LoginView';
 import { OnlinePaymentWorkbench } from './components/OnlinePaymentWorkbench';
 import { PasswordChangeView } from './components/PasswordChangeView';
+import { ReportsView } from './components/ReportsView';
 import { RfpDisbursementWorkbench } from './components/RfpDisbursementWorkbench';
 import { SoaDirectoryView } from './components/SoaDirectoryView';
 import { SoaProcessingWorkbench } from './components/SoaProcessingWorkbench';
@@ -144,6 +145,7 @@ const PERSISTABLE_ROUTES = new Set<PortalRoute>([
   'soa_directory',
   'online_payment',
   'rfp_disbursement',
+  'reports',
   'change_log',
   'admin',
 ]);
@@ -154,6 +156,7 @@ const ROUTE_AUDIT_LABELS: Record<PortalRoute, string> = {
   soa_directory: 'SOA Directory',
   online_payment: 'Online Payment',
   rfp_disbursement: 'RFP & CV Disbursement',
+  reports: 'Reports',
   change_log: 'Site-Wide Change Log',
   admin: 'Admin Dashboard',
   password: 'Password Rotation',
@@ -506,6 +509,10 @@ export default function App() {
     canAccessOnlinePayment ||
     canAccessRfp ||
     userHasModule(activeUser, defaultsMap, ModuleKey.AuditReports);
+  const canAccessReports =
+    canAccessSoaDirectory ||
+    canAccessChangeLog ||
+    userHasModule(activeUser, defaultsMap, ModuleKey.AccountLedger);
   const canEditSoa = canAccessSoa && activeUser.accessLevel !== AccessLevel.Viewer;
 
   // Guard module routes strictly by effective module access
@@ -515,6 +522,7 @@ export default function App() {
     (activeRoute === 'soa_directory' && !canAccessSoaDirectory) ||
     (activeRoute === 'online_payment' && !canAccessOnlinePayment) ||
     (activeRoute === 'rfp_disbursement' && !canAccessRfp) ||
+    (activeRoute === 'reports' && !canAccessReports) ||
     (activeRoute === 'change_log' && !canAccessChangeLog)
       ? 'welcome'
       : activeRoute;
@@ -527,6 +535,7 @@ export default function App() {
         canAccessSoaDirectory={canAccessSoaDirectory}
         canAccessOnlinePayment={canAccessOnlinePayment}
         canAccessRfp={canAccessRfp}
+        canAccessReports={canAccessReports}
         canAccessChangeLog={canAccessChangeLog}
         canAccessAdmin={canAccessAdmin}
         theme={theme}
@@ -574,6 +583,10 @@ export default function App() {
           dbConfig={dbConfig}
           onRequestConfirm={setConfirmDialog}
         />
+      )}
+
+      {resolvedRoute === 'reports' && canAccessReports && (
+        <ReportsView currentUser={activeUser} dbConfig={dbConfig} />
       )}
 
       {resolvedRoute === 'change_log' && canAccessChangeLog && (

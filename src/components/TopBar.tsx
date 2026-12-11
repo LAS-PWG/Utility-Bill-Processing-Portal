@@ -8,6 +8,7 @@ interface TopBarProps {
   canAccessSoaDirectory: boolean;
   canAccessOnlinePayment: boolean;
   canAccessRfp: boolean;
+  canAccessReports: boolean;
   canAccessChangeLog: boolean;
   canAccessAdmin: boolean;
   theme: 'light' | 'dark';
@@ -22,6 +23,7 @@ export function TopBar({
   canAccessSoaDirectory,
   canAccessOnlinePayment,
   canAccessRfp,
+  canAccessReports,
   canAccessChangeLog,
   canAccessAdmin,
   theme,
@@ -35,6 +37,7 @@ export function TopBar({
     { route: 'soa_directory', label: 'SOA', visible: canAccessSoaDirectory },
     { route: 'online_payment', label: 'Online Payment', visible: canAccessOnlinePayment },
     { route: 'rfp_disbursement', label: 'RFP & CV', visible: canAccessRfp },
+    { route: 'reports', label: 'Reports', visible: canAccessReports },
     { route: 'change_log', label: 'Change Log', visible: canAccessChangeLog },
     { route: 'admin', label: 'Admin Dashboard', visible: canAccessAdmin },
     { route: 'password', label: 'Change Password', visible: true },
