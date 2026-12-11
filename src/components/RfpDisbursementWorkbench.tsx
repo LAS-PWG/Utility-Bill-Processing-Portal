@@ -41,7 +41,6 @@ import {
   fetchBillingWorkspaceSnapshot,
   formatPesoDisplay,
   generateManualSoaId,
-  generateNextRfpNumber,
   getCachedBillingSnapshot,
   isMovedToChequeStatus,
   isPaidOnlineStatus,
@@ -50,12 +49,15 @@ import {
   parseMoneyNumber,
   patchSnapshotAfterAppendSoa,
   patchSnapshotAfterUpdateOnlinePayment,
+  previewCancelRfpImpact,
   releaseCvAndCheque,
   releaseOnlineLiquidationCv,
   resolveEbankingLookup,
   todayIsoDate,
 } from '../services/billingService';
 import { DatabaseConfig } from '../services/sheetsDatabase';
+import { formatDisplayDate } from '../utils/billingUi';
+import { NumericDateInput } from './NumericDateInput';
 import {
   RfpPrintableModal,
   buildRfpEntryFormatKey,
@@ -215,8 +217,38 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   const [sourceSearch, setSourceSearch] = useState('');
   const [onlinePaidOnly, setOnlinePaidOnly] = useState(false);
   const [selectedLines, setSelectedLines] = useState<CreateRfpLineInput[]>([]);
-  const [rfpNo, setRfpNo] = useState('');
+  // 3-part RFP Number: YYYY (current year) - MM (current 2-digit month) - NNNNNNN (7-digit sequence, starts blank)
+  const [rfpYear, setRfpYear] = useState(() => String(new Date().getFullYear()));
+  const [rfpMonth, setRfpMonth] = useState(() =>
+    String(new Date().getMonth() + 1).padStart(2, '0')
+  );
+  const [rfpSeq, setRfpSeq] = useState('');
+  // Online Payment Receipt popup (uses exact Receipt tab fields when adding from From Online Payment)
+  const [onlineReceiptModal, setOnlineReceiptModal] = useState<{
+    mode: 'add' | 'edit';
+    op?: OnlinePaymentRecord;
+    editIndex?: number;
+    entry: EncodeOrEntryInput;
+    confirmedPaid: boolean;
+  } | null>(null);
   const [rfpDate, setRfpDate] = useState(() => todayIsoDate());
+
+  const rfpYearClean = rfpYear.trim();
+  const rfpMonthPadded = rfpMonth.trim() ? rfpMonth.trim().padStart(2, '0') : '';
+  const rfpSeqDigits = rfpSeq.trim();
+  const rfpSeqPadded = rfpSeqDigits ? rfpSeqDigits.padStart(7, '0') : '';
+  const rfpNo =
+    rfpYearClean && rfpMonthPadded && rfpSeqPadded
+      ? `${rfpYearClean}-${rfpMonthPadded}-${rfpSeqPadded}`
+      : '';
+  const isRfpNoFormatValid =
+    /^\d{4}$/.test(rfpYearClean) &&
+    Number(rfpYearClean) >= 2000 &&
+    Number(rfpYearClean) <= 2099 &&
+    /^(0[1-9]|1[0-2])$/.test(rfpMonthPadded) &&
+    /^\d{1,7}$/.test(rfpSeqDigits) &&
+    Number(rfpSeqDigits) > 0 &&
+    /^\d{4}-(0[1-9]|1[0-2])-\d{7}$/.test(rfpNo);
   const [rfpPayType, setRfpPayType] = useState('Cheque');
   const [expectedEbanking, setExpectedEbanking] = useState('');
   const [legacyRfpFormatMap] = useState<Record<string, string>>(() =>
@@ -284,7 +316,6 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         const fresh = await fetchBillingWorkspaceSnapshot(dbConfig, undefined, { forceRefresh });
         setSnapshot(fresh);
         onSnapshotUpdated?.(fresh);
-        setRfpNo((prev) => prev || generateNextRfpNumber(fresh));
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Unable to load operational billing data.');
       } finally {
@@ -297,10 +328,8 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   useEffect(() => {
     if (!snapshot) {
       void syncWorkspace(false);
-    } else if (!rfpNo) {
-      setRfpNo(generateNextRfpNumber(snapshot));
     }
-  }, [snapshot, rfpNo, syncWorkspace]);
+  }, [snapshot, syncWorkspace]);
 
   const saveEntryFormatsForRfp = useCallback(
     (rfpNumber: string, entryMap: Record<string, string>) => {
@@ -487,27 +516,13 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     setSelectedLines((prev) => [...prev, line]);
   };
 
-  const toggleSelectOnline = (op: OnlinePaymentRecord) => {
-    const key = `${op.soaId.toLowerCase()}|${normalizeAccountKey(op.accountNo)}`;
-    if (selectedKeySet.has(key)) {
-      setSelectedLines((prev) =>
-        prev.filter(
-          (l) => `${l.soaId.toLowerCase()}|${normalizeAccountKey(l.accountNo)}` !== key
-        )
-      );
-      return;
-    }
-
+  const commitSelectOnlineLine = (
+    op: OnlinePaymentRecord,
+    onlineReceipt: EncodeOrEntryInput
+  ) => {
     const matchedSoa = op.soaId ? soaByIdMap.get(op.soaId.trim().toLowerCase()) : undefined;
     const resolvedDev = op.developer || matchedSoa?.developer || '';
     const resolvedPayee = op.payee || matchedSoa?.payee || '';
-
-    if (!matchesLockedGroup(resolvedDev, resolvedPayee)) {
-      setError(
-        `Each RFP must belong to the same Developer (${lockedDeveloper || '—'}) and same Payee (${lockedPayee || '—'}). Clear selection to switch.`
-      );
-      return;
-    }
 
     setError(null);
     const inferredFormatId = inferPreferredRfpFormatId(
@@ -532,11 +547,81 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
       dateTo: matchedSoa?.to || '',
       dueDate: op.dueDate || matchedSoa?.dueDate || '',
       consumption: matchedSoa?.consumption || '',
-      amount: op.totalDue || op.amountBeforeDue || matchedSoa?.totalDue || '',
+      amount: onlineReceipt.amount || op.totalDue || op.amountBeforeDue || matchedSoa?.totalDue || '',
       rfpFormatId: inferredFormatId,
       onlinePaymentRowIndex: op.rowIndex,
+      priorOnlineStatus: (op.status || '').trim() || 'Pending',
+      onlineReceipt,
     };
     setSelectedLines((prev) => [...prev, line]);
+  };
+
+  const toggleSelectOnline = (op: OnlinePaymentRecord) => {
+    const key = `${op.soaId.toLowerCase()}|${normalizeAccountKey(op.accountNo)}`;
+    if (selectedKeySet.has(key)) {
+      setSelectedLines((prev) =>
+        prev.filter(
+          (l) => `${l.soaId.toLowerCase()}|${normalizeAccountKey(l.accountNo)}` !== key
+        )
+      );
+      return;
+    }
+
+    const matchedSoa = op.soaId ? soaByIdMap.get(op.soaId.trim().toLowerCase()) : undefined;
+    const resolvedDev = op.developer || matchedSoa?.developer || '';
+    const resolvedPayee = op.payee || matchedSoa?.payee || '';
+
+    if (!matchesLockedGroup(resolvedDev, resolvedPayee)) {
+      setError(
+        `Each RFP must belong to the same Developer (${lockedDeveloper || '—'}) and same Payee (${lockedPayee || '—'}). Clear selection to switch.`
+      );
+      return;
+    }
+
+    // Open receipt popup using the exact Receipt tab fields before adding the online payment to the RFP
+    setOnlineReceiptModal({
+      mode: 'add',
+      op,
+      entry: {
+        accountNo: op.accountNo || '',
+        receiptType: 'E-Payment Confirmation',
+        receiptNo: '',
+        receiptDate: todayIsoDate(),
+        amount: op.totalDue || op.amountBeforeDue || matchedSoa?.totalDue || '',
+      },
+      confirmedPaid: true,
+    });
+  };
+
+  const handleSaveOnlineReceiptModal = () => {
+    if (!onlineReceiptModal) return;
+    const { entry, confirmedPaid, mode, op, editIndex } = onlineReceiptModal;
+    if (!confirmedPaid || !entry.receiptType.trim() || !entry.receiptNo.trim() || !entry.receiptDate.trim()) {
+      return;
+    }
+    const cleanEntry: EncodeOrEntryInput = {
+      accountNo: entry.accountNo.trim(),
+      receiptType: entry.receiptType.trim(),
+      receiptNo: entry.receiptNo.trim(),
+      receiptDate: entry.receiptDate.trim(),
+      amount: entry.amount.trim(),
+    };
+    if (mode === 'add' && op) {
+      commitSelectOnlineLine(op, cleanEntry);
+    } else if (mode === 'edit' && editIndex !== undefined) {
+      setSelectedLines((prev) =>
+        prev.map((l, idx) =>
+          idx === editIndex
+            ? {
+                ...l,
+                amount: cleanEntry.amount || l.amount,
+                onlineReceipt: cleanEntry,
+              }
+            : l
+        )
+      );
+    }
+    setOnlineReceiptModal(null);
   };
 
   const selectedDevelopers = useMemo(
@@ -933,14 +1018,32 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   };
 
   const requestCreateRfpConfirm = () => {
-    if (!snapshot || selectedLines.length === 0 || !rfpNo.trim()) return;
+    if (!snapshot || selectedLines.length === 0) return;
     if (hasMixedDeveloperOrPayee) {
       setError('Each RFP must belong to the same Developer and same Payee.');
       return;
     }
-    const createdRfpNo = rfpNo.trim();
-    const linesToWrite = [...selectedLines];
+    if (!isRfpNoFormatValid) {
+      setError(
+        'RFP Number must match YYYY-MM-NNNNNNN (4-digit year, 2-digit month 01–12, and non-zero 7-digit number, e.g. 2026-12-0000123).'
+      );
+      return;
+    }
     const sourceKind = createSource;
+    const missingReceiptLine =
+      sourceKind === 'online_liquidation'
+        ? selectedLines.find(
+            (l) => !l.onlineReceipt?.receiptNo?.trim() || !l.onlineReceipt?.receiptDate?.trim()
+          )
+        : undefined;
+    if (missingReceiptLine) {
+      setError(
+        `Receipt details are required for online payment account ${missingReceiptLine.accountNo} before creating the RFP.`
+      );
+      return;
+    }
+    const createdRfpNo = rfpNo;
+    const linesToWrite = [...selectedLines];
     const payTypeToWrite = rfpPayType === 'E-Banking' ? 'E-Banking' : 'Cheque';
     const rfpDateToWrite = rfpDate;
     const isEbanking = payTypeToWrite === 'E-Banking';
@@ -983,6 +1086,27 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
               }`,
             ]),
         `Accounts: ${linesToWrite.length} (individual per-entry RFP formats) · Combined Total: ${formatPesoDisplay(String(selectedTotal))}`,
+        ...(sourceKind === 'online_liquidation'
+          ? [
+              `Online Receipts to save in CV_OR (${linesToWrite.filter((l) => l.onlineReceipt).length}): ${linesToWrite
+                .map((l) =>
+                  l.onlineReceipt
+                    ? `${l.accountNo} — ${l.onlineReceipt.receiptType} #${l.onlineReceipt.receiptNo} (${formatDisplayDate(l.onlineReceipt.receiptDate)})`
+                    : ''
+                )
+                .filter(Boolean)
+                .join('; ')}`,
+            ]
+          : []),
+        ...(() => {
+          const overridden = linesToWrite.filter((l) => l.unpaidOverrideReason);
+          if (overridden.length === 0) return [];
+          return [
+            `Unpaid Online Override (${overridden.length}): ${overridden
+              .map((l) => `${l.accountNo} (${l.priorOnlineStatus || 'Pending'}) — ${l.unpaidOverrideReason}`)
+              .join('; ')}`,
+          ];
+        })(),
       ],
       confirmLabel: 'Create RFP',
       tone: 'primary',
@@ -1007,13 +1131,13 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
             saveEntryFormatsForRfp(createdRfpNo, perEntryFormatMap);
           }
           setSelectedLines([]);
+          setRfpSeq('');
 
           const fresh = await fetchBillingWorkspaceSnapshot(dbConfig, undefined, {
             forceRefresh: true,
           });
           setSnapshot(fresh);
           onSnapshotUpdated?.(fresh);
-          setRfpNo(generateNextRfpNumber(fresh));
           setActiveTab('releasing');
 
           const newlyCreatedGroup = fresh.rfpGroups.find(
@@ -1200,6 +1324,18 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     if (!snapshot || !cancelModalGroup) return;
     const targetGroup = cancelModalGroup;
     const reasonText = cancelReasonInput.trim();
+    const cancelImpact = previewCancelRfpImpact(targetGroup, snapshot);
+    const onlineRestoreSummary =
+      cancelImpact.groupedOnlineRestores.length > 0
+        ? cancelImpact.groupedOnlineRestores
+            .map(
+              (g) =>
+                `${g.count} online row${g.count > 1 ? 's' : ''} → ${g.restoreStatus}${
+                  g.wasUnpaidOverride ? ' (unpaid override)' : ''
+                }`
+            )
+            .join('; ')
+        : '';
 
     onRequestConfirm({
       title: `Cancel RFP ${targetGroup.rfpNo}`,
@@ -1208,6 +1344,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         `Target: Utility Bill V2027 / RFP_Request${targetGroup.isOnlineLiquidation ? ' + Online_Payment' : ''}`,
         `RFP: ${targetGroup.rfpNo} · Developer: ${targetGroup.developer || '—'} · Type: ${targetGroup.payType || '—'}`,
         `Accounts affected: ${targetGroup.accountCount} · Total: ${formatPesoDisplay(String(targetGroup.totalAmount))}`,
+        ...(onlineRestoreSummary ? [`Online_Payment restore: ${onlineRestoreSummary}`] : []),
         ...(reasonText ? [`Reason: ${reasonText}`] : ['Reason: (None specified)']),
       ],
       confirmLabel: 'Confirm Cancel RFP',
@@ -1231,7 +1368,9 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           setSnapshot(fresh);
           onSnapshotUpdated?.(fresh);
           setStatusNotice(
-            `Cancelled RFP ${targetGroup.rfpNo}. Archived in Cancelled RFPs and returned ${targetGroup.accountCount} SOA(s) to Without RFP.`
+            `Cancelled RFP ${targetGroup.rfpNo}. Archived in Cancelled RFPs, returned ${targetGroup.accountCount} SOA(s) to Without RFP${
+              onlineRestoreSummary ? `, and restored ${onlineRestoreSummary}` : ''
+            }.`
           );
         } catch (err) {
           setError(err instanceof Error ? err.message : 'Failed to cancel RFP.');
@@ -1676,7 +1815,9 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                     {eligibleOnlinePayments.length === 0 ? (
                       <tr>
                         <td colSpan={7} className="px-4 py-10 text-center text-slate-500">
-                          No Online Payments awaiting liquidation RFP.
+                          {onlinePaidOnly
+                            ? 'No Paid Online Payments awaiting liquidation RFP. Uncheck "Paid Only" above to view all online rows.'
+                            : 'No Online Payments awaiting liquidation RFP.'}
                         </td>
                       </tr>
                     ) : (
@@ -1801,48 +1942,99 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
             </div>
 
             {/* RFP Header Controls */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+            <div className="space-y-2.5 text-xs">
               <div>
-                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                  RFP Number *
-                </label>
-                <input
-                  type="text"
-                  value={rfpNo}
-                  onChange={(e) => setRfpNo(e.target.value)}
-                  placeholder="RFP-202612-001"
-                  className="w-full px-2.5 py-1.5 rounded-md border border-slate-300 font-mono text-xs focus:outline-none focus:border-blue-600"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                  RFP Date *
-                </label>
-                <input
-                  type="date"
-                  value={rfpDate}
-                  onChange={(e) => setRfpDate(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded-md border border-slate-300 text-xs focus:outline-none focus:border-blue-600"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                  RFP Type *
-                </label>
-                <select
-                  value={rfpPayType === 'E-Banking' ? 'E-Banking' : 'Cheque'}
-                  onChange={(e) => {
-                    const next = e.target.value;
-                    setRfpPayType(next);
-                    if (next === 'E-Banking' && !expectedEbanking) {
-                      setExpectedEbanking(snapshot?.ebankingLookups?.[0]?.accountName || '');
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-[11px] font-semibold text-slate-700">
+                    RFP Number *{' '}
+                    <span className="font-normal text-slate-500">(YYYY - MM - 7 digits)</span>
+                  </label>
+                  {isRfpNoFormatValid ? (
+                    <span className="font-mono text-[10.5px] font-semibold text-emerald-700">
+                      {rfpNo}
+                    </span>
+                  ) : (
+                    <span className="text-[10.5px] text-amber-700">
+                      {rfpSeqDigits ? 'Invalid YYYY-MM-NNNNNNN' : 'Enter 7-digit #'}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={4}
+                    value={rfpYear}
+                    onChange={(e) => setRfpYear(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                    aria-label="RFP Year"
+                    placeholder="YYYY"
+                    className="w-16 px-2 py-1.5 rounded-md border border-slate-300 font-mono text-xs text-center tabular-nums focus:outline-none focus:border-blue-600"
+                  />
+                  <span className="font-mono font-bold text-slate-400">-</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={2}
+                    value={rfpMonth}
+                    onChange={(e) => setRfpMonth(e.target.value.replace(/\D/g, '').slice(0, 2))}
+                    onBlur={() =>
+                      setRfpMonth((prev) => (prev.trim() ? prev.trim().padStart(2, '0') : prev))
                     }
-                  }}
-                  className="w-full px-2.5 py-1.5 rounded-md border border-slate-300 text-xs font-semibold bg-white focus:outline-none focus:border-blue-600"
-                >
-                  <option value="Cheque">Cheque</option>
-                  <option value="E-Banking">E-Banking</option>
-                </select>
+                    aria-label="RFP Month"
+                    placeholder="MM"
+                    className="w-12 px-2 py-1.5 rounded-md border border-slate-300 font-mono text-xs text-center tabular-nums focus:outline-none focus:border-blue-600"
+                  />
+                  <span className="font-mono font-bold text-slate-400">-</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={7}
+                    value={rfpSeq}
+                    onChange={(e) => setRfpSeq(e.target.value.replace(/\D/g, '').slice(0, 7))}
+                    onBlur={() =>
+                      setRfpSeq((prev) => (prev.trim() ? prev.trim().padStart(7, '0') : ''))
+                    }
+                    aria-label="RFP 7-digit sequence number"
+                    placeholder="0000123"
+                    className={`flex-1 min-w-0 px-2.5 py-1.5 rounded-md border font-mono text-xs tabular-nums focus:outline-none focus:border-blue-600 ${
+                      rfpSeqDigits && !isRfpNoFormatValid
+                        ? 'border-amber-400 bg-amber-50/40'
+                        : 'border-slate-300'
+                    }`}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    RFP Date *
+                  </label>
+                  <NumericDateInput
+                    value={rfpDate}
+                    onChange={setRfpDate}
+                    className="w-full px-2.5 py-1.5 rounded-md border border-slate-300 font-mono text-xs tabular-nums focus:outline-none focus:border-blue-600"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    RFP Type *
+                  </label>
+                  <select
+                    value={rfpPayType === 'E-Banking' ? 'E-Banking' : 'Cheque'}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setRfpPayType(next);
+                      if (next === 'E-Banking' && !expectedEbanking) {
+                        setExpectedEbanking(snapshot?.ebankingLookups?.[0]?.accountName || '');
+                      }
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-md border border-slate-300 text-xs font-semibold bg-white focus:outline-none focus:border-blue-600"
+                  >
+                    <option value="Cheque">Cheque</option>
+                    <option value="E-Banking">E-Banking</option>
+                  </select>
+                </div>
               </div>
             </div>
 
@@ -1959,6 +2151,41 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                               {line.developer || '—'} · {line.site || 'No Site'} · {line.month}{' '}
                               {line.year} · {line.soaId}
                             </div>
+                            {line.onlineReceipt && (
+                              <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                                <span className="inline-flex items-center gap-1 rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-medium text-emerald-900">
+                                  <Receipt className="w-3 h-3 shrink-0" />
+                                  {line.onlineReceipt.receiptType} #{line.onlineReceipt.receiptNo} ·{' '}
+                                  {formatDisplayDate(line.onlineReceipt.receiptDate)}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setOnlineReceiptModal({
+                                      mode: 'edit',
+                                      editIndex: idx,
+                                      entry: { ...line.onlineReceipt! },
+                                      confirmedPaid: true,
+                                    })
+                                  }
+                                  className="text-[10px] font-semibold text-blue-700 hover:underline"
+                                >
+                                  Edit Receipt
+                                </button>
+                              </div>
+                            )}
+                            {line.unpaidOverrideReason && (
+                              <div
+                                title={`Override reason: ${line.unpaidOverrideReason}`}
+                                className="mt-1 inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900"
+                              >
+                                <AlertTriangle className="w-3 h-3 shrink-0" />
+                                Unpaid override ({line.priorOnlineStatus || 'Pending'}):{' '}
+                                <span className="truncate max-w-[180px] font-normal">
+                                  {line.unpaidOverrideReason}
+                                </span>
+                              </div>
+                            )}
                           </div>
                           <input
                             type="text"
@@ -2056,8 +2283,12 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                 disabled={
                   busy ||
                   selectedLines.length === 0 ||
-                  !rfpNo.trim() ||
-                  hasMixedDeveloperOrPayee
+                  !isRfpNoFormatValid ||
+                  hasMixedDeveloperOrPayee ||
+                  (createSource === 'online_liquidation' &&
+                    selectedLines.some(
+                      (l) => !l.onlineReceipt?.receiptNo?.trim() || !l.onlineReceipt?.receiptDate?.trim()
+                    ))
                 }
                 onClick={requestCreateRfpConfirm}
                 className="sm:col-span-7 py-2.5 px-3 rounded-lg bg-blue-700 text-xs font-bold text-white hover:bg-blue-800 disabled:opacity-50 transition-colors"
@@ -2169,7 +2400,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                                 {group.rfpNo}
                               </div>
                               <div className="text-[10px] font-mono text-slate-500">
-                                {group.rfpDate || '—'} · {group.accountCount} acct
+                                {formatDisplayDate(group.rfpDate) || '—'} · {group.accountCount} acct
                                 {group.accountCount > 1 ? 's' : ''}
                               </div>
                             </td>
@@ -2206,11 +2437,11 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                                     {group.cvNumber}
                                   </div>
                                   <div className="text-[10px] text-slate-500">
-                                    CV: {group.cvDate || '—'}
+                                    CV: {formatDisplayDate(group.cvDate) || '—'}
                                   </div>
                                   {group.cvReceivedDate && (
                                     <div className="text-[10px] text-emerald-700">
-                                      Rcvd: {group.cvReceivedDate}
+                                      Rcvd: {formatDisplayDate(group.cvReceivedDate)}
                                     </div>
                                   )}
                                 </>
@@ -2335,7 +2566,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                                             key={orRec.rowIndex}
                                             className="text-[11px] text-slate-700 font-mono"
                                           >
-                                            • {orRec.receiptDate || '—'} · {orRec.receiptType}
+                                            • {formatDisplayDate(orRec.receiptDate) || '—'} · {orRec.receiptType}
                                             {orRec.receiptNo ? ` #${orRec.receiptNo}` : ''}
                                             {orRec.accountNo ? ` (Acct ${orRec.accountNo})` : ''}
                                           </div>
@@ -2417,11 +2648,11 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                           {rec.cvNo || '—'}
                         </td>
                         <td className="px-3 py-2 font-mono text-slate-600 tabular-nums whitespace-nowrap">
-                          {rec.cvDate || '—'}
+                          {formatDisplayDate(rec.cvDate) || '—'}
                         </td>
                         <td className="px-3 py-2 text-slate-800">{rec.receiptType || '—'}</td>
                         <td className="px-3 py-2 font-mono text-slate-700 tabular-nums whitespace-nowrap">
-                          {rec.receiptDate || '—'}
+                          {formatDisplayDate(rec.receiptDate) || '—'}
                         </td>
                       </tr>
                     ))
@@ -2527,7 +2758,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                               {group.rfpNo}
                             </div>
                             <div className="text-[10px] font-mono text-slate-500">
-                              {group.rfpDate || '—'} · {group.accountCount} acct
+                              {formatDisplayDate(group.rfpDate) || '—'} · {group.accountCount} acct
                               {group.accountCount > 1 ? 's' : ''}
                             </div>
                           </td>
@@ -2562,8 +2793,8 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                               <>
                                 <div>{group.cvNumber}</div>
                                 <div className="text-[10px] text-slate-400">
-                                  CV: {group.cvDate || '—'}
-                                  {group.cvReceivedDate ? ` · Rcvd: ${group.cvReceivedDate}` : ''}
+                                  CV: {formatDisplayDate(group.cvDate) || '—'}
+                                  {group.cvReceivedDate ? ` · Rcvd: ${formatDisplayDate(group.cvReceivedDate)}` : ''}
                                 </div>
                               </>
                             ) : (
@@ -2727,30 +2958,27 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Due Date</label>
-                <input
-                  type="date"
+                <NumericDateInput
                   value={manualSoaForm.dueDate}
-                  onChange={(e) => setManualSoaForm((p) => ({ ...p, dueDate: e.target.value }))}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300"
+                  onChange={(val) => setManualSoaForm((p) => ({ ...p, dueDate: val }))}
+                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono tabular-nums"
                 />
               </div>
 
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Cycle From</label>
-                <input
-                  type="date"
+                <NumericDateInput
                   value={manualSoaForm.from}
-                  onChange={(e) => setManualSoaForm((p) => ({ ...p, from: e.target.value }))}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300"
+                  onChange={(val) => setManualSoaForm((p) => ({ ...p, from: val }))}
+                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono tabular-nums"
                 />
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Cycle To</label>
-                <input
-                  type="date"
+                <NumericDateInput
                   value={manualSoaForm.to}
-                  onChange={(e) => setManualSoaForm((p) => ({ ...p, to: e.target.value }))}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300"
+                  onChange={(val) => setManualSoaForm((p) => ({ ...p, to: val }))}
+                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono tabular-nums"
                 />
               </div>
               <div>
@@ -2872,20 +3100,18 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">CV Date *</label>
-                  <input
-                    type="date"
+                  <NumericDateInput
                     value={cvDate}
-                    onChange={(e) => setCvDate(e.target.value)}
-                    className="w-full px-3 py-2 rounded-md border border-slate-300 text-xs focus:outline-none focus:border-blue-600"
+                    onChange={setCvDate}
+                    className="w-full px-3 py-2 rounded-md border border-slate-300 font-mono text-xs tabular-nums focus:outline-none focus:border-blue-600"
                   />
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Date Received *</label>
-                  <input
-                    type="date"
+                  <NumericDateInput
                     value={cvDateReceived}
-                    onChange={(e) => setCvDateReceived(e.target.value)}
-                    className="w-full px-3 py-2 rounded-md border border-slate-300 text-xs focus:outline-none focus:border-blue-600"
+                    onChange={setCvDateReceived}
+                    className="w-full px-3 py-2 rounded-md border border-slate-300 font-mono text-xs tabular-nums focus:outline-none focus:border-blue-600"
                   />
                 </div>
               </div>
@@ -3034,16 +3260,14 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                       <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
                         Receipt Date
                       </label>
-                      <input
-                        type="date"
+                      <NumericDateInput
                         value={entry.receiptDate}
-                        onChange={(e) => {
-                          const v = e.target.value;
+                        onChange={(v) => {
                           setOrEntries((prev) =>
                             prev.map((row, i) => (i === idx ? { ...row, receiptDate: v } : row))
                           );
                         }}
-                        className="w-full px-2 py-1.5 rounded border border-slate-300 text-[11px]"
+                        className="w-full px-2 py-1.5 rounded border border-slate-300 font-mono text-[11px] tabular-nums"
                       />
                     </div>
                     <div className="sm:col-span-2 flex items-end gap-1">
@@ -3102,23 +3326,24 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         </div>
       )}
 
-      {/* ==================== MODAL: CANCEL RFP (WITH REASON & SOA RETURN) ==================== */}
-      {cancelModalGroup && (
+      {/* ==================== MODAL: ONLINE PAYMENT RECEIPT DETAILS (REQUIRED ON ADD) ==================== */}
+      {onlineReceiptModal && (
         <div className="fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-[1px] flex items-center justify-center p-4">
           <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-lg overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
               <div>
-                <h3 className="text-sm font-bold text-red-700">
-                  Cancel RFP {cancelModalGroup.rfpNo}
+                <h3 className="text-sm font-bold text-slate-900">
+                  {onlineReceiptModal.mode === 'add'
+                    ? 'Online Payment Receipt Details'
+                    : 'Edit Online Payment Receipt'}
                 </h3>
                 <p className="text-[11px] text-slate-500">
-                  {cancelModalGroup.developer || '—'} · {cancelModalGroup.accountCount} account(s) ·{' '}
-                  {formatPesoDisplay(String(cancelModalGroup.totalAmount))}
+                  Enter the receipt details (same fields as Receipt tab) to confirm payment and record in CV_OR.
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setCancelModalGroup(null)}
+                onClick={() => setOnlineReceiptModal(null)}
                 className="p-1.5 rounded text-slate-500 hover:bg-slate-100"
               >
                 <X className="w-4 h-4" />
@@ -3126,64 +3351,260 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
             </div>
 
             <div className="p-5 space-y-3.5 text-xs">
-              <div className="rounded-lg border border-amber-200 bg-amber-50/80 p-3 text-amber-950">
-                Cancelling this RFP keeps a permanent full-detail record in{' '}
-                <strong>4. Cancelled RFPs</strong> and immediately returns all{' '}
-                <strong>{cancelModalGroup.accountCount}</strong> linked SOA(s) back to{' '}
-                <strong>Without RFP</strong> so they can be re-processed.
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                  Cancellation Reason (Stored in Historical Archive)
-                </label>
-                <textarea
-                  rows={3}
-                  value={cancelReasonInput}
-                  onChange={(e) => setCancelReasonInput(e.target.value)}
-                  placeholder="e.g. Incorrect amount, changed payment mode from Cheque to E-Banking, duplicate submission..."
-                  className="w-full px-3 py-2 rounded-md border border-slate-300 text-xs focus:outline-none focus:border-red-600"
-                />
-              </div>
-
-              <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 max-h-36 overflow-y-auto space-y-1">
-                <div className="text-[10.5px] font-semibold text-slate-600">
-                  SOAs Returning to Without RFP ({cancelModalGroup.rows.length}):
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Account No</label>
+                  <input
+                    type="text"
+                    value={onlineReceiptModal.entry.accountNo}
+                    readOnly
+                    className="w-full px-3 py-1.5 rounded-md border border-slate-200 bg-slate-50 font-mono text-xs text-slate-700"
+                  />
                 </div>
-                {cancelModalGroup.rows.map((r) => (
-                  <div
-                    key={r.rowIndex}
-                    className="flex items-center justify-between text-[11px] font-mono text-slate-800"
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Receipt Type *</label>
+                  <select
+                    value={onlineReceiptModal.entry.receiptType}
+                    onChange={(e) =>
+                      setOnlineReceiptModal((prev) =>
+                        prev
+                          ? { ...prev, entry: { ...prev.entry, receiptType: e.target.value } }
+                          : prev
+                      )
+                    }
+                    className="w-full px-3 py-1.5 rounded-md border border-slate-300 bg-white text-xs focus:outline-none focus:border-blue-600"
                   >
-                    <span>
-                      {r.accountNo} · {r.month} {r.year} ({r.requestId || 'Manual'})
-                    </span>
-                    <span className="font-semibold">{formatPesoDisplay(r.rfpAmount)}</span>
-                  </div>
-                ))}
+                    {RECEIPT_TYPES.map((rt) => (
+                      <option key={rt} value={rt}>
+                        {rt}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">OR / Ref # *</label>
+                  <input
+                    type="text"
+                    value={onlineReceiptModal.entry.receiptNo}
+                    onChange={(e) =>
+                      setOnlineReceiptModal((prev) =>
+                        prev
+                          ? { ...prev, entry: { ...prev.entry, receiptNo: e.target.value } }
+                          : prev
+                      )
+                    }
+                    placeholder="OR-12345 / Ref #"
+                    className="w-full px-3 py-1.5 rounded-md border border-slate-300 font-mono text-xs focus:outline-none focus:border-blue-600"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Receipt Date *</label>
+                  <NumericDateInput
+                    value={onlineReceiptModal.entry.receiptDate}
+                    onChange={(v) =>
+                      setOnlineReceiptModal((prev) =>
+                        prev ? { ...prev, entry: { ...prev.entry, receiptDate: v } } : prev
+                      )
+                    }
+                    className="w-full px-3 py-1.5 rounded-md border border-slate-300 font-mono text-xs tabular-nums focus:outline-none focus:border-blue-600"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Amount</label>
+                  <input
+                    type="text"
+                    value={onlineReceiptModal.entry.amount}
+                    onChange={(e) =>
+                      setOnlineReceiptModal((prev) =>
+                        prev ? { ...prev, entry: { ...prev.entry, amount: e.target.value } } : prev
+                      )
+                    }
+                    placeholder="0.00"
+                    className="w-full px-3 py-1.5 rounded-md border border-slate-300 font-mono text-xs text-right tabular-nums focus:outline-none focus:border-blue-600"
+                  />
+                </div>
+              </div>
+
+              <label className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 p-2.5 text-xs text-emerald-950 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={onlineReceiptModal.confirmedPaid}
+                  onChange={(e) =>
+                    setOnlineReceiptModal((prev) =>
+                      prev ? { ...prev, confirmedPaid: e.target.checked } : prev
+                    )
+                  }
+                  className="mt-0.5 rounded border-emerald-400"
+                />
+                <span>
+                  Confirm this bill was already paid online and attach this receipt to the RFP.
+                </span>
+              </label>
             </div>
 
             <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setCancelModalGroup(null)}
+                onClick={() => setOnlineReceiptModal(null)}
                 className="px-3.5 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
-                Keep RFP Active
+                Cancel
               </button>
               <button
                 type="button"
-                disabled={busy}
-                onClick={requestCancelRfpConfirm}
-                className="px-4 py-1.5 rounded-md bg-red-700 text-xs font-semibold text-white hover:bg-red-800 disabled:opacity-50"
+                disabled={
+                  !onlineReceiptModal.confirmedPaid ||
+                  !onlineReceiptModal.entry.receiptType.trim() ||
+                  !onlineReceiptModal.entry.receiptNo.trim() ||
+                  !onlineReceiptModal.entry.receiptDate.trim()
+                }
+                onClick={handleSaveOnlineReceiptModal}
+                className="px-4 py-1.5 rounded-md bg-blue-700 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-45"
               >
-                Cancel RFP &amp; Return SOAs
+                {onlineReceiptModal.mode === 'add' ? 'Save Receipt & Add to RFP' : 'Update Receipt'}
               </button>
             </div>
           </div>
         </div>
       )}
+
+      {/* ==================== MODAL: CANCEL RFP (WITH REASON & WHAT WILL CHANGE PREVIEW) ==================== */}
+      {cancelModalGroup && (() => {
+        const cancelImpact = snapshot ? previewCancelRfpImpact(cancelModalGroup, snapshot) : null;
+        return (
+          <div className="fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+            <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-lg overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-bold text-red-700">
+                    Cancel RFP {cancelModalGroup.rfpNo}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    {cancelModalGroup.developer || '—'} · {cancelModalGroup.accountCount} account(s) ·{' '}
+                    {formatPesoDisplay(String(cancelModalGroup.totalAmount))}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCancelModalGroup(null)}
+                  className="p-1.5 rounded text-slate-500 hover:bg-slate-100"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-3.5 text-xs">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    Cancellation Reason (Stored in Historical Archive)
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={cancelReasonInput}
+                    onChange={(e) => setCancelReasonInput(e.target.value)}
+                    placeholder="e.g. Incorrect amount, changed payment mode from Cheque to E-Banking, duplicate submission..."
+                    className="w-full px-3 py-2 rounded-md border border-slate-300 text-xs focus:outline-none focus:border-red-600"
+                  />
+                </div>
+
+                <div className="rounded-lg border border-amber-200 bg-amber-50/80 p-3 space-y-2 text-amber-950">
+                  <div className="text-[11px] font-bold text-amber-900">What will change</div>
+                  <div className="space-y-1.5 text-[11px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span>
+                        <strong>{cancelModalGroup.accountCount}</strong> SOA
+                        {cancelModalGroup.accountCount > 1 ? 's' : ''} return to{' '}
+                        <strong>Without RFP</strong>
+                      </span>
+                      <span className="inline-flex items-center gap-1 font-mono text-[10px] shrink-0">
+                        <span className="rounded bg-white/80 px-1.5 py-0.5 border border-amber-200 text-slate-700">
+                          In RFP
+                        </span>
+                        <span>→</span>
+                        <span className="rounded bg-slate-100 px-1.5 py-0.5 border border-slate-200 font-semibold text-slate-800">
+                          No RFP
+                        </span>
+                      </span>
+                    </div>
+
+                    {cancelImpact &&
+                      cancelImpact.groupedOnlineRestores.map((g) => (
+                        <div
+                          key={`${g.restoreStatus}-${g.wasUnpaidOverride ? 'u' : 'p'}`}
+                          className="flex items-center justify-between gap-2"
+                        >
+                          <span>
+                            <strong>{g.count}</strong> online row{g.count > 1 ? 's' : ''} return to{' '}
+                            <strong>{g.restoreStatus}</strong>
+                            {g.wasUnpaidOverride ? ' (it was never paid)' : ''}
+                          </span>
+                          <span className="inline-flex items-center gap-1 font-mono text-[10px] shrink-0">
+                            <span className="rounded bg-white/80 px-1.5 py-0.5 border border-amber-200 text-slate-700">
+                              In RFP
+                            </span>
+                            <span>→</span>
+                            <span
+                              className={`rounded px-1.5 py-0.5 border font-semibold ${
+                                isPaidOnlineStatus(g.restoreStatus)
+                                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                  : 'bg-amber-100 border-amber-300 text-amber-900'
+                              }`}
+                            >
+                              {g.restoreStatus}
+                            </span>
+                          </span>
+                        </div>
+                      ))}
+
+                    <div className="pt-1 text-[10.5px] text-amber-900/90 border-t border-amber-200/70">
+                      A full-detail copy is permanently preserved in{' '}
+                      <strong>4. Cancelled RFPs</strong>.
+                    </div>
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 max-h-36 overflow-y-auto space-y-1">
+                  <div className="text-[10.5px] font-semibold text-slate-600">
+                    SOAs Returning to Without RFP ({cancelModalGroup.rows.length}):
+                  </div>
+                  {cancelModalGroup.rows.map((r) => (
+                    <div
+                      key={r.rowIndex}
+                      className="flex items-center justify-between text-[11px] font-mono text-slate-800"
+                    >
+                      <span>
+                        {r.accountNo} · {r.month} {r.year} ({r.requestId || 'Manual'})
+                      </span>
+                      <span className="font-semibold">{formatPesoDisplay(r.rfpAmount)}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCancelModalGroup(null)}
+                  className="px-3.5 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Keep RFP Active
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={requestCancelRfpConfirm}
+                  className="px-4 py-1.5 rounded-md bg-red-700 text-xs font-semibold text-white hover:bg-red-800 disabled:opacity-50"
+                >
+                  Cancel RFP &amp; Return SOAs
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* ==================== MODAL: CANCELLED RFP FULL DETAILS POPUP ==================== */}
       {cancelledDetailGroup && (() => {
@@ -3231,7 +3652,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                       RFP Date
                     </div>
                     <div className="font-mono font-semibold text-slate-900 mt-0.5">
-                      {cancelledDetailGroup.rfpDate || '—'}
+                      {formatDisplayDate(cancelledDetailGroup.rfpDate) || '—'}
                     </div>
                   </div>
                   <div>
@@ -3265,10 +3686,10 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                     <div className="font-mono text-slate-900 mt-0.5">
                       {cancelledDetailGroup.cvNumber
                         ? `${cancelledDetailGroup.cvNumber}${
-                            cancelledDetailGroup.cvDate ? ` · ${cancelledDetailGroup.cvDate}` : ''
+                            cancelledDetailGroup.cvDate ? ` · ${formatDisplayDate(cancelledDetailGroup.cvDate)}` : ''
                           }${
                             cancelledDetailGroup.cvReceivedDate
-                              ? ` · Rcvd ${cancelledDetailGroup.cvReceivedDate}`
+                              ? ` · Rcvd ${formatDisplayDate(cancelledDetailGroup.cvReceivedDate)}`
                               : ''
                           }`
                         : '—'}

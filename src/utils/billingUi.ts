@@ -19,11 +19,120 @@ function parseIsoToUtcDayMs(iso: string): number | null {
   return Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
 }
 
+const MONTH_ABBR = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+function parseDateParts(raw: string | undefined): { year: number; month: number; day: number } | null {
+  const s = (raw || '').trim();
+  if (!s) return null;
+
+  // ISO YYYY-MM-DD (or ISO timestamp)
+  const iso = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T\s].*)?$/.exec(s);
+  if (iso) {
+    const year = Number(iso[1]);
+    const month = Number(iso[2]);
+    const day = Number(iso[3]);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return { year, month, day };
+    }
+  }
+
+  // MM-DD-YYYY, MM/DD/YYYY, M-D-YYYY, MM-DD-YY, MM/DD/YY
+  const mdy = /^(\d{1,2})[-/](\d{1,2})[-/](\d{2}|\d{4})(?:\s.*)?$/.exec(s);
+  if (mdy) {
+    const month = Number(mdy[1]);
+    const day = Number(mdy[2]);
+    const year = mdy[3].length === 2 ? Number(`20${mdy[3]}`) : Number(mdy[3]);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return { year, month, day };
+    }
+  }
+
+  // 8-digit compact numeric: MMDDYYYY or YYYYMMDD
+  const compact8 = /^(\d{8})$/.exec(s);
+  if (compact8) {
+    const digits = compact8[1];
+    if (digits.startsWith('19') || digits.startsWith('20')) {
+      const year = Number(digits.slice(0, 4));
+      const month = Number(digits.slice(4, 6));
+      const day = Number(digits.slice(6, 8));
+      if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+        return { year, month, day };
+      }
+    } else {
+      const month = Number(digits.slice(0, 2));
+      const day = Number(digits.slice(2, 4));
+      const year = Number(digits.slice(4, 8));
+      if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+        return { year, month, day };
+      }
+    }
+  }
+
+  // Fallback via parseSheetDateToIso (handles "Dec 15, 2026", "2026-Dec-15", etc.)
+  const fallbackIso = parseSheetDateToIso(s);
+  if (fallbackIso) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(fallbackIso);
+    if (m) {
+      return { year: Number(m[1]), month: Number(m[2]), day: Number(m[3]) };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Converts a date string to `MM-DD-YYYY` for consistent numeric date inputs.
+ */
+export function formatDateInputMmDdYyyy(raw: string | undefined): string {
+  const s = (raw || '').trim();
+  if (!s) return '';
+  const parts = parseDateParts(s);
+  if (!parts) return s;
+  return `${String(parts.month).padStart(2, '0')}-${String(parts.day).padStart(2, '0')}-${parts.year}`;
+}
+
+/**
+ * Parses `MM-DD-YYYY` (or ISO / slash / compact numeric) into canonical `YYYY-MM-DD` for storage and sorting.
+ */
+export function parseDateInputToIso(raw: string | undefined): string {
+  const s = (raw || '').trim();
+  if (!s) return '';
+  const parts = parseDateParts(s);
+  if (!parts) return s;
+  return `${parts.year}-${String(parts.month).padStart(2, '0')}-${String(parts.day).padStart(2, '0')}`;
+}
+
+/**
+ * Formats any date string into human-readable `MMM DD, YYYY` (e.g. `Dec 15, 2026`) for all view/table displays.
+ */
+export function formatDisplayDate(raw: string | undefined): string {
+  const s = (raw || '').trim();
+  if (!s) return '';
+  const parts = parseDateParts(s);
+  if (!parts) return s;
+  const mon = MONTH_ABBR[parts.month - 1];
+  if (!mon) return s;
+  return `${mon} ${String(parts.day).padStart(2, '0')}, ${parts.year}`;
+}
+
 /**
  * Classifies a due date into overdue, due today, or due within 3 calendar days.
  */
 export function getDueDateUrgency(dueDateRaw: string | undefined): DueUrgency | null {
-  const iso = parseSheetDateToIso(dueDateRaw);
+  const iso = parseDateInputToIso(dueDateRaw);
   if (!iso) return null;
   const dueMs = parseIsoToUtcDayMs(iso);
   const todayMs = parseIsoToUtcDayMs(getLocalTodayIso());

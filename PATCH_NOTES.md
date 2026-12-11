@@ -25,6 +25,34 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 
 ---
 
+## v1.8.2 — 2026-12-11
+
+### Added & Refined — Portal-Wide `MM-DD-YYYY` Inputs / `MMM DD, YYYY` Views, 3-Part RFP Number, Online Receipt Confirmation, Cancel-RFP Guardrail, Per-Account Receipts & Occupied-Height Smart Print
+- **Revert Checkpoint Created Before Changes:** Local commit `50050db` tagged `checkpoint/pre-guardrails` captures the `v1.8.1` state so changes can be reverted cleanly at any time.
+- **Standardized Portal Date Format (`src/utils/billingUi.ts`, `src/components/NumericDateInput.tsx`, all operational views):**
+  - Replaced all native `<input type="date">` fields across **SOA Processing**, **SOA Directory**, **Online Payment**, **RFP & CV**, and **Print Window** with `<NumericDateInput />` using **`MM-DD-YYYY`** (to avoid month/day confusion; auto-normalizing `MM/DD/YYYY`, `MM-DD-YY`, `MMDDYYYY`, and `YYYY-MM-DD` on blur while storing canonical ISO `YYYY-MM-DD`).
+  - Standardized all view/table/report/print date displays (`formatDisplayDate`) to **`MMM DD, YYYY`** (e.g. `Dec 15, 2026`).
+- **Separated 3-Part RFP Number with Format Compliance (`src/components/RfpDisbursementWorkbench.tsx`):**
+  - Split RFP Number into 3 editable inputs — **`YYYY`** (current year) `-` **`MM`** (current 2-digit month) `-` **`7-digit #`** (**starts blank**, auto-pads shorthand e.g. `123` → `0000123` on blur) — joined on post as `YYYY-MM-NNNNNNN` (`2026-12-0000123`) with strict format compliance validation before submission.
+- **Online Liquidation RFP Per-Account Receipt Popup & Atomic `CV_OR` Save (`src/components/RfpDisbursementWorkbench.tsx`, `src/types/billing.ts`, `src/services/billingService.ts`):**
+  - Kept **`Paid Only`** filter set to **`false`** by default while the external payment app is unlinked.
+  - Clicking an online payment row in **Create RFP → From Online Payment** opens an **Online Payment Receipt Details** popup using the exact Receipt tab fields (`Account No`, `Receipt Type`, required `OR / Ref #`, required `Receipt Date` in `MM-DD-YYYY`, `Amount`, plus confirmation checkbox). Each selected line displays its receipt badge with an **Edit Receipt** shortcut, and `createRfpBatch` saves those receipts atomically into `CV_OR` (inside `opsMultiWrite` / fallback).
+- **Cancel RFP "What Will Change" Preview & Prior-Status Restore (`src/services/billingService.ts`, `src/components/RfpDisbursementWorkbench.tsx`):**
+  - `createRfpBatch` records each linked `Online_Payment` row's pre-RFP status (`ubpp_online_rfp_prior_status_v1` in `localStorage`) before setting `RFP Created`.
+  - Added shared `previewCancelRfpImpact()` driving both the **Cancel RFP** modal's **"What will change"** preview box and `cancelRfpBatch`, restoring each row's actual prior status (with safe `Paid` fallback for legacy RFPs).
+- **Fixed Print All Duplicated Pages, Strict Solo Attachments & Single/Multi-SOA Smart Print Rules (`src/components/RfpPrintableModal.tsx`, `src/index.css`):**
+  - Eliminated Chrome print-preview duplicated/blank ghost pages by switching `.rfp-print-modal-shell`/`.rfp-print-root` to `position: static; display: block; overflow: visible` under `body.rfp-modal-print-active` and hiding background `header`/`main`/`nav` with `display: none !important` during modal printing.
+  - Enforced strict Smart Print layout rules:
+    - **Single-SOA RFP:** packs **RFP + its 1 Account Ledger** together on Page 1 whenever they fit.
+    - **Multi-SOA RFP:** if **RFP** fits in a half page (`≤ 484px`), pairs **RFP + Multi-Account Summary** on Page 1, followed by Ledgers (2-up per page); otherwise puts **RFP** solo on Page 1 and **Summary** on Page 2 followed by Ledgers.
+    - **Attached SOA Bills:** ALWAYS print last on their own **solo full Letter Portrait page** (never forced onto half a page).
+  - Updated batch printing controls to **`Print All`**, **`Print Summary + Ledger`**, **`Print All Attachments`** (all linked SOA bills), **`Print All Except RFP`**, and **`Print RFP`**.
+- **Per-Account Receipt Filtering & Sticky `Month` + `Year` Columns in Reports (`src/services/billingService.ts`, `src/components/ReportsView.tsx`, `src/index.css`):**
+  - Unpacks `#<receiptNo>`, `Acct <accountNo>`, and `₱<amount>` from compact 6-column `CV_OR` `Receipt Type` cells and strictly scopes `buildAccountHistoricalLedger` receipts to the selected account (`normalizeAccountKey(o.accountNo) === normTarget`, allowing untagged receipts only on single-account RFPs).
+  - Pinned **`Month`** and **`Year`** columns sticky-left in **Reports → Account Billing History** during horizontal scrolling (automatically unpinned in print layout).
+
+---
+
 ## v1.8.1 — 2026-12-11
 
 ### Optimized — Route-Level Code Splitting (Faster First Load)

@@ -40,7 +40,13 @@ import {
   updateSoaRecord,
 } from '../services/billingService';
 import { DatabaseConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID } from '../services/sheetsDatabase';
-import { exportRowsToCsv, getDueDateUrgency, isUrgentDueDate } from '../utils/billingUi';
+import {
+  exportRowsToCsv,
+  formatDisplayDate,
+  getDueDateUrgency,
+  isUrgentDueDate,
+} from '../utils/billingUi';
+import { NumericDateInput } from './NumericDateInput';
 import { ScannedBillViewer } from './ScannedBillViewer';
 import { ToastBanner } from './ToastBanner';
 
@@ -1055,11 +1061,11 @@ export function SoaDirectoryView({
                       {record.developer || '—'}
                     </td>
                     <td className="px-3.5 py-2.5 font-mono text-slate-700 tabular-nums whitespace-nowrap">
-                      {record.dateSubmitted || '—'}
+                      {formatDisplayDate(record.dateSubmitted) || '—'}
                     </td>
                     <td className="px-3.5 py-2.5 font-mono text-slate-700 tabular-nums whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">
-                        <span>{record.dueDate || '—'}</span>
+                        <span>{formatDisplayDate(record.dueDate) || '—'}</span>
                         {urgency && (
                           <span
                             className={`rounded px-1.5 py-0.5 font-sans text-[10px] font-medium ${
@@ -1339,7 +1345,7 @@ export function SoaDirectoryView({
                           <div>
                             <dt className="text-slate-500">Date Submitted</dt>
                             <dd className="font-mono text-slate-800 tabular-nums">
-                              {selectedRecord.dateSubmitted || '—'}
+                              {formatDisplayDate(selectedRecord.dateSubmitted) || '—'}
                             </dd>
                           </div>
                         </dl>
@@ -1365,13 +1371,13 @@ export function SoaDirectoryView({
                           <div>
                             <dt className="text-slate-500">Due Date</dt>
                             <dd className="font-mono font-semibold text-slate-900 tabular-nums">
-                              {selectedRecord.dueDate || '—'}
+                              {formatDisplayDate(selectedRecord.dueDate) || '—'}
                             </dd>
                           </div>
                           <div>
                             <dt className="text-slate-500">Grace Period</dt>
                             <dd className="font-mono text-slate-800 tabular-nums">
-                              {selectedRecord.gracePeriod || '—'}
+                              {formatDisplayDate(selectedRecord.gracePeriod) || '—'}
                             </dd>
                           </div>
                           <div>
@@ -1631,11 +1637,10 @@ export function SoaDirectoryView({
                         <label htmlFor="dir-soa-date-submitted" className="block text-xs font-medium text-slate-700">
                           Date Submitted
                         </label>
-                        <input
+                        <NumericDateInput
                           id="dir-soa-date-submitted"
-                          type="date"
                           value={form.dateSubmitted}
-                          onChange={(e) => updateField('dateSubmitted', e.target.value)}
+                          onChange={(val) => updateField('dateSubmitted', val)}
                           className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
                         />
                       </div>
@@ -1657,11 +1662,10 @@ export function SoaDirectoryView({
                         <label htmlFor="dir-soa-from" className="block text-xs font-medium text-slate-700">
                           From <span className="text-red-600">*</span>
                         </label>
-                        <input
+                        <NumericDateInput
                           id="dir-soa-from"
-                          type="date"
                           value={form.from}
-                          onChange={(e) => updateField('from', e.target.value)}
+                          onChange={(val) => updateField('from', val)}
                           className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
                         />
                       </div>
@@ -1670,11 +1674,10 @@ export function SoaDirectoryView({
                         <label htmlFor="dir-soa-to" className="block text-xs font-medium text-slate-700">
                           To <span className="text-red-600">*</span>
                         </label>
-                        <input
+                        <NumericDateInput
                           id="dir-soa-to"
-                          type="date"
                           value={form.to}
-                          onChange={(e) => updateField('to', e.target.value)}
+                          onChange={(val) => updateField('to', val)}
                           className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
                         />
                       </div>
@@ -1683,11 +1686,10 @@ export function SoaDirectoryView({
                         <label htmlFor="dir-soa-due" className="block text-xs font-medium text-slate-700">
                           Due Date <span className="text-red-600">*</span>
                         </label>
-                        <input
+                        <NumericDateInput
                           id="dir-soa-due"
-                          type="date"
                           value={form.dueDate}
-                          onChange={(e) => updateField('dueDate', e.target.value)}
+                          onChange={(val) => updateField('dueDate', val)}
                           className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
                         />
                       </div>
@@ -1696,11 +1698,10 @@ export function SoaDirectoryView({
                         <label htmlFor="dir-soa-grace" className="block text-xs font-medium text-slate-700">
                           Grace Period
                         </label>
-                        <input
+                        <NumericDateInput
                           id="dir-soa-grace"
-                          type="date"
                           value={form.gracePeriod}
-                          onChange={(e) => updateField('gracePeriod', e.target.value)}
+                          onChange={(val) => updateField('gracePeriod', val)}
                           className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
                         />
                       </div>

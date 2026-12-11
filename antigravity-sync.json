@@ -1,7 +1,7 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.8.1",
+  "version": "1.8.2",
   "syncedFrom": "Google AI Studio",
   "lastUpdated": "2026-12-11",
   "status": "phase_2c_reports_smartprint_v250_optimized",
@@ -380,7 +380,16 @@
     "rowIdentityConflictGuardOnWrites": true,
     "fastBlankLinkSkipAndBatchedLookupCache300s": true,
     "appsScriptFetchAbortTimeoutsAndSafeUrls": true,
-    "routeLevelCodeSplittingLazyWorkbenches": true
+    "routeLevelCodeSplittingLazyWorkbenches": true,
+    "onlinePaidOnlyDefaultAndOverrideGuardrail": false,
+    "cancelRfpImpactPreviewAndPriorStatusRestore": true,
+    "soaNumericDateInputs": true,
+    "portalWideDateInputMmDdYyyyAndViewMmmDdYyyy": true,
+    "rfpNumberThreePartYyyyMm7DigitCompliance": true,
+    "onlineLiquidationRfpReceiptPopupAndAtomicCvOr": true,
+    "perAccountCvOrReceiptFiltering": true,
+    "reportsAccountBillingHistoryStickyUpToYear": true,
+    "smartPrintSingleMultiRulesSoloAttachmentsAndNoDuplicates": true
   },
   "accessLevels": [
     "administrator",
@@ -446,11 +455,15 @@
     "note": "Other modules not yet fully used; do not touch, suggestions only"
   },
   "paymentFlowAuditFindings": {
-    "status": "suggestions_only_not_implemented",
+    "status": "findings_1_and_2_implemented_v1_8_2_rest_suggestions_only",
+    "revertCheckpoint": {
+      "commit": "50050db",
+      "tag": "checkpoint/pre-guardrails"
+    },
     "assumption": "External web app writes the same Online_Payment status column; confirm before changing status semantics",
     "items": [
-      {"severity": "high", "finding": "RFP From Online Payment 'Paid only' toggle defaults OFF (RfpDisbursementWorkbench.tsx:216); unpaid online rows can enter an RFP"},
-      {"severity": "high", "finding": "cancelRfpBatch restores linked Online_Payment rows to Paid unconditionally (billingService.ts:3733)"},
+      {"severity": "implemented_v1_8_2", "finding": "RFP From Online Payment 'Paid only' defaults OFF while external app is unlinked; adding an online row opens a Receipt popup (matching Receipt tab fields) saved atomically to CV_OR on RFP creation"},
+      {"severity": "implemented_v1_8_2", "finding": "Cancel RFP modal shows a 'What will change' preview and cancelRfpBatch restores each linked Online_Payment row's recorded prior status"},
       {"severity": "medium", "finding": "Online_Payment.Status overloaded with external and pipeline states; external paid evidence overwritten by RFP Created"},
       {"severity": "withdrawn", "finding": "Paid & Liquidated at CV release is correct: this app only sees the CV and fund replenishment is automatic once the CV is done (user decision 2026-12-11)"},
       {"severity": "medium", "finding": "Cheque payment and receipt entry collapsed; Payment Date auto-set from OR date; no Cheque No/date/bank captured"},

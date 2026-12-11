@@ -370,6 +370,9 @@ export interface CreateRfpLineInput {
   amount: string;
   rfpFormatId?: string;
   onlinePaymentRowIndex?: number;
+  priorOnlineStatus?: string;
+  unpaidOverrideReason?: string;
+  onlineReceipt?: EncodeOrEntryInput;
 }
 
 export interface CreateRfpPayload {
@@ -378,6 +381,7 @@ export interface CreateRfpPayload {
   payType: string;
   sourceKind: 'soa_regular' | 'online_liquidation';
   expectedEbanking?: string;
+  onlinePaymentReceiptRef?: string;
   lines: CreateRfpLineInput[];
 }
 

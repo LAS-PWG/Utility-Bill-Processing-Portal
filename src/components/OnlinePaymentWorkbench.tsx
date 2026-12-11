@@ -48,7 +48,13 @@ import {
   updateOnlinePaymentRecord,
 } from '../services/billingService';
 import { DatabaseConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID } from '../services/sheetsDatabase';
-import { exportRowsToCsv, getDueDateUrgency, isUrgentDueDate } from '../utils/billingUi';
+import {
+  exportRowsToCsv,
+  formatDisplayDate,
+  getDueDateUrgency,
+  isUrgentDueDate,
+} from '../utils/billingUi';
+import { NumericDateInput } from './NumericDateInput';
 import { ScannedBillViewer } from './ScannedBillViewer';
 import { ToastBanner } from './ToastBanner';
 
@@ -1181,7 +1187,7 @@ export function OnlinePaymentWorkbench({
                               <>
                                 <span className="text-slate-300" aria-hidden="true">·</span>
                                 <span className="font-mono text-slate-500 tabular-nums whitespace-nowrap">
-                                  Due {record.dueDate}
+                                  Due {formatDisplayDate(record.dueDate)}
                                 </span>
                                 {urgency && (
                                   <span
@@ -1529,6 +1535,8 @@ export function OnlinePaymentWorkbench({
                           }
 
                           const isDueCol = /due\s*date/i.test(header);
+                          const isDateCol = isDueCol || /date\s*added|added\s*date|submitted/i.test(header);
+                          const displayCellVal = isDateCol ? formatDisplayDate(rawVal) || rawVal : rawVal;
                           const isOverriddenDueCell = isDueDateOverridden && isDueCol;
 
                           return (
@@ -1536,7 +1544,7 @@ export function OnlinePaymentWorkbench({
                               key={header}
                               title={
                                 isOverriddenDueCell
-                                  ? `Original SOA Due Date: ${origSoa?.dueDate || '—'}`
+                                  ? `Original SOA Due Date: ${formatDisplayDate(origSoa?.dueDate) || '—'}`
                                   : undefined
                               }
                               className={`px-3.5 py-2.5 whitespace-nowrap ${
@@ -1554,7 +1562,7 @@ export function OnlinePaymentWorkbench({
                                   <span>{rawVal || '—'}</span>
                                   {hasAnyOverride && (
                                     <span
-                                      title={`Overridden from SOA (Due: ${origSoa?.dueDate || '—'}, Total: ${formatPesoDisplay(origSoa?.totalDue)})`}
+                                      title={`Overridden from SOA (Due: ${formatDisplayDate(origSoa?.dueDate) || '—'}, Total: ${formatPesoDisplay(origSoa?.totalDue)})`}
                                       className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 font-sans text-[10px] font-medium text-amber-800"
                                     >
                                       Overridden
@@ -1563,7 +1571,7 @@ export function OnlinePaymentWorkbench({
                                 </div>
                               ) : isDueCol && urgency ? (
                                 <div className="inline-flex items-center gap-1.5">
-                                  <span>{rawVal || '—'}</span>
+                                  <span>{displayCellVal || '—'}</span>
                                   <span
                                     className={`rounded px-1.5 py-0.5 font-sans text-[10px] font-medium ${
                                       urgency.kind === 'overdue'
@@ -1575,7 +1583,7 @@ export function OnlinePaymentWorkbench({
                                   </span>
                                 </div>
                               ) : (
-                                rawVal || '—'
+                                displayCellVal || '—'
                               )}
                             </td>
                           );
@@ -1871,21 +1879,20 @@ export function OnlinePaymentWorkbench({
                         >
                           Due Date
                         </label>
-                        <input
+                        <NumericDateInput
                           id="inspect-override-due"
-                          type="date"
                           value={
                             parseSheetDateToIso(inspectOverrides.dueDate) ||
                             inspectOverrides.dueDate
                           }
-                          onChange={(e) => {
-                            setInspectOverrides((prev) => ({ ...prev, dueDate: e.target.value }));
+                          onChange={(val) => {
+                            setInspectOverrides((prev) => ({ ...prev, dueDate: val }));
                             setInspectError(null);
                           }}
                           className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
                         />
                         <p className="mt-0.5 text-[10px] text-slate-500">
-                          Original SOA: {inspectedSoa.dueDate || '—'}
+                          Original SOA: {formatDisplayDate(inspectedSoa.dueDate) || '—'}
                         </p>
                       </div>
 
@@ -2008,7 +2015,7 @@ export function OnlinePaymentWorkbench({
                       <div className="flex items-baseline justify-between gap-4">
                         <dt className="text-slate-500 shrink-0">Grace Period</dt>
                         <dd className="text-right font-mono text-slate-700 tabular-nums">
-                          {inspectedSoa.gracePeriod || '—'}
+                          {formatDisplayDate(inspectedSoa.gracePeriod) || '—'}
                         </dd>
                       </div>
                       <div className="flex items-baseline justify-between gap-4">
@@ -2321,14 +2328,13 @@ export function OnlinePaymentWorkbench({
                     >
                       Due Date
                     </label>
-                    <input
+                    <NumericDateInput
                       id="edit-online-due"
-                      type="date"
                       value={
                         parseSheetDateToIso(editOnlineForm.dueDate) || editOnlineForm.dueDate
                       }
-                      onChange={(e) => {
-                        setEditOnlineForm((prev) => ({ ...prev, dueDate: e.target.value }));
+                      onChange={(val) => {
+                        setEditOnlineForm((prev) => ({ ...prev, dueDate: val }));
                         setEditOnlineError(null);
                       }}
                       className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
@@ -2337,7 +2343,7 @@ export function OnlinePaymentWorkbench({
                       <p className="mt-0.5 text-[11px] text-slate-500">
                         Original SOA Due Date:{' '}
                         <span className="font-mono font-medium text-slate-700">
-                          {matchedOriginalSoaForEdit.dueDate || '—'}
+                          {formatDisplayDate(matchedOriginalSoaForEdit.dueDate) || '—'}
                         </span>
                       </p>
                     )}

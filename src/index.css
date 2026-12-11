@@ -516,6 +516,14 @@ html.dark .report-print-sheet .text-white {
   flex-direction: column;
 }
 
+.smart-slot-natural {
+  width: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+}
+
 .smart-slot-full {
   min-height: 10.45in;
   box-sizing: border-box;
@@ -531,11 +539,15 @@ html.dark .report-print-sheet .text-white {
   justify-content: center;
 }
 
+.report-sticky-shadow {
+  box-shadow: 2px 0 4px -2px rgba(0, 0, 0, 0.22);
+}
+
 .soa-bill-clean-img {
-  width: 100%;
-  height: 100%;
   max-width: 100%;
   max-height: 10.65in;
+  width: auto;
+  height: auto;
   object-fit: contain;
   display: block;
 }
@@ -552,27 +564,57 @@ html.dark .report-print-sheet .text-white {
     color: #000000 !important;
     margin: 0 !important;
     padding: 0 !important;
+    height: auto !important;
+    overflow: visible !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }
 
-  body * {
+  /* When printing from the RFP Print Window modal, remove background app chrome from layout
+     so hidden page height never produces duplicated or blank ghost pages. */
+  body.rfp-modal-print-active header,
+  body.rfp-modal-print-active main,
+  body.rfp-modal-print-active nav {
+    display: none !important;
+  }
+
+  body:not(.rfp-modal-print-active) * {
     visibility: hidden;
   }
 
-  .rfp-print-root,
-  .rfp-print-root * {
+  body:not(.rfp-modal-print-active) .rfp-print-root,
+  body:not(.rfp-modal-print-active) .rfp-print-root * {
     visibility: visible !important;
   }
 
-  .rfp-print-root {
+  body:not(.rfp-modal-print-active) .rfp-print-root {
     position: absolute !important;
     left: 0 !important;
     top: 0 !important;
     width: 100% !important;
     margin: 0 !important;
     padding: 0 !important;
+    background: #ffffff !important;
+  }
+
+  .rfp-print-modal-shell,
+  .rfp-print-modal-card,
+  .rfp-print-modal-body,
+  .rfp-print-scroll-pane,
+  body.rfp-modal-print-active .rfp-print-root {
+    position: static !important;
+    display: block !important;
+    overflow: visible !important;
+    height: auto !important;
+    max-height: none !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
     gap: 0 !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
     background: #ffffff !important;
   }
 
@@ -582,12 +624,15 @@ html.dark .report-print-sheet .text-white {
   }
 
   .letter-print-page-wrap {
+    display: block !important;
     width: 100% !important;
     max-width: none !important;
     margin: 0 !important;
     padding: 0 !important;
     page-break-after: always;
     break-after: page;
+    page-break-inside: avoid;
+    break-inside: avoid;
   }
 
   .letter-print-page-wrap:last-child {
@@ -596,6 +641,7 @@ html.dark .report-print-sheet .text-white {
   }
 
   .letter-print-page {
+    display: block !important;
     width: 100% !important;
     min-height: 0 !important;
     margin: 0 !important;
@@ -605,12 +651,16 @@ html.dark .report-print-sheet .text-white {
   }
 
   .letter-print-page-fixed {
-    height: 10.48in !important;
+    height: 10.45in !important;
     overflow: hidden !important;
   }
 
   .letter-print-page-clean {
-    height: 10.48in !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    width: 100% !important;
+    height: 10.45in !important;
     padding: 0 !important;
     overflow: hidden !important;
   }
@@ -621,14 +671,20 @@ html.dark .report-print-sheet .text-white {
     overflow: hidden !important;
   }
 
+  .smart-slot-natural {
+    width: 100% !important;
+    flex-shrink: 0 !important;
+  }
+
   .smart-slot-full {
     min-height: 10.45in !important;
   }
 
   .soa-bill-clean-img {
-    width: 100% !important;
-    height: 10.48in !important;
-    max-height: 10.48in !important;
+    max-width: 100% !important;
+    max-height: 10.45in !important;
+    width: auto !important;
+    height: auto !important;
     object-fit: contain !important;
   }
 
@@ -638,6 +694,11 @@ html.dark .report-print-sheet .text-white {
     padding: 0 !important;
     box-shadow: none !important;
     width: 100% !important;
+  }
+
+  .report-print-sheet .sticky {
+    position: static !important;
+    box-shadow: none !important;
   }
 
   .report-print-sheet table {

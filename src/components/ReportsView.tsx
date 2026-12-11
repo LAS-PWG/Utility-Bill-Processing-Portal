@@ -26,6 +26,7 @@ import {
   sanitizeExternalUrl,
 } from '../services/billingService';
 import { DatabaseConfig } from '../services/sheetsDatabase';
+import { formatDisplayDate } from '../utils/billingUi';
 
 interface ReportsViewProps {
   currentUser: PortalUser;
@@ -87,14 +88,7 @@ function resolveDeveloperDisplayName(rawDev: string): string {
 }
 
 function formatLedgerDate(raw: string | undefined): string {
-  const s = (raw || '').trim();
-  if (!s) return '';
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
-  if (m) {
-    const mon = MONTH_SHORT[Number(m[2]) - 1];
-    if (mon) return `${m[1]}-${mon}-${m[3]}`;
-  }
-  return s;
+  return formatDisplayDate(raw);
 }
 
 function formatPeso(value: number | string | undefined, withSymbol = true): string {
@@ -1169,10 +1163,16 @@ export function ReportsView({ currentUser, dbConfig }: ReportsViewProps) {
                         {/* Grouped Section Header Band */}
                         <tr className="bg-neutral-900 text-white text-[9.5px] font-semibold">
                           <th
-                            colSpan={8}
-                            className="border border-neutral-700 py-1 px-2 text-left"
+                            colSpan={2}
+                            className="sticky left-0 z-20 bg-neutral-900 border border-neutral-700 py-1 px-2 text-left report-sticky-shadow"
                           >
                             Account Billing History
+                          </th>
+                          <th
+                            colSpan={6}
+                            className="border border-neutral-700 py-1 px-2 text-left"
+                          >
+                            Billing Cycle &amp; Amounts
                           </th>
                           <th
                             colSpan={2}
@@ -1195,10 +1195,12 @@ export function ReportsView({ currentUser, dbConfig }: ReportsViewProps) {
                         </tr>
                         {/* Exact Column Headers */}
                         <tr className="bg-neutral-800 text-white font-semibold">
-                          <th className="border border-neutral-700 py-1 px-1.5 text-left">
+                          <th className="sticky left-0 z-20 w-[96px] min-w-[96px] bg-neutral-800 border border-neutral-700 py-1 px-1.5 text-left">
                             Month
                           </th>
-                          <th className="border border-neutral-700 py-1 px-1 text-center">Year</th>
+                          <th className="sticky left-[96px] z-20 w-[56px] min-w-[56px] bg-neutral-800 border border-neutral-700 py-1 px-1 text-center report-sticky-shadow">
+                            Year
+                          </th>
                           <th className="border border-neutral-700 py-1 px-1 text-center">From</th>
                           <th className="border border-neutral-700 py-1 px-1 text-center">To</th>
                           <th className="border border-neutral-700 py-1 px-1 text-center">
@@ -1276,7 +1278,11 @@ export function ReportsView({ currentUser, dbConfig }: ReportsViewProps) {
                                 }`}
                               >
                                 {/* Month (+ optional subtle bill link on screen) */}
-                                <td className="py-1.5 px-1.5 text-left font-medium text-neutral-900 whitespace-nowrap">
+                                <td
+                                  className={`sticky left-0 z-10 w-[96px] min-w-[96px] py-1.5 px-1.5 text-left font-medium text-neutral-900 whitespace-nowrap ${
+                                    isCancelled ? 'bg-red-50' : 'bg-white'
+                                  }`}
+                                >
                                   <div className="inline-flex items-center gap-1">
                                     <span>{row.monthLabel}</span>
                                     {e?.transactionType &&
@@ -1300,7 +1306,11 @@ export function ReportsView({ currentUser, dbConfig }: ReportsViewProps) {
                                 </td>
 
                                 {/* Year */}
-                                <td className="py-1.5 px-1 text-center tabular-nums text-neutral-800 whitespace-nowrap">
+                                <td
+                                  className={`sticky left-[96px] z-10 w-[56px] min-w-[56px] py-1.5 px-1 text-center tabular-nums text-neutral-800 whitespace-nowrap report-sticky-shadow ${
+                                    isCancelled ? 'bg-red-50' : 'bg-white'
+                                  }`}
+                                >
                                   {row.yearLabel}
                                 </td>
 

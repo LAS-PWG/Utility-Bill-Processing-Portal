@@ -39,7 +39,8 @@ import {
   updateSoaRecord,
 } from '../services/billingService';
 import { DatabaseConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID } from '../services/sheetsDatabase';
-import { getDueDateUrgency } from '../utils/billingUi';
+import { formatDisplayDate, getDueDateUrgency } from '../utils/billingUi';
+import { NumericDateInput } from './NumericDateInput';
 import { ScannedBillViewer } from './ScannedBillViewer';
 import { ToastBanner } from './ToastBanner';
 
@@ -937,7 +938,7 @@ export function SoaProcessingWorkbench({
                               <>
                                 <span className="text-slate-300" aria-hidden="true">·</span>
                                 <span className="font-mono text-slate-500 tabular-nums whitespace-nowrap">
-                                  Submitted {item.dateSubmitted}
+                                  Submitted {formatDisplayDate(item.dateSubmitted)}
                                 </span>
                               </>
                             )}
@@ -1021,7 +1022,7 @@ export function SoaProcessingWorkbench({
                               <>
                                 <span className="text-slate-300" aria-hidden="true">·</span>
                                 <span className="font-mono text-slate-500 tabular-nums">
-                                  Sub {item.dateSubmitted}
+                                  Sub {formatDisplayDate(item.dateSubmitted)}
                                 </span>
                               </>
                             )}
@@ -1122,11 +1123,11 @@ export function SoaProcessingWorkbench({
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0 font-mono tabular-nums whitespace-nowrap">
                             {!record.isCancelled && <UrgencyPill dueDate={record.dueDate} />}
-                            {record.dateSubmitted && <span>Sub {record.dateSubmitted}</span>}
+                            {record.dateSubmitted && <span>Sub {formatDisplayDate(record.dateSubmitted)}</span>}
                             {record.dateSubmitted && record.dueDate && (
                               <span className="text-slate-300" aria-hidden="true">·</span>
                             )}
-                            {record.dueDate && <span>Due {record.dueDate}</span>}
+                            {record.dueDate && <span>Due {formatDisplayDate(record.dueDate)}</span>}
                           </div>
                         </div>
                       </button>
@@ -1205,7 +1206,7 @@ export function SoaProcessingWorkbench({
                           <>
                             <span className="mx-1.5" aria-hidden="true">·</span>
                             <span className="tabular-nums">
-                              Submitted {selection.item.dateSubmitted}
+                              Submitted {formatDisplayDate(selection.item.dateSubmitted)}
                             </span>
                           </>
                         )}
@@ -1222,7 +1223,7 @@ export function SoaProcessingWorkbench({
                           <>
                             <span className="mx-1.5" aria-hidden="true">·</span>
                             <span className="tabular-nums">
-                              Submitted {selection.record.dateSubmitted}
+                              Submitted {formatDisplayDate(selection.record.dateSubmitted)}
                             </span>
                           </>
                         )}
@@ -1643,12 +1644,11 @@ export function SoaProcessingWorkbench({
                           Date Submitted{' '}
                           <span className="font-normal text-slate-400">(Optional)</span>
                         </label>
-                        <input
+                        <NumericDateInput
                           id="soa-date-submitted"
-                          type="date"
                           value={form.dateSubmitted}
-                          onChange={(e) => updateField('dateSubmitted', e.target.value)}
-                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                          onChange={(val) => updateField('dateSubmitted', val)}
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums placeholder:font-sans placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
                         />
                       </div>
 
@@ -1687,12 +1687,11 @@ export function SoaProcessingWorkbench({
                         >
                           From <span className="text-red-600">*</span>
                         </label>
-                        <input
+                        <NumericDateInput
                           id="soa-from"
-                          type="date"
                           value={form.from}
-                          onChange={(e) => updateField('from', e.target.value)}
-                          className={`mt-1 w-full rounded-md border bg-white px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700 ${
+                          onChange={(val) => updateField('from', val)}
+                          className={`mt-1 w-full rounded-md border bg-white px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums placeholder:font-sans placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700 ${
                             unreadableFieldSet.has('From') && !form.from
                               ? 'border-amber-400 bg-amber-50/40'
                               : 'border-slate-300'
@@ -1713,12 +1712,11 @@ export function SoaProcessingWorkbench({
                         >
                           To <span className="text-red-600">*</span>
                         </label>
-                        <input
+                        <NumericDateInput
                           id="soa-to"
-                          type="date"
                           value={form.to}
-                          onChange={(e) => updateField('to', e.target.value)}
-                          className={`mt-1 w-full rounded-md border bg-white px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700 ${
+                          onChange={(val) => updateField('to', val)}
+                          className={`mt-1 w-full rounded-md border bg-white px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums placeholder:font-sans placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700 ${
                             unreadableFieldSet.has('To') && !form.to
                               ? 'border-amber-400 bg-amber-50/40'
                               : 'border-slate-300'
@@ -1739,12 +1737,11 @@ export function SoaProcessingWorkbench({
                         >
                           Due Date <span className="text-red-600">*</span>
                         </label>
-                        <input
+                        <NumericDateInput
                           id="soa-due"
-                          type="date"
                           value={form.dueDate}
-                          onChange={(e) => updateField('dueDate', e.target.value)}
-                          className={`mt-1 w-full rounded-md border bg-white px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700 ${
+                          onChange={(val) => updateField('dueDate', val)}
+                          className={`mt-1 w-full rounded-md border bg-white px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums placeholder:font-sans placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700 ${
                             unreadableFieldSet.has('Due Date') && !form.dueDate
                               ? 'border-amber-400 bg-amber-50/40'
                               : 'border-slate-300'
@@ -1766,12 +1763,11 @@ export function SoaProcessingWorkbench({
                           Grace Period{' '}
                           <span className="font-normal text-slate-400">(Optional)</span>
                         </label>
-                        <input
+                        <NumericDateInput
                           id="soa-grace"
-                          type="date"
                           value={form.gracePeriod}
-                          onChange={(e) => updateField('gracePeriod', e.target.value)}
-                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                          onChange={(val) => updateField('gracePeriod', val)}
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 tabular-nums placeholder:font-sans placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
                         />
                       </div>
 

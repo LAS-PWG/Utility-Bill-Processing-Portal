@@ -28,6 +28,8 @@ import {
   resolveDocumentPreviewUrl,
   resolveEbankingLookup,
 } from '../services/billingService';
+import { formatDisplayDate } from '../utils/billingUi';
+import { NumericDateInput } from './NumericDateInput';
 
 interface RfpPrintableModalProps {
   group: RfpBatchGroup;
@@ -44,109 +46,146 @@ type PrintJob =
   | null
   | { kind: 'all' }
   | { kind: 'rfp' }
+  | { kind: 'summary_ledger' }
+  | { kind: 'all_attachments' }
+  | { kind: 'except_rfp' }
   | { kind: 'attachments' }
   | { kind: 'soa_bills' }
   | { kind: 'single_summary' }
   | { kind: 'single_ledger'; accountKey: string }
   | { kind: 'single_bill'; billId: string };
 
+const LETTER_USABLE_HEIGHT_PX = 976; // ~10.17in at 96dpi (leaves safe margin inside 10.5in printable Letter Portrait)
+const HALF_LETTER_MAX_PX = 484; // Half-page threshold for deciding if multi-SOA RFP can share Page 1 with Summary
+const SMART_PACK_GAP_PX = 18; // ~0.19in cut-guide divider between stacked items
+
 type SmartPrintItem =
-  | { id: 'rfp'; kind: 'rfp'; label: string; size: 'half' | 'full' }
-  | { id: 'summary'; kind: 'summary'; label: string; size: 'half' | 'full' }
-  | { id: string; kind: 'ledger'; label: string; accountKey: string; size: 'half' }
-  | { id: string; kind: 'soa_bill'; label: string; billId: string; size: 'full' };
+  | { id: 'rfp'; kind: 'rfp'; label: string; occupiedPx: number }
+  | { id: 'summary'; kind: 'summary'; label: string; occupiedPx: number }
+  | { id: string; kind: 'ledger'; label: string; accountKey: string; occupiedPx: number }
+  | { id: string; kind: 'soa_bill'; label: string; billId: string; occupiedPx: number };
 
 interface SmartPackedPage {
   pageNo: number;
-  mode: 'paired_half' | 'single_half' | 'full_form' | 'full_soa_bill';
+  mode: 'packed_multi' | 'single_form' | 'full_soa_bill';
+  usedPx: number;
   items: SmartPrintItem[];
 }
 
 function packItemsIntoLetterPages(
   items: SmartPrintItem[],
-  smartEnabled: boolean
+  smartEnabled: boolean,
+  isMultiAccount: boolean
 ): SmartPackedPage[] {
   const pages: SmartPackedPage[] = [];
   if (!smartEnabled) {
     for (const item of items) {
       pages.push({
         pageNo: pages.length + 1,
-        mode:
-          item.kind === 'soa_bill'
-            ? 'full_soa_bill'
-            : item.size === 'half'
-            ? 'single_half'
-            : 'full_form',
+        mode: item.kind === 'soa_bill' ? 'full_soa_bill' : 'single_form',
+        usedPx: item.occupiedPx,
         items: [item],
       });
     }
     return pages;
   }
 
-  let pendingHalf: SmartPrintItem | null = null;
-  const deferredFull: SmartPrintItem[] = [];
+  // Attached SOA bills ALWAYS print last, each on its own solo full Letter Portrait page (never half-page).
+  const fullSoaBills = items.filter((i) => i.kind === 'soa_bill');
+  const rfpItem = items.find((i) => i.kind === 'rfp') || null;
+  const summaryItem = items.find((i) => i.kind === 'summary') || null;
+  const ledgerItems = items.filter((i) => i.kind === 'ledger');
 
-  for (const item of items) {
-    if (item.kind === 'soa_bill') {
-      // Attached SOA bills ALWAYS print on their own clean full Letter Portrait pages
-      deferredFull.push(item);
-      continue;
-    }
-    if (item.size === 'full') {
-      if (pendingHalf) {
-        deferredFull.push(item);
-        continue;
+  const formBins: Array<{ items: SmartPrintItem[]; usedPx: number }> = [];
+  const clampPx = (px: number) => Math.max(120, Math.min(LETTER_USABLE_HEIGHT_PX, Math.ceil(px)));
+
+  const packSequentialLedgers = (ledgers: SmartPrintItem[], seedBin?: { items: SmartPrintItem[]; usedPx: number }) => {
+    let currentBin = seedBin || null;
+    for (const led of ledgers) {
+      const h = clampPx(led.occupiedPx);
+      if (currentBin && currentBin.usedPx + SMART_PACK_GAP_PX + h <= LETTER_USABLE_HEIGHT_PX) {
+        currentBin.items.push(led);
+        currentBin.usedPx += SMART_PACK_GAP_PX + h;
+      } else {
+        currentBin = { items: [led], usedPx: h };
+        formBins.push(currentBin);
       }
-      pages.push({
-        pageNo: pages.length + 1,
-        mode: 'full_form',
-        items: [item],
-      });
-      continue;
     }
-    // Half-page item (RFP when it fits half, Summary, or 12-Month Ledger)
-    if (!pendingHalf) {
-      pendingHalf = item;
-    } else {
-      pages.push({
-        pageNo: pages.length + 1,
-        mode: 'paired_half',
-        items: [pendingHalf, item],
-      });
-      pendingHalf = null;
+  };
+
+  if (!isMultiAccount) {
+    // Single-SOA RFP: pack RFP + its 1 Account Ledger together on Page 1 when they fit
+    let firstBin: { items: SmartPrintItem[]; usedPx: number } | undefined;
+    if (rfpItem) {
+      firstBin = { items: [rfpItem], usedPx: clampPx(rfpItem.occupiedPx) };
+      formBins.push(firstBin);
     }
+    packSequentialLedgers(ledgerItems, firstBin);
+  } else {
+    // Multi-SOA RFP:
+    // - If RFP fits in a half page, Summary may share Page 1 with RFP (when both fit), then Ledgers on next page(s).
+    // - Else RFP takes Page 1 solo, Summary starts on Page 2, followed by Ledgers.
+    let summaryBin: { items: SmartPrintItem[]; usedPx: number } | undefined;
+    if (rfpItem) {
+      const rfpH = clampPx(rfpItem.occupiedPx);
+      const rfpBin: { items: SmartPrintItem[]; usedPx: number } = { items: [rfpItem], usedPx: rfpH };
+      formBins.push(rfpBin);
+
+      if (summaryItem) {
+        const sumH = clampPx(summaryItem.occupiedPx);
+        if (rfpH <= HALF_LETTER_MAX_PX && rfpH + SMART_PACK_GAP_PX + sumH <= LETTER_USABLE_HEIGHT_PX) {
+          rfpBin.items.push(summaryItem);
+          rfpBin.usedPx += SMART_PACK_GAP_PX + sumH;
+          // Ledgers start cleanly on the next page after RFP + Summary
+          summaryBin = undefined;
+        } else {
+          summaryBin = { items: [summaryItem], usedPx: sumH };
+          formBins.push(summaryBin);
+        }
+      }
+    } else if (summaryItem) {
+      summaryBin = { items: [summaryItem], usedPx: clampPx(summaryItem.occupiedPx) };
+      formBins.push(summaryBin);
+    }
+
+    packSequentialLedgers(ledgerItems, summaryBin);
   }
 
-  if (pendingHalf) {
+  for (const bin of formBins) {
     pages.push({
       pageNo: pages.length + 1,
-      mode: 'single_half',
-      items: [pendingHalf],
+      mode: bin.items.length > 1 ? 'packed_multi' : 'single_form',
+      usedPx: bin.usedPx,
+      items: bin.items,
     });
   }
 
-  for (const fullItem of deferredFull) {
+  for (const billItem of fullSoaBills) {
     pages.push({
       pageNo: pages.length + 1,
-      mode: fullItem.kind === 'soa_bill' ? 'full_soa_bill' : 'full_form',
-      items: [fullItem],
+      mode: 'full_soa_bill',
+      usedPx: LETTER_USABLE_HEIGHT_PX,
+      items: [billItem],
     });
   }
 
   return pages;
 }
 
-function estimateRfpFitsHalf(entries: Array<{ text: string }>): boolean {
-  if (entries.length > 4) return false;
+function estimateRfpOccupiedPx(entries: Array<{ text: string }>): number {
   let visualLines = 0;
   for (const entry of entries) {
     const rawLines = (entry.text || '').split('\n');
     for (const line of rawLines) {
       visualLines += Math.max(1, Math.ceil(line.length / 72));
     }
-    visualLines += 1; // row padding / divider
+    visualLines += 1;
   }
-  return 260 + visualLines * 13.5 <= 475;
+  return Math.min(LETTER_USABLE_HEIGHT_PX, Math.round(270 + visualLines * 14));
+}
+
+function estimateSummaryOccupiedPx(rowCount: number): number {
+  return Math.min(LETTER_USABLE_HEIGHT_PX, Math.round(175 + rowCount * 24));
 }
 
 const MONTH_SHORT = [
@@ -186,24 +225,11 @@ function resolveDeveloperDisplayName(rawDev: string): string {
 }
 
 function formatSlashDate(raw: string): string {
-  const s = (raw || '').trim();
-  if (!s) return '';
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
-  if (m) {
-    return `${Number(m[2])}/${Number(m[3])}/${m[1]}`;
-  }
-  return s;
+  return formatDisplayDate(raw);
 }
 
 function formatLedgerDate(raw: string): string {
-  const s = (raw || '').trim();
-  if (!s) return '';
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
-  if (m) {
-    const mon = MONTH_SHORT[Number(m[2]) - 1];
-    if (mon) return `${m[1]}-${mon}-${m[3]}`;
-  }
-  return s;
+  return formatDisplayDate(raw);
 }
 
 function formatPeso(value: number | string | undefined, withSymbol = true): string {
@@ -385,6 +411,16 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
   const [failedThumbIds, setFailedThumbIds] = useState<Record<string, boolean>>({});
   const rfpTopRef = useRef<HTMLDivElement | null>(null);
   const rfpSigRef = useRef<HTMLTableElement | null>(null);
+  const summarySlotRef = useRef<HTMLDivElement | null>(null);
+  const ledgerSlotRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  // Mark body while Print Window modal is open so @media print hides underlying app chrome cleanly (no duplicated pages)
+  useEffect(() => {
+    document.body.classList.add('rfp-modal-print-active');
+    return () => {
+      document.body.classList.remove('rfp-modal-print-active');
+    };
+  }, []);
 
   // Close print window on Escape key (when no print job is active)
   useEffect(() => {
@@ -720,28 +756,64 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
 
   const selectedLedgerCount = accountLedgers.filter((a) => selectedLedgerKeys[a.accountKey]).length;
   const selectedBillCount = attachedSoaBills.filter((b) => selectedBillIds[b.billId]).length;
-  const selectedAttachmentsTotal =
-    (group.isMultiAccount && includeSummary ? 1 : 0) + selectedLedgerCount + selectedBillCount;
+  const totalLinkableBillCount = attachedSoaBills.filter((b) => b.hasLink).length;
+  const summaryLedgerCount =
+    (group.isMultiAccount && includeSummary ? 1 : 0) + selectedLedgerCount;
+  const selectedAttachmentsTotal = summaryLedgerCount + selectedBillCount;
 
-  // Variable RFP auto-sizing: fits to half-page when content fits, expands to full Letter when taller
-  const [rfpFitsHalf, setRfpFitsHalf] = useState<boolean>(() =>
-    estimateRfpFitsHalf(effectiveEntries)
+  // Dynamic occupied-height measurement (px) for RFP, Multi-Account Summary, and each Account Ledger
+  const [rfpOccupiedPx, setRfpOccupiedPx] = useState<number>(() =>
+    estimateRfpOccupiedPx(effectiveEntries)
   );
+  const [summaryOccupiedPx, setSummaryOccupiedPx] = useState<number>(() =>
+    estimateSummaryOccupiedPx(group.rows.length)
+  );
+  const [ledgerHeightsPx, setLedgerHeightsPx] = useState<Record<string, number>>({});
 
   useLayoutEffect(() => {
     const topEl = rfpTopRef.current;
     const sigEl = rfpSigRef.current;
-    if (!topEl || !sigEl) return;
-    // Half-letter slot is 5.14in (~493px at 96dpi); reserve 28px for slot padding & breathing room
-    const naturalHeight = topEl.scrollHeight + sigEl.offsetHeight + 28;
-    const fits = naturalHeight <= 482;
-    setRfpFitsHalf((prev) => (prev === fits ? prev : fits));
-  }, [effectiveEntries, rfpPrintType, selectedEbankingAccountName, group.cvNumber, dateNeeded]);
+    if (topEl && sigEl) {
+      const measured = Math.min(
+        LETTER_USABLE_HEIGHT_PX,
+        Math.ceil(topEl.scrollHeight + sigEl.offsetHeight + 24)
+      );
+      setRfpOccupiedPx((prev) => (Math.abs(prev - measured) > 6 ? measured : prev));
+    }
+    const sumEl = summarySlotRef.current;
+    if (sumEl) {
+      const measuredSum = Math.min(LETTER_USABLE_HEIGHT_PX, Math.ceil(sumEl.scrollHeight + 8));
+      setSummaryOccupiedPx((prev) => (Math.abs(prev - measuredSum) > 6 ? measuredSum : prev));
+    }
+    const nextLedgerHeights: Record<string, number> = {};
+    let ledgerChanged = false;
+    for (const acct of accountLedgers) {
+      const el = ledgerSlotRefs.current[acct.accountKey];
+      if (!el) continue;
+      const measuredLed = Math.min(LETTER_USABLE_HEIGHT_PX, Math.ceil(el.scrollHeight + 8));
+      nextLedgerHeights[acct.accountKey] = measuredLed;
+      if (Math.abs((ledgerHeightsPx[acct.accountKey] || 455) - measuredLed) > 6) {
+        ledgerChanged = true;
+      }
+    }
+    if (ledgerChanged) {
+      setLedgerHeightsPx((prev) => ({ ...prev, ...nextLedgerHeights }));
+    }
+  }, [
+    effectiveEntries,
+    rfpPrintType,
+    selectedEbankingAccountName,
+    group.cvNumber,
+    group.rows.length,
+    dateNeeded,
+    accountLedgers,
+    includeSummary,
+    selectedLedgerKeys,
+  ]);
 
-  // Multi-Account Summary fits to half-page (unless unusually large > 11 accounts)
-  const summaryFitsHalf = group.rows.length <= 11;
+  const rfpFitsHalf = rfpOccupiedPx <= Math.floor((LETTER_USABLE_HEIGHT_PX - SMART_PACK_GAP_PX) / 2);
 
-  // Print inclusion helpers (for selective window.print() jobs)
+  // Print inclusion helpers (for selective & batch window.print() jobs)
   const shouldPrintCover =
     printJob === null || printJob.kind === 'all' || printJob.kind === 'rfp';
   const shouldPrintSummary =
@@ -749,13 +821,24 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
     (printJob === null
       ? includeSummary
       : printJob.kind === 'single_summary' ||
-        ((printJob.kind === 'all' || printJob.kind === 'attachments') && includeSummary));
+        ((printJob.kind === 'all' ||
+          printJob.kind === 'summary_ledger' ||
+          printJob.kind === 'except_rfp' ||
+          printJob.kind === 'attachments') &&
+          includeSummary));
 
   const shouldPrintLedger = (accountKey: string): boolean => {
     const checked = Boolean(selectedLedgerKeys[accountKey]);
     if (printJob === null) return checked;
     if (printJob.kind === 'single_ledger') return printJob.accountKey === accountKey;
-    if (printJob.kind === 'all' || printJob.kind === 'attachments') return checked;
+    if (
+      printJob.kind === 'all' ||
+      printJob.kind === 'summary_ledger' ||
+      printJob.kind === 'except_rfp' ||
+      printJob.kind === 'attachments'
+    ) {
+      return checked;
+    }
     return false;
   };
 
@@ -763,7 +846,13 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
     const checked = Boolean(selectedBillIds[billId]);
     if (printJob === null) return checked;
     if (printJob.kind === 'single_bill') return printJob.billId === billId;
-    if (printJob.kind === 'all' || printJob.kind === 'attachments' || printJob.kind === 'soa_bills') {
+    if (printJob.kind === 'all_attachments') return true;
+    if (
+      printJob.kind === 'all' ||
+      printJob.kind === 'except_rfp' ||
+      printJob.kind === 'attachments' ||
+      printJob.kind === 'soa_bills'
+    ) {
       return checked;
     }
     return false;
@@ -773,29 +862,32 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
   const activePrintItems = useMemo<SmartPrintItem[]>(() => {
     const list: SmartPrintItem[] = [];
     if (shouldPrintCover) {
+      const pct = Math.min(100, Math.round((rfpOccupiedPx / LETTER_USABLE_HEIGHT_PX) * 100));
       list.push({
         id: 'rfp',
         kind: 'rfp',
-        label: `RFP Cover Slip (${rfpFitsHalf ? 'Half' : 'Full'})`,
-        size: rfpFitsHalf ? 'half' : 'full',
+        label: `RFP Cover Slip (${pct}%)`,
+        occupiedPx: rfpOccupiedPx,
       });
     }
     if (shouldPrintSummary) {
+      const pct = Math.min(100, Math.round((summaryOccupiedPx / LETTER_USABLE_HEIGHT_PX) * 100));
       list.push({
         id: 'summary',
         kind: 'summary',
-        label: 'Multi-Account Summary',
-        size: summaryFitsHalf ? 'half' : 'full',
+        label: `Multi-Account Summary (${pct}%)`,
+        occupiedPx: summaryOccupiedPx,
       });
     }
     for (const acct of accountLedgers) {
       if (shouldPrintLedger(acct.accountKey)) {
+        const h = ledgerHeightsPx[acct.accountKey] || 455;
         list.push({
           id: `ledger-${acct.accountKey}`,
           kind: 'ledger',
           label: `12-Month Ledger (${acct.accountNo})`,
           accountKey: acct.accountKey,
-          size: 'half',
+          occupiedPx: h,
         });
       }
     }
@@ -806,7 +898,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
           kind: 'soa_bill',
           label: `SOA Bill (${bill.accountNo} · ${bill.month} ${bill.year})`,
           billId: bill.billId,
-          size: 'full',
+          occupiedPx: LETTER_USABLE_HEIGHT_PX,
         });
       }
     }
@@ -814,8 +906,9 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
   }, [
     shouldPrintCover,
     shouldPrintSummary,
-    rfpFitsHalf,
-    summaryFitsHalf,
+    rfpOccupiedPx,
+    summaryOccupiedPx,
+    ledgerHeightsPx,
     accountLedgers,
     attachedSoaBills,
     printJob,
@@ -824,8 +917,8 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
   ]);
 
   const packedPages = useMemo(
-    () => packItemsIntoLetterPages(activePrintItems, smartPrintEnabled),
-    [activePrintItems, smartPrintEnabled]
+    () => packItemsIntoLetterPages(activePrintItems, smartPrintEnabled, group.isMultiAccount),
+    [activePrintItems, smartPrintEnabled, group.isMultiAccount]
   );
 
   const pagesSavedBySmartPrint = Math.max(0, activePrintItems.length - packedPages.length);
@@ -865,8 +958,8 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-[1px] flex flex-col overflow-hidden p-3 sm:p-4">
-      <div className="w-full max-w-[1440px] mx-auto flex flex-col h-full bg-white rounded-xl border border-slate-200 shadow-2xl overflow-hidden">
+    <div className="rfp-print-modal-shell fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-[1px] flex flex-col overflow-hidden p-3 sm:p-4">
+      <div className="rfp-print-modal-card w-full max-w-[1440px] mx-auto flex flex-col h-full bg-white rounded-xl border border-slate-200 shadow-2xl overflow-hidden">
         {/* ==================== TOP PRINT WINDOW BAR (SCREEN ONLY) ==================== */}
         <div className="rfp-print-hide px-4 py-3 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div>
@@ -906,7 +999,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
             <button
               type="button"
               onClick={() => setSmartPrintEnabled((v) => !v)}
-              title="Automatically pack half-page forms (RFP + Summary/Ledgers) 2-up onto Letter Portrait pages while keeping attached SOA bills clean full-page"
+              title="Automatically packs forms (RFP, Summary, Ledgers) onto Letter Portrait pages based on actual paper height occupied while keeping attached SOA bills clean full-page"
               className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-semibold whitespace-nowrap transition-colors ${
                 smartPrintEnabled
                   ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
@@ -917,35 +1010,56 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
               Smart Print: {smartPrintEnabled ? 'ON' : 'OFF'}
             </button>
 
-            {/* Print RFP Only */}
-            <button
-              type="button"
-              onClick={() => setPrintJob({ kind: 'rfp' })}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-blue-700 text-xs font-semibold text-white hover:bg-blue-800 whitespace-nowrap"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              Print RFP
-            </button>
-
-            {/* Separate Print Attachments Button */}
-            <button
-              type="button"
-              disabled={selectedAttachmentsTotal === 0}
-              onClick={() => setPrintJob({ kind: 'attachments' })}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-slate-900 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
-            >
-              <Paperclip className="w-3.5 h-3.5" />
-              Print Attachments ({selectedAttachmentsTotal})
-            </button>
-
-            {/* Print All */}
+            {/* Batch 1: Print All */}
             <button
               type="button"
               onClick={() => setPrintJob({ kind: 'all' })}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-blue-700 text-xs font-semibold text-white hover:bg-blue-800 whitespace-nowrap"
             >
               <Printer className="w-3.5 h-3.5" />
               Print All ({packedPages.length}p)
+            </button>
+
+            {/* Batch 2: Print Summary + Ledger */}
+            <button
+              type="button"
+              disabled={summaryLedgerCount === 0}
+              onClick={() => setPrintJob({ kind: 'summary_ledger' })}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-slate-900 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              Print Summary + Ledger ({summaryLedgerCount})
+            </button>
+
+            {/* Batch 3: Print All Attachments (All SOA Bills) */}
+            <button
+              type="button"
+              disabled={totalLinkableBillCount === 0}
+              onClick={() => setPrintJob({ kind: 'all_attachments' })}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+            >
+              <Paperclip className="w-3.5 h-3.5" />
+              Print All Attachments ({totalLinkableBillCount})
+            </button>
+
+            {/* Batch 4: Print All Except RFP */}
+            <button
+              type="button"
+              disabled={selectedAttachmentsTotal === 0}
+              onClick={() => setPrintJob({ kind: 'except_rfp' })}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              Print All Except RFP ({selectedAttachmentsTotal})
+            </button>
+
+            {/* Single: Print RFP Only */}
+            <button
+              type="button"
+              onClick={() => setPrintJob({ kind: 'rfp' })}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-blue-200 bg-blue-50 text-xs font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap"
+            >
+              Print RFP
             </button>
 
             <button
@@ -1112,11 +1226,10 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                 <label className="block text-[10.5px] font-semibold text-slate-600 mb-1">
                   Date Needed
                 </label>
-                <input
-                  type="date"
+                <NumericDateInput
                   value={dateNeeded}
-                  onChange={(e) => setDateNeeded(e.target.value)}
-                  className="w-full px-2 py-1 rounded border border-slate-300 bg-white text-xs"
+                  onChange={setDateNeeded}
+                  className="w-full px-2 py-1 rounded border border-slate-300 bg-white font-mono text-xs tabular-nums"
                 />
               </div>
               <div className="grid grid-cols-2 gap-1.5">
@@ -1150,7 +1263,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
         )}
 
         {/* ==================== BODY: LEFT ATTACHMENTS PANEL + RIGHT LIVE PREVIEW ==================== */}
-        <div className="flex-1 flex flex-col lg:flex-row overflow-hidden">
+        <div className="rfp-print-modal-body flex-1 flex flex-col lg:flex-row overflow-hidden">
           {/* LEFT SIDEBAR: Attachments Checklist & Attached SOA Bills List (Screen Only) */}
           <aside className="rfp-print-hide w-full lg:w-[340px] xl:w-[360px] border-b lg:border-b-0 lg:border-r border-slate-200 bg-slate-50/70 flex flex-col shrink-0 overflow-y-auto">
             {/* Checklist Header */}
@@ -1419,18 +1532,15 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
           </aside>
 
           {/* RIGHT PANE: SMART-PACKED LETTER PORTRAIT PREVIEW & PRINT ROOT */}
-          <div className="flex-1 overflow-y-auto bg-slate-300/80 p-4 sm:p-5">
+          <div className="rfp-print-scroll-pane flex-1 overflow-y-auto bg-slate-300/80 p-4 sm:p-5">
             <div className="rfp-print-root flex flex-col items-center space-y-6">
               {packedPages.map((page) => {
                 const renderFormItem = (item: SmartPrintItem) => {
                   if (item.kind === 'rfp') {
-                    const isHalf = item.size === 'half';
                     return (
                       <div
                         key={item.id}
-                        className={`${
-                          isHalf ? 'smart-slot-half px-3 py-2' : 'smart-slot-full px-3 py-3'
-                        } justify-between text-[10.5px] leading-snug text-neutral-950 bg-white`}
+                        className="smart-slot-natural px-3 py-2 justify-between gap-3 text-[10.5px] leading-snug text-neutral-950 bg-white"
                       >
                         <div ref={rfpTopRef} className="space-y-2">
                           <div className="relative text-center">
@@ -1630,13 +1740,11 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                   }
 
                   if (item.kind === 'summary') {
-                    const isHalf = item.size === 'half';
                     return (
                       <div
                         key={item.id}
-                        className={`${
-                          isHalf ? 'smart-slot-half px-3 py-2' : 'smart-slot-full px-3 py-3'
-                        } justify-between text-[10px] leading-snug text-neutral-950 bg-white`}
+                        ref={summarySlotRef}
+                        className="smart-slot-natural px-3 py-2 justify-between gap-2 text-[10px] leading-snug text-neutral-950 bg-white"
                       >
                         <div className="space-y-2.5">
                           <div>
@@ -1781,7 +1889,10 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                     return (
                       <div
                         key={item.id}
-                        className="smart-slot-half px-2.5 py-2 justify-between text-[9px] leading-tight text-neutral-950 bg-white"
+                        ref={(el) => {
+                          ledgerSlotRefs.current[item.accountKey] = el;
+                        }}
+                        className="smart-slot-natural px-2.5 py-1.5 justify-between gap-1 text-[9px] leading-tight text-neutral-950 bg-white"
                       >
                         <div className="space-y-1">
                           <div className="flex items-baseline justify-between text-[10px] px-0.5">
@@ -2028,14 +2139,16 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                   );
                 }
 
-                // FORM PAGE (PAIRED 2-UP HALF, SINGLE HALF, OR FULL FORM ON LETTER PORTRAIT)
+                // FORM PAGE (SMART-PACKED BY OCCUPIED PAPER HEIGHT ON LETTER PORTRAIT)
                 const hasRfpOnPage = page.items.some((i) => i.kind === 'rfp');
+                const occupiedPct = Math.min(
+                  100,
+                  Math.round((page.usedPx / LETTER_USABLE_HEIGHT_PX) * 100)
+                );
                 const modeBadge =
-                  page.mode === 'paired_half'
-                    ? 'Smart Packed (2-Up Half)'
-                    : page.mode === 'single_half'
-                    ? 'Half Page on Letter'
-                    : 'Full Page (Auto-Expanded)';
+                  page.mode === 'packed_multi'
+                    ? `Smart Packed (${page.items.length} items · ${occupiedPct}% page)`
+                    : `Single Form (${occupiedPct}% page)`;
 
                 return (
                   <div
@@ -2051,7 +2164,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                         </span>
                         <span
                           className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                            page.mode === 'paired_half'
+                            page.mode === 'packed_multi'
                               ? 'bg-emerald-100 text-emerald-800'
                               : 'bg-slate-200 text-slate-700'
                           }`}
@@ -2075,23 +2188,19 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                       )}
                     </div>
 
-                    <section
-                      className={`letter-print-page ${
-                        page.mode === 'full_form' ? '' : 'letter-print-page-fixed'
-                      } border border-neutral-400 shadow-md bg-white`}
-                    >
-                      {renderFormItem(page.items[0])}
-
-                      {page.mode === 'paired_half' && page.items[1] && (
-                        <>
-                          <div className="smart-cut-divider">
-                            {showCutGuide && (
-                              <div className="w-full border-t border-dashed border-neutral-300" />
-                            )}
-                          </div>
-                          {renderFormItem(page.items[1])}
-                        </>
-                      )}
+                    <section className="letter-print-page border border-neutral-400 shadow-md bg-white">
+                      {page.items.map((pageItem, idx) => (
+                        <div key={pageItem.id} className="w-full">
+                          {idx > 0 && (
+                            <div className="smart-cut-divider">
+                              {showCutGuide && (
+                                <div className="w-full border-t border-dashed border-neutral-300" />
+                              )}
+                            </div>
+                          )}
+                          {renderFormItem(pageItem)}
+                        </div>
+                      ))}
                     </section>
                   </div>
                 );
