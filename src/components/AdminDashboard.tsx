@@ -44,6 +44,9 @@ export type AdminTab = 'users' | 'defaults' | 'database';
 
 type ScriptTabKey = 'apps_script' | 'sheets_cli' | 'hash_cli' | 'setup_guide';
 
+const APPS_SCRIPT_VERSION =
+  appsScriptSource.match(/version:\s*'([^']+)'/)?.[1] || '2.5.0';
+
 const BUNDLED_SCRIPTS: Array<{
   key: ScriptTabKey;
   label: string;
@@ -54,11 +57,11 @@ const BUNDLED_SCRIPTS: Array<{
 }> = [
   {
     key: 'apps_script',
-    label: 'Code.gs (Unified Bridge v2.4.2)',
+    label: `Code.gs (Unified Bridge v${APPS_SCRIPT_VERSION})`,
     filename: 'Code.gs',
     path: 'scripts/google-apps-script/Code.gs',
     description:
-      'Single Apps Script Web App serving 3 strictly isolated spreadsheets: User DB (1Wxh...YaY), Operational Billing DB (1gcA...swc), and Dedicated Change Log DB (1Dz-...MxY) — with safe additive header sync, read-only tab guards, batched cluster updates, chunked lookup cache, automatic 7–14 day audit logging, and conflict-checked revert.',
+      'Single Apps Script Web App serving 3 strictly isolated spreadsheets: User DB (1Wxh...YaY), Operational Billing DB (1gcA...swc), and Dedicated Change Log DB (1Dz-...MxY) — with atomic opsMultiWrite, 2×–3× faster blank-link reads, batched 300s lookup cache, row-identity overwrite guards, safe additive header sync, read-only tab guards, automatic 7–14 day audit logging, and conflict-checked revert.',
     content: appsScriptSource,
   },
   {
@@ -771,7 +774,7 @@ export function AdminDashboard({
                       Portal Database Read &amp; Write Scripts
                     </h2>
                     <p className="mt-0.5 text-xs text-slate-600">
-                      Single unified Apps Script (<span className="font-mono">Code.gs v2.4.2</span>)
+                      Single unified Apps Script (<span className="font-mono">Code.gs v{APPS_SCRIPT_VERSION}</span>)
                       strictly isolating User DB (
                       <span className="font-mono">1Wxh...YaY</span>), Operational Billing DB (
                       <span className="font-mono">1gcA...swc</span>), and Dedicated Change Log DB (
