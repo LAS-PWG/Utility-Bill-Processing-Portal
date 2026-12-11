@@ -3,7 +3,7 @@
 > **Purpose:** Keep this file synced to GitHub so **Antigravity** can immediately read the current architecture, spreadsheet boundaries, verified operational schemas, authentication rules, completed milestones, and pending handoff tasks from Google AI Studio without re-discovering context.
 
 - **Project Name:** Utility Bills Processing Portal
-- **Current Version:** `v1.8.0` (Phase 2C — RFP, CV/OR, Smart Print Engine, Reports Tab, Site-Wide Change Log & `Code.gs v2.5.0` Optimizations)
+- **Current Version:** `v1.8.1` (route-level code splitting on top of `v1.8.0` — Phase 2C — RFP, CV/OR, Smart Print Engine, Reports Tab, Site-Wide Change Log & `Code.gs v2.5.0` Optimizations)
 - **Last Updated (AI Studio):** `2026-12-11`
 - **Frontend Stack:** React 19 + TypeScript + Vite 8 + Tailwind CSS v4 + Firebase Auth (Google OAuth)
 - **GitHub Sync & Hosting Status:** Live on GitHub Pages (`https://las-pwg.github.io/Utility-Bill-Processing-Portal/`)
@@ -133,6 +133,7 @@
 - [x] Phase 2C (`SOA` / `Online_Payment` → `RFP_Request` → `CV_OR`): Single & multi-account RFP creation (Regular SOA + Manual SOA + Online Liquidation, Developer → Payee sorting, strict same-Developer/same-Payee lock, per-entry `RFP Format`, E-Banking full Account Name & Number, blank Checked/Approved By), Online→Cheque reassignment, Regular CV & Cheque release with `Date Received`, multi-OR `CV_OR` encoding, Online Liquidation CV-only release, Cancelled RFPs Historical Popup Register with automatic SOA return, and **Letter Portrait Smart Print Engine** (auto 2-up packing, variable half/full RFP cover slip, clean full-page attached SOA bills)
 - [x] Reports Tab (`ReportsView`): **Account Historical Ledger Report** formatted after the RFP attachment ledger with actual RFP, CV, and Payment/OR details + compact left **All Accounts** panel with multi-token Smart Search and Clear Search
 - [x] Site-Wide User Change Log & Safe Revert (`ChangeLogView`, `auditLogService.ts`, `Code.gs v2.5.0`): Automatic mutation logging across all User DB and Operational DB writes into dedicated file `1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY`, 1–14 day window viewer, Before/After diff modal, CSV export, and conflict-checked revert/remove
+- [x] Performance Audit & Code Splitting (`v1.8.1`, `2026-12-11`): lazy-loaded 7 route components in `src/App.tsx` (`React.lazy` + `Suspense`); entry bundle 1,134 kB → 410 kB (gzip 275 kB → 123 kB); Admin Dashboard `Code.gs` label now derived from file (`v2.5.0`)
 - [x] Workspace Cleanup & Audit (`2026-12-11`): Removed ~8.6 MB of temporary mockups and unreferenced chat assets; verified zero unused TypeScript files/locals and 30s request timeouts across all Apps Script bridges
 
 ### Standing Workflow Rules (AI Studio & Antigravity)
@@ -145,6 +146,29 @@
 - **Republish `Code.gs` v2.5.0 (Recommended — keeps the exact same `/exec` URL):** Paste `scripts/google-apps-script/Code.gs` into Apps Script and deploy (**Deploy → Manage deployments → Edit (pencil) → New version → Deploy**) to activate atomic `opsMultiWrite` (~50% faster cross-tab writes), 2×–3× faster blank-link reads, batched 300s lookup cache (`LUT_AccntUsage` included), and server-side row-identity overwrite protection. *(The portal works safely with automatic fallback until republished.)*
 - **Ensure Editor Access on Dedicated Audit Spreadsheet (`1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY`):** Confirm the Google account running the Apps Script Web App has **Editor** permission on this file (if not already confirmed).
 - **Run `setupDailyChangeLogPruneTrigger()` Once:** If not already run, select `setupDailyChangeLogPruneTrigger` in Apps Script and click **Run** once to verify/sync portal headers, initialize `Audit_Change_Log`, and activate the automatic 2:00 AM daily 14-day retention pruner.
+
+### Confirmed Business Payment Flow (User-Stated, `2026-12-11`)
+- **Intake:** bills are submitted from another web app → AI-read → recorded in `SOA` (users can also encode in-hand bills manually).
+- **Cheque payment:** RFP → Cheque & CV creation/release → payment → receipt (OR) entry.
+- **Online payment:** moved to a different web app (not this one) → tagged **Paid** there when paid online (already paid) → in this app: create RFP → CV release → CV encoding → the other web app confirms funds replenished.
+- Other modules are not yet fully used — do not touch; optimization suggestions only.
+
+### Payment-Flow Audit Findings (Suggestions Only, Not Implemented)
+1. **HIGH:** `Paid only` toggle in RFP → From Online Payment defaults OFF (`RfpDisbursementWorkbench.tsx:216`), allowing unpaid online rows into an RFP.
+2. **HIGH:** `cancelRfpBatch` restores linked `Online_Payment` rows to `Paid` unconditionally (`billingService.ts:3733`), even if they were never paid.
+3. **MED:** `Online_Payment.Status` mixes external-app states and this app's pipeline states; external "paid" evidence is overwritten by `RFP Created`.
+4. **WITHDRAWN (user decision `2026-12-11`):** keep `Paid & Liquidated` at CV release — this app only sees the CV and fund replenishment is automatic once the CV is done.
+5. **MED:** Cheque payment and receipt entry are collapsed (`Payment Date` auto-set from OR date; no Cheque No/date/bank captured).
+6. **LOW–MED:** RFP stage and SOA lifecycle derived by duplicated loose substring matching; centralize in one `deriveStage()` with tests.
+7. **Visibility:** add stage-aging alerts (paid online without RFP, cheque released without OR, RFP without CV, awaiting replenishment).
+- *Assumption:* the external web app writes the same `Online_Payment` status column; confirm with the owner before changing status semantics.
+
+### Proposed Improvements Backlog (From `v1.8.1` Audit — Awaiting User Approval, Not Counted in the 5 Planned Features)
+- **Performance:** (1) dynamic-import `firebase/auth` only for Google OAuth mode; (2) dynamic `?raw` imports for bundled scripts in `AdminDashboard` (299 kB chunk); (3) table pagination / row virtualization for `SoaDirectoryView`, `OnlinePaymentWorkbench`, `ReportsView`, `ChangeLogView` (none exists today); (4) prefetch route chunk on TopBar tab hover.
+- **A. Bill Lifecycle Tracker drawer:** 6-step stepper (`For Process → SOA → Online/Cheque → RFP → CV → OR/Paid`) with next-action button, linked SOA/RFP/CV chips, and mini history; reachable from SOA, Online Payment, RFP, Reports rows.
+- **B. Command Palette (`Ctrl+K`), Saved Views & Bulk Actions:** global search/jump (account, SOA, RFP No, CV No, actions), saved filter chips, and bulk `Add to Online Payment` / `Create RFP` / `Export CSV` on selected rows.
+- **C. Guided RFP Flow:** `Select SOAs → Review & Format → Print & Submit` stepper with sticky summary rail, validation checklist, and Smart Print sheet-savings preview.
+- Mockups: `mockup_a_lifecycle_tracker_1796990376375.jpg`, `mockup_b_command_palette_bulk_1796990387703.jpg`, `mockup_c_rfp_guided_flow_1796990376758.jpg`; flow proposals (user-approved direction `2026-12-11`): `mockup_p2_lane_stages_attention_1796991895470.jpg` (Cheque/Online lane switch, stage pills, Needs-attention strip), `mockup_p3_cheque_steps_1796991892522.jpg` (optional cheque fields, Mark Paid, OR-pending status), `mockup_p4_guardrails_1796991887586.jpg` (cancel-RFP restore preview, unpaid-online override), `mockup_p7_two_lane_tracker_1796991894285.jpg` (two-lane lifecycle tracker). Stored in the Antigravity conversation artifacts, not committed to the repo.
 
 ### Planned Features Registry (5 Planned Features)
 1. **Operations Overview KPI Dashboard & Live TopBar Badges *(Parked — Medium Priority)*:**

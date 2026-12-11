@@ -25,6 +25,36 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 
 ---
 
+## v1.8.1 — 2026-12-11
+
+### Optimized — Route-Level Code Splitting (Faster First Load)
+- **Lazy-loaded workbenches (`src/App.tsx`):** `AdminDashboard`, `ChangeLogView`, `OnlinePaymentWorkbench`, `ReportsView`, `RfpDisbursementWorkbench`, `SoaDirectoryView`, and `SoaProcessingWorkbench` now load on first visit via `React.lazy` + `Suspense` (with a small `Loading module…` fallback) instead of being bundled into the entry chunk.
+- **Measured result (`vite build`):** entry bundle `index-*.js` dropped from **1,134 kB (gzip 275 kB)** to **410 kB (gzip 123 kB)** (~64% smaller), and the Vite `>500 kB chunk` warning is gone. Largest deferred chunks: `AdminDashboard` 299 kB (bundles `Code.gs`/README/scripts as raw text), `RfpDisbursementWorkbench` 137 kB, `billingService` 64 kB (shared), `OnlinePaymentWorkbench` 62 kB.
+- **Fixed:** Admin Dashboard script viewer now derives the `Code.gs` version from the bundled file (`v2.5.0`) instead of a stale hardcoded `v2.4.2` label (commit `3f4c5bc`).
+
+### Audit Findings (Not Yet Implemented — Awaiting Approval)
+- **Performance backlog:**
+  1. `firebase/auth` is still in the entry chunk (via `googleAuth.ts`); dynamic-import it only when Google OAuth / Sheets OAuth mode is used.
+  2. `AdminDashboard` embeds ~4 raw script files; load them with dynamic `import('...?raw')` only when the **Database & Scripts** tab is opened.
+  3. No table pagination or row virtualization in `SoaDirectoryView`, `OnlinePaymentWorkbench`, `ReportsView`, or `ChangeLogView` (no `pageSize`/windowing found); DOM cost will grow with `SOA`/`RFP_Request` row counts. Add windowing (e.g., 100-row virtual window) once data exceeds a few thousand rows.
+  4. Optional: prefetch the next likely route chunk on TopBar tab hover to hide the lazy-load delay.
+- **Payment-flow audit against the confirmed business flow (suggestions only, nothing changed):**
+  - *Confirmed flow:* bills come from another web app → AI read → `SOA` (or manual in-hand encode). **Cheque:** RFP → Cheque & CV creation/release → payment → receipt (OR) entry. **Online:** move to the other web app → tag **Paid** there (already paid) → in this app create RFP → CV release → CV encoding → other web app confirms funds replenished.
+  1. **HIGH — unpaid online rows can enter an RFP:** the `Paid only` filter in the From Online Payment list defaults to OFF (`RfpDisbursementWorkbench.tsx:216`), so `Pending` / `Processing` / `Hold` rows can get an Online Liquidation RFP, contradicting "already paid before RFP". Suggest default ON (or require a confirm override).
+  2. **HIGH — cancelling an Online RFP always restores `Paid`:** `cancelRfpBatch` writes `status: 'Paid'` to every linked `Online_Payment` row (`billingService.ts:3733`), so a row that was never actually paid becomes `Paid`. Suggest remembering the prior status and restoring it.
+  3. **MED — `Online_Payment.Status` is overloaded:** external states (`Pending`/`Processing`/`Paid`) and this app's pipeline states (`RFP Created`, `Paid & Liquidated`, `Moved to Cheque`) share one column, so the external "paid" evidence is overwritten when the RFP is created. Suggest separate `Payment Status` / `Disbursement Stage` columns plus `Paid Date`.
+  4. **WITHDRAWN (user decision 2026-12-11) — keep "Paid & Liquidated" at CV release:** this app only sees the CV, and fund replenishment is automatic once the CV is done, so CV release is the correct final state here. No relabel needed.
+  5. **MED — cheque "payment" and "receipt entry" are collapsed:** `Payment Date` is auto-filled from the latest OR date and `Paid` only appears after ORs are encoded (`billingService.ts:3565-3578`); no `Cheque No` / cheque date / bank is captured. Suggest optional cheque fields at CV release and an explicit `Mark Paid` step, with `Paid – OR pending` vs `Paid – OR complete`.
+  6. **LOW–MED — stage logic duplicated with loose text matching:** RFP stage (`billingService.ts` ~1212-1232) and SOA lifecycle (~1653-1678) each infer status from `includes('paid' | 'cheque' | 'liquidat')`. Suggest one `deriveStage()` helper, canonical status constants, and unit tests.
+  7. **Visibility:** add stage-aging alerts (paid online but no RFP, cheque released but no OR, RFP without CV, CV released awaiting replenishment) — fits the parked Operations Overview.
+- **Workflow / UI / UX proposals (visual mockups, not implemented):**
+  - **A. Bill Lifecycle Tracker drawer** — one 6-step stepper (`For Process → SOA → Online/Cheque → RFP → CV → OR/Paid`) with next-action button, linked IDs, and mini history; opened from SOA Directory, Online Payment, RFP, and Reports rows.
+  - **B. Command Palette (`Ctrl+K`), saved views & bulk-action toolbar** — jump to any account/SOA/RFP/CV, plus saved filter chips and bulk `Add to Online Payment` / `Create RFP` / `Export CSV` on selected rows.
+  - **C. Guided RFP flow** — `Select SOAs → Review & Format → Print & Submit` with sticky summary rail, validation checklist (same Developer/Payee, urgent due dates), and Smart Print sheet-savings preview.
+  - Still parked from v1.7.0: Operations Overview KPI dashboard & live TopBar badges (Planned Feature #1).
+
+---
+
 ## v1.8.0 — 2026-12-11
 
 ### Maintained — Workspace Cleanup & Roadmap Sync

@@ -1,7 +1,7 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.8.0",
+  "version": "1.8.1",
   "syncedFrom": "Google AI Studio",
   "lastUpdated": "2026-12-11",
   "status": "phase_2c_reports_smartprint_v250_optimized",
@@ -379,7 +379,8 @@
     "atomicMultiTabOpsMultiWrite": true,
     "rowIdentityConflictGuardOnWrites": true,
     "fastBlankLinkSkipAndBatchedLookupCache300s": true,
-    "appsScriptFetchAbortTimeoutsAndSafeUrls": true
+    "appsScriptFetchAbortTimeoutsAndSafeUrls": true,
+    "routeLevelCodeSplittingLazyWorkbenches": true
   },
   "accessLevels": [
     "administrator",
@@ -437,6 +438,39 @@
     "Site-Wide User Change Log & Safe Revert (v1.8.0 / Code.gs v2.4.1 on dedicated file 1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY)",
     "Phase 2C — RFP Creation (Regular SOA, Manual SOA, Online Liquidation, Separate Entries, E-Banking Account Names, Blank Sign-Offs), Online->Cheque Reassignment, CV Receiving (CV No, CV Date, Date Received), Multi-OR CV_OR Encoding, Cancelled RFPs Historical Popup Register, Letter Portrait Smart Print Engine, Reports Tab Account Historical Ledger, and Code.gs v2.5.0 Read/Write Optimizations (v1.8.0)"
   ],
+  "confirmedPaymentFlow": {
+    "confirmedOn": "2026-12-11",
+    "intake": "Bills submitted from another web app, AI-read, recorded in SOA; manual encode of in-hand bills also supported",
+    "cheque": ["RFP", "Cheque & CV creation and release", "Payment", "Receipt (OR) entry"],
+    "online": ["Move to other web app", "Tag Paid in other web app (already paid)", "Create RFP in this app", "CV release", "CV encoding", "Other web app confirms funds replenished"],
+    "note": "Other modules not yet fully used; do not touch, suggestions only"
+  },
+  "paymentFlowAuditFindings": {
+    "status": "suggestions_only_not_implemented",
+    "assumption": "External web app writes the same Online_Payment status column; confirm before changing status semantics",
+    "items": [
+      {"severity": "high", "finding": "RFP From Online Payment 'Paid only' toggle defaults OFF (RfpDisbursementWorkbench.tsx:216); unpaid online rows can enter an RFP"},
+      {"severity": "high", "finding": "cancelRfpBatch restores linked Online_Payment rows to Paid unconditionally (billingService.ts:3733)"},
+      {"severity": "medium", "finding": "Online_Payment.Status overloaded with external and pipeline states; external paid evidence overwritten by RFP Created"},
+      {"severity": "withdrawn", "finding": "Paid & Liquidated at CV release is correct: this app only sees the CV and fund replenishment is automatic once the CV is done (user decision 2026-12-11)"},
+      {"severity": "medium", "finding": "Cheque payment and receipt entry collapsed; Payment Date auto-set from OR date; no Cheque No/date/bank captured"},
+      {"severity": "low_medium", "finding": "RFP stage and SOA lifecycle use duplicated loose substring matching; centralize in deriveStage() with tests"},
+      {"severity": "info", "finding": "Add stage-aging alerts (paid online without RFP, cheque released without OR, RFP without CV, awaiting replenishment)"}
+    ]
+  },
+  "proposedImprovements": {
+    "note": "From v1.8.1 audit. Awaiting user approval; NOT counted in plannedFeaturesCount.",
+    "performance": [
+      "Dynamic-import firebase/auth only when Google OAuth mode is used",
+      "Dynamic ?raw imports for bundled scripts in AdminDashboard (299 kB chunk)",
+      "Pagination or row virtualization for SoaDirectoryView, OnlinePaymentWorkbench, ReportsView, ChangeLogView",
+      "Prefetch route chunk on TopBar tab hover"
+    ],
+    "A_billLifecycleTrackerDrawer": "6-step stepper (For Process, SOA, Online/Cheque, RFP, CV, OR/Paid) with next-action button, linked IDs, mini history",
+    "B_commandPaletteSavedViewsBulkActions": "Ctrl+K global jump/search, saved filter chips, bulk Add to Online Payment / Create RFP / Export CSV",
+    "C_guidedRfpFlow": "Select SOAs -> Review & Format -> Print & Submit stepper with sticky summary rail, validation checklist, Smart Print savings preview",
+    "mockups": ["mockup_a_lifecycle_tracker_1796990376375.jpg", "mockup_b_command_palette_bulk_1796990387703.jpg", "mockup_c_rfp_guided_flow_1796990376758.jpg", "mockup_p2_lane_stages_attention_1796991895470.jpg", "mockup_p3_cheque_steps_1796991892522.jpg", "mockup_p4_guardrails_1796991887586.jpg", "mockup_p7_two_lane_tracker_1796991894285.jpg"]
+  },
   "plannedFeatures": {
     "1_operationsOverviewAndTopBar": {
       "id": 1,

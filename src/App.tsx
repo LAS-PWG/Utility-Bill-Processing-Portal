@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   INITIAL_ACCESS_LEVEL_DEFAULTS,
@@ -29,18 +29,49 @@ import {
   updateUserInSheet,
 } from './services/sheetsDatabase';
 import { setAuditActorContext } from './services/auditLogService';
-import { AdminDashboard } from './components/AdminDashboard';
 import { BlankWelcomeView } from './components/BlankWelcomeView';
-import { ChangeLogView } from './components/ChangeLogView';
 import { ConfirmModal } from './components/ConfirmModal';
 import { LoginView } from './components/LoginView';
-import { OnlinePaymentWorkbench } from './components/OnlinePaymentWorkbench';
 import { PasswordChangeView } from './components/PasswordChangeView';
-import { ReportsView } from './components/ReportsView';
-import { RfpDisbursementWorkbench } from './components/RfpDisbursementWorkbench';
-import { SoaDirectoryView } from './components/SoaDirectoryView';
-import { SoaProcessingWorkbench } from './components/SoaProcessingWorkbench';
 import { TopBar } from './components/TopBar';
+
+// Route-level code splitting: heavy workbenches load on first visit instead of inflating the initial bundle.
+const AdminDashboard = lazy(() =>
+  import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
+);
+const ChangeLogView = lazy(() =>
+  import('./components/ChangeLogView').then((m) => ({ default: m.ChangeLogView }))
+);
+const OnlinePaymentWorkbench = lazy(() =>
+  import('./components/OnlinePaymentWorkbench').then((m) => ({
+    default: m.OnlinePaymentWorkbench,
+  }))
+);
+const ReportsView = lazy(() =>
+  import('./components/ReportsView').then((m) => ({ default: m.ReportsView }))
+);
+const RfpDisbursementWorkbench = lazy(() =>
+  import('./components/RfpDisbursementWorkbench').then((m) => ({
+    default: m.RfpDisbursementWorkbench,
+  }))
+);
+const SoaDirectoryView = lazy(() =>
+  import('./components/SoaDirectoryView').then((m) => ({ default: m.SoaDirectoryView }))
+);
+const SoaProcessingWorkbench = lazy(() =>
+  import('./components/SoaProcessingWorkbench').then((m) => ({
+    default: m.SoaProcessingWorkbench,
+  }))
+);
+
+function RouteLoadingFallback() {
+  return (
+    <div className="flex items-center justify-center px-6 py-24 text-sm text-slate-500" role="status">
+      <span className="mr-3 inline-block h-4 w-4 animate-spin rounded-full border-2 border-slate-300 border-t-slate-700" />
+      Loading module…
+    </div>
+  );
+}
 
 const PORTAL_SESSION_STORAGE_KEY = 'ubpp_portal_session_v1';
 const PORTAL_ROUTE_STORAGE_KEY = 'ubpp_portal_route_v1';
@@ -552,6 +583,7 @@ export default function App() {
         />
       )}
 
+      <Suspense fallback={<RouteLoadingFallback />}>
       {resolvedRoute === 'soa_processing' && canAccessSoa && (
         <SoaProcessingWorkbench
           currentUser={activeUser}
@@ -619,6 +651,8 @@ export default function App() {
           onInitializeSheets={handleInitializeSheets}
         />
       )}
+
+      </Suspense>
 
       {resolvedRoute === 'password' && (
         <PasswordChangeView
