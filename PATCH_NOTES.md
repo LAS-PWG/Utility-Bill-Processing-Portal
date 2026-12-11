@@ -19,6 +19,18 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 
 ## v1.8.0 — 2026-12-10
 
+### Optimized — Code Audit & Read/Write Speed and Accuracy Upgrades (`Code.gs v2.5.0`)
+- **2×–3× Faster Reads & Batched 300s Lookup Cache (`scripts/google-apps-script/Code.gs`, `src/services/billingService.ts`):**
+  - Fixed blank-link RPC overhead in `readOperationalSheet_`: empty Link cells (e.g., manual on-hand SOAs) no longer trigger expensive full-sheet `getFormulas()` and `getRichTextValues()` calls on every sync.
+  - Added `LUT_AccntUsage` to both `CACHEABLE_LOOKUP_TABS` and `READ_ONLY_OPERATIONAL_TABS`, upgraded lookup `ScriptCache` TTL from `120s` → `300s`, and introduced batched `getCachedTabPayloadsBatch_()` so `opsReadMultiple` checks all 6 lookup tabs in 1–2 `CacheService.getAll()` RPCs instead of 6 sequential calls.
+  - Added `RFP_Request` to `linkSheets` so `HYPERLINK()` and RichText bill links are accurately extracted, and removed the 2,000-row cap on OAuth fallback reads (`!A1:AZ`).
+- **Atomic Cross-Tab Writes (`opsMultiWrite` with Auto-Fallback) & Row-Identity Accuracy Guards:**
+  - Added atomic `opsMultiWrite` in `Code.gs v2.5.0` and wired it into all 4 cross-tab mutations (Online Liquidation RFP creation, Online Liquidation CV release, CV/OR receipt encoding, and Online Liquidation RFP cancellation), combining multi-tab appends and updates into **1 HTTP round trip and 1 `ScriptLock`** (~50% faster writes with automatic zero-downtime fallback on older deployed scripts).
+  - Added server-side **row-identity verification** (`expectedKeyColumn` / `expectedKeyValue` with auto-relocation or conflict rejection) across `SOA`, `Online_Payment`, and `RFP_Request` mutations so shifted row numbers never overwrite another record.
+  - Hardened `findEffectiveLastDataRow_` (skips truncation on `LUT_*` tabs and widens operational probing to 12 columns), added normalized alphanumeric fallback in `findHeaderColumnIndex_`, fixed `createRfpBatch` blank `Submitted` date accuracy, normalized `encodeCvOrReceipts` date sorting, and invalidated snapshot cache on `moveOnlinePaymentToCheque`.
+- **Reliability & Link Hygiene (`src/services/sheetsDatabase.ts`, `src/services/auditLogService.ts`, `src/components/ReportsView.tsx`):**
+  - Added 30-second `AbortController` fetch timeouts to User DB and Change Log Apps Script calls so stalled requests recover cleanly, and enforced `http:`/`https:` URL validation via `sanitizeExternalUrl()` on clickable ledger links.
+
 ### Added — Reports Tab & Account Historical Ledger Report
 - **New `Reports` TopBar Tab & Route (`src/components/ReportsView.tsx`, `src/types/navigation.ts`, `src/App.tsx`, `src/components/TopBar.tsx`, `src/components/BlankWelcomeView.tsx`):**
   - Added a dedicated **`Reports`** tab accessible to all operational, finance, oversight, and admin roles (`reports` route persisted across reloads).

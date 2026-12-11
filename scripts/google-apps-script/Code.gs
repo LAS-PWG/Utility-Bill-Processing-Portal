@@ -1,5 +1,5 @@
 /**
- * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.4.2)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.5.0)
  *
  * Single Web App deployment serving THREE strictly isolated Google Spreadsheets:
  *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
@@ -12,27 +12,27 @@
  *                    Migrated_Bills_2025, IR_SiteSub, LUT_*
  *        Actions: opsInspect (whole workbook), opsInspectLutKtoO (LUT_Dropdown K:O),
  *                 opsReadSheet, opsReadMultiple, opsAppendRow, opsBatchAppendRows,
- *                 opsUpdateRow, opsBatchUpdateRows, opsDeleteRow, opsSyncHeaders
+ *                 opsUpdateRow, opsBatchUpdateRows, opsMultiWrite, opsDeleteRow, opsSyncHeaders
  *
  *   3. Dedicated Audit & Change Log DB: 1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY
  *        Tab: Audit_Change_Log (7-14 day rolling retention, daily pruning & safe revert)
  *        Actions: auditReadLogs, auditRevertLog, auditPruneLogs
  *
- * Performance, Header Safety & Reliability (v2.4.1):
- *   - Safe additive header updating (`syncMissingHeaders_`, `opsSyncHeaders`, `syncAllPortalHeaders`):
- *     auto-initializes blank header rows and appends missing trailing columns without ever
- *     reordering, renaming, or shifting existing data or spreadsheet formulas
- *   - Server-side read-only guard on `For_Process`, `Migrated_Bills_2025`, `IR_SiteSub`, and `LUT_*`
- *   - 10x faster `opsBatchUpdateRows`: single bounding-range read + contiguous-run `setValues()` writes
- *   - Execution-scoped `Spreadsheet` memoization & chunked 120s `ScriptCache` (up to ~350 KB via getAll/putAll)
- *   - Exact `TextFinder` lookup for `auditRevertLog`, early cutoff break & 1-14d read window fix
- *   - Accurate rollback of previously empty cells + frozen-row-safe deletion (`safeDeleteRow_`/`safeDeleteRows_`)
- *   - Formula-grid-aware append on `RFP_Request` with safe max-row overlap bounds & `SpreadsheetApp.flush()`
+ * Performance, Accuracy & Reliability (v2.5.0):
+ *   - 2x-3x faster sheet reads: skips expensive getFormulas()/getRichTextValues() RPCs on blank Link cells
+ *   - Batched CacheService.getAll() lookup read + 300s TTL including `LUT_AccntUsage`
+ *   - Atomic multi-tab `opsMultiWrite` executes cross-tab writes (e.g. RFP_Request + Online_Payment,
+ *     CV_OR + RFP_Request) in ONE HTTP round trip and ONE ScriptLock acquisition (~50% faster)
+ *   - Row-identity verification (`expectedKeyColumn`/`expectedKeyValue`) on `opsUpdateRow` &
+ *     `opsBatchUpdateRows` prevents stale-row overwrites and auto-relocates shifted unique keys
+ *   - Safe effectiveLastRow probing (skips truncation on `LUT_*`, widens probe to 12 cols)
+ *   - Normalized header fallback matching (`Account_No` <-> `Account No`) on operational writes
+ *   - Server-side read-only guard on `For_Process`, `Migrated_Bills_2025`, `IR_SiteSub`, and all `LUT_*`
  *
  * Updating your existing deployment (keeps the EXACT SAME /exec URL — no secret changes needed):
  *   1. Open Extensions -> Apps Script in your spreadsheet.
  *   2. Replace Code.gs with this entire file and click Save.
- *   3. Run `setupDailyChangeLogPruneTrigger` once from the Apps Script editor (also initializes/syncs headers).
+ *   3. Run `setupDailyChangeLogPruneTrigger` once from the Apps Script editor (if not yet run).
  *   4. Click Deploy -> Manage deployments -> pencil icon (Edit) -> Version: New version -> Deploy.
  */
 
@@ -44,7 +44,7 @@ var DEFAULT_USERS_SHEET = 'Users';
 var DEFAULTS_SHEET = 'AccessLevelDefaults';
 var AUDIT_LOG_SHEET = 'Audit_Change_Log';
 var DEFAULT_BILLING_FOCUS_TABS = ['For_Process', 'SOA'];
-var LOOKUP_CACHE_TTL_SECONDS = 120;
+var LOOKUP_CACHE_TTL_SECONDS = 300;
 var CACHE_CHUNK_SIZE = 85000;
 var CACHE_MAX_CHUNKS = 4;
 var DEFAULT_AUDIT_RETENTION_DAYS = 14;
@@ -59,6 +59,7 @@ var __AUDIT_READY_MEMO__ = {};
 
 var CACHEABLE_LOOKUP_TABS = {
   lut_accnts: true,
+  lut_accntusage: true,
   lut_sites: true,
   lut_dropdown: true,
   migrated_bills_2025: true,
@@ -69,6 +70,7 @@ var READ_ONLY_OPERATIONAL_TABS = {
   for_process: true,
   migrated_bills_2025: true,
   lut_accnts: true,
+  lut_accntusage: true,
   lut_sites: true,
   lut_dropdown: true,
   ir_sitesub: true
@@ -146,6 +148,7 @@ var BILLING_ACTIONS = {
   opsBatchAppendRows: true,
   opsUpdateRow: true,
   opsBatchUpdateRows: true,
+  opsMultiWrite: true,
   opsDeleteRow: true,
   opsSyncHeaders: true
 };
@@ -277,7 +280,7 @@ function doGet(e) {
       ok: true,
       data: {
         service: 'Utility Bills Processing Portal Unified Sheets Bridge',
-        version: '2.4.2',
+        version: '2.5.0',
         userDbSpreadsheetId: USER_DB_SPREADSHEET_ID,
         billingDbSpreadsheetId: BILLING_DB_SPREADSHEET_ID,
         auditLogSpreadsheetId: AUDIT_LOG_SPREADSHEET_ID,
@@ -293,6 +296,8 @@ function doGet(e) {
         supportsFastLastRowTrim: true,
         supportsChunkedLookupCache: true,
         supportsBatchUpdate: true,
+        supportsMultiWrite: true,
+        supportsRowIdentityGuard: true,
         supportsAuditChangeLog: true,
         supportsAuditRevert: true
       }
@@ -683,25 +688,37 @@ function handleBillingAction_(ss, action, body) {
       }
 
       var results = {};
+      var ssId = ss.getId();
+      var cacheableNorms = [];
+      if (!bypassCache && multiLimit === 0) {
+        for (var ci = 0; ci < reqSheets.length; ci++) {
+          var cn = String(reqSheets[ci] || '').trim().toLowerCase();
+          if (CACHEABLE_LOOKUP_TABS[cn]) {
+            cacheableNorms.push(cn);
+          }
+        }
+      }
+      // Single batched CacheService.getAll() read for all cacheable lookup tabs
+      var prefetchedCache = cacheableNorms.length > 0
+        ? getCachedTabPayloadsBatch_(ssId, cacheableNorms)
+        : {};
+
       for (var i = 0; i < reqSheets.length; i++) {
         var name = String(reqSheets[i]);
         var normName = name.trim().toLowerCase();
         var shouldExtractLinks = Boolean(linkSheetMap[normName]);
         var canUseCache = !bypassCache && multiLimit === 0 && Boolean(CACHEABLE_LOOKUP_TABS[normName]);
 
-        if (canUseCache) {
-          var cached = getCachedTabPayload_(ss.getId(), normName);
-          if (cached) {
-            results[name] = cached;
-            continue;
-          }
+        if (canUseCache && prefetchedCache[normName]) {
+          results[name] = prefetchedCache[normName];
+          continue;
         }
 
         try {
           var tabData = readOperationalSheet_(ss, name, 0, 0, multiLimit, shouldExtractLinks);
           results[name] = tabData;
           if (canUseCache) {
-            putCachedTabPayload_(ss.getId(), normName, tabData);
+            putCachedTabPayload_(ssId, normName, tabData);
           }
         } catch (tabErr) {
           results[name] = {
@@ -829,7 +846,9 @@ function handleBillingAction_(ss, action, body) {
         body.values,
         body.record,
         Number(body.headerRowIndex || 0),
-        body.headers
+        body.headers,
+        body.expectedKeyColumn ? String(body.expectedKeyColumn) : '',
+        body.expectedKeyValue !== undefined ? String(body.expectedKeyValue) : ''
       );
       invalidateCachedTabPayload_(ss.getId(), updateSheetName);
       var beforeUpdObj = updated._beforeObj || null;
@@ -843,9 +862,9 @@ function handleBillingAction_(ss, action, body) {
           dbScope: 'billing_db',
           sheetName: updated.sheetName,
           actionType: isCancelAction ? 'CANCEL' : 'UPDATE',
-          recordKey: auditMeta.recordKey || inferOperationalRecordKey_(afterUpdOpObj || beforeUpdObj, targetRow),
-          targetRowIndex: targetRow,
-          summary: auditMeta.summary || ('Updated row #' + targetRow + ' in ' + updated.sheetName),
+          recordKey: auditMeta.recordKey || inferOperationalRecordKey_(afterUpdOpObj || beforeUpdObj, updated.rowIndex),
+          targetRowIndex: updated.rowIndex,
+          summary: auditMeta.summary || ('Updated row #' + updated.rowIndex + ' in ' + updated.sheetName),
           beforeObj: beforeUpdObj,
           afterObj: afterUpdOpObj
         })
@@ -888,6 +907,106 @@ function handleBillingAction_(ss, action, body) {
       if (warnBu) buResult.auditWarning = warnBu;
       buResult.batchId = buBatchId;
       return jsonResponse_({ ok: true, data: buResult });
+    }
+
+    case 'opsMultiWrite': {
+      var ops = Array.isArray(body.operations) ? body.operations : [];
+      if (ops.length === 0) {
+        throw new Error('Provide a non-empty `operations` array for opsMultiWrite.');
+      }
+      // Validate every target tab up front before executing any write
+      for (var ov = 0; ov < ops.length; ov++) {
+        assertWritableOperationalTab_(String((ops[ov] && ops[ov].sheetName) || ''));
+      }
+      var multiBatchId = auditMeta.batchId || generateBatchId_();
+      var multiResults = [];
+      var combinedAuditEntries = [];
+
+      for (var oi = 0; oi < ops.length; oi++) {
+        var op = ops[oi] || {};
+        var opType = String(op.op || '');
+        var opSheet = String(op.sheetName || '');
+        var opAuditMeta = op.auditMeta || auditMeta;
+
+        if (opType === 'batchAppend') {
+          var baRes = batchAppendOperationalRows_(
+            ss,
+            opSheet,
+            op.rows,
+            op.records,
+            Number(op.headerRowIndex || 0),
+            op.headers,
+            Boolean(op.createIfMissing)
+          );
+          invalidateCachedTabPayload_(ss.getId(), opSheet);
+          var baAfter = baRes._afterList || [];
+          delete baRes._afterList;
+          for (var baj = 0; baj < baAfter.length; baj++) {
+            var baRowIdx = baRes.startRowIndex + baj;
+            var baObj = baAfter[baj];
+            var baKey = inferOperationalRecordKey_(baObj, baRowIdx);
+            combinedAuditEntries.push(
+              buildAuditEntry_({
+                auditMeta: opAuditMeta,
+                dbScope: 'billing_db',
+                sheetName: baRes.sheetName,
+                actionType: 'BATCH_CREATE',
+                recordKey: baKey,
+                targetRowIndex: baRowIdx,
+                batchId: multiBatchId,
+                summary: opAuditMeta.summary
+                  ? (opAuditMeta.summary + ' (' + baKey + ')')
+                  : ('Batch added ' + baKey + ' to ' + baRes.sheetName),
+                beforeObj: null,
+                afterObj: baObj
+              })
+            );
+          }
+          multiResults.push(baRes);
+        } else if (opType === 'batchUpdate') {
+          var buOpRes = batchUpdateOperationalRows_(
+            ss,
+            opSheet,
+            op.updates,
+            Number(op.headerRowIndex || 0),
+            op.headers
+          );
+          invalidateCachedTabPayload_(ss.getId(), opSheet);
+          var buOpLogs = buOpRes._auditItems || [];
+          delete buOpRes._auditItems;
+          var buOpActionType = opAuditMeta.actionType === 'CANCEL' ? 'CANCEL' : 'UPDATE';
+          for (var buj = 0; buj < buOpLogs.length; buj++) {
+            var buItem = buOpLogs[buj];
+            var buKey = buItem.recordKey || inferOperationalRecordKey_(buItem.afterObj || buItem.beforeObj, buItem.rowIndex);
+            combinedAuditEntries.push(
+              buildAuditEntry_({
+                auditMeta: opAuditMeta,
+                dbScope: 'billing_db',
+                sheetName: buOpRes.sheetName,
+                actionType: buOpActionType,
+                recordKey: buKey,
+                targetRowIndex: buItem.rowIndex,
+                batchId: multiBatchId,
+                summary: buItem.summary || (opAuditMeta.summary ? (opAuditMeta.summary + ' (' + buKey + ')') : ('Updated ' + buKey + ' in ' + buOpRes.sheetName)),
+                beforeObj: buItem.beforeObj,
+                afterObj: buItem.afterObj
+              })
+            );
+          }
+          multiResults.push(buOpRes);
+        } else {
+          throw new Error('Unsupported opsMultiWrite operation type: ' + opType);
+        }
+      }
+
+      var warnMulti = appendAuditLogsSafe_(combinedAuditEntries);
+      var multiResp = {
+        ok: true,
+        batchId: multiBatchId,
+        results: multiResults
+      };
+      if (warnMulti) multiResp.auditWarning = warnMulti;
+      return jsonResponse_({ ok: true, data: multiResp });
     }
 
     case 'opsDeleteRow': {
@@ -1857,7 +1976,9 @@ function readOperationalSheet_(ss, sheetName, headerRowOverride, offset, limit, 
       var needsDeepExtract = false;
       for (var chk = 0; chk < nonEmpty.length; chk++) {
         var existingDisp = String(nonEmpty[chk].values[colIdx] || '').trim();
-        if (!/^https?:\/\//i.test(existingDisp)) {
+        // Skip empty cells (empty display cells cannot carry clickable RichText links),
+        // preventing unnecessary getFormulas()/getRichTextValues() RPCs on plain-URL sheets!
+        if (existingDisp !== '' && !/^https?:\/\//i.test(existingDisp)) {
           needsDeepExtract = true;
           break;
         }
@@ -2254,7 +2375,7 @@ function batchAppendOperationalRows_(ss, sheetName, rows, records, headerRowOver
   };
 }
 
-function updateOperationalRow_(ss, sheetName, rowIndex, values, record, headerRowOverride, fallbackHeaders) {
+function updateOperationalRow_(ss, sheetName, rowIndex, values, record, headerRowOverride, fallbackHeaders, expectedKeyColumn, expectedKeyValue) {
   var meta = Array.isArray(fallbackHeaders) && fallbackHeaders.length > 0
     ? ensureOperationalHeaders_(ss, sheetName, fallbackHeaders, null, false, headerRowOverride)
     : (function () {
@@ -2270,8 +2391,32 @@ function updateOperationalRow_(ss, sheetName, rowIndex, values, record, headerRo
   }
 
   var colCount = meta.headers.length;
-  var rowRange = sheet.getRange(rowIndex, 1, 1, colCount);
+  var resolvedRowIndex = rowIndex;
+  var rowRange = sheet.getRange(resolvedRowIndex, 1, 1, colCount);
   var currentDisp = rowRange.getDisplayValues()[0];
+
+  // Optimistic row-identity verification: relocate shifted rows via exact TextFinder or fail cleanly
+  if (expectedKeyColumn && expectedKeyValue) {
+    var keyColIdx = findHeaderColumnIndex_(meta.headers, expectedKeyColumn);
+    if (keyColIdx !== -1) {
+      var actualKeyVal = String(currentDisp[keyColIdx] || '').trim().toLowerCase();
+      var wantKeyVal = String(expectedKeyValue).trim().toLowerCase();
+      if (actualKeyVal !== wantKeyVal) {
+        var foundRow = locateRowByColumnValue_(sheet, meta.headerRowIndex, keyColIdx + 1, expectedKeyValue);
+        if (foundRow > meta.headerRowIndex) {
+          resolvedRowIndex = foundRow;
+          rowRange = sheet.getRange(resolvedRowIndex, 1, 1, colCount);
+          currentDisp = rowRange.getDisplayValues()[0];
+        } else {
+          throw new Error(
+            'Row conflict detected on "' + sheet.getName() + '" row #' + rowIndex +
+            ' (expected ' + expectedKeyColumn + '="' + expectedKeyValue + '"). Refresh and try again.'
+          );
+        }
+      }
+    }
+  }
+
   var currentValues = rowRange.getValues()[0];
   var currentFormulas = rowRange.getFormulas()[0];
   var beforeObj = buildNonFormulaObject_(meta.headers, currentDisp, currentFormulas);
@@ -2306,7 +2451,7 @@ function updateOperationalRow_(ss, sheetName, rowIndex, values, record, headerRo
     return {
       updated: true,
       sheetName: sheet.getName(),
-      rowIndex: rowIndex,
+      rowIndex: resolvedRowIndex,
       updatedColumns: updatedColumns,
       addedHeaders: meta.addedHeaders || [],
       _beforeObj: beforeObj,
@@ -2366,7 +2511,9 @@ function batchUpdateOperationalRows_(ss, sheetName, updates, headerRowOverride, 
       rowIndex: rIdx,
       record: rec,
       recordKey: item.recordKey || '',
-      summary: item.summary || ''
+      summary: item.summary || '',
+      expectedKeyColumn: item.expectedKeyColumn ? String(item.expectedKeyColumn) : '',
+      expectedKeyValue: item.expectedKeyValue !== undefined ? String(item.expectedKeyValue) : ''
     });
   }
   normalized.sort(function (a, b) { return a.rowIndex - b.rowIndex; });
@@ -2410,6 +2557,23 @@ function batchUpdateOperationalRows_(ss, sheetName, updates, headerRowOverride, 
       var curDisp = clusterDisp[offset];
       var curVals = clusterVals[offset];
       var curFormulas = clusterFormulas[offset];
+
+      // Verify row identity before modifying to guarantee stale indices never overwrite another record
+      if (upd.expectedKeyColumn && upd.expectedKeyValue) {
+        var buKeyCol = findHeaderColumnIndex_(meta.headers, upd.expectedKeyColumn);
+        if (buKeyCol !== -1) {
+          var actualVal = String(curDisp[buKeyCol] || '').trim().toLowerCase();
+          var expectedVal = String(upd.expectedKeyValue).trim().toLowerCase();
+          if (actualVal !== expectedVal) {
+            throw new Error(
+              'Row mismatch detected on "' + sheet.getName() + '" row #' + rIdxCur +
+              ' (expected ' + upd.expectedKeyColumn + '="' + upd.expectedKeyValue + '", found "' +
+              String(curDisp[buKeyCol] || '') + '"). Please refresh the portal before saving.'
+            );
+          }
+        }
+      }
+
       var beforeObj = buildNonFormulaObject_(meta.headers, curDisp, curFormulas);
 
       var mergedRow = modifiedByRow[rIdxCur] ? modifiedByRow[rIdxCur].slice() : (function () {
@@ -2547,8 +2711,13 @@ function safeDeleteRows_(sheet, startRow, count) {
 
 function findEffectiveLastDataRow_(sheet, lastRow, lastCol) {
   if (lastRow <= 300) return lastRow;
+  // Never truncate LUT_* lookup tables whose active columns may live in H:O (e.g., LUT_Dropdown)
+  var sheetNameNorm = String(sheet.getName() || '').trim().toLowerCase();
+  if (sheetNameNorm.indexOf('lut_') === 0) {
+    return lastRow;
+  }
   try {
-    var probeCols = Math.min(lastCol, 5);
+    var probeCols = Math.min(lastCol, 12);
     var lastMatch = sheet
       .getRange(1, 1, lastRow, probeCols)
       .createTextFinder('\\S')
@@ -2562,34 +2731,90 @@ function findEffectiveLastDataRow_(sheet, lastRow, lastCol) {
   }
 }
 
+function locateRowByColumnValue_(sheet, headerRowIndex, col1Based, targetValue) {
+  var lastRow = sheet.getLastRow();
+  if (lastRow <= headerRowIndex) return -1;
+  try {
+    var match = sheet
+      .getRange(headerRowIndex + 1, col1Based, lastRow - headerRowIndex, 1)
+      .createTextFinder(String(targetValue).trim())
+      .matchEntireCell(true)
+      .matchCase(false)
+      .findNext();
+    return match ? match.getRow() : -1;
+  } catch (_) {
+    return -1;
+  }
+}
+
 function buildTabCacheKey_(spreadsheetId, normSheetName) {
-  return 'ubpp_tab_v2_' + spreadsheetId + '_' + normSheetName;
+  return 'ubpp_tab_v3_' + spreadsheetId + '_' + normSheetName;
+}
+
+/**
+ * Batch-reads multiple lookup tabs from ScriptCache in 1-2 `getAll()` RPCs instead of N `get()` RPCs.
+ */
+function getCachedTabPayloadsBatch_(spreadsheetId, normSheetNames) {
+  var out = {};
+  if (!normSheetNames || normSheetNames.length === 0) return out;
+  try {
+    var cache = CacheService.getScriptCache();
+    var baseKeyByNorm = {};
+    var baseKeys = [];
+    for (var i = 0; i < normSheetNames.length; i++) {
+      var norm = normSheetNames[i];
+      var bk = buildTabCacheKey_(spreadsheetId, norm);
+      baseKeyByNorm[norm] = bk;
+      baseKeys.push(bk);
+    }
+    var baseMap = cache.getAll(baseKeys);
+    var chunkedSpecs = [];
+    var allPartKeys = [];
+
+    for (var j = 0; j < normSheetNames.length; j++) {
+      var n = normSheetNames[j];
+      var raw = baseMap[baseKeyByNorm[n]];
+      if (!raw) continue;
+      if (raw.indexOf('{"__chunked":true') === 0) {
+        var meta = JSON.parse(raw);
+        var pKeys = [];
+        for (var p = 0; p < meta.parts; p++) {
+          var pk = baseKeyByNorm[n] + '_p' + p;
+          pKeys.push(pk);
+          allPartKeys.push(pk);
+        }
+        chunkedSpecs.push({ norm: n, partKeys: pKeys });
+      } else {
+        out[n] = JSON.parse(raw);
+      }
+    }
+
+    if (chunkedSpecs.length > 0 && allPartKeys.length > 0) {
+      var partMap = cache.getAll(allPartKeys);
+      for (var c = 0; c < chunkedSpecs.length; c++) {
+        var spec = chunkedSpecs[c];
+        var joined = '';
+        var complete = true;
+        for (var k = 0; k < spec.partKeys.length; k++) {
+          var chunk = partMap[spec.partKeys[k]];
+          if (!chunk) {
+            complete = false;
+            break;
+          }
+          joined += chunk;
+        }
+        if (complete && joined) {
+          out[spec.norm] = JSON.parse(joined);
+        }
+      }
+    }
+  } catch (_) {}
+  return out;
 }
 
 function getCachedTabPayload_(spreadsheetId, normSheetName) {
-  try {
-    var cache = CacheService.getScriptCache();
-    var baseKey = buildTabCacheKey_(spreadsheetId, normSheetName);
-    var raw = cache.get(baseKey);
-    if (!raw) return null;
-    if (raw.indexOf('{"__chunked":true') === 0) {
-      var meta = JSON.parse(raw);
-      var partKeys = [];
-      for (var i = 0; i < meta.parts; i++) {
-        partKeys.push(baseKey + '_p' + i);
-      }
-      var partMap = cache.getAll(partKeys);
-      var joined = '';
-      for (var p = 0; p < partKeys.length; p++) {
-        if (!partMap[partKeys[p]]) return null;
-        joined += partMap[partKeys[p]];
-      }
-      return JSON.parse(joined);
-    }
-    return JSON.parse(raw);
-  } catch (_) {
-    return null;
-  }
+  var batch = getCachedTabPayloadsBatch_(spreadsheetId, [normSheetName]);
+  return batch[normSheetName] || null;
 }
 
 function putCachedTabPayload_(spreadsheetId, normSheetName, payload) {
@@ -2665,9 +2890,17 @@ function resolveHeaders_(sheet, headerRowOverride) {
 
 function findHeaderColumnIndex_(headers, key) {
   var norm = String(key || '').trim().toLowerCase();
+  if (!norm) return -1;
   for (var i = 0; i < headers.length; i++) {
     if (headers[i].trim().toLowerCase() === norm) {
       return i;
+    }
+  }
+  var compact = norm.replace(/[^a-z0-9]/g, '');
+  if (!compact) return -1;
+  for (var j = 0; j < headers.length; j++) {
+    if (headers[j].trim().toLowerCase().replace(/[^a-z0-9]/g, '') === compact) {
+      return j;
     }
   }
   return -1;

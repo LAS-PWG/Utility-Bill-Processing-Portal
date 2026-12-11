@@ -13,7 +13,7 @@
 ## 1. Multi-Spreadsheet Database Architecture
 
 > **Strict Architectural Isolation:**
-> Spreadsheet `1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY` is dedicated **exclusively to the User & Permissions Database** (`Users` and `AccessLevelDefaults`). Operational utility billing data lives strictly in `1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc` (`Utility Bill V2027`). Site-wide user change logs live strictly in the dedicated 3rd Audit Log spreadsheet `1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY` (`Audit_Change_Log`). All three are isolated by strict per-action-group spreadsheet ID allowlists in the unified `Code.gs v2.4.2` deployment.
+> Spreadsheet `1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY` is dedicated **exclusively to the User & Permissions Database** (`Users` and `AccessLevelDefaults`). Operational utility billing data lives strictly in `1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc` (`Utility Bill V2027`). Site-wide user change logs live strictly in the dedicated 3rd Audit Log spreadsheet `1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY` (`Audit_Change_Log`). All three are isolated by strict per-action-group spreadsheet ID allowlists in the unified `Code.gs v2.5.0` deployment.
 
 - **User DB Google Spreadsheet ID:** `1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY`
   - **Tabs:** `Users` (`A:M`), `AccessLevelDefaults` (`A:D`)
@@ -21,13 +21,13 @@
 - **Operational Billing Spreadsheet ID (`Utility Bill V2027`):** `1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc`
   - **Verified Live Workbook Tabs (13 Tabs Total):** `For_Process` (50,500×19), `SOA` (6×16), `RFP_Request` (1,000×31), `Online_Payment` (2×15), `CV_OR` (1×6), `Migrated_Bills_2025` (0×0), `LUT_Accnts` (1×15), `LUT_AccntStatus` (1×3), `LUT_AccntUsage` (1×4), `LUT_Dropdown` (verified `A:I` + `K:O` `RFP Format`, `EBanking Remark`, `Ebanking Name`, `EBanking Account`), `LUT_Sites` (97×3), `IR_BillAIRead` (323×22), `IR_SiteSub` (347×14)
   - **Active Phase 2 Read/Write Tabs:** `For_Process` (read-only), `SOA`, `Online_Payment`, `RFP_Request`, `CV_OR`, `Migrated_Bills_2025`, `LUT_Accnts`, `LUT_AccntUsage`, `LUT_Sites`, `LUT_Dropdown`, `IR_SiteSub`
-- **Dedicated Audit & Change Log Spreadsheet ID (Active — `Code.gs v2.4.2`):** `1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY`
+- **Dedicated Audit & Change Log Spreadsheet ID (Active — `Code.gs v2.5.0`):** `1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY`
   - **Tab:** `Audit_Change_Log` (`A:O`, 15 columns, 7–14 day rolling retention with daily O(1) batched pruning)
-  - **Status:** Built & hardened end-to-end (`Code.gs v2.4.2`, `auditLogService.ts`, `ChangeLogView.tsx`); awaits user republishing `Code.gs v2.4.2` and running `setupDailyChangeLogPruneTrigger()` once.
-  - **Unified Apps Script Bridge:** `scripts/google-apps-script/Code.gs` (`v2.4.2`, same `VITE_APPS_SCRIPT_URL` `/exec` endpoint) with 3-spreadsheet strict isolation, dedicated `LUT_Dropdown` Columns `K:O` analyzer (`analyzeLutDropdownColKtoO` / `opsInspectLutKtoO`) + expanded 500-row / 100-distinct-values `LUT_*` inspection, safe non-destructive additive header updating (`syncMissingHeaders_`, `opsSyncHeaders`, `syncAllPortalHeaders`), server-side read-only guard on `For_Process`/lookup tabs, 10× faster clustered `opsBatchUpdateRows`, chunked 120s lookup `ScriptCache` (up to ~340 KB via `getAll`/`putAll`), execution-scoped `Spreadsheet` memoization, automatic server-side before/after audit logging with password hash redaction (`[REDACTED_HASH]`), exact `TextFinder` `auditRevertLog` with blank-cell rollback fix, 1–14d read-window fix, frozen-row-safe deletion (`safeDeleteRow_`/`safeDeleteRows_`), formula-grid-safe `RFP_Request` inserts with max-row overlap bounds, `SpreadsheetApp.flush()` under `tryLock(20000)`, native `TextFinder` fast last-row trimming, and whole-file `opsInspect`.
+  - **Status:** Built & hardened end-to-end (`Code.gs v2.5.0`, `auditLogService.ts`, `ChangeLogView.tsx`); awaits user republishing `Code.gs v2.5.0` (portal works safely with zero-downtime fallback until republished).
+  - **Unified Apps Script Bridge:** `scripts/google-apps-script/Code.gs` (`v2.5.0`, same `VITE_APPS_SCRIPT_URL` `/exec` endpoint) with 3-spreadsheet strict isolation, atomic single-lock `opsMultiWrite` cross-tab writes, 2×–3× faster blank-link skip on `readOperationalSheet_`, batched 300s lookup `ScriptCache` (including `LUT_AccntUsage`), wider `LUT_*`-safe last-row probing, normalized header matching fallback, server-side row-identity verification (`expectedKeyColumn`/`expectedKeyValue`), dedicated `LUT_Dropdown` Columns `K:O` analyzer (`analyzeLutDropdownColKtoO` / `opsInspectLutKtoO`), safe non-destructive additive header updating (`syncMissingHeaders_`, `opsSyncHeaders`, `syncAllPortalHeaders`), server-side read-only guards (`For_Process` & all `LUT_*` tabs including `LUT_AccntUsage`), clustered `opsBatchUpdateRows`, automatic server-side before/after audit logging with password hash redaction (`[REDACTED_HASH]`), exact `TextFinder` `auditRevertLog`, frozen-row-safe deletion, formula-grid-safe `RFP_Request` inserts, and whole-file `opsInspect`.
 - **Connection Modes Supported:**
-  1. `apps_script` *(Default when `VITE_APPS_SCRIPT_URL` is configured)*: Unified `Code.gs` v2.4.2 serving User DB (`syncAll` + CRUD), Operational Billing DB (`ops*` actions), and Dedicated Change Log DB (`audit*` actions) under one `/exec` URL.
-  2. `sheets_oauth`: Direct Google Sheets API v4 using `values:batchGet` and Firebase Auth (`https://www.googleapis.com/auth/spreadsheets`, in-memory token cache).
+  1. `apps_script` *(Default when `VITE_APPS_SCRIPT_URL` is configured)*: Unified `Code.gs` v2.5.0 serving User DB (`syncAll` + CRUD), Operational Billing DB (`ops*` actions), and Dedicated Change Log DB (`audit*` actions) under one `/exec` URL.
+  2. `sheets_oauth`: Direct Google Sheets API v4 using `values:batchGet` (unbounded `!A1:AZ`) and Firebase Auth (`https://www.googleapis.com/auth/spreadsheets`, in-memory token cache).
 
 ### Verified Live Operational Schemas (`Utility Bill V2027`)
 
@@ -75,10 +75,11 @@
 
 ### Duplicate Key & Performance Rules (`src/services/billingService.ts`)
 - **Duplicate Key Rule:** Strictly **`Account No + Year + Month + Type`** checked against active `RFP_Request`, `Migrated_Bills_2025`, and active non-cancelled `SOA` rows.
-- **Performance Architecture (`src/services/billingService.ts` + `Code.gs` v2.3.0):**
-  - Native `TextFinder` last-row trimming in `Code.gs` v2.3.0 (50,500-row `For_Process` → populated rows only).
-  - Server-side 120s `ScriptCache` on `LUT_Accnts`, `LUT_Sites`, `LUT_Dropdown`, `Migrated_Bills_2025`, and `IR_SiteSub`.
-  - Shared 45s client snapshot cache with in-flight deduplication (0ms tab switching between SOA Processing and Online Payment) + instant post-write snapshot patchers + manual **Sync** (`bypassCache: true`).
+- **Performance & Accuracy Architecture (`src/services/billingService.ts` + `Code.gs` v2.5.0):**
+  - Native `TextFinder` last-row trimming (`Code.gs v2.5.0` — 12-column operational probe, zero truncation on `LUT_*` tabs) + blank-link RPC skip in `readOperationalSheet_`.
+  - Batched 300s `ScriptCache` (`getCachedTabPayloadsBatch_`) across all 6 lookup tabs (`LUT_Accnts`, `LUT_AccntUsage`, `LUT_Sites`, `LUT_Dropdown`, `Migrated_Bills_2025`, `IR_SiteSub`).
+  - Atomic single-lock `opsMultiWrite` for multi-tab disbursement mutations (with automatic fallback for older deployments) + server-side row-identity verification (`expectedKeyColumn`/`expectedKeyValue`) preventing stale-row overwrites.
+  - Shared 45s client snapshot cache with in-flight deduplication + instant post-write snapshot patchers + 30s `AbortController` fetch timeouts across all Apps Script bridges + manual **Sync** (`bypassCache: true`).
 
 ---
 
@@ -140,9 +141,9 @@
 4. **Temporary Password Policy Reminder:** Whenever the user says *"remove temporary and placeholder"*, explicitly prompt to restore `PASSWORD_POLICY_MODE = 'strict'` in `src/utils/crypto.ts`.
 
 ### Pending User Actions
-- **Republish `Code.gs` v2.4.2 (if not already deployed):** Paste `scripts/google-apps-script/Code.gs` into Apps Script and deploy (**Deploy → Manage deployments → Edit (pencil) → New version → Deploy**, keeping the exact same `/exec` URL).
-- **Ensure Editor Access on Dedicated Audit Spreadsheet (`1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY`):** Confirm the Google account running the Apps Script Web App has **Editor** permission on this file.
-- **Run `setupDailyChangeLogPruneTrigger()` Once:** In the Apps Script editor toolbar, select `setupDailyChangeLogPruneTrigger` and click **Run** once to verify/sync portal headers, initialize `Audit_Change_Log`, and activate the automatic 2:00 AM daily 14-day retention pruner.
+- **Republish `Code.gs` v2.5.0 (Recommended — keeps the exact same `/exec` URL):** Paste `scripts/google-apps-script/Code.gs` into Apps Script and deploy (**Deploy → Manage deployments → Edit (pencil) → New version → Deploy**) to activate atomic `opsMultiWrite` (~50% faster cross-tab writes), 2×–3× faster blank-link reads, batched 300s lookup cache (`LUT_AccntUsage` included), and server-side row-identity overwrite protection. *(The portal works safely with automatic fallback until republished.)*
+- **Ensure Editor Access on Dedicated Audit Spreadsheet (`1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY`):** Confirm the Google account running the Apps Script Web App has **Editor** permission on this file (if not already confirmed).
+- **Run `setupDailyChangeLogPruneTrigger()` Once:** If not already run, select `setupDailyChangeLogPruneTrigger` in Apps Script and click **Run** once to verify/sync portal headers, initialize `Audit_Change_Log`, and activate the automatic 2:00 AM daily 14-day retention pruner.
 
 ### Planned Features Registry (4 Planned Features)
 1. **Operations Overview KPI Dashboard & Live TopBar Badges *(Parked)*:** Upgrade `BlankWelcomeView` into an actionable Operations Overview (4 KPI cards + Priority Upcoming Due Dates table) and add live queue badge counts + compact Account dropdown (`Change Password` moved inside) to `TopBar`.

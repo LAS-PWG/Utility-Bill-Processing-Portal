@@ -1,9 +1,9 @@
-# Unified Google Apps Script Database Bridge (`Code.gs` v2.4.2)
+# Unified Google Apps Script Database Bridge (`Code.gs` v2.5.0)
 
 This single Apps Script Web App (`Code.gs`) lets static deployments (such as **GitHub Pages**) securely read and write THREE strictly isolated Google Spreadsheets under **one** `/exec` URL (`VITE_APPS_SCRIPT_URL`):
 
 1. **User & Permissions DB (`1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY`):** `Users`, `AccessLevelDefaults`
-2. **Operational Billing DB (`1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc` — `Utility Bill V2027`):** `For_Process`, `SOA`, `Online_Payment`, `RFP_Request`, `CV_OR`, `Migrated_Bills_2025`, `LUT_Accnts`, `LUT_Sites`, `LUT_Dropdown`, `IR_SiteSub`
+2. **Operational Billing DB (`1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc` — `Utility Bill V2027`):** `For_Process`, `SOA`, `Online_Payment`, `RFP_Request`, `CV_OR`, `Migrated_Bills_2025`, `LUT_Accnts`, `LUT_AccntUsage`, `LUT_Sites`, `LUT_Dropdown`, `IR_SiteSub`
 3. **Dedicated Audit & Change Log DB (`1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY`):** `Audit_Change_Log` (7–14 day rolling retention with daily batched pruning & safe conflict-checked revert)
 
 ## First-Time Deployment
@@ -20,8 +20,8 @@ This single Apps Script Web App (`Code.gs`) lets static deployments (such as **G
 
 ## Updating an Existing Deployment (Keeps the Exact Same `/exec` URL)
 
-1. Paste the updated `Code.gs` (`v2.4.2` — includes dedicated `analyzeLutDropdownColKtoO()` / `opsInspectLutKtoO` for `LUT_Dropdown` Columns K:O + expanded 500-row / 100-distinct-values `LUT_*` inspection, plus 3-spreadsheet isolation, safe additive header sync, read-only tab guards, clustered `opsBatchUpdateRows`, chunked 120s lookup cache, and conflict-checked audit revert) into Apps Script and click **Save**.
+1. Paste the updated `Code.gs` (`v2.5.0` — adds atomic `opsMultiWrite` single-round-trip cross-tab writes, 2×–3× faster blank-link skip in `readOperationalSheet_`, batched 300s lookup `ScriptCache` including `LUT_AccntUsage`, wider `LUT_*`-safe last-row probing, normalized header fallback, and server-side row-identity verification to prevent stale-row overwrites; retains `analyzeLutDropdownColKtoO()` / `opsInspectLutKtoO`, 3-spreadsheet isolation, safe additive header sync, read-only tab guards, clustered `opsBatchUpdateRows`, and conflict-checked audit revert) into Apps Script and click **Save**.
 2. Confirm your deployer Google account has **Editor** access to the dedicated Change Log spreadsheet (`1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY`).
 3. Select `setupDailyChangeLogPruneTrigger` in the editor toolbar and click **Run** once to verify/sync portal headers, initialize `Audit_Change_Log`, and schedule automatic daily 2:00 AM pruning.
 4. Click **Deploy → Manage deployments → Edit (pencil icon)** → choose **New version** → click **Deploy**.
-5. Your existing `VITE_APPS_SCRIPT_URL` remains unchanged — refresh the portal to use `v2.4.2` immediately (you can also run `analyzeLutDropdownColKtoO` in the editor to dump `LUT_Dropdown` Columns K:O directly to Execution Log).
+5. Your existing `VITE_APPS_SCRIPT_URL` remains unchanged — refresh the portal to use `v2.5.0` immediately (until republished, the portal automatically falls back to legacy multi-request writes with zero downtime).

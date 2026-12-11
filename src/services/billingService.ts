@@ -388,6 +388,16 @@ export function generateManualSoaId(existingSoaIds: Set<string>, year: string, m
 
 /* ======================= TRANSPORT LAYER ======================= */
 
+const legacyMultiWriteUrls = new Set<string>();
+
+/**
+ * Validates external URLs from spreadsheet cells so only http:// or https:// links can be opened.
+ */
+export function sanitizeExternalUrl(raw: string | undefined): string {
+  const url = (raw || '').trim();
+  return /^https?:\/\//i.test(url) ? url : '';
+}
+
 async function appsScriptPost<T>(
   appsScriptUrl: string,
   payload: Record<string, unknown>
@@ -413,7 +423,7 @@ async function appsScriptPost<T>(
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
       throw new Error(
-        'Apps Script sync timed out after 30 seconds. Republish Code.gs v2.1.1 (Manage deployments -> New version) to fix slow RichText reads on 1,000-row tabs.'
+        'Apps Script sync timed out after 30 seconds. Republish Code.gs v2.5.0 (Manage deployments -> New version) for faster reads and batched writes.'
       );
     }
     throw err;
@@ -644,14 +654,15 @@ async function readAllOperationalTabs(
         OPERATIONAL_BILLING_TABS.FOR_PROCESS,
         OPERATIONAL_BILLING_TABS.SOA,
         OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
+        OPERATIONAL_BILLING_TABS.RFP_REQUEST,
       ],
     });
   }
 
-  // Google Sheets API v4 OAuth fallback (single batchGet; gracefully handles missing optional tab)
+  // Google Sheets API v4 OAuth fallback (single batchGet; open-ended column span prevents 2,000-row truncation)
   const fetchBatch = async (names: string[]) => {
     const query = names
-      .map((name) => `ranges=${encodeURIComponent(`'${name.replace(/'/g, "''")}'!A1:AZ2000`)}`)
+      .map((name) => `ranges=${encodeURIComponent(`'${name.replace(/'/g, "''")}'!A1:AZ`)}`)
       .join('&');
     return sheetsOAuthFetch<{
       valueRanges?: Array<{ values?: string[][] }>;
@@ -2220,6 +2231,9 @@ export async function updateSoaRecord(
       sheetName: OPERATIONAL_BILLING_TABS.SOA,
       rowIndex,
       record,
+      ...(form.soaId.trim()
+        ? { expectedKeyColumn: 'SOA ID', expectedKeyValue: form.soaId.trim() }
+        : {}),
       auditMeta: buildAuditMeta({
         recordKey: form.soaId.trim() || form.accountNo.trim(),
         summary: `Updated SOA ${form.soaId.trim() || `Row #${rowIndex}`} (${form.accountNo})`,
@@ -2515,6 +2529,9 @@ export async function updateOnlinePaymentRecord(
       sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
       rowIndex: existingRow.rowIndex,
       record: patchRecord,
+      ...(existingRow.soaId
+        ? { expectedKeyColumn: 'SOA ID', expectedKeyValue: existingRow.soaId }
+        : {}),
       auditMeta: buildAuditMeta({
         moduleSource: 'Online Payment',
         recordKey: existingRow.soaId || existingRow.accountNo,
@@ -3023,7 +3040,7 @@ export async function createRfpBatch(
       { aliases: ['Type'], value: rfpCategory },
       {
         aliases: ['Submitted', 'Date Submitted'],
-        value: formatIsoDateForSheet(line.submitted) || todaySheetDate(),
+        value: formatIsoDateForSheet(line.submitted),
       },
       { aliases: ['Link', 'Drive Folder Link'], value: line.link.trim() },
       { aliases: ['Date From', 'From'], value: formatIsoDateForSheet(line.dateFrom) },
@@ -3043,28 +3060,130 @@ export async function createRfpBatch(
     ]);
   });
 
+  // Resolve linked Online_Payment rows upfront so Apps Script v2.5.0 can execute both tabs atomically in 1 round trip
+  const opRowsToUpdate: OnlinePaymentRecord[] = isOnlineLiq
+    ? payload.lines
+        .map((line) => {
+          if (line.onlinePaymentRowIndex) {
+            return snapshot.onlinePaymentRows.find((r) => r.rowIndex === line.onlinePaymentRowIndex);
+          }
+          return snapshot.onlinePaymentRows.find(
+            (r) =>
+              !isMovedToChequeStatus(r.status) &&
+              r.soaId.trim().toLowerCase() === line.soaId.trim().toLowerCase()
+          );
+        })
+        .filter((r): r is OnlinePaymentRecord => Boolean(r))
+    : [];
+
   let startRowIndex = 2;
   let createdCount = records.length;
 
   if (dbConfig.mode === 'apps_script' && dbConfig.appsScriptUrl) {
-    const res = await appsScriptPost<{ createdCount: number; startRowIndex?: number }>(
-      dbConfig.appsScriptUrl,
-      {
-        action: 'opsBatchAppendRows',
-        spreadsheetId,
-        sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
-        records,
-        headers: rfpHeaders,
-        auditMeta: buildAuditMeta({
-          actorUsername,
-          moduleSource: 'RFP & CV Disbursement',
-          recordKey: payload.rfpNo.trim(),
-          summary: `Created ${isOnlineLiq ? 'Online Liquidation' : 'Regular'} RFP ${payload.rfpNo.trim()} (${records.length} account${records.length > 1 ? 's' : ''})`,
-        }),
+    const rfpAuditMeta = buildAuditMeta({
+      actorUsername,
+      moduleSource: 'RFP & CV Disbursement',
+      recordKey: payload.rfpNo.trim(),
+      summary: `Created ${isOnlineLiq ? 'Online Liquidation' : 'Regular'} RFP ${payload.rfpNo.trim()} (${records.length} account${records.length > 1 ? 's' : ''})`,
+    });
+
+    const opHeaders =
+      snapshot.onlinePaymentHeaders.length > 0
+        ? snapshot.onlinePaymentHeaders
+        : Array.from(DEFAULT_ONLINE_PAYMENT_HEADERS);
+    const opPatch =
+      opRowsToUpdate.length > 0
+        ? buildOnlinePaymentPatchRecord({ status: 'RFP Created' }, opHeaders)
+        : null;
+
+    const urlKey = dbConfig.appsScriptUrl.trim();
+    let executedAtomically = false;
+
+    if (opRowsToUpdate.length > 0 && opPatch && !legacyMultiWriteUrls.has(urlKey)) {
+      try {
+        const multiRes = await appsScriptPost<{
+          results?: Array<{ createdCount?: number; startRowIndex?: number }>;
+        }>(dbConfig.appsScriptUrl, {
+          action: 'opsMultiWrite',
+          spreadsheetId,
+          auditMeta: rfpAuditMeta,
+          operations: [
+            {
+              op: 'batchAppend',
+              sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
+              records,
+              headers: rfpHeaders,
+              auditMeta: rfpAuditMeta,
+            },
+            {
+              op: 'batchUpdate',
+              sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
+              updates: opRowsToUpdate.map((r) => ({
+                rowIndex: r.rowIndex,
+                record: opPatch,
+                recordKey: r.soaId || r.accountNo,
+                expectedKeyColumn: r.soaId ? 'SOA ID' : '',
+                expectedKeyValue: r.soaId || '',
+                summary: `Tagged Online_Payment ${r.soaId || r.accountNo} as RFP Created (${payload.rfpNo.trim()})`,
+              })),
+              auditMeta: buildAuditMeta({
+                actorUsername,
+                moduleSource: 'RFP & CV Disbursement',
+                summary: `Tagged Online_Payment rows for ${payload.rfpNo.trim()}`,
+              }),
+            },
+          ],
+        });
+        const firstRes = multiRes.results?.[0];
+        startRowIndex = firstRes?.startRowIndex ?? 2;
+        createdCount = firstRes?.createdCount ?? records.length;
+        executedAtomically = true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg.includes('Unsupported operational action: opsMultiWrite')) {
+          legacyMultiWriteUrls.add(urlKey);
+        } else {
+          throw err;
+        }
       }
-    );
-    startRowIndex = res.startRowIndex ?? 2;
-    createdCount = res.createdCount ?? records.length;
+    }
+
+    if (!executedAtomically) {
+      const res = await appsScriptPost<{ createdCount: number; startRowIndex?: number }>(
+        dbConfig.appsScriptUrl,
+        {
+          action: 'opsBatchAppendRows',
+          spreadsheetId,
+          sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
+          records,
+          headers: rfpHeaders,
+          auditMeta: rfpAuditMeta,
+        }
+      );
+      startRowIndex = res.startRowIndex ?? 2;
+      createdCount = res.createdCount ?? records.length;
+
+      if (opRowsToUpdate.length > 0 && opPatch) {
+        await appsScriptPost(dbConfig.appsScriptUrl, {
+          action: 'opsBatchUpdateRows',
+          spreadsheetId,
+          sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
+          updates: opRowsToUpdate.map((r) => ({
+            rowIndex: r.rowIndex,
+            record: opPatch,
+            recordKey: r.soaId || r.accountNo,
+            expectedKeyColumn: r.soaId ? 'SOA ID' : '',
+            expectedKeyValue: r.soaId || '',
+            summary: `Tagged Online_Payment ${r.soaId || r.accountNo} as RFP Created (${payload.rfpNo.trim()})`,
+          })),
+          auditMeta: buildAuditMeta({
+            actorUsername,
+            moduleSource: 'RFP & CV Disbursement',
+            summary: `Tagged Online_Payment rows for ${payload.rfpNo.trim()}`,
+          }),
+        });
+      }
+    }
   } else {
     const rowsMatrix = records.map((rec) => buildRowValuesFromHeaders(rfpHeaders, rec));
     const endCol = indexToColumnLetter(rfpHeaders.length - 1);
@@ -3079,57 +3198,20 @@ export async function createRfpBatch(
     );
     const rangeMatch = /![A-Z]+(\d+)/i.exec(res.updates?.updatedRange || '');
     startRowIndex = rangeMatch ? Number(rangeMatch[1]) : 2;
-  }
-
-  // If sourced from Online_Payment, tag linked Online_Payment rows as "RFP Created"
-  if (isOnlineLiq) {
-    const opRowsToUpdate = payload.lines
-      .map((line) => {
-        if (line.onlinePaymentRowIndex) {
-          return snapshot.onlinePaymentRows.find((r) => r.rowIndex === line.onlinePaymentRowIndex);
-        }
-        return snapshot.onlinePaymentRows.find(
-          (r) =>
-            !isMovedToChequeStatus(r.status) &&
-            r.soaId.trim().toLowerCase() === line.soaId.trim().toLowerCase()
-        );
-      })
-      .filter((r): r is OnlinePaymentRecord => Boolean(r));
 
     if (opRowsToUpdate.length > 0) {
       const opHeaders =
         snapshot.onlinePaymentHeaders.length > 0
           ? snapshot.onlinePaymentHeaders
           : Array.from(DEFAULT_ONLINE_PAYMENT_HEADERS);
-      const patch = buildOnlinePaymentPatchRecord({ status: 'RFP Created' }, opHeaders);
-
-      if (dbConfig.mode === 'apps_script' && dbConfig.appsScriptUrl) {
-        await appsScriptPost(dbConfig.appsScriptUrl, {
-          action: 'opsBatchUpdateRows',
-          spreadsheetId,
-          sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
-          updates: opRowsToUpdate.map((r) => ({
-            rowIndex: r.rowIndex,
-            record: patch,
-            recordKey: r.soaId || r.accountNo,
-            summary: `Tagged Online_Payment ${r.soaId || r.accountNo} as RFP Created (${payload.rfpNo.trim()})`,
-          })),
-          auditMeta: buildAuditMeta({
-            actorUsername,
-            moduleSource: 'RFP & CV Disbursement',
-            summary: `Tagged Online_Payment rows for ${payload.rfpNo.trim()}`,
-          }),
-        });
-      } else {
-        for (const r of opRowsToUpdate) {
-          await updateOnlinePaymentRecord(
-            dbConfig,
-            r,
-            { status: 'RFP Created' },
-            opHeaders,
-            spreadsheetId
-          );
-        }
+      for (const r of opRowsToUpdate) {
+        await updateOnlinePaymentRecord(
+          dbConfig,
+          r,
+          { status: 'RFP Created' },
+          opHeaders,
+          spreadsheetId
+        );
       }
     }
   }
@@ -3165,6 +3247,9 @@ export async function moveOnlinePaymentToCheque(
       sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
       rowIndex: onlineRow.rowIndex,
       record: patchRecord,
+      ...(onlineRow.soaId
+        ? { expectedKeyColumn: 'SOA ID', expectedKeyValue: onlineRow.soaId }
+        : {}),
       auditMeta: buildAuditMeta({
         actorUsername,
         recordKey: onlineRow.soaId || onlineRow.accountNo,
@@ -3180,6 +3265,7 @@ export async function moveOnlinePaymentToCheque(
       spreadsheetId
     );
   }
+  invalidateBillingSnapshotCache();
 }
 
 /**
@@ -3255,6 +3341,8 @@ export async function releaseCvAndCheque(
         rowIndex: r.rowIndex,
         record: patch,
         recordKey: `${group.rfpNo} / ${r.accountNo}`,
+        expectedKeyColumn: r.rfpNo ? 'RFP No' : '',
+        expectedKeyValue: r.rfpNo || '',
         summary: `Received CV ${cvNumber.trim()} (CV Date ${cvDate}, Received ${dateReceived || cvDate}) for ${group.rfpNo} (${r.accountNo})`,
       })),
       auditMeta: buildAuditMeta({
@@ -3306,26 +3394,21 @@ export async function releaseOnlineLiquidationCv(
   ]);
 
   if (dbConfig.mode === 'apps_script' && dbConfig.appsScriptUrl) {
-    await appsScriptPost(dbConfig.appsScriptUrl, {
-      action: 'opsBatchUpdateRows',
-      spreadsheetId,
-      sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
-      headers: rfpHeaders,
-      updates: group.rows.map((r) => ({
-        rowIndex: r.rowIndex,
-        record: patch,
-        recordKey: `${group.rfpNo} / ${r.accountNo}`,
-        summary: `Received Online Liquidation CV ${cvNumber.trim()} (CV Date ${cvDate}, Received ${dateReceived || cvDate}) for ${group.rfpNo} (${r.accountNo})`,
-      })),
-      auditMeta: buildAuditMeta({
-        actorUsername,
-        moduleSource: 'RFP & CV Disbursement',
-        recordKey: group.rfpNo,
-        summary: `Received Online Liquidation CV ${cvNumber.trim()} for ${group.rfpNo}`,
-      }),
+    const rfpUpdates = group.rows.map((r) => ({
+      rowIndex: r.rowIndex,
+      record: patch,
+      recordKey: `${group.rfpNo} / ${r.accountNo}`,
+      expectedKeyColumn: r.rfpNo ? 'RFP No' : '',
+      expectedKeyValue: r.rfpNo || '',
+      summary: `Received Online Liquidation CV ${cvNumber.trim()} (CV Date ${cvDate}, Received ${dateReceived || cvDate}) for ${group.rfpNo} (${r.accountNo})`,
+    }));
+    const rfpAuditMeta = buildAuditMeta({
+      actorUsername,
+      moduleSource: 'RFP & CV Disbursement',
+      recordKey: group.rfpNo,
+      summary: `Received Online Liquidation CV ${cvNumber.trim()} for ${group.rfpNo}`,
     });
 
-    // Update linked Online_Payment rows to "Paid & Liquidated"
     const reqIds = new Set(group.rows.map((r) => r.requestId.trim().toLowerCase()).filter(Boolean));
     const linkedOpRows = snapshot.onlinePaymentRows.filter(
       (op) =>
@@ -3333,28 +3416,82 @@ export async function releaseOnlineLiquidationCv(
         op.soaId &&
         reqIds.has(op.soaId.trim().toLowerCase())
     );
-    if (linkedOpRows.length > 0) {
-      const opHeaders =
-        snapshot.onlinePaymentHeaders.length > 0
-          ? snapshot.onlinePaymentHeaders
-          : Array.from(DEFAULT_ONLINE_PAYMENT_HEADERS);
-      const opPatch = buildOnlinePaymentPatchRecord({ status: 'Paid & Liquidated' }, opHeaders);
+    const opHeaders =
+      snapshot.onlinePaymentHeaders.length > 0
+        ? snapshot.onlinePaymentHeaders
+        : Array.from(DEFAULT_ONLINE_PAYMENT_HEADERS);
+    const opPatch =
+      linkedOpRows.length > 0
+        ? buildOnlinePaymentPatchRecord({ status: 'Paid & Liquidated' }, opHeaders)
+        : null;
+    const opUpdates = linkedOpRows.map((op) => ({
+      rowIndex: op.rowIndex,
+      record: opPatch,
+      recordKey: op.soaId || op.accountNo,
+      expectedKeyColumn: op.soaId ? 'SOA ID' : '',
+      expectedKeyValue: op.soaId || '',
+      summary: `Marked Online_Payment ${op.soaId || op.accountNo} as Paid & Liquidated (CV ${cvNumber.trim()})`,
+    }));
+    const opAuditMeta = buildAuditMeta({
+      actorUsername,
+      moduleSource: 'RFP & CV Disbursement',
+      summary: `Marked Online_Payment rows Paid & Liquidated for ${group.rfpNo}`,
+    });
+
+    const urlKey = dbConfig.appsScriptUrl.trim();
+    let executedAtomically = false;
+    if (linkedOpRows.length > 0 && !legacyMultiWriteUrls.has(urlKey)) {
+      try {
+        await appsScriptPost(dbConfig.appsScriptUrl, {
+          action: 'opsMultiWrite',
+          spreadsheetId,
+          auditMeta: rfpAuditMeta,
+          operations: [
+            {
+              op: 'batchUpdate',
+              sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
+              headers: rfpHeaders,
+              updates: rfpUpdates,
+              auditMeta: rfpAuditMeta,
+            },
+            {
+              op: 'batchUpdate',
+              sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
+              updates: opUpdates,
+              auditMeta: opAuditMeta,
+            },
+          ],
+        });
+        executedAtomically = true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg.includes('Unsupported operational action: opsMultiWrite')) {
+          legacyMultiWriteUrls.add(urlKey);
+        } else {
+          throw err;
+        }
+      }
+    }
+
+    if (!executedAtomically) {
       await appsScriptPost(dbConfig.appsScriptUrl, {
         action: 'opsBatchUpdateRows',
         spreadsheetId,
-        sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
-        updates: linkedOpRows.map((op) => ({
-          rowIndex: op.rowIndex,
-          record: opPatch,
-          recordKey: op.soaId || op.accountNo,
-          summary: `Marked Online_Payment ${op.soaId || op.accountNo} as Paid & Liquidated (CV ${cvNumber.trim()})`,
-        })),
-        auditMeta: buildAuditMeta({
-          actorUsername,
-          moduleSource: 'RFP & CV Disbursement',
-          summary: `Marked Online_Payment rows Paid & Liquidated for ${group.rfpNo}`,
-        }),
+        sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
+        headers: rfpHeaders,
+        updates: rfpUpdates,
+        auditMeta: rfpAuditMeta,
       });
+
+      if (linkedOpRows.length > 0) {
+        await appsScriptPost(dbConfig.appsScriptUrl, {
+          action: 'opsBatchUpdateRows',
+          spreadsheetId,
+          sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
+          updates: opUpdates,
+          auditMeta: opAuditMeta,
+        });
+      }
     }
   } else {
     throw new Error('Online Liquidation CV releasing requires Apps Script Bridge mode.');
@@ -3425,25 +3562,9 @@ export async function encodeCvOrReceipts(
     ]);
   });
 
-  const res = await appsScriptPost<{ createdCount: number }>(dbConfig.appsScriptUrl, {
-    action: 'opsBatchAppendRows',
-    spreadsheetId,
-    sheetName: OPERATIONAL_BILLING_TABS.CV_OR,
-    records,
-    headers: cvOrHeaders,
-    createIfMissing: true,
-    auditMeta: buildAuditMeta({
-      actorUsername,
-      moduleSource: 'RFP & CV Disbursement',
-      recordKey: `${group.rfpNo} / ${group.cvNumber}`,
-      summary: `Encoded ${records.length} receipt(s) into CV_OR for ${group.rfpNo} (CV ${group.cvNumber})`,
-    }),
-  });
-
-  // Update parent RFP_Request rows -> Payment Date & RFP Status = 'Paid'
   const latestReceiptDate =
     receipts
-      .map((r) => r.receiptDate)
+      .map((r) => parseSheetDateToIso(r.receiptDate) || r.receiptDate)
       .filter(Boolean)
       .sort()
       .slice(-1)[0] || todayIsoDate();
@@ -3456,26 +3577,91 @@ export async function encodeCvOrReceipts(
     { aliases: ['RFP Status', 'Status'], value: 'Paid' },
   ]);
 
-  await appsScriptPost(dbConfig.appsScriptUrl, {
-    action: 'opsBatchUpdateRows',
-    spreadsheetId,
-    sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
-    updates: group.rows.map((r) => ({
-      rowIndex: r.rowIndex,
-      record: rfpPatch,
-      recordKey: `${group.rfpNo} / ${r.accountNo}`,
-      summary: `Marked ${group.rfpNo} (${r.accountNo}) Paid after OR encoding`,
-    })),
-    auditMeta: buildAuditMeta({
-      actorUsername,
-      moduleSource: 'RFP & CV Disbursement',
-      recordKey: group.rfpNo,
-      summary: `Tagged ${group.rfpNo} as Paid after OR encoding`,
-    }),
+  const cvOrAuditMeta = buildAuditMeta({
+    actorUsername,
+    moduleSource: 'RFP & CV Disbursement',
+    recordKey: `${group.rfpNo} / ${group.cvNumber}`,
+    summary: `Encoded ${records.length} receipt(s) into CV_OR for ${group.rfpNo} (CV ${group.cvNumber})`,
+  });
+  const rfpPaidUpdates = group.rows.map((r) => ({
+    rowIndex: r.rowIndex,
+    record: rfpPatch,
+    recordKey: `${group.rfpNo} / ${r.accountNo}`,
+    expectedKeyColumn: r.rfpNo ? 'RFP No' : '',
+    expectedKeyValue: r.rfpNo || '',
+    summary: `Marked ${group.rfpNo} (${r.accountNo}) Paid after OR encoding`,
+  }));
+  const rfpPaidAuditMeta = buildAuditMeta({
+    actorUsername,
+    moduleSource: 'RFP & CV Disbursement',
+    recordKey: group.rfpNo,
+    summary: `Tagged ${group.rfpNo} as Paid after OR encoding`,
   });
 
+  const urlKey = dbConfig.appsScriptUrl.trim();
+  let createdCount = records.length;
+  let executedAtomically = false;
+
+  if (!legacyMultiWriteUrls.has(urlKey)) {
+    try {
+      const multiRes = await appsScriptPost<{
+        results?: Array<{ createdCount?: number }>;
+      }>(dbConfig.appsScriptUrl, {
+        action: 'opsMultiWrite',
+        spreadsheetId,
+        auditMeta: cvOrAuditMeta,
+        operations: [
+          {
+            op: 'batchAppend',
+            sheetName: OPERATIONAL_BILLING_TABS.CV_OR,
+            records,
+            headers: cvOrHeaders,
+            createIfMissing: true,
+            auditMeta: cvOrAuditMeta,
+          },
+          {
+            op: 'batchUpdate',
+            sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
+            updates: rfpPaidUpdates,
+            auditMeta: rfpPaidAuditMeta,
+          },
+        ],
+      });
+      createdCount = multiRes.results?.[0]?.createdCount ?? records.length;
+      executedAtomically = true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('Unsupported operational action: opsMultiWrite')) {
+        legacyMultiWriteUrls.add(urlKey);
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  if (!executedAtomically) {
+    const res = await appsScriptPost<{ createdCount: number }>(dbConfig.appsScriptUrl, {
+      action: 'opsBatchAppendRows',
+      spreadsheetId,
+      sheetName: OPERATIONAL_BILLING_TABS.CV_OR,
+      records,
+      headers: cvOrHeaders,
+      createIfMissing: true,
+      auditMeta: cvOrAuditMeta,
+    });
+    createdCount = res.createdCount ?? records.length;
+
+    await appsScriptPost(dbConfig.appsScriptUrl, {
+      action: 'opsBatchUpdateRows',
+      spreadsheetId,
+      sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
+      updates: rfpPaidUpdates,
+      auditMeta: rfpPaidAuditMeta,
+    });
+  }
+
   invalidateBillingSnapshotCache();
-  return { createdCount: res.createdCount ?? records.length };
+  return { createdCount };
 }
 
 /**
@@ -3509,58 +3695,108 @@ export async function cancelRfpBatch(
     { aliases: ['RFP Status', 'Status'], value: 'Cancelled' },
   ]);
 
-  await appsScriptPost(dbConfig.appsScriptUrl, {
-    action: 'opsBatchUpdateRows',
-    spreadsheetId,
-    sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
-    updates: group.rows.map((r) => ({
-      rowIndex: r.rowIndex,
-      record: patch,
-      recordKey: `${group.rfpNo} / ${r.accountNo}`,
-      summary: `Cancelled RFP ${group.rfpNo} (${r.accountNo})${trimmedReason ? ` — ${trimmedReason}` : ''}`,
-    })),
-    auditMeta: buildAuditMeta({
-      actorUsername,
-      moduleSource: 'RFP & CV Disbursement',
-      actionType: 'CANCEL',
-      recordKey: group.rfpNo,
-      summary: `Cancelled RFP ${group.rfpNo}${trimmedReason ? `: ${trimmedReason}` : ''}`,
-    }),
+  const rfpCancelUpdates = group.rows.map((r) => ({
+    rowIndex: r.rowIndex,
+    record: patch,
+    recordKey: `${group.rfpNo} / ${r.accountNo}`,
+    expectedKeyColumn: r.rfpNo ? 'RFP No' : '',
+    expectedKeyValue: r.rfpNo || '',
+    summary: `Cancelled RFP ${group.rfpNo} (${r.accountNo})${trimmedReason ? ` — ${trimmedReason}` : ''}`,
+  }));
+  const rfpCancelAuditMeta = buildAuditMeta({
+    actorUsername,
+    moduleSource: 'RFP & CV Disbursement',
+    actionType: 'CANCEL',
+    recordKey: group.rfpNo,
+    summary: `Cancelled RFP ${group.rfpNo}${trimmedReason ? `: ${trimmedReason}` : ''}`,
   });
 
-  // If this was an Online Liquidation RFP, unlock linked Online_Payment rows back to 'Paid'
-  if (group.isOnlineLiquidation) {
-    const reqIds = new Set(group.rows.map((r) => r.requestId.trim().toLowerCase()).filter(Boolean));
-    const linkedOpRows = snapshot.onlinePaymentRows.filter((op) => {
-      if (isMovedToChequeStatus(op.status)) return false;
-      if (!op.soaId || !reqIds.has(op.soaId.trim().toLowerCase())) return false;
-      const stLow = (op.status || '').toLowerCase();
-      return stLow.includes('rfp') || stLow.includes('liquidat');
+  const linkedOpRows: OnlinePaymentRecord[] = group.isOnlineLiquidation
+    ? (() => {
+        const reqIds = new Set(
+          group.rows.map((r) => r.requestId.trim().toLowerCase()).filter(Boolean)
+        );
+        return snapshot.onlinePaymentRows.filter((op) => {
+          if (isMovedToChequeStatus(op.status)) return false;
+          if (!op.soaId || !reqIds.has(op.soaId.trim().toLowerCase())) return false;
+          const stLow = (op.status || '').toLowerCase();
+          return stLow.includes('rfp') || stLow.includes('liquidat');
+        });
+      })()
+    : [];
+
+  const opHeaders =
+    snapshot.onlinePaymentHeaders.length > 0
+      ? snapshot.onlinePaymentHeaders
+      : Array.from(DEFAULT_ONLINE_PAYMENT_HEADERS);
+  const opPatch =
+    linkedOpRows.length > 0 ? buildOnlinePaymentPatchRecord({ status: 'Paid' }, opHeaders) : null;
+  const opUnlockUpdates = linkedOpRows.map((op) => ({
+    rowIndex: op.rowIndex,
+    record: opPatch,
+    recordKey: op.soaId || op.accountNo,
+    expectedKeyColumn: op.soaId ? 'SOA ID' : '',
+    expectedKeyValue: op.soaId || '',
+    summary: `Returned Online_Payment ${op.soaId || op.accountNo} to Paid after cancelling ${group.rfpNo}`,
+  }));
+  const opUnlockAuditMeta = buildAuditMeta({
+    actorUsername,
+    moduleSource: 'RFP & CV Disbursement',
+    actionType: 'CANCEL',
+    recordKey: group.rfpNo,
+    summary: `Unlocked Online_Payment rows after cancelling ${group.rfpNo}`,
+  });
+
+  const urlKey = dbConfig.appsScriptUrl.trim();
+  let executedAtomically = false;
+  if (linkedOpRows.length > 0 && !legacyMultiWriteUrls.has(urlKey)) {
+    try {
+      await appsScriptPost(dbConfig.appsScriptUrl, {
+        action: 'opsMultiWrite',
+        spreadsheetId,
+        auditMeta: rfpCancelAuditMeta,
+        operations: [
+          {
+            op: 'batchUpdate',
+            sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
+            updates: rfpCancelUpdates,
+            auditMeta: rfpCancelAuditMeta,
+          },
+          {
+            op: 'batchUpdate',
+            sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
+            updates: opUnlockUpdates,
+            auditMeta: opUnlockAuditMeta,
+          },
+        ],
+      });
+      executedAtomically = true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('Unsupported operational action: opsMultiWrite')) {
+        legacyMultiWriteUrls.add(urlKey);
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  if (!executedAtomically) {
+    await appsScriptPost(dbConfig.appsScriptUrl, {
+      action: 'opsBatchUpdateRows',
+      spreadsheetId,
+      sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
+      updates: rfpCancelUpdates,
+      auditMeta: rfpCancelAuditMeta,
     });
 
     if (linkedOpRows.length > 0) {
-      const opHeaders =
-        snapshot.onlinePaymentHeaders.length > 0
-          ? snapshot.onlinePaymentHeaders
-          : Array.from(DEFAULT_ONLINE_PAYMENT_HEADERS);
-      const opPatch = buildOnlinePaymentPatchRecord({ status: 'Paid' }, opHeaders);
       await appsScriptPost(dbConfig.appsScriptUrl, {
         action: 'opsBatchUpdateRows',
         spreadsheetId,
         sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
-        updates: linkedOpRows.map((op) => ({
-          rowIndex: op.rowIndex,
-          record: opPatch,
-          recordKey: op.soaId || op.accountNo,
-          summary: `Returned Online_Payment ${op.soaId || op.accountNo} to Paid after cancelling ${group.rfpNo}`,
-        })),
-        auditMeta: buildAuditMeta({
-          actorUsername,
-          moduleSource: 'RFP & CV Disbursement',
-          actionType: 'CANCEL',
-          recordKey: group.rfpNo,
-          summary: `Unlocked Online_Payment rows after cancelling ${group.rfpNo}`,
-        }),
+        updates: opUnlockUpdates,
+        auditMeta: opUnlockAuditMeta,
       });
     }
   }

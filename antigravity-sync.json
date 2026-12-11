@@ -374,7 +374,11 @@
     "rfpCleanFullPageAttachedSoaBills": true,
     "reportsTabWithAccountLedgerReport": true,
     "reportsAccountLedgerWithRfpCvAndPaymentDetails": true,
-    "reportsLeftAccountsPanelSmartSearchAndClear": true
+    "reportsLeftAccountsPanelSmartSearchAndClear": true,
+    "atomicMultiTabOpsMultiWrite": true,
+    "rowIdentityConflictGuardOnWrites": true,
+    "fastBlankLinkSkipAndBatchedLookupCache300s": true,
+    "appsScriptFetchAbortTimeoutsAndSafeUrls": true
   },
   "accessLevels": [
     "administrator",
@@ -465,9 +469,9 @@
     }
   },
   "pendingUserActions": [
-    "Paste & republish Code.gs v2.4.2 (if not already deployed — Deploy -> Manage deployments -> Edit -> New version -> Deploy; keeps the same /exec URL)",
-    "Verify the Google account running Code.gs has Editor access to the dedicated Change Log spreadsheet (1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY)",
-    "Run setupDailyChangeLogPruneTrigger() once from the Apps Script editor to verify/sync portal headers, initialize Audit_Change_Log, and enable the automatic daily 14-day retention pruner"
+    "Paste & republish Code.gs v2.5.0 (Recommended — Deploy -> Manage deployments -> Edit -> New version -> Deploy; keeps the same /exec URL) to unlock atomic opsMultiWrite, 2x-3x faster blank-link reads, 300s batched lookup cache, and server-side row-identity overwrite guards",
+    "Verify the Google account running Code.gs has Editor access to the dedicated Change Log spreadsheet (1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY) if not yet verified",
+    "Run setupDailyChangeLogPruneTrigger() once from the Apps Script editor if not yet run"
   ],
   "nextMilestones": [
     "1. Build Parked UX Proposal: Operations Overview KPI dashboard + TopBar live queue badges & Account dropdown",

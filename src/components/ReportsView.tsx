@@ -23,6 +23,7 @@ import {
   normalizeAccountKey,
   parseMoneyNumber,
   resolveEbankingLookup,
+  sanitizeExternalUrl,
 } from '../services/billingService';
 import { DatabaseConfig } from '../services/sheetsDatabase';
 
@@ -1284,9 +1285,9 @@ export function ReportsView({ currentUser, dbConfig }: ReportsViewProps) {
                                           ({e.transactionType})
                                         </span>
                                       )}
-                                    {e?.link && (
+                                    {sanitizeExternalUrl(e?.link) && (
                                       <a
-                                        href={e.link}
+                                        href={sanitizeExternalUrl(e?.link)}
                                         target="_blank"
                                         rel="noopener noreferrer"
                                         title="Open scanned SOA bill"

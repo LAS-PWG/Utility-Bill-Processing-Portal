@@ -53,11 +53,25 @@ async function auditAppsScriptPost<T>(
     );
   }
 
-  const response = await fetch(trimmed, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify(payload),
-  });
+  const controller = new AbortController();
+  const timeoutId = typeof window !== 'undefined' ? window.setTimeout(() => controller.abort(), 30000) : 0;
+
+  let response: Response;
+  try {
+    response = await fetch(trimmed, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('Change Log request timed out after 30 seconds. Please retry.');
+    }
+    throw err;
+  } finally {
+    if (timeoutId) window.clearTimeout(timeoutId);
+  }
 
   const text = await response.text();
   if (!response.ok) {
