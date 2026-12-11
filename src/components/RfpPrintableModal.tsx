@@ -31,9 +31,10 @@ interface RfpPrintableModalProps {
   group: RfpBatchGroup;
   snapshot: BillingWorkspaceSnapshot;
   preparedBy: string;
-  initialTemplateId?: string;
+  initialEntryFormatIds?: Record<string, string>;
+  fallbackTemplateId?: string;
   isDraftPreview?: boolean;
-  onTemplateChange?: (templateId: string) => void;
+  onEntryFormatChange?: (entryFormatKey: string, templateId: string) => void;
   onClose: () => void;
 }
 
@@ -191,6 +192,21 @@ function inferAccountCategoryInfo(
   };
 }
 
+export function buildRfpEntryFormatKey(entry: {
+  requestId?: string;
+  soaId?: string;
+  accountNo?: string;
+  year?: string;
+  month?: string;
+}): string {
+  const id = (entry.requestId || entry.soaId || '').trim().toLowerCase();
+  const acct = normalizeAccountKey(entry.accountNo || '');
+  if (id) return `${id}|${acct}`;
+  const yr = (entry.year || '').trim();
+  const mo = (entry.month || '').trim().toLowerCase();
+  return `${acct}|${yr}|${mo}`;
+}
+
 export function renderRfpParticularsFromTemplate(
   template: string,
   lines: Array<{ site?: string; month?: string; year?: string; accountNo?: string }>,
@@ -255,9 +271,10 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
   group,
   snapshot,
   preparedBy,
-  initialTemplateId,
+  initialEntryFormatIds,
+  fallbackTemplateId,
   isDraftPreview = false,
-  onTemplateChange,
+  onEntryFormatChange,
   onClose,
 }) => {
   const [showPrintOptions, setShowPrintOptions] = useState(false);
@@ -396,42 +413,66 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
     return init;
   });
 
-  // Pick best default LUT_Dropdown `RFP Format` template
-  const availableTemplates = snapshot.rfpFormatTemplates || [];
-  const defaultTemplateId = useMemo(() => {
-    if (initialTemplateId && availableTemplates.some((t) => t.id === initialTemplateId)) {
-      return initialTemplateId;
+  // Per-entry LUT_Dropdown `RFP Format` selection (never generalized across entries)
+  const availableTemplates = useMemo<RfpFormatTemplate[]>(() => {
+    if (snapshot.rfpFormatTemplates && snapshot.rfpFormatTemplates.length > 0) {
+      return snapshot.rfpFormatTemplates;
     }
-    const hint = uniqueAccounts[0]?.categoryInfo.formatHint || 'electricity';
-    const match =
-      availableTemplates.find((t) => t.categoryHint === hint) || availableTemplates[0];
-    return match?.id || '';
-  }, [initialTemplateId, availableTemplates, uniqueAccounts]);
-
-  const [selectedTemplateId, setSelectedTemplateId] = useState(defaultTemplateId);
-  const activeTemplate = useMemo(
-    () =>
-      availableTemplates.find((t) => t.id === selectedTemplateId) ||
-      availableTemplates[0] || {
+    return [
+      {
         id: 'default',
         label: 'SME Company Use Electricity Expense',
         categoryHint: 'electricity' as const,
         template:
           'PAYMENT FOR: SME COMPANY USE ELECTRICITY EXPENSE AT \nFOR: [YEAR][MONTH]\nACCOUNT NUMBER:',
       },
-    [availableTemplates, selectedTemplateId]
-  );
+    ];
+  }, [snapshot.rfpFormatTemplates]);
 
-  // Separate Particulars entry per RFP row (never combine entries into one lumped block)
+  const resolveDefaultFormatIdForRow = (r: (typeof group.rows)[number]): string => {
+    const formatKey = buildRfpEntryFormatKey(r);
+    const savedId = initialEntryFormatIds?.[formatKey];
+    if (savedId && availableTemplates.some((t) => t.id === savedId)) {
+      return savedId;
+    }
+    if (fallbackTemplateId && availableTemplates.some((t) => t.id === fallbackTemplateId)) {
+      return fallbackTemplateId;
+    }
+    const lookup = accountLookupByNorm.get(normalizeAccountKey(r.accountNo));
+    const cat = inferAccountCategoryInfo(r.biller || lookup?.payee || '', lookup, r.rfpCategory);
+    const matched =
+      availableTemplates.find((t) => t.categoryHint === cat.formatHint) || availableTemplates[0];
+    return matched?.id || 'default';
+  };
+
+  const [entryFormatIds, setEntryFormatIds] = useState<Record<string, string>>(() => {
+    const init: Record<string, string> = {};
+    for (const r of group.rows) {
+      const fKey = buildRfpEntryFormatKey(r);
+      init[fKey] = resolveDefaultFormatIdForRow(r);
+    }
+    return init;
+  });
+
+  // Separate Particulars entry per RFP row using THAT entry's own chosen RFP Format
   const generatedEntries = useMemo(
     () =>
-      group.rows.map((r, idx) => ({
-        entryKey: `entry-${r.rowIndex}-${idx}`,
-        row: r,
-        text: renderRfpParticularsFromTemplate(activeTemplate.template, [r], group.developer),
-        amount: parseMoneyNumber(r.rfpAmount) ?? 0,
-      })),
-    [activeTemplate.template, group.rows, group.developer]
+      group.rows.map((r, idx) => {
+        const formatKey = buildRfpEntryFormatKey(r);
+        const chosenId = entryFormatIds[formatKey] || availableTemplates[0]?.id || 'default';
+        const tpl =
+          availableTemplates.find((t) => t.id === chosenId) || availableTemplates[0];
+        return {
+          entryKey: `entry-${r.rowIndex}-${idx}`,
+          formatKey,
+          templateId: tpl.id,
+          templateLabel: tpl.label,
+          row: r,
+          text: renderRfpParticularsFromTemplate(tpl.template, [r], group.developer),
+          amount: parseMoneyNumber(r.rfpAmount) ?? 0,
+        };
+      }),
+    [availableTemplates, entryFormatIds, group.rows, group.developer]
   );
   const [customEntryTexts, setCustomEntryTexts] = useState<Record<string, string>>({});
   const effectiveEntries = useMemo(
@@ -606,10 +647,16 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
   };
 
   const isEbankingSlip = rfpPrintType === 'E-Banking';
-  const coverPayeeName = isEbankingSlip
-    ? (matchedEbanking?.accountName || selectedEbankingAccountName || group.billerSummary || '—').toUpperCase()
-    : (group.billerSummary || '—').toUpperCase();
+  // Payee Name is ALWAYS the Biller / Payee (even for E-Banking)
+  const coverPayeeName = (group.billerSummary || '—').toUpperCase();
   const coverModeOfPayment = isEbankingSlip ? 'E-Banking' : 'Check';
+  // E-Banking Account Name (actual full name) & Account Number replace "Check Payable To"
+  const ebankingFullName = (
+    matchedEbanking?.accountName ||
+    selectedEbankingAccountName ||
+    '—'
+  ).toUpperCase();
+  const ebankingAccountNo = matchedEbanking?.accountNo || '—';
 
   const selectAllAttachments = (checked: boolean) => {
     if (group.isMultiAccount) setIncludeSummary(checked);
@@ -705,27 +752,6 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
         {showPrintOptions && (
           <div className="rfp-print-hide px-4 py-3 border-b border-slate-200 bg-slate-50/90 grid grid-cols-1 md:grid-cols-12 gap-3 text-xs shrink-0">
             <div className="md:col-span-4 space-y-2">
-              <div>
-                <label className="block text-[10.5px] font-semibold text-slate-600 mb-1">
-                  RFP Particulars Format (LUT_Dropdown)
-                </label>
-                <select
-                  value={activeTemplate.id}
-                  onChange={(e) => {
-                    setSelectedTemplateId(e.target.value);
-                    setCustomEntryTexts({});
-                    onTemplateChange?.(e.target.value);
-                  }}
-                  className="w-full px-2 py-1.5 rounded border border-slate-300 bg-white text-xs"
-                >
-                  {availableTemplates.map((tpl) => (
-                    <option key={tpl.id} value={tpl.id}>
-                      {tpl.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label className="block text-[10.5px] font-semibold text-slate-600 mb-1">
@@ -749,10 +775,21 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                   </select>
                 </div>
 
-                {rfpPrintType === 'E-Banking' ? (
+                <div>
+                  <label className="block text-[10.5px] font-semibold text-slate-600 mb-1">
+                    Payee Name (Biller)
+                  </label>
+                  <div className="px-2 py-1.5 rounded border border-slate-200 bg-slate-100 text-[11px] font-semibold text-slate-700 truncate">
+                    {group.billerSummary || '—'}
+                  </div>
+                </div>
+              </div>
+
+              {rfpPrintType === 'E-Banking' ? (
+                <div className="space-y-1.5">
                   <div>
                     <label className="block text-[10.5px] font-semibold text-slate-600 mb-1">
-                      E-Banking Account Name
+                      Account Name (Full Name) &amp; Account Number
                     </label>
                     <select
                       value={matchedEbanking?.accountName || selectedEbankingAccountName}
@@ -766,24 +803,28 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                       ))}
                     </select>
                   </div>
-                ) : (
-                  <div>
-                    <label className="block text-[10.5px] font-semibold text-slate-600 mb-1">
-                      Check Payable To
-                    </label>
-                    <div className="px-2 py-1.5 rounded border border-slate-200 bg-slate-100 text-[11px] font-semibold text-slate-700 truncate">
-                      {group.billerSummary || '—'}
-                    </div>
+                  <div className="rounded border border-slate-200 bg-white px-2 py-1 text-[10.5px] text-slate-700 flex items-center justify-between gap-2">
+                    <span className="truncate font-semibold">{ebankingFullName}</span>
+                    <span className="font-mono text-slate-600 shrink-0">{ebankingAccountNo}</span>
                   </div>
-                )}
-              </div>
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-[10.5px] font-semibold text-slate-600 mb-1">
+                    Check Payable To
+                  </label>
+                  <div className="px-2 py-1.5 rounded border border-slate-200 bg-slate-100 text-[11px] font-semibold text-slate-700 truncate">
+                    {group.billerSummary || '—'}
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="md:col-span-5">
               <div className="flex items-center justify-between mb-1">
                 <label className="text-[10.5px] font-semibold text-slate-600">
-                  Particulars per Entry ({effectiveEntries.length} Separate{' '}
-                  {effectiveEntries.length === 1 ? 'Row' : 'Rows'})
+                  RFP Format &amp; Particulars per Entry ({effectiveEntries.length}{' '}
+                  {effectiveEntries.length === 1 ? 'Entry' : 'Separate Entries'})
                 </label>
                 {hasCustomEntries && (
                   <button
@@ -792,18 +833,46 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                     className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-blue-700 hover:underline"
                   >
                     <RotateCcw className="w-3 h-3" />
-                    Reset Template
+                    Reset All Text
                   </button>
                 )}
               </div>
-              <div className="space-y-1.5 max-h-28 overflow-y-auto pr-0.5">
+              <div className="space-y-2 max-h-40 overflow-y-auto pr-0.5">
                 {effectiveEntries.map((entry, idx) => (
-                  <div key={entry.entryKey} className="space-y-0.5">
-                    {effectiveEntries.length > 1 && (
-                      <div className="text-[10px] font-semibold text-slate-500">
-                        Entry #{idx + 1} · {entry.row.accountNo} ({formatPeso(entry.amount, true)})
-                      </div>
-                    )}
+                  <div
+                    key={entry.entryKey}
+                    className="rounded border border-slate-200 bg-white p-2 space-y-1.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="text-[10px] font-semibold text-slate-600 font-mono">
+                        #{idx + 1} · {entry.row.accountNo} ({formatPeso(entry.amount, true)})
+                      </span>
+                      <select
+                        value={entry.templateId}
+                        onChange={(e) => {
+                          const nextTplId = e.target.value;
+                          setEntryFormatIds((prev) => ({
+                            ...prev,
+                            [entry.formatKey]: nextTplId,
+                          }));
+                          setCustomEntryTexts((prev) => {
+                            if (prev[entry.entryKey] === undefined) return prev;
+                            const next = { ...prev };
+                            delete next[entry.entryKey];
+                            return next;
+                          });
+                          onEntryFormatChange?.(entry.formatKey, nextTplId);
+                        }}
+                        aria-label={`RFP Format for entry ${idx + 1}`}
+                        className="px-2 py-0.5 rounded border border-slate-300 bg-slate-50 text-[10.5px] font-medium text-slate-800 max-w-[240px]"
+                      >
+                        {availableTemplates.map((tpl) => (
+                          <option key={tpl.id} value={tpl.id}>
+                            {tpl.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                     <textarea
                       rows={effectiveEntries.length > 1 ? 2 : 3}
                       value={entry.text}
@@ -1168,16 +1237,29 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                             {coverModeOfPayment}
                           </span>
                         </div>
-                        <div className="grid grid-cols-12 items-baseline pt-2">
-                          <span className="col-span-4 text-neutral-800">
-                            {isEbankingSlip ? 'E-Banking Account :' : 'Check Payable To :'}
-                          </span>
-                          <span className="col-span-8 font-bold text-neutral-950">
-                            {isEbankingSlip
-                              ? matchedEbanking?.accountNo || '—'
-                              : coverPayeeName}
-                          </span>
-                        </div>
+                        {isEbankingSlip ? (
+                          <>
+                            <div className="grid grid-cols-12 items-baseline pt-1.5">
+                              <span className="col-span-4 text-neutral-800">Account Name :</span>
+                              <span className="col-span-8 font-bold uppercase text-neutral-950">
+                                {ebankingFullName}
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-12 items-baseline">
+                              <span className="col-span-4 text-neutral-800">Account Number :</span>
+                              <span className="col-span-8 font-bold font-mono text-neutral-950">
+                                {ebankingAccountNo}
+                              </span>
+                            </div>
+                          </>
+                        ) : (
+                          <div className="grid grid-cols-12 items-baseline pt-2">
+                            <span className="col-span-4 text-neutral-800">Check Payable To :</span>
+                            <span className="col-span-8 font-bold uppercase text-neutral-950">
+                              {coverPayeeName}
+                            </span>
+                          </div>
+                        )}
                       </div>
 
                       <div className="col-span-4 flex flex-col justify-center space-y-1.5 text-[10.5px]">
@@ -1414,7 +1496,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                   <div className="pt-2 border-t border-neutral-200 flex items-center justify-between text-[9px] text-neutral-600">
                     <span>
                       {isEbankingSlip
-                        ? `E-Banking${matchedEbanking ? ` · ${matchedEbanking.accountName} (${matchedEbanking.accountNo})` : ''}`
+                        ? `E-Banking · Payee: ${group.billerSummary} · Account Name: ${ebankingFullName} · Account No: ${ebankingAccountNo}`
                         : `Cheque Payable To: ${group.billerSummary}`}
                     </span>
                     <span>

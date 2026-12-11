@@ -19,11 +19,13 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 
 ## v1.8.0 — 2026-12-10
 
-### Refined & Optimized — Separate RFP Entries, E-Banking Account Names, Blank Sign-Offs, Cancelled Details Popup & CV Receiving `Date Received`
-- **Separate Line Item Per RFP Entry (`src/components/RfpPrintableModal.tsx`, `src/components/RfpDisbursementWorkbench.tsx`):**
-  - Updated the **Request For Payment** Cover Slip Particulars table and the Builder live format preview to render each account/SOA entry as its own separate Particulars row with its own individual Amount (never combined into a single block), adding a **`TOTAL (N Entries)`** footer row for multi-entry RFPs and individual per-entry editing in the **Edit Fields** drawer.
-- **E-Banking Uses Account Name Instead of Alias (`src/services/billingService.ts`, `src/components/RfpDisbursementWorkbench.tsx`, `src/components/RfpPrintableModal.tsx`):**
-  - Added `resolveEbankingLookup()` matching by Account Name, legacy Remark/Alias, or Account Number so every E-Banking dropdown, preview card, RFP Cover Slip (`Payee Name`, `Mode of Payment`, `E-Banking Account`), Multi-Account Summary footer, Releasing table, Cancelled Details popup, and Cancelled CSV export displays the **Account Name** (`JONATHAN MERQUIADO`, `LOUIE SARMIENTO`) rather than the alias (`EO Funds`, `ELouie Payroll`), while remaining backward-compatible with legacy saved values.
+### Refined & Optimized — Per-Entry RFP Format, E-Banking Payee & Account Name/Number, Blank Sign-Offs, Cancelled Details Popup & CV Receiving `Date Received`
+- **Individual Per-Entry `RFP Format` & Separate Particulars Rows (`src/types/billing.ts`, `src/components/RfpPrintableModal.tsx`, `src/components/RfpDisbursementWorkbench.tsx`):**
+  - Replaced the generalized batch-level RFP Format dropdown with **per-entry `RFP Format` selection**: every selected SOA/account in the **Create RFP** builder and every entry in the **Open Print Window** (`Edit Fields`) now has its own auto-inferred, individually selectable `RFP Format` dropdown and live Particulars preview (persisted per entry via `ubpp_rfp_entry_formats_v2` with backward-compatible fallback).
+  - Rendered each account/SOA entry on the **Request For Payment** Cover Slip as its own separate Particulars row with its own individual Amount (never combined into one block), plus a **`TOTAL (N Entries)`** footer row on multi-entry RFPs.
+- **E-Banking Keeps Biller as `Payee Name` & Replaces `Check Payable To` with `Account Name` (Full Name) & `Account Number` (`src/services/billingService.ts`, `src/components/RfpDisbursementWorkbench.tsx`, `src/components/RfpPrintableModal.tsx`):**
+  - Kept **`Payee Name`** strictly as the **Biller / Payee** (e.g., `MERALCO`) on both Cheque and E-Banking RFPs.
+  - Replaced **`Check Payable To`** on E-Banking RFPs with **`Account Name`** (actual full name, e.g., `JONATHAN MERQUIADO`, never the alias `EO Funds` / `ELouie Payroll`) and **`Account Number`** (`6583922148520`), resolved via `resolveEbankingLookup()` for full backward compatibility with legacy saved values.
 - **Blank `Checked By` & `Approved By` Sign-Offs (`src/components/RfpPrintableModal.tsx`):**
   - Initialized **`Checked By`** and **`Approved By`** to blank by default on both the **RFP Cover Slip** and **Multi-Account Summary** (still optionally editable in the **Edit Fields** drawer).
 - **Cancelled RFPs Full Details Popup Modal (`src/components/RfpDisbursementWorkbench.tsx`):**

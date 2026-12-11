@@ -348,6 +348,7 @@ export interface CreateRfpLineInput {
   dueDate: string;
   consumption: string;
   amount: string;
+  rfpFormatId?: string;
   onlinePaymentRowIndex?: number;
 }
 

@@ -56,7 +56,11 @@ import {
   todayIsoDate,
 } from '../services/billingService';
 import { DatabaseConfig } from '../services/sheetsDatabase';
-import { RfpPrintableModal, renderRfpParticularsFromTemplate } from './RfpPrintableModal';
+import {
+  RfpPrintableModal,
+  buildRfpEntryFormatKey,
+  renderRfpParticularsFromTemplate,
+} from './RfpPrintableModal';
 import { ToastBanner } from './ToastBanner';
 
 interface RfpDisbursementWorkbenchProps {
@@ -88,8 +92,9 @@ const RECEIPT_TYPES = [
 ] as const;
 
 const RFP_FORMAT_STORAGE_KEY = 'ubpp_rfp_format_map_v1';
+const RFP_ENTRY_FORMATS_STORAGE_KEY = 'ubpp_rfp_entry_formats_v2';
 
-function loadSavedRfpFormatMap(): Record<string, string> {
+function loadSavedLegacyRfpFormatMap(): Record<string, string> {
   try {
     const raw = window.localStorage.getItem(RFP_FORMAT_STORAGE_KEY);
     if (!raw) return {};
@@ -100,9 +105,22 @@ function loadSavedRfpFormatMap(): Record<string, string> {
   }
 }
 
-function persistRfpFormatMap(map: Record<string, string>): void {
+function loadSavedRfpEntryFormatsMap(): Record<string, Record<string, string>> {
   try {
-    window.localStorage.setItem(RFP_FORMAT_STORAGE_KEY, JSON.stringify(map));
+    const raw = window.localStorage.getItem(RFP_ENTRY_FORMATS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object'
+      ? (parsed as Record<string, Record<string, string>>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function persistRfpEntryFormatsMap(map: Record<string, Record<string, string>>): void {
+  try {
+    window.localStorage.setItem(RFP_ENTRY_FORMATS_STORAGE_KEY, JSON.stringify(map));
   } catch {
     // Ignore storage quota errors
   }
@@ -201,11 +219,12 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   const [rfpDate, setRfpDate] = useState(() => todayIsoDate());
   const [rfpPayType, setRfpPayType] = useState('Cheque');
   const [expectedEbanking, setExpectedEbanking] = useState('');
-  const [selectedRfpFormatId, setSelectedRfpFormatId] = useState('');
-  const [rfpFormatUserTouched, setRfpFormatUserTouched] = useState(false);
-  const [rfpFormatMap, setRfpFormatMap] = useState<Record<string, string>>(() =>
-    loadSavedRfpFormatMap()
+  const [legacyRfpFormatMap] = useState<Record<string, string>>(() =>
+    loadSavedLegacyRfpFormatMap()
   );
+  const [rfpEntryFormatMap, setRfpEntryFormatMap] = useState<
+    Record<string, Record<string, string>>
+  >(() => loadSavedRfpEntryFormatsMap());
 
   // Manual SOA Modal state
   const [manualSoaOpen, setManualSoaOpen] = useState(false);
@@ -283,29 +302,27 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     }
   }, [snapshot, rfpNo, syncWorkspace]);
 
-  useEffect(() => {
-    const templates = snapshot?.rfpFormatTemplates || [];
-    if (templates.length > 0 && !selectedRfpFormatId) {
-      setSelectedRfpFormatId(templates[0].id);
-    }
-  }, [snapshot?.rfpFormatTemplates, selectedRfpFormatId]);
-
-  const saveRfpFormatForNo = useCallback((rfpNumber: string, templateId: string) => {
-    const key = rfpNumber.trim().toLowerCase();
-    if (!key || !templateId) return;
-    setRfpFormatMap((prev) => {
-      const next = { ...prev, [key]: templateId };
-      persistRfpFormatMap(next);
-      return next;
-    });
-  }, []);
+  const saveEntryFormatsForRfp = useCallback(
+    (rfpNumber: string, entryMap: Record<string, string>) => {
+      const key = rfpNumber.trim().toLowerCase();
+      if (!key || Object.keys(entryMap).length === 0) return;
+      setRfpEntryFormatMap((prev) => {
+        const next = {
+          ...prev,
+          [key]: { ...(prev[key] || {}), ...entryMap },
+        };
+        persistRfpEntryFormatsMap(next);
+        return next;
+      });
+    },
+    []
+  );
 
   // Switch source cleanly (prevent mixing regular & online liquidation in the same RFP batch)
   const handleSwitchCreateSource = (next: CreateSource) => {
     if (next === createSource) return;
     setCreateSource(next);
     setSelectedLines([]);
-    setRfpFormatUserTouched(false);
     const nextPayType = next === 'online_liquidation' ? 'E-Banking' : 'Cheque';
     setRfpPayType(nextPayType);
     if (nextPayType === 'E-Banking') {
@@ -426,13 +443,11 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   const toggleSelectSoa = (soa: SoaRecord) => {
     const key = `${soa.soaId.toLowerCase()}|${normalizeAccountKey(soa.accountNo)}`;
     if (selectedKeySet.has(key)) {
-      setSelectedLines((prev) => {
-        const next = prev.filter(
+      setSelectedLines((prev) =>
+        prev.filter(
           (l) => `${l.soaId.toLowerCase()}|${normalizeAccountKey(l.accountNo)}` !== key
-        );
-        if (next.length === 0) setRfpFormatUserTouched(false);
-        return next;
-      });
+        )
+      );
       return;
     }
 
@@ -444,11 +459,12 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     }
 
     setError(null);
-    if (selectedLines.length === 0 && !rfpFormatUserTouched && snapshot?.rfpFormatTemplates?.length) {
-      setSelectedRfpFormatId(
-        inferPreferredRfpFormatId(snapshot.rfpFormatTemplates, soa.payee, soa.accountNo, snapshot)
-      );
-    }
+    const inferredFormatId = inferPreferredRfpFormatId(
+      snapshot?.rfpFormatTemplates || [],
+      soa.payee,
+      soa.accountNo,
+      snapshot
+    );
 
     const line: CreateRfpLineInput = {
       soaId: soa.soaId,
@@ -466,6 +482,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
       dueDate: soa.dueDate,
       consumption: soa.consumption,
       amount: soa.totalDue || soa.currentDue || '',
+      rfpFormatId: inferredFormatId,
     };
     setSelectedLines((prev) => [...prev, line]);
   };
@@ -473,13 +490,11 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   const toggleSelectOnline = (op: OnlinePaymentRecord) => {
     const key = `${op.soaId.toLowerCase()}|${normalizeAccountKey(op.accountNo)}`;
     if (selectedKeySet.has(key)) {
-      setSelectedLines((prev) => {
-        const next = prev.filter(
+      setSelectedLines((prev) =>
+        prev.filter(
           (l) => `${l.soaId.toLowerCase()}|${normalizeAccountKey(l.accountNo)}` !== key
-        );
-        if (next.length === 0) setRfpFormatUserTouched(false);
-        return next;
-      });
+        )
+      );
       return;
     }
 
@@ -495,11 +510,12 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     }
 
     setError(null);
-    if (selectedLines.length === 0 && !rfpFormatUserTouched && snapshot?.rfpFormatTemplates?.length) {
-      setSelectedRfpFormatId(
-        inferPreferredRfpFormatId(snapshot.rfpFormatTemplates, resolvedPayee, op.accountNo, snapshot)
-      );
-    }
+    const inferredFormatId = inferPreferredRfpFormatId(
+      snapshot?.rfpFormatTemplates || [],
+      resolvedPayee,
+      op.accountNo,
+      snapshot
+    );
 
     const line: CreateRfpLineInput = {
       soaId: op.soaId,
@@ -517,6 +533,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
       dueDate: op.dueDate || matchedSoa?.dueDate || '',
       consumption: matchedSoa?.consumption || '',
       amount: op.totalDue || op.amountBeforeDue || matchedSoa?.totalDue || '',
+      rfpFormatId: inferredFormatId,
       onlinePaymentRowIndex: op.rowIndex,
     };
     setSelectedLines((prev) => [...prev, line]);
@@ -539,29 +556,24 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
 
   const hasMixedDeveloperOrPayee = selectedDevelopers.length > 1 || selectedPayees.length > 1;
 
-  const selectedRfpFormatTemplate = useMemo(() => {
-    const list = snapshot?.rfpFormatTemplates || [];
-    if (list.length === 0) return undefined;
-    return list.find((t) => t.id === selectedRfpFormatId) || list[0];
-  }, [snapshot?.rfpFormatTemplates, selectedRfpFormatId]);
+  const availableRfpTemplates = useMemo(
+    () => snapshot?.rfpFormatTemplates || [],
+    [snapshot?.rfpFormatTemplates]
+  );
 
-  // Separate Particulars preview per selected entry (never combined into one block)
-  const rfpFormatPreviewEntries = useMemo(() => {
-    if (!selectedRfpFormatTemplate || selectedLines.length === 0) return [];
-    return selectedLines.map((l, idx) => ({
-      key: `${l.soaId}-${l.accountNo}-${idx}`,
-      accountNo: l.accountNo,
-      amount: l.amount,
-      text: renderRfpParticularsFromTemplate(selectedRfpFormatTemplate.template, [
-        {
-          site: l.site,
-          month: l.month,
-          year: l.year,
-          accountNo: l.accountNo,
-        },
-      ]),
-    }));
-  }, [selectedRfpFormatTemplate, selectedLines]);
+  // Per-entry format lookup map for currently selected draft lines
+  const draftEntryFormatIds = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const l of selectedLines) {
+      const fKey = buildRfpEntryFormatKey(l);
+      if (l.rfpFormatId) {
+        map[fKey] = l.rfpFormatId;
+      } else if (availableRfpTemplates[0]) {
+        map[fKey] = availableRfpTemplates[0].id;
+      }
+    }
+    return map;
+  }, [selectedLines, availableRfpTemplates]);
 
   const selectedEbankingEntry = useMemo(() => {
     if (rfpPayType !== 'E-Banking') return undefined;
@@ -829,20 +841,12 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
             matchesLockedGroup(manualSoaForm.developer, manualSoaForm.payee)
           ) {
             addedToCurrentRfp = true;
-            if (
-              selectedLines.length === 0 &&
-              !rfpFormatUserTouched &&
-              patched.rfpFormatTemplates?.length
-            ) {
-              setSelectedRfpFormatId(
-                inferPreferredRfpFormatId(
-                  patched.rfpFormatTemplates,
-                  manualSoaForm.payee,
-                  manualSoaForm.accountNo,
-                  patched
-                )
-              );
-            }
+            const inferredFormatId = inferPreferredRfpFormatId(
+              patched.rfpFormatTemplates || [],
+              manualSoaForm.payee,
+              manualSoaForm.accountNo,
+              patched
+            );
             setSelectedLines((prev) => [
               ...prev,
               {
@@ -861,6 +865,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                 dueDate: manualSoaForm.dueDate,
                 consumption: manualSoaForm.consumption.trim(),
                 amount: manualSoaForm.totalDue || manualSoaForm.currentDue || '',
+                rfpFormatId: inferredFormatId,
               },
             ]);
           }
@@ -948,8 +953,12 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     const ebankingToWrite = isEbanking
       ? matchedEbanking?.accountName || rawEbankingVal
       : '';
-    const chosenFormatId = selectedRfpFormatTemplate?.id || '';
-    const chosenFormatLabel = selectedRfpFormatTemplate?.label || 'Default RFP Format';
+    const perEntryFormatMap: Record<string, string> = {};
+    for (const l of linesToWrite) {
+      const fKey = buildRfpEntryFormatKey(l);
+      const tplId = l.rfpFormatId || availableRfpTemplates[0]?.id || '';
+      if (tplId) perEntryFormatMap[fKey] = tplId;
+    }
 
     onRequestConfirm({
       title: `Create ${sourceKind === 'online_liquidation' ? 'Online Liquidation' : 'Regular'} RFP ${createdRfpNo} (${payTypeToWrite})`,
@@ -961,20 +970,19 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
       details: [
         `Target: Utility Bill V2027 / RFP_Request${sourceKind === 'online_liquidation' ? ' + Online_Payment' : ''}`,
         `RFP No: ${createdRfpNo} · Date: ${rfpDateToWrite} · RFP Type: ${payTypeToWrite}`,
-        `Developer: ${lockedDeveloper || '—'} · Payee: ${lockedPayee || '—'}`,
-        `RFP Format: ${chosenFormatLabel}`,
+        `Developer: ${lockedDeveloper || '—'} · Payee (Biller): ${lockedPayee || '—'}`,
         ...(isEbanking
           ? [
               matchedEbanking
-                ? `E-Banking Account Name: ${matchedEbanking.accountName} · Account No: ${matchedEbanking.accountNo}`
-                : `E-Banking Account Name: ${ebankingToWrite || 'Not specified'}`,
+                ? `Account Name: ${matchedEbanking.accountName} · Account Number: ${matchedEbanking.accountNo}`
+                : `Account Name: ${ebankingToWrite || 'Not specified'}`,
             ]
           : [
               `Check Payable To: ${
                 selectedPayees.length > 0 ? selectedPayees.join(', ') : 'Payee / Biller'
               }`,
             ]),
-        `Accounts: ${linesToWrite.length} · Combined Total: ${formatPesoDisplay(String(selectedTotal))}`,
+        `Accounts: ${linesToWrite.length} (individual per-entry RFP formats) · Combined Total: ${formatPesoDisplay(String(selectedTotal))}`,
       ],
       confirmLabel: 'Create RFP',
       tone: 'primary',
@@ -995,11 +1003,10 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
             snapshot,
             currentUser.username
           );
-          if (chosenFormatId) {
-            saveRfpFormatForNo(createdRfpNo, chosenFormatId);
+          if (Object.keys(perEntryFormatMap).length > 0) {
+            saveEntryFormatsForRfp(createdRfpNo, perEntryFormatMap);
           }
           setSelectedLines([]);
-          setRfpFormatUserTouched(false);
 
           const fresh = await fetchBillingWorkspaceSnapshot(dbConfig, undefined, {
             forceRefresh: true,
@@ -1560,7 +1567,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                   type="button"
                   onClick={() => {
                     setSelectedLines([]);
-                    setRfpFormatUserTouched(false);
+                    setError(null);
                   }}
                   className="text-[11px] font-semibold text-blue-700 hover:text-red-700 whitespace-nowrap"
                 >
@@ -1784,7 +1791,6 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                   type="button"
                   onClick={() => {
                     setSelectedLines([]);
-                    setRfpFormatUserTouched(false);
                     setError(null);
                   }}
                   className="text-[11px] font-semibold text-slate-500 hover:text-red-700"
@@ -1844,7 +1850,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
               <div className="rounded-lg border border-blue-200 bg-blue-50/60 p-2.5 text-xs space-y-2">
                 <div>
                   <label className="block text-[11px] font-semibold text-blue-950 mb-1">
-                    E-Banking Account Name (LUT_Dropdown) *
+                    E-Banking Account Name (Full Name · LUT_Dropdown) *
                   </label>
                   <select
                     value={
@@ -1863,22 +1869,28 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                     ))}
                   </select>
                 </div>
-                {selectedEbankingEntry && (
-                  <div className="rounded border border-blue-200/80 bg-white px-2.5 py-1.5 grid grid-cols-2 gap-2 text-[11px]">
-                    <div>
-                      <span className="text-slate-500 block text-[10px]">E-Banking Account Name</span>
-                      <span className="font-bold text-slate-900">
-                        {selectedEbankingEntry.accountName}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="text-slate-500 block text-[10px]">E-Banking Account No.</span>
-                      <span className="font-mono font-bold text-slate-900">
-                        {selectedEbankingEntry.accountNo}
-                      </span>
-                    </div>
+                <div className="rounded border border-blue-200/80 bg-white px-2.5 py-1.5 grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+                  <div>
+                    <span className="text-slate-500 block text-[10px]">Payee (Biller)</span>
+                    <span className="font-bold text-slate-900 truncate block">
+                      {selectedPayees.length > 0
+                        ? selectedPayees.join(', ')
+                        : 'Selected Payee / Biller'}
+                    </span>
                   </div>
-                )}
+                  <div>
+                    <span className="text-slate-500 block text-[10px]">Account Name</span>
+                    <span className="font-bold text-slate-900 truncate block">
+                      {selectedEbankingEntry?.accountName || expectedEbanking || '—'}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block text-[10px]">Account Number</span>
+                    <span className="font-mono font-bold text-slate-900 block">
+                      {selectedEbankingEntry?.accountNo || '—'}
+                    </span>
+                  </div>
+                </div>
               </div>
             ) : (
               <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] flex items-center justify-between gap-2">
@@ -1891,49 +1903,6 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
               </div>
             )}
 
-            {/* RFP Format Selector (LUT_Dropdown) — Separate Preview per Entry */}
-            <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 text-xs space-y-1.5">
-              <label className="block text-[11px] font-semibold text-slate-700">
-                RFP Format (LUT_Dropdown) *
-              </label>
-              <select
-                value={selectedRfpFormatTemplate?.id || ''}
-                onChange={(e) => {
-                  setSelectedRfpFormatId(e.target.value);
-                  setRfpFormatUserTouched(true);
-                }}
-                className="w-full px-2.5 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-medium text-slate-900 focus:outline-none focus:border-blue-600"
-              >
-                {(snapshot?.rfpFormatTemplates || []).map((tpl) => (
-                  <option key={tpl.id} value={tpl.id}>
-                    {tpl.label}
-                  </option>
-                ))}
-              </select>
-              {rfpFormatPreviewEntries.length > 0 && (
-                <div className="space-y-1.5 max-h-36 overflow-y-auto">
-                  {rfpFormatPreviewEntries.map((entry, idx) => (
-                    <div
-                      key={entry.key}
-                      className="rounded border border-slate-200 bg-white px-2.5 py-1.5"
-                    >
-                      {rfpFormatPreviewEntries.length > 1 && (
-                        <div className="flex items-center justify-between text-[10px] font-semibold text-slate-500 mb-0.5">
-                          <span>Entry #{idx + 1}</span>
-                          <span className="font-mono text-slate-800">
-                            {formatPesoDisplay(entry.amount)}
-                          </span>
-                        </div>
-                      )}
-                      <div className="font-mono text-[10.5px] leading-snug text-slate-700 whitespace-pre-wrap">
-                        {entry.text}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
             {hasMixedDeveloperOrPayee && (
               <div className="rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-900 flex items-start gap-2">
                 <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
@@ -1943,10 +1912,10 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
               </div>
             )}
 
-            {/* Selected Accounts List */}
+            {/* Selected Accounts List — Individual Per-Entry RFP Format & Preview */}
             <div className="rounded-lg border border-slate-200 overflow-hidden">
               <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-[11px] font-semibold text-slate-600">
-                <span>Selected Accounts ({selectedLines.length})</span>
+                <span>Selected Entries ({selectedLines.length}) · Per-Entry RFP Format</span>
                 <span className="font-mono text-slate-900 tabular-nums">
                   Total: {formatPesoDisplay(String(selectedTotal))}
                 </span>
@@ -1954,51 +1923,103 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
 
               {selectedLines.length === 0 ? (
                 <div className="px-4 py-8 text-center text-xs text-slate-500">
-                  Check one or more matching rows on the left (same Developer &amp; same Payee) to build an RFP.
+                  Check one or more matching rows on the left (same Developer &amp; same Payee) to build an RFP. Each entry has its own RFP Format.
                 </div>
               ) : (
-                <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto">
-                  {selectedLines.map((line, idx) => (
-                    <div
-                      key={`${line.soaId}-${line.accountNo}-${idx}`}
-                      className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="font-mono font-semibold text-slate-900 truncate">
-                          {line.accountNo} · {line.biller || 'Utility'}
-                        </div>
-                        <div className="text-[10px] text-slate-500 truncate">
-                          {line.developer || '—'} · {line.month} {line.year} · {line.soaId}
-                        </div>
-                      </div>
-                      <input
-                        type="text"
-                        value={line.amount}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          setSelectedLines((prev) =>
-                            prev.map((item, i) => (i === idx ? { ...item, amount: val } : item))
-                          );
-                        }}
-                        aria-label="RFP line amount"
-                        className="w-24 px-2 py-1 text-right font-mono text-xs rounded border border-slate-300 tabular-nums"
-                      />
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setSelectedLines((prev) => {
-                            const next = prev.filter((_, i) => i !== idx);
-                            if (next.length === 0) setRfpFormatUserTouched(false);
-                            return next;
-                          })
-                        }
-                        className="p-1 text-slate-400 hover:text-red-600"
-                        aria-label="Remove account from RFP"
+                <div className="divide-y divide-slate-200 max-h-[340px] overflow-y-auto">
+                  {selectedLines.map((line, idx) => {
+                    const entryTpl =
+                      availableRfpTemplates.find((t) => t.id === line.rfpFormatId) ||
+                      availableRfpTemplates[0];
+                    const entryPreviewText = entryTpl
+                      ? renderRfpParticularsFromTemplate(
+                          entryTpl.template,
+                          [
+                            {
+                              site: line.site,
+                              month: line.month,
+                              year: line.year,
+                              accountNo: line.accountNo,
+                            },
+                          ],
+                          line.developer
+                        )
+                      : '';
+                    return (
+                      <div
+                        key={`${line.soaId}-${line.accountNo}-${idx}`}
+                        className="px-3 py-2.5 space-y-2 text-xs bg-white"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ))}
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="font-mono font-semibold text-slate-900 truncate">
+                              #{idx + 1} · {line.accountNo} · {line.biller || 'Utility'}
+                            </div>
+                            <div className="text-[10px] text-slate-500 truncate">
+                              {line.developer || '—'} · {line.site || 'No Site'} · {line.month}{' '}
+                              {line.year} · {line.soaId}
+                            </div>
+                          </div>
+                          <input
+                            type="text"
+                            value={line.amount}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setSelectedLines((prev) =>
+                                prev.map((item, i) => (i === idx ? { ...item, amount: val } : item))
+                              );
+                            }}
+                            aria-label="RFP line amount"
+                            className="w-24 px-2 py-1 text-right font-mono text-xs rounded border border-slate-300 tabular-nums"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSelectedLines((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            className="p-1 text-slate-400 hover:text-red-600"
+                            aria-label="Remove account from RFP"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        {availableRfpTemplates.length > 0 && (
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-2">
+                              <span className="text-[10px] font-semibold text-slate-500 shrink-0">
+                                RFP Format:
+                              </span>
+                              <select
+                                value={entryTpl?.id || ''}
+                                onChange={(e) => {
+                                  const nextId = e.target.value;
+                                  setSelectedLines((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx ? { ...item, rfpFormatId: nextId } : item
+                                    )
+                                  );
+                                }}
+                                aria-label={`RFP Format for entry ${idx + 1}`}
+                                className="flex-1 px-2 py-1 rounded border border-slate-300 bg-slate-50 text-[11px] font-medium text-slate-900 focus:outline-none focus:border-blue-600"
+                              >
+                                {availableRfpTemplates.map((tpl) => (
+                                  <option key={tpl.id} value={tpl.id}>
+                                    {tpl.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            {entryPreviewText && (
+                              <div className="rounded border border-slate-200 bg-slate-50/80 px-2 py-1 font-mono text-[10px] leading-snug text-slate-700 whitespace-pre-wrap">
+                                {entryPreviewText}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -3382,17 +3403,27 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           snapshot={snapshot}
           preparedBy={currentUser.fullName || currentUser.username}
           isDraftPreview={printableIsDraft}
-          initialTemplateId={
+          initialEntryFormatIds={
             printableIsDraft
-              ? selectedRfpFormatTemplate?.id
-              : rfpFormatMap[printableGroup.rfpNo.trim().toLowerCase()]
+              ? draftEntryFormatIds
+              : rfpEntryFormatMap[printableGroup.rfpNo.trim().toLowerCase()]
           }
-          onTemplateChange={(tplId) => {
+          fallbackTemplateId={
+            printableIsDraft
+              ? undefined
+              : legacyRfpFormatMap[printableGroup.rfpNo.trim().toLowerCase()]
+          }
+          onEntryFormatChange={(entryFormatKey, tplId) => {
             if (printableIsDraft) {
-              setSelectedRfpFormatId(tplId);
-              setRfpFormatUserTouched(true);
+              setSelectedLines((prev) =>
+                prev.map((item) =>
+                  buildRfpEntryFormatKey(item) === entryFormatKey
+                    ? { ...item, rfpFormatId: tplId }
+                    : item
+                )
+              );
             } else if (printableGroup.rfpNo.trim()) {
-              saveRfpFormatForNo(printableGroup.rfpNo, tplId);
+              saveEntryFormatsForRfp(printableGroup.rfpNo, { [entryFormatKey]: tplId });
             }
           }}
           onClose={() => {
