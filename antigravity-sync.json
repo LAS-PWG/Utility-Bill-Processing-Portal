@@ -198,9 +198,10 @@
           "inspectModal": "Inspect button opens split modal with full SOA breakdown, embedded ScannedBillViewer, and Add to Online Payment confirmation action"
         },
         "RFP_Request": {
-          "columnCount": 31,
-          "range": "A:AE",
+          "columnCount": 32,
+          "range": "A:AF",
           "cancelColumns": ["RFP Cancel (Col V)", "RFP Status (Col W)"],
+          "cvReceivingColumns": ["CV Number", "CV Date", "Date Received (auto-appended trailing column via syncMissingHeaders_)"],
           "fastTrimming": "Code.gs v2.3.0 trims 1,000 drag-down formula rows to populated rows via TextFinder on A:E"
         },
         "CV_OR": {
@@ -357,6 +358,15 @@
     "lutDropdownRfpFormatAndEbankingIntegration": true,
     "rfpTypeChequeOrEbankingWithRemarkLookup": true,
     "cancelledRfpHistoricalRegisterAndAutomaticSoaReturn": true,
+    "rfpCreationSortedByDeveloperThenPayee": true,
+    "rfpStrictSameDeveloperAndPayeeRestriction": true,
+    "rfpCreationFormatSelectorWithLivePreview": true,
+    "rfpOpenPrintWindowWithSeparateAttachmentAndSoaBillPrinting": true,
+    "rfpSeparateEntryLineItems": true,
+    "rfpEbankingAccountNameDisplay": true,
+    "rfpBlankCheckedAndApprovedBy": true,
+    "cancelledRfpDetailsPopupModal": true,
+    "cvReceivingWithDateReceived": true,
     "soaLiveDisbursementLifecycleStatuses": true
   },
   "accessLevels": [
@@ -410,10 +420,10 @@
     "alwaysUpdateReportsAndSyncFiles": true,
     "standingPasswordPolicyTrigger": "remove temporary and placeholder"
   },
-  "plannedFeaturesCount": 3,
+  "plannedFeaturesCount": 4,
   "completedMajorFeatures": [
     "Site-Wide User Change Log & Safe Revert (v1.8.0 / Code.gs v2.4.1 on dedicated file 1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY)",
-    "Phase 2C — RFP Creation (Regular SOA, Manual SOA, Online Liquidation), Online->Cheque Reassignment, CV & Cheque Release, Multi-OR CV_OR Encoding, Online Liquidation CV Only, and Half-Letter Printable Ledgers & Multi-Account Summaries (v1.8.0)"
+    "Phase 2C — RFP Creation (Regular SOA, Manual SOA, Online Liquidation, Separate Entries, E-Banking Account Names, Blank Sign-Offs), Online->Cheque Reassignment, CV Receiving (CV No, CV Date, Date Received), Multi-OR CV_OR Encoding, Cancelled RFPs Historical Popup Register, and Half-Letter Printable Ledgers & Multi-Account Summaries (v1.8.0)"
   ],
   "plannedFeatures": {
     "1_operationsOverviewAndTopBar": {
@@ -423,16 +433,24 @@
       "priority": "medium",
       "purpose": "Convert BlankWelcomeView into an actionable Operations Overview (4 KPI cards + Priority Upcoming Due Dates table) and add live queue badge counts + compact Account dropdown in TopBar."
     },
-    "2_phase3PortalModules": {
+    "2_migratedBillsHistoryIntegration": {
       "id": 2,
+      "title": "Pull Migrated Bills History (Migrated_Bills_2025) into Account Historical Ledger & History Views",
+      "status": "planned",
+      "priority": "high",
+      "sheet": "Migrated_Bills_2025",
+      "purpose": "Map and pull historical utility bill records from Migrated_Bills_2025 (once populated with live columns) into the 12-Month Account Historical Ledger printout and portal history views alongside live SOA and RFP_Request records."
+    },
+    "3_phase3PortalModules": {
+      "id": 3,
       "title": "Phase 3+ Portal Modules (Account Ledger, Meter Validation & Tariff Computation)",
       "status": "planned",
       "priority": "normal",
       "modules": ["account_ledger", "meter_validation", "tariff_computation"],
       "purpose": "Master LUT_Accnts account management, meter reading validation, and tariff/rate computation."
     },
-    "3_mergeOnlineFundReturnMonitoring": {
-      "id": 3,
+    "4_mergeOnlineFundReturnMonitoring": {
+      "id": 4,
       "title": "Merge External Online Fund-Return Monitoring System",
       "status": "planned",
       "priority": "low",
@@ -446,8 +464,9 @@
   ],
   "nextMilestones": [
     "1. Build Parked UX Proposal: Operations Overview KPI dashboard + TopBar live queue badges & Account dropdown",
-    "2. Build Phase 3+ Modules (LUT_Accnts Account Ledger, Meter Validation, Tariff Computation)",
-    "3. Evaluate & Merge External Online Fund-Return Monitoring System (if approved)",
+    "2. Pull Migrated_Bills_2025 history into Account Historical Ledger & History views once live columns are populated",
+    "3. Build Phase 3+ Modules (LUT_Accnts Account Ledger, Meter Validation, Tariff Computation)",
+    "4. Evaluate & Merge External Online Fund-Return Monitoring System (if approved)",
     "Pre-Production Gate: Restore strict password policy (PASSWORD_POLICY_MODE = 'strict')"
   ]
 }

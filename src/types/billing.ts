@@ -249,6 +249,7 @@ export interface RfpRecord {
   rfpStatus: string;
   cvNumber: string;
   cvDate: string;
+  cvReceivedDate: string;
   paymentDate: string;
   expectedEbanking: string;
   isCancelled: boolean;
@@ -299,6 +300,7 @@ export interface RfpBatchGroup {
   totalAmount: number;
   cvNumber: string;
   cvDate: string;
+  cvReceivedDate: string;
   paymentDate: string;
   expectedEbanking: string;
   cancelReason: string;
@@ -459,6 +461,7 @@ export const DEFAULT_RFP_HEADERS = [
   'Expected Ebanking',
   'Duplicate',
   'Multiple',
+  'Date Received',
 ] as const;
 
 export interface BillingWorkspaceSnapshot {

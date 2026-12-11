@@ -1065,6 +1065,12 @@ function buildBillingSnapshotFromTabs(
       const rfpStatus = getCellByAliases(row, hIdx, ['RFP Status', 'Status']);
       const cvNumber = getCellByAliases(row, hIdx, ['CV Number', 'CV No', 'CV_No']);
       const cvDateRaw = getCellByAliases(row, hIdx, ['CV Date']);
+      const cvReceivedDateRaw = getCellByAliases(row, hIdx, [
+        'Date Received',
+        'CV Date Received',
+        'CV Received Date',
+        'Received Date',
+      ]);
       const paymentDateRaw = getCellByAliases(row, hIdx, ['Payment Date']);
       const expectedEbanking = getCellByAliases(row, hIdx, [
         'Expected Ebanking',
@@ -1121,6 +1127,7 @@ function buildBillingSnapshotFromTabs(
         rfpStatus,
         cvNumber,
         cvDate: parseSheetDateToIso(cvDateRaw) || cvDateRaw,
+        cvReceivedDate: parseSheetDateToIso(cvReceivedDateRaw) || cvReceivedDateRaw,
         paymentDate: parseSheetDateToIso(paymentDateRaw) || paymentDateRaw,
         expectedEbanking,
         isCancelled,
@@ -1174,6 +1181,7 @@ function buildBillingSnapshotFromTabs(
     const isCancelled = rows.every((r) => r.isCancelled);
     const cvNumber = rows.find((r) => r.cvNumber)?.cvNumber || '';
     const cvDate = rows.find((r) => r.cvDate)?.cvDate || '';
+    const cvReceivedDate = rows.find((r) => r.cvReceivedDate)?.cvReceivedDate || '';
     const paymentDate = rows.find((r) => r.paymentDate)?.paymentDate || '';
     const expectedEbanking = rows.find((r) => r.expectedEbanking)?.expectedEbanking || '';
     const cancelReason = rows.find((r) => r.rfpCancel)?.rfpCancel || '';
@@ -1226,6 +1234,7 @@ function buildBillingSnapshotFromTabs(
       totalAmount,
       cvNumber,
       cvDate,
+      cvReceivedDate,
       paymentDate,
       expectedEbanking,
       cancelReason,
@@ -3174,24 +3183,65 @@ export async function moveOnlinePaymentToCheque(
 }
 
 /**
- * Accounting releases CV & Cheque for a Regular (non-online) RFP batch -> tags SOA as `Cheque Released`.
+ * Resolves an E-Banking lookup entry by Account Name, Alias/Remark, or Account Number.
+ * Ensures Account Name display stays consistent across both new and legacy rows.
+ */
+export function resolveEbankingLookup(
+  lookups: EBankingLookupEntry[] | undefined,
+  rawValue: string | undefined
+): EBankingLookupEntry | undefined {
+  const q = (rawValue || '').trim().toLowerCase();
+  if (!q || !lookups || lookups.length === 0) return undefined;
+  return lookups.find(
+    (e) =>
+      e.accountName.trim().toLowerCase() === q ||
+      e.remark.trim().toLowerCase() === q ||
+      normalizeAccountKey(e.accountNo) === normalizeAccountKey(q)
+  );
+}
+
+function ensureDateReceivedHeader(headers: string[]): string[] {
+  const idx = buildHeaderIndex(headers);
+  if (
+    idx.has('datereceived') ||
+    idx.has('cvdatereceived') ||
+    idx.has('cvreceiveddate') ||
+    idx.has('receiveddate')
+  ) {
+    return headers;
+  }
+  return [...headers, 'Date Received'];
+}
+
+/**
+ * Accounting releases / receives CV & Cheque for a Regular (non-online) RFP batch -> tags SOA as `Cheque Released`.
+ * Writes CV Number, CV Date, and Date Received (auto-appends `Date Received` header safely if missing).
  */
 export async function releaseCvAndCheque(
   dbConfig: DatabaseConfig,
   group: RfpBatchGroup,
   cvNumber: string,
   cvDate: string,
+  dateReceived: string,
   snapshot: BillingWorkspaceSnapshot,
   actorUsername: string,
   spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID
 ): Promise<void> {
-  const rfpHeaders =
+  const baseHeaders =
     snapshot.rfpHeaders && snapshot.rfpHeaders.length > 0
       ? snapshot.rfpHeaders
       : Array.from(DEFAULT_RFP_HEADERS);
+  const rfpHeaders = ensureDateReceivedHeader(baseHeaders);
+  const cvDateFormatted = formatIsoDateForSheet(cvDate) || todaySheetDate();
+  const dateReceivedFormatted = formatIsoDateForSheet(dateReceived) || cvDateFormatted;
+
   const patch = mapCanonicalFieldsToLiveHeaders(rfpHeaders, [
     { aliases: ['CV Number', 'CV No', 'CV_No'], value: cvNumber.trim() },
-    { aliases: ['CV Date'], value: formatIsoDateForSheet(cvDate) || todaySheetDate() },
+    { aliases: ['CV Date'], value: cvDateFormatted },
+    {
+      aliases: ['Date Received', 'CV Date Received', 'CV Received Date', 'Received Date'],
+      value: dateReceivedFormatted,
+    },
     { aliases: ['RFP Status', 'Status'], value: 'Cheque Released' },
   ]);
 
@@ -3200,17 +3250,18 @@ export async function releaseCvAndCheque(
       action: 'opsBatchUpdateRows',
       spreadsheetId,
       sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
+      headers: rfpHeaders,
       updates: group.rows.map((r) => ({
         rowIndex: r.rowIndex,
         record: patch,
         recordKey: `${group.rfpNo} / ${r.accountNo}`,
-        summary: `Released CV ${cvNumber.trim()} & Cheque for ${group.rfpNo} (${r.accountNo})`,
+        summary: `Received CV ${cvNumber.trim()} (CV Date ${cvDate}, Received ${dateReceived || cvDate}) for ${group.rfpNo} (${r.accountNo})`,
       })),
       auditMeta: buildAuditMeta({
         actorUsername,
         moduleSource: 'RFP & CV Disbursement',
         recordKey: group.rfpNo,
-        summary: `Released CV ${cvNumber.trim()} & Cheque for ${group.rfpNo}`,
+        summary: `Received CV ${cvNumber.trim()} & Cheque for ${group.rfpNo}`,
       }),
     });
   } else {
@@ -3221,27 +3272,36 @@ export async function releaseCvAndCheque(
 }
 
 /**
- * Accounting releases CV ONLY (no cheque) for an Online Payment Liquidation RFP ->
- * tags RFP & SOA as `Paid & Liquidated` and updates linked `Online_Payment` rows.
+ * Accounting releases / receives CV ONLY (no cheque) for an Online Payment Liquidation RFP ->
+ * writes CV Number, CV Date, and Date Received, tags RFP & SOA as `Paid & Liquidated`,
+ * and updates linked `Online_Payment` rows.
  */
 export async function releaseOnlineLiquidationCv(
   dbConfig: DatabaseConfig,
   group: RfpBatchGroup,
   cvNumber: string,
   cvDate: string,
+  dateReceived: string,
   snapshot: BillingWorkspaceSnapshot,
   actorUsername: string,
   spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID
 ): Promise<void> {
-  const rfpHeaders =
+  const baseHeaders =
     snapshot.rfpHeaders && snapshot.rfpHeaders.length > 0
       ? snapshot.rfpHeaders
       : Array.from(DEFAULT_RFP_HEADERS);
+  const rfpHeaders = ensureDateReceivedHeader(baseHeaders);
   const cvDateFormatted = formatIsoDateForSheet(cvDate) || todaySheetDate();
+  const dateReceivedFormatted = formatIsoDateForSheet(dateReceived) || cvDateFormatted;
+
   const patch = mapCanonicalFieldsToLiveHeaders(rfpHeaders, [
     { aliases: ['CV Number', 'CV No', 'CV_No'], value: cvNumber.trim() },
     { aliases: ['CV Date'], value: cvDateFormatted },
-    { aliases: ['Payment Date'], value: cvDateFormatted },
+    {
+      aliases: ['Date Received', 'CV Date Received', 'CV Received Date', 'Received Date'],
+      value: dateReceivedFormatted,
+    },
+    { aliases: ['Payment Date'], value: dateReceivedFormatted },
     { aliases: ['RFP Status', 'Status'], value: 'Paid & Liquidated' },
   ]);
 
@@ -3250,17 +3310,18 @@ export async function releaseOnlineLiquidationCv(
       action: 'opsBatchUpdateRows',
       spreadsheetId,
       sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
+      headers: rfpHeaders,
       updates: group.rows.map((r) => ({
         rowIndex: r.rowIndex,
         record: patch,
         recordKey: `${group.rfpNo} / ${r.accountNo}`,
-        summary: `Released Online Liquidation CV ${cvNumber.trim()} for ${group.rfpNo} (${r.accountNo})`,
+        summary: `Received Online Liquidation CV ${cvNumber.trim()} (CV Date ${cvDate}, Received ${dateReceived || cvDate}) for ${group.rfpNo} (${r.accountNo})`,
       })),
       auditMeta: buildAuditMeta({
         actorUsername,
         moduleSource: 'RFP & CV Disbursement',
         recordKey: group.rfpNo,
-        summary: `Released Online Liquidation CV ${cvNumber.trim()} for ${group.rfpNo}`,
+        summary: `Received Online Liquidation CV ${cvNumber.trim()} for ${group.rfpNo}`,
       }),
     });
 
@@ -3522,19 +3583,25 @@ function monthIndexFromName(month: string): number {
 export function buildAccountHistoricalLedger(
   accountNo: string,
   snapshot: BillingWorkspaceSnapshot,
-  targetRfpNo?: string
+  targetRfpNo?: string,
+  preindexedCvOrByRfp?: Map<string, CvOrRecord[]>
 ): AccountLedgerRow[] {
   const normTarget = normalizeAccountKey(accountNo);
   if (!normTarget) return [];
 
-  const cvOrByRfp = new Map<string, CvOrRecord[]>();
-  for (const rec of snapshot.cvOrAll || []) {
-    if (!rec.rfpNo) continue;
-    const k = rec.rfpNo.trim().toLowerCase();
-    const list = cvOrByRfp.get(k) || [];
-    list.push(rec);
-    cvOrByRfp.set(k, list);
-  }
+  const cvOrByRfp =
+    preindexedCvOrByRfp ||
+    (() => {
+      const m = new Map<string, CvOrRecord[]>();
+      for (const rec of snapshot.cvOrAll || []) {
+        if (!rec.rfpNo) continue;
+        const k = rec.rfpNo.trim().toLowerCase();
+        const list = m.get(k) || [];
+        list.push(rec);
+        m.set(k, list);
+      }
+      return m;
+    })();
 
   const rowsByPeriodKey = new Map<string, AccountLedgerRow>();
 

@@ -10,6 +10,7 @@ import {
   FilePlus2,
   FileText,
   Landmark,
+  Lock,
   Plus,
   Printer,
   Receipt,
@@ -25,6 +26,8 @@ import {
   EncodeOrEntryInput,
   OnlinePaymentRecord,
   RfpBatchGroup,
+  RfpFormatTemplate,
+  RfpRecord,
   SOA_MONTH_OPTIONS,
   SoaFormValues,
   SoaRecord,
@@ -49,10 +52,11 @@ import {
   patchSnapshotAfterUpdateOnlinePayment,
   releaseCvAndCheque,
   releaseOnlineLiquidationCv,
+  resolveEbankingLookup,
   todayIsoDate,
 } from '../services/billingService';
 import { DatabaseConfig } from '../services/sheetsDatabase';
-import { RfpPrintableModal } from './RfpPrintableModal';
+import { RfpPrintableModal, renderRfpParticularsFromTemplate } from './RfpPrintableModal';
 import { ToastBanner } from './ToastBanner';
 
 interface RfpDisbursementWorkbenchProps {
@@ -82,6 +86,80 @@ const RECEIPT_TYPES = [
   'Bank Payment Slip',
   'Other Receipt',
 ] as const;
+
+const RFP_FORMAT_STORAGE_KEY = 'ubpp_rfp_format_map_v1';
+
+function loadSavedRfpFormatMap(): Record<string, string> {
+  try {
+    const raw = window.localStorage.getItem(RFP_FORMAT_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function persistRfpFormatMap(map: Record<string, string>): void {
+  try {
+    window.localStorage.setItem(RFP_FORMAT_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function normGroupVal(v: string | undefined): string {
+  return (v || '').trim().toLowerCase();
+}
+
+function compareTextBlanksLast(a: string, b: string): number {
+  const ta = (a || '').trim();
+  const tb = (b || '').trim();
+  if (!ta && !tb) return 0;
+  if (!ta) return 1;
+  if (!tb) return -1;
+  return ta.localeCompare(tb, undefined, { sensitivity: 'base', numeric: true });
+}
+
+function compareByDeveloperThenPayee(
+  a: { developer: string; payee: string; accountNo: string },
+  b: { developer: string; payee: string; accountNo: string }
+): number {
+  const devCmp = compareTextBlanksLast(a.developer, b.developer);
+  if (devCmp !== 0) return devCmp;
+  const payeeCmp = compareTextBlanksLast(a.payee, b.payee);
+  if (payeeCmp !== 0) return payeeCmp;
+  return compareTextBlanksLast(a.accountNo, b.accountNo);
+}
+
+function inferPreferredRfpFormatId(
+  templates: RfpFormatTemplate[],
+  biller: string,
+  accountNo: string,
+  snapshot: BillingWorkspaceSnapshot | null
+): string {
+  if (!templates.length) return '';
+  const normAcct = normalizeAccountKey(accountNo);
+  const lookup = (snapshot?.accountLookups || []).find(
+    (entry) => normalizeAccountKey(entry.accountNo) === normAcct
+  );
+  const hay = `${lookup?.accountType || ''} ${lookup?.group || ''} ${lookup?.usedFor || ''} ${biller || ''}`.toLowerCase();
+  let hint: RfpFormatTemplate['categoryHint'] = 'electricity';
+  if (hay.includes('streetlight') || hay.includes('street light')) {
+    hint = 'streetlights';
+  } else if (
+    hay.includes('water') ||
+    hay.includes('maynilad') ||
+    hay.includes('manila water') ||
+    hay.includes('primewater') ||
+    hay.includes('laguna water') ||
+    hay.includes('wd')
+  ) {
+    hint = 'water';
+  }
+  const matched = templates.find((t) => t.categoryHint === hint);
+  return matched?.id || templates[0].id;
+}
 
 function getStageTextTone(stage: string): string {
   switch (stage) {
@@ -123,6 +201,11 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   const [rfpDate, setRfpDate] = useState(() => todayIsoDate());
   const [rfpPayType, setRfpPayType] = useState('Cheque');
   const [expectedEbanking, setExpectedEbanking] = useState('');
+  const [selectedRfpFormatId, setSelectedRfpFormatId] = useState('');
+  const [rfpFormatUserTouched, setRfpFormatUserTouched] = useState(false);
+  const [rfpFormatMap, setRfpFormatMap] = useState<Record<string, string>>(() =>
+    loadSavedRfpFormatMap()
+  );
 
   // Manual SOA Modal state
   const [manualSoaOpen, setManualSoaOpen] = useState(false);
@@ -153,11 +236,13 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   const [rfpSearch, setRfpSearch] = useState('');
   const [expandedGroupKeys, setExpandedGroupKeys] = useState<Record<string, boolean>>({});
   const [printableGroup, setPrintableGroup] = useState<RfpBatchGroup | null>(null);
+  const [printableIsDraft, setPrintableIsDraft] = useState(false);
 
-  // Release CV Modal (handles both Regular CV & Cheque and Online Liquidation CV Only)
+  // CV Receiving Modal (handles both Regular CV & Cheque and Online Liquidation CV Only)
   const [cvModalGroup, setCvModalGroup] = useState<RfpBatchGroup | null>(null);
   const [cvNumber, setCvNumber] = useState('');
   const [cvDate, setCvDate] = useState(() => todayIsoDate());
+  const [cvDateReceived, setCvDateReceived] = useState(() => todayIsoDate());
 
   // Encode OR / Receipts Modal
   const [orModalGroup, setOrModalGroup] = useState<RfpBatchGroup | null>(null);
@@ -166,9 +251,9 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   // --- TAB 3: OR REGISTER STATE ---
   const [orSearch, setOrSearch] = useState('');
 
-  // --- TAB 4: CANCELLED RFPs HISTORICAL REGISTER & CANCEL MODAL STATE ---
+  // --- TAB 4: CANCELLED RFPs HISTORICAL REGISTER & POPUP MODAL STATE ---
   const [cancelledSearch, setCancelledSearch] = useState('');
-  const [expandedCancelledKeys, setExpandedCancelledKeys] = useState<Record<string, boolean>>({});
+  const [cancelledDetailGroup, setCancelledDetailGroup] = useState<RfpBatchGroup | null>(null);
   const [cancelModalGroup, setCancelModalGroup] = useState<RfpBatchGroup | null>(null);
   const [cancelReasonInput, setCancelReasonInput] = useState('');
 
@@ -198,34 +283,62 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     }
   }, [snapshot, rfpNo, syncWorkspace]);
 
+  useEffect(() => {
+    const templates = snapshot?.rfpFormatTemplates || [];
+    if (templates.length > 0 && !selectedRfpFormatId) {
+      setSelectedRfpFormatId(templates[0].id);
+    }
+  }, [snapshot?.rfpFormatTemplates, selectedRfpFormatId]);
+
+  const saveRfpFormatForNo = useCallback((rfpNumber: string, templateId: string) => {
+    const key = rfpNumber.trim().toLowerCase();
+    if (!key || !templateId) return;
+    setRfpFormatMap((prev) => {
+      const next = { ...prev, [key]: templateId };
+      persistRfpFormatMap(next);
+      return next;
+    });
+  }, []);
+
   // Switch source cleanly (prevent mixing regular & online liquidation in the same RFP batch)
   const handleSwitchCreateSource = (next: CreateSource) => {
     if (next === createSource) return;
     setCreateSource(next);
     setSelectedLines([]);
+    setRfpFormatUserTouched(false);
     const nextPayType = next === 'online_liquidation' ? 'E-Banking' : 'Cheque';
     setRfpPayType(nextPayType);
     if (nextPayType === 'E-Banking') {
-      setExpectedEbanking((prev) => prev || snapshot?.ebankingLookups?.[0]?.remark || 'EO Funds');
+      setExpectedEbanking(
+        (prev) => prev || snapshot?.ebankingLookups?.[0]?.accountName || ''
+      );
     }
   };
 
   // Eligible Regular SOAs (not cancelled, no active RFP, not currently active in Online_Payment)
+  // Sorted strictly by Developer -> Payee -> Account No
   const eligibleRegularSoas = useMemo(() => {
     if (!snapshot) return [];
     const q = sourceSearch.trim().toLowerCase();
-    return snapshot.soaWithoutRfp.filter((soa) => {
-      if (soa.isCancelled || soa.hasRfp || soa.isInOnlinePayment) return false;
-      if (!q) return true;
-      return (
-        soa.soaId.toLowerCase().includes(q) ||
-        soa.accountNo.toLowerCase().includes(q) ||
-        soa.payee.toLowerCase().includes(q) ||
-        soa.developer.toLowerCase().includes(q) ||
-        soa.site.toLowerCase().includes(q) ||
-        soa.month.toLowerCase().includes(q)
+    return snapshot.soaWithoutRfp
+      .filter((soa) => {
+        if (soa.isCancelled || soa.hasRfp || soa.isInOnlinePayment) return false;
+        if (!q) return true;
+        return (
+          soa.soaId.toLowerCase().includes(q) ||
+          soa.accountNo.toLowerCase().includes(q) ||
+          soa.payee.toLowerCase().includes(q) ||
+          soa.developer.toLowerCase().includes(q) ||
+          soa.site.toLowerCase().includes(q) ||
+          soa.month.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) =>
+        compareByDeveloperThenPayee(
+          { developer: a.developer, payee: a.payee, accountNo: a.accountNo },
+          { developer: b.developer, payee: b.payee, accountNo: b.accountNo }
+        )
       );
-    });
   }, [snapshot, sourceSearch]);
 
   // Lookup map of active RFP SOA IDs so we don't offer already-RFP'd Online Payments
@@ -248,26 +361,44 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   }, [snapshot]);
 
   // Eligible Online Payment records for Liquidation RFP
+  // Sorted strictly by Developer -> Payee -> Account No
   const eligibleOnlinePayments = useMemo(() => {
     if (!snapshot) return [];
     const q = sourceSearch.trim().toLowerCase();
-    return snapshot.onlinePaymentRows.filter((op) => {
-      if (isMovedToChequeStatus(op.status)) return false;
-      const stLow = (op.status || '').toLowerCase();
-      if (stLow.includes('liquidat') || stLow.includes('rfp created')) return false;
-      if (op.soaId && activeRfpSoaIds.has(op.soaId.trim().toLowerCase())) return false;
-      if (onlinePaidOnly && !isPaidOnlineStatus(op.status)) return false;
-      if (!q) return true;
-      return (
-        op.soaId.toLowerCase().includes(q) ||
-        op.accountNo.toLowerCase().includes(q) ||
-        op.payee.toLowerCase().includes(q) ||
-        op.developer.toLowerCase().includes(q) ||
-        op.month.toLowerCase().includes(q) ||
-        op.status.toLowerCase().includes(q)
-      );
-    });
-  }, [snapshot, sourceSearch, activeRfpSoaIds, onlinePaidOnly]);
+    return snapshot.onlinePaymentRows
+      .filter((op) => {
+        if (isMovedToChequeStatus(op.status)) return false;
+        const stLow = (op.status || '').toLowerCase();
+        if (stLow.includes('liquidat') || stLow.includes('rfp created')) return false;
+        if (op.soaId && activeRfpSoaIds.has(op.soaId.trim().toLowerCase())) return false;
+        if (onlinePaidOnly && !isPaidOnlineStatus(op.status)) return false;
+        if (!q) return true;
+        return (
+          op.soaId.toLowerCase().includes(q) ||
+          op.accountNo.toLowerCase().includes(q) ||
+          op.payee.toLowerCase().includes(q) ||
+          op.developer.toLowerCase().includes(q) ||
+          op.month.toLowerCase().includes(q) ||
+          op.status.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        const soaA = a.soaId ? soaByIdMap.get(a.soaId.trim().toLowerCase()) : undefined;
+        const soaB = b.soaId ? soaByIdMap.get(b.soaId.trim().toLowerCase()) : undefined;
+        return compareByDeveloperThenPayee(
+          {
+            developer: a.developer || soaA?.developer || '',
+            payee: a.payee || soaA?.payee || '',
+            accountNo: a.accountNo,
+          },
+          {
+            developer: b.developer || soaB?.developer || '',
+            payee: b.payee || soaB?.payee || '',
+            accountNo: b.accountNo,
+          }
+        );
+      });
+  }, [snapshot, sourceSearch, activeRfpSoaIds, onlinePaidOnly, soaByIdMap]);
 
   const selectedKeySet = useMemo(
     () =>
@@ -277,14 +408,48 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     [selectedLines]
   );
 
+  // Strict Same-Developer & Same-Payee lock derived from the first selected account
+  const lockedDeveloper = selectedLines.length > 0 ? selectedLines[0].developer.trim() : '';
+  const lockedPayee = selectedLines.length > 0 ? selectedLines[0].biller.trim() : '';
+
+  const matchesLockedGroup = useCallback(
+    (developer: string, payee: string): boolean => {
+      if (selectedLines.length === 0) return true;
+      return (
+        normGroupVal(developer) === normGroupVal(lockedDeveloper) &&
+        normGroupVal(payee) === normGroupVal(lockedPayee)
+      );
+    },
+    [selectedLines.length, lockedDeveloper, lockedPayee]
+  );
+
   const toggleSelectSoa = (soa: SoaRecord) => {
     const key = `${soa.soaId.toLowerCase()}|${normalizeAccountKey(soa.accountNo)}`;
     if (selectedKeySet.has(key)) {
-      setSelectedLines((prev) =>
-        prev.filter((l) => `${l.soaId.toLowerCase()}|${normalizeAccountKey(l.accountNo)}` !== key)
+      setSelectedLines((prev) => {
+        const next = prev.filter(
+          (l) => `${l.soaId.toLowerCase()}|${normalizeAccountKey(l.accountNo)}` !== key
+        );
+        if (next.length === 0) setRfpFormatUserTouched(false);
+        return next;
+      });
+      return;
+    }
+
+    if (!matchesLockedGroup(soa.developer, soa.payee)) {
+      setError(
+        `Each RFP must belong to the same Developer (${lockedDeveloper || '—'}) and same Payee (${lockedPayee || '—'}). Clear selection to switch.`
       );
       return;
     }
+
+    setError(null);
+    if (selectedLines.length === 0 && !rfpFormatUserTouched && snapshot?.rfpFormatTemplates?.length) {
+      setSelectedRfpFormatId(
+        inferPreferredRfpFormatId(snapshot.rfpFormatTemplates, soa.payee, soa.accountNo, snapshot)
+      );
+    }
+
     const line: CreateRfpLineInput = {
       soaId: soa.soaId,
       accountNo: soa.accountNo,
@@ -308,21 +473,43 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   const toggleSelectOnline = (op: OnlinePaymentRecord) => {
     const key = `${op.soaId.toLowerCase()}|${normalizeAccountKey(op.accountNo)}`;
     if (selectedKeySet.has(key)) {
-      setSelectedLines((prev) =>
-        prev.filter((l) => `${l.soaId.toLowerCase()}|${normalizeAccountKey(l.accountNo)}` !== key)
+      setSelectedLines((prev) => {
+        const next = prev.filter(
+          (l) => `${l.soaId.toLowerCase()}|${normalizeAccountKey(l.accountNo)}` !== key
+        );
+        if (next.length === 0) setRfpFormatUserTouched(false);
+        return next;
+      });
+      return;
+    }
+
+    const matchedSoa = op.soaId ? soaByIdMap.get(op.soaId.trim().toLowerCase()) : undefined;
+    const resolvedDev = op.developer || matchedSoa?.developer || '';
+    const resolvedPayee = op.payee || matchedSoa?.payee || '';
+
+    if (!matchesLockedGroup(resolvedDev, resolvedPayee)) {
+      setError(
+        `Each RFP must belong to the same Developer (${lockedDeveloper || '—'}) and same Payee (${lockedPayee || '—'}). Clear selection to switch.`
       );
       return;
     }
-    const matchedSoa = op.soaId ? soaByIdMap.get(op.soaId.trim().toLowerCase()) : undefined;
+
+    setError(null);
+    if (selectedLines.length === 0 && !rfpFormatUserTouched && snapshot?.rfpFormatTemplates?.length) {
+      setSelectedRfpFormatId(
+        inferPreferredRfpFormatId(snapshot.rfpFormatTemplates, resolvedPayee, op.accountNo, snapshot)
+      );
+    }
+
     const line: CreateRfpLineInput = {
       soaId: op.soaId,
       accountNo: op.accountNo,
       year: op.year,
       month: op.month,
       transactionType: op.type || matchedSoa?.type || 'Bills',
-      biller: op.payee || matchedSoa?.payee || '',
+      biller: resolvedPayee,
       site: matchedSoa?.site || '',
-      developer: op.developer || matchedSoa?.developer || '',
+      developer: resolvedDev,
       submitted: matchedSoa?.dateSubmitted || op.dateAdded || '',
       link: op.link || matchedSoa?.link || '',
       dateFrom: matchedSoa?.from || '',
@@ -350,12 +537,114 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     [selectedLines]
   );
 
+  const hasMixedDeveloperOrPayee = selectedDevelopers.length > 1 || selectedPayees.length > 1;
+
+  const selectedRfpFormatTemplate = useMemo(() => {
+    const list = snapshot?.rfpFormatTemplates || [];
+    if (list.length === 0) return undefined;
+    return list.find((t) => t.id === selectedRfpFormatId) || list[0];
+  }, [snapshot?.rfpFormatTemplates, selectedRfpFormatId]);
+
+  // Separate Particulars preview per selected entry (never combined into one block)
+  const rfpFormatPreviewEntries = useMemo(() => {
+    if (!selectedRfpFormatTemplate || selectedLines.length === 0) return [];
+    return selectedLines.map((l, idx) => ({
+      key: `${l.soaId}-${l.accountNo}-${idx}`,
+      accountNo: l.accountNo,
+      amount: l.amount,
+      text: renderRfpParticularsFromTemplate(selectedRfpFormatTemplate.template, [
+        {
+          site: l.site,
+          month: l.month,
+          year: l.year,
+          accountNo: l.accountNo,
+        },
+      ]),
+    }));
+  }, [selectedRfpFormatTemplate, selectedLines]);
+
   const selectedEbankingEntry = useMemo(() => {
     if (rfpPayType !== 'E-Banking') return undefined;
-    const remark = (expectedEbanking || snapshot?.ebankingLookups?.[0]?.remark || '').trim().toLowerCase();
-    if (!remark) return undefined;
-    return (snapshot?.ebankingLookups || []).find((e) => e.remark.trim().toLowerCase() === remark);
+    const raw = expectedEbanking || snapshot?.ebankingLookups?.[0]?.accountName || '';
+    return resolveEbankingLookup(snapshot?.ebankingLookups, raw);
   }, [rfpPayType, expectedEbanking, snapshot?.ebankingLookups]);
+
+  const handleOpenDraftPrintWindow = () => {
+    if (!snapshot || selectedLines.length === 0) return;
+    if (hasMixedDeveloperOrPayee) {
+      setError('Each RFP must belong to the same Developer and same Payee before printing.');
+      return;
+    }
+    const payTypeResolved = rfpPayType === 'E-Banking' ? 'E-Banking' : 'Cheque';
+    const ebankingResolved =
+      payTypeResolved === 'E-Banking'
+        ? selectedEbankingEntry?.accountName ||
+          expectedEbanking ||
+          snapshot.ebankingLookups?.[0]?.accountName ||
+          ''
+        : '';
+    const draftRfpNo = rfpNo.trim() || 'DRAFT-RFP';
+    const isOnline = createSource === 'online_liquidation';
+
+    const draftRows: RfpRecord[] = selectedLines.map((l, idx) => ({
+      rowIndex: -(idx + 1),
+      requestId: l.soaId,
+      accountNo: l.accountNo,
+      year: l.year,
+      month: l.month,
+      transactionType: l.transactionType || 'Bills',
+      accountStatus: 'ACTIVE',
+      biller: l.biller,
+      site: l.site,
+      developer: l.developer,
+      rfpCategory: isOnline ? 'Online Liquidation' : 'Regular',
+      submitted: l.submitted,
+      link: l.link,
+      dateFrom: l.dateFrom,
+      dateTo: l.dateTo,
+      dueDate: l.dueDate,
+      consumption: l.consumption,
+      payType: payTypeResolved,
+      rfpNo: draftRfpNo,
+      rfpDate,
+      rfpAmount: l.amount,
+      rfpCancel: '',
+      rfpStatus: 'Pending CV',
+      cvNumber: '',
+      cvDate: '',
+      cvReceivedDate: '',
+      paymentDate: '',
+      expectedEbanking: ebankingResolved,
+      isCancelled: false,
+      isOnlineLiquidation: isOnline,
+    }));
+
+    const draftGroup: RfpBatchGroup = {
+      groupKey: `draft::${draftRfpNo}`,
+      rfpNo: draftRfpNo,
+      rfpDate,
+      developer: lockedDeveloper || selectedDevelopers[0] || '',
+      billerSummary: lockedPayee || selectedPayees.join(', ') || 'Utility',
+      payType: payTypeResolved,
+      isOnlineLiquidation: isOnline,
+      isCancelled: false,
+      isMultiAccount: draftRows.length > 1,
+      accountCount: draftRows.length,
+      totalAmount: selectedTotal,
+      cvNumber: '',
+      cvDate: '',
+      cvReceivedDate: '',
+      paymentDate: '',
+      expectedEbanking: ebankingResolved,
+      cancelReason: '',
+      stage: 'Pending CV',
+      rows: draftRows,
+      orReceipts: [],
+    };
+
+    setPrintableIsDraft(true);
+    setPrintableGroup(draftGroup);
+  };
 
   const activeRfpGroups = useMemo(
     () => (snapshot?.rfpGroups || []).filter((g) => !g.isCancelled),
@@ -534,7 +823,26 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           setSnapshot(patched);
           onSnapshotUpdated?.(patched);
 
-          if (createSource === 'soa_regular') {
+          let addedToCurrentRfp = false;
+          if (
+            createSource === 'soa_regular' &&
+            matchesLockedGroup(manualSoaForm.developer, manualSoaForm.payee)
+          ) {
+            addedToCurrentRfp = true;
+            if (
+              selectedLines.length === 0 &&
+              !rfpFormatUserTouched &&
+              patched.rfpFormatTemplates?.length
+            ) {
+              setSelectedRfpFormatId(
+                inferPreferredRfpFormatId(
+                  patched.rfpFormatTemplates,
+                  manualSoaForm.payee,
+                  manualSoaForm.accountNo,
+                  patched
+                )
+              );
+            }
             setSelectedLines((prev) => [
               ...prev,
               {
@@ -559,7 +867,9 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
 
           setManualSoaOpen(false);
           setStatusNotice(
-            `Manual SOA ${manualSoaForm.soaId} added to SOA tab and selected for RFP.`
+            addedToCurrentRfp
+              ? `Manual SOA ${manualSoaForm.soaId} added to SOA tab and selected for RFP.`
+              : `Manual SOA ${manualSoaForm.soaId} saved to SOA tab (not added to active batch because current RFP is locked to ${lockedDeveloper || '—'} · ${lockedPayee || '—'}).`
           );
         } catch (err) {
           setError(err instanceof Error ? err.message : 'Failed to add manual SOA.');
@@ -619,20 +929,27 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
 
   const requestCreateRfpConfirm = () => {
     if (!snapshot || selectedLines.length === 0 || !rfpNo.trim()) return;
+    if (hasMixedDeveloperOrPayee) {
+      setError('Each RFP must belong to the same Developer and same Payee.');
+      return;
+    }
     const createdRfpNo = rfpNo.trim();
     const linesToWrite = [...selectedLines];
     const sourceKind = createSource;
     const payTypeToWrite = rfpPayType === 'E-Banking' ? 'E-Banking' : 'Cheque';
     const rfpDateToWrite = rfpDate;
     const isEbanking = payTypeToWrite === 'E-Banking';
-    const ebankingToWrite = isEbanking
-      ? expectedEbanking || snapshot.ebankingLookups?.[0]?.remark || ''
+    const rawEbankingVal = isEbanking
+      ? expectedEbanking || snapshot.ebankingLookups?.[0]?.accountName || ''
       : '';
-    const matchedEbanking = ebankingToWrite
-      ? snapshot.ebankingLookups?.find(
-          (e) => e.remark.toLowerCase() === ebankingToWrite.toLowerCase()
-        )
+    const matchedEbanking = rawEbankingVal
+      ? resolveEbankingLookup(snapshot.ebankingLookups, rawEbankingVal)
       : undefined;
+    const ebankingToWrite = isEbanking
+      ? matchedEbanking?.accountName || rawEbankingVal
+      : '';
+    const chosenFormatId = selectedRfpFormatTemplate?.id || '';
+    const chosenFormatLabel = selectedRfpFormatTemplate?.label || 'Default RFP Format';
 
     onRequestConfirm({
       title: `Create ${sourceKind === 'online_liquidation' ? 'Online Liquidation' : 'Regular'} RFP ${createdRfpNo} (${payTypeToWrite})`,
@@ -644,11 +961,13 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
       details: [
         `Target: Utility Bill V2027 / RFP_Request${sourceKind === 'online_liquidation' ? ' + Online_Payment' : ''}`,
         `RFP No: ${createdRfpNo} · Date: ${rfpDateToWrite} · RFP Type: ${payTypeToWrite}`,
+        `Developer: ${lockedDeveloper || '—'} · Payee: ${lockedPayee || '—'}`,
+        `RFP Format: ${chosenFormatLabel}`,
         ...(isEbanking
           ? [
               matchedEbanking
-                ? `E-Banking Payee: ${matchedEbanking.accountName} · Account: ${matchedEbanking.accountNo} (${matchedEbanking.remark})`
-                : `E-Banking Remark: ${ebankingToWrite || 'Not specified'}`,
+                ? `E-Banking Account Name: ${matchedEbanking.accountName} · Account No: ${matchedEbanking.accountNo}`
+                : `E-Banking Account Name: ${ebankingToWrite || 'Not specified'}`,
             ]
           : [
               `Check Payable To: ${
@@ -676,7 +995,11 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
             snapshot,
             currentUser.username
           );
+          if (chosenFormatId) {
+            saveRfpFormatForNo(createdRfpNo, chosenFormatId);
+          }
           setSelectedLines([]);
+          setRfpFormatUserTouched(false);
 
           const fresh = await fetchBillingWorkspaceSnapshot(dbConfig, undefined, {
             forceRefresh: true,
@@ -690,11 +1013,12 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
             (g) => g.rfpNo.trim().toLowerCase() === createdRfpNo.toLowerCase()
           );
           if (newlyCreatedGroup) {
+            setPrintableIsDraft(false);
             setPrintableGroup(newlyCreatedGroup);
           }
 
           setStatusNotice(
-            `Created ${sourceKind === 'online_liquidation' ? 'Online Liquidation' : 'Regular'} RFP ${createdRfpNo} (${linesToWrite.length} account${linesToWrite.length > 1 ? 's' : ''}). Half-letter print packet is ready.`
+            `Created ${sourceKind === 'online_liquidation' ? 'Online Liquidation' : 'Regular'} RFP ${createdRfpNo} (${linesToWrite.length} account${linesToWrite.length > 1 ? 's' : ''}). Open Print Window is ready.`
           );
         } catch (err) {
           setError(err instanceof Error ? err.message : 'Failed to create RFP.');
@@ -710,27 +1034,30 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     setCvModalGroup(group);
     setCvNumber(group.cvNumber || '');
     setCvDate(group.cvDate || todayIsoDate());
+    setCvDateReceived(group.cvReceivedDate || todayIsoDate());
   };
 
   const requestCvReleaseConfirm = () => {
-    if (!snapshot || !cvModalGroup || !cvNumber.trim()) return;
+    if (!snapshot || !cvModalGroup || !cvNumber.trim() || !cvDate || !cvDateReceived) return;
     const targetGroup = cvModalGroup;
     const trimmedCv = cvNumber.trim();
     const selectedDate = cvDate;
+    const selectedDateReceived = cvDateReceived;
 
     onRequestConfirm({
       title: targetGroup.isOnlineLiquidation
-        ? `Release Online Liquidation CV ${trimmedCv}`
-        : `Release CV ${trimmedCv} & Cheque`,
+        ? `Receive Online Liquidation CV ${trimmedCv}`
+        : `Receive CV ${trimmedCv} & Cheque`,
       description: targetGroup.isOnlineLiquidation
-        ? `Record CV ${trimmedCv} (${selectedDate}) on ${targetGroup.rfpNo} (CV Only, no cheque) and tag ${targetGroup.accountCount} SOA(s) as Paid & Liquidated?`
-        : `Record CV ${trimmedCv} (${selectedDate}) & Cheque release on ${targetGroup.rfpNo} and tag ${targetGroup.accountCount} SOA(s) as Cheque Released?`,
+        ? `Record CV ${trimmedCv} (CV Date ${selectedDate}, Received ${selectedDateReceived}) on ${targetGroup.rfpNo} (CV Only, no cheque) and tag ${targetGroup.accountCount} SOA(s) as Paid & Liquidated?`
+        : `Record CV ${trimmedCv} (CV Date ${selectedDate}, Received ${selectedDateReceived}) & Cheque on ${targetGroup.rfpNo} and tag ${targetGroup.accountCount} SOA(s) as Cheque Released?`,
       details: [
         `Target: Utility Bill V2027 / RFP_Request${targetGroup.isOnlineLiquidation ? ' + Online_Payment' : ''}`,
-        `RFP: ${targetGroup.rfpNo} · CV: ${trimmedCv} · Date: ${selectedDate}`,
+        `RFP: ${targetGroup.rfpNo} · CV Number: ${trimmedCv}`,
+        `CV Date: ${selectedDate} · Date Received: ${selectedDateReceived}`,
         `Accounts: ${targetGroup.accountCount} · Total: ${formatPesoDisplay(String(targetGroup.totalAmount))}`,
       ],
-      confirmLabel: targetGroup.isOnlineLiquidation ? 'Release CV' : 'Release CV & Cheque',
+      confirmLabel: targetGroup.isOnlineLiquidation ? 'Receive CV' : 'Receive CV & Cheque',
       tone: 'primary',
       onConfirm: async () => {
         setBusy(true);
@@ -742,6 +1069,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
               targetGroup,
               trimmedCv,
               selectedDate,
+              selectedDateReceived,
               snapshot,
               currentUser.username
             );
@@ -751,6 +1079,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
               targetGroup,
               trimmedCv,
               selectedDate,
+              selectedDateReceived,
               snapshot,
               currentUser.username
             );
@@ -765,11 +1094,11 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
 
           setStatusNotice(
             targetGroup.isOnlineLiquidation
-              ? `Released CV ${trimmedCv} for Online Liquidation ${targetGroup.rfpNo} — tagged Paid & Liquidated.`
-              : `Released CV ${trimmedCv} & Cheque for ${targetGroup.rfpNo} — tagged Cheque Released.`
+              ? `Received CV ${trimmedCv} (Date Received: ${selectedDateReceived}) for Online Liquidation ${targetGroup.rfpNo} — tagged Paid & Liquidated.`
+              : `Received CV ${trimmedCv} & Cheque (Date Received: ${selectedDateReceived}) for ${targetGroup.rfpNo} — tagged Cheque Released.`
           );
         } catch (err) {
-          setError(err instanceof Error ? err.message : 'Failed to release CV.');
+          setError(err instanceof Error ? err.message : 'Failed to save CV receiving details.');
           throw err;
         } finally {
           setBusy(false);
@@ -915,9 +1244,10 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
       'Developer',
       'Workflow',
       'RFP Type',
-      'Expected E-Banking',
+      'E-Banking Account Name',
       'Previous CV No',
       'Previous CV Date',
+      'Previous Date Received',
       'Cancellation Details',
       'SOA ID',
       'Account No',
@@ -935,6 +1265,8 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     const esc = (v: string) => (/[",\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
     const lines = [headers.join(',')];
     for (const g of filteredCancelledRfpGroups) {
+      const resolvedEb = resolveEbankingLookup(snapshot?.ebankingLookups, g.expectedEbanking);
+      const ebDisplay = resolvedEb?.accountName || g.expectedEbanking || '';
       for (const r of g.rows) {
         const linkedSoa = r.requestId ? soaByIdMap.get(r.requestId.trim().toLowerCase()) : undefined;
         const soaState = linkedSoa
@@ -949,9 +1281,10 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
             r.developer || g.developer,
             g.isOnlineLiquidation ? 'Online Liquidation' : 'Regular',
             g.payType || '',
-            g.expectedEbanking || '',
+            ebDisplay,
             g.cvNumber || '',
             g.cvDate || '',
+            g.cvReceivedDate || '',
             g.cancelReason || 'Cancelled',
             r.requestId,
             r.accountNo,
@@ -1203,18 +1536,38 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                   onChange={(e) => setSourceSearch(e.target.value)}
                   placeholder={
                     createSource === 'soa_regular'
-                      ? 'Filter SOAs by Account No, Biller, Developer, Site, Month...'
-                      : 'Filter Online Payments by Account No, Payee, Developer, Status...'
+                      ? 'Filter SOAs by Developer, Payee, Account No, Site, Month...'
+                      : 'Filter Online Payments by Developer, Payee, Account No, Status...'
                   }
                   className="w-full pl-8 pr-3 py-1.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-600"
                 />
               </div>
-              {createSource === 'online_liquidation' && (
-                <span className="text-[11px] text-slate-500 hidden sm:inline">
-                  Need cheque instead? Click <strong>To Cheque</strong> on any row.
-                </span>
-              )}
+              <span className="text-[11px] text-slate-500 hidden sm:inline whitespace-nowrap">
+                Sorted: <strong>Developer → Payee</strong>
+              </span>
             </div>
+
+            {selectedLines.length > 0 && (
+              <div className="px-3.5 py-2 border-b border-blue-200 bg-blue-50/80 flex flex-wrap items-center justify-between gap-2 text-[11px] text-blue-950">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Lock className="w-3.5 h-3.5 text-blue-700 shrink-0" />
+                  <span className="truncate">
+                    Locked to Developer: <strong>{lockedDeveloper || '—'}</strong> · Payee:{' '}
+                    <strong>{lockedPayee || '—'}</strong> — only matching SOAs can be added.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedLines([]);
+                    setRfpFormatUserTouched(false);
+                  }}
+                  className="text-[11px] font-semibold text-blue-700 hover:text-red-700 whitespace-nowrap"
+                >
+                  Clear Lock
+                </button>
+              </div>
+            )}
 
             <div className="overflow-x-auto max-h-[60vh]">
               {createSource === 'soa_regular' ? (
@@ -1222,8 +1575,8 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                   <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
                     <tr>
                       <th className="px-3 py-2 w-8"></th>
+                      <th className="px-2.5 py-2">Developer &amp; Payee</th>
                       <th className="px-2.5 py-2">Account / SOA</th>
-                      <th className="px-2.5 py-2">Biller &amp; Developer</th>
                       <th className="px-2.5 py-2">Period</th>
                       <th className="px-2.5 py-2">Due Date</th>
                       <th className="px-2.5 py-2 text-right">Total Due</th>
@@ -1240,21 +1593,38 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                       eligibleRegularSoas.map((soa) => {
                         const key = `${soa.soaId.toLowerCase()}|${normalizeAccountKey(soa.accountNo)}`;
                         const checked = selectedKeySet.has(key);
+                        const compatible = checked || matchesLockedGroup(soa.developer, soa.payee);
                         return (
                           <tr
                             key={`${soa.rowIndex}-${soa.soaId}`}
                             onClick={() => toggleSelectSoa(soa)}
-                            className={`cursor-pointer transition-colors ${
-                              checked ? 'bg-blue-50/70' : 'hover:bg-slate-50'
+                            title={
+                              compatible
+                                ? undefined
+                                : `Locked to ${lockedDeveloper || '—'} · ${lockedPayee || '—'}. Each RFP must share the same Developer and Payee.`
+                            }
+                            className={`transition-colors ${
+                              checked
+                                ? 'bg-blue-50/70 cursor-pointer'
+                                : compatible
+                                ? 'hover:bg-slate-50 cursor-pointer'
+                                : 'opacity-45 bg-slate-50/50 cursor-not-allowed'
                             }`}
                           >
                             <td className="px-3 py-2">
                               <input
                                 type="checkbox"
                                 checked={checked}
+                                disabled={!compatible}
                                 onChange={() => {}}
-                                className="rounded border-slate-300"
+                                className="rounded border-slate-300 disabled:cursor-not-allowed"
                               />
+                            </td>
+                            <td className="px-2.5 py-2">
+                              <div className="font-semibold text-slate-900">
+                                {soa.developer || '—'}
+                              </div>
+                              <div className="text-[11px] text-slate-600">{soa.payee || '—'}</div>
                             </td>
                             <td className="px-2.5 py-2">
                               <div className="font-mono font-semibold text-slate-900">
@@ -1263,10 +1633,6 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                               <div className="text-[10px] font-mono text-slate-500">
                                 {soa.soaId} · {soa.site || 'No Site'}
                               </div>
-                            </td>
-                            <td className="px-2.5 py-2">
-                              <div className="font-semibold text-slate-800">{soa.payee || '—'}</div>
-                              <div className="text-[10px] text-slate-500">{soa.developer || '—'}</div>
                             </td>
                             <td className="px-2.5 py-2 whitespace-nowrap">
                               <div className="text-slate-800">
@@ -1291,8 +1657,8 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                   <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
                     <tr>
                       <th className="px-3 py-2 w-8"></th>
+                      <th className="px-2.5 py-2">Developer &amp; Payee</th>
                       <th className="px-2.5 py-2">Account / SOA</th>
-                      <th className="px-2.5 py-2">Payee &amp; Developer</th>
                       <th className="px-2.5 py-2">Period</th>
                       <th className="px-2.5 py-2">Status</th>
                       <th className="px-2.5 py-2 text-right">Amount</th>
@@ -1311,21 +1677,43 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                         const key = `${op.soaId.toLowerCase()}|${normalizeAccountKey(op.accountNo)}`;
                         const checked = selectedKeySet.has(key);
                         const paidReady = isPaidOnlineStatus(op.status);
+                        const matchedSoa = op.soaId
+                          ? soaByIdMap.get(op.soaId.trim().toLowerCase())
+                          : undefined;
+                        const rowDev = op.developer || matchedSoa?.developer || '';
+                        const rowPayee = op.payee || matchedSoa?.payee || '';
+                        const compatible = checked || matchesLockedGroup(rowDev, rowPayee);
                         return (
                           <tr
                             key={`${op.rowIndex}-${op.soaId}`}
                             onClick={() => toggleSelectOnline(op)}
-                            className={`cursor-pointer transition-colors ${
-                              checked ? 'bg-blue-50/70' : 'hover:bg-slate-50'
+                            title={
+                              compatible
+                                ? undefined
+                                : `Locked to ${lockedDeveloper || '—'} · ${lockedPayee || '—'}. Each RFP must share the same Developer and Payee.`
+                            }
+                            className={`transition-colors ${
+                              checked
+                                ? 'bg-blue-50/70 cursor-pointer'
+                                : compatible
+                                ? 'hover:bg-slate-50 cursor-pointer'
+                                : 'opacity-45 bg-slate-50/50 cursor-not-allowed'
                             }`}
                           >
                             <td className="px-3 py-2">
                               <input
                                 type="checkbox"
                                 checked={checked}
+                                disabled={!compatible}
                                 onChange={() => {}}
-                                className="rounded border-slate-300"
+                                className="rounded border-slate-300 disabled:cursor-not-allowed"
                               />
+                            </td>
+                            <td className="px-2.5 py-2">
+                              <div className="font-semibold text-slate-900">
+                                {rowDev || '—'}
+                              </div>
+                              <div className="text-[11px] text-slate-600">{rowPayee || '—'}</div>
                             </td>
                             <td className="px-2.5 py-2">
                               <div className="font-mono font-semibold text-slate-900">
@@ -1334,10 +1722,6 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                               <div className="text-[10px] font-mono text-slate-500">
                                 {op.soaId || `Row #${op.rowIndex}`}
                               </div>
-                            </td>
-                            <td className="px-2.5 py-2">
-                              <div className="font-semibold text-slate-800">{op.payee || '—'}</div>
-                              <div className="text-[10px] text-slate-500">{op.developer || '—'}</div>
                             </td>
                             <td className="px-2.5 py-2 whitespace-nowrap text-slate-700">
                               {op.month} {op.year}
@@ -1398,7 +1782,11 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
               {selectedLines.length > 0 && (
                 <button
                   type="button"
-                  onClick={() => setSelectedLines([])}
+                  onClick={() => {
+                    setSelectedLines([]);
+                    setRfpFormatUserTouched(false);
+                    setError(null);
+                  }}
                   className="text-[11px] font-semibold text-slate-500 hover:text-red-700"
                 >
                   Clear All
@@ -1441,7 +1829,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                     const next = e.target.value;
                     setRfpPayType(next);
                     if (next === 'E-Banking' && !expectedEbanking) {
-                      setExpectedEbanking(snapshot?.ebankingLookups?.[0]?.remark || 'EO Funds');
+                      setExpectedEbanking(snapshot?.ebankingLookups?.[0]?.accountName || '');
                     }
                   }}
                   className="w-full px-2.5 py-1.5 rounded-md border border-slate-300 text-xs font-semibold bg-white focus:outline-none focus:border-blue-600"
@@ -1456,16 +1844,21 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
               <div className="rounded-lg border border-blue-200 bg-blue-50/60 p-2.5 text-xs space-y-2">
                 <div>
                   <label className="block text-[11px] font-semibold text-blue-950 mb-1">
-                    E-Banking Remark (LUT_Dropdown) *
+                    E-Banking Account Name (LUT_Dropdown) *
                   </label>
                   <select
-                    value={expectedEbanking || snapshot?.ebankingLookups?.[0]?.remark || ''}
+                    value={
+                      selectedEbankingEntry?.accountName ||
+                      expectedEbanking ||
+                      snapshot?.ebankingLookups?.[0]?.accountName ||
+                      ''
+                    }
                     onChange={(e) => setExpectedEbanking(e.target.value)}
-                    className="w-full px-2.5 py-1.5 rounded-md border border-blue-200 bg-white text-xs focus:outline-none focus:border-blue-600"
+                    className="w-full px-2.5 py-1.5 rounded-md border border-blue-200 bg-white text-xs font-semibold focus:outline-none focus:border-blue-600"
                   >
                     {(snapshot?.ebankingLookups || []).map((eb) => (
-                      <option key={`${eb.remark}-${eb.accountNo}`} value={eb.remark}>
-                        {eb.remark} — {eb.accountName} ({eb.accountNo})
+                      <option key={`${eb.accountName}-${eb.accountNo}`} value={eb.accountName}>
+                        {eb.accountName} ({eb.accountNo})
                       </option>
                     ))}
                   </select>
@@ -1473,7 +1866,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                 {selectedEbankingEntry && (
                   <div className="rounded border border-blue-200/80 bg-white px-2.5 py-1.5 grid grid-cols-2 gap-2 text-[11px]">
                     <div>
-                      <span className="text-slate-500 block text-[10px]">E-Banking Payee Name</span>
+                      <span className="text-slate-500 block text-[10px]">E-Banking Account Name</span>
                       <span className="font-bold text-slate-900">
                         {selectedEbankingEntry.accountName}
                       </span>
@@ -1498,11 +1891,54 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
               </div>
             )}
 
-            {selectedDevelopers.length > 1 && (
-              <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 flex items-start gap-2">
+            {/* RFP Format Selector (LUT_Dropdown) — Separate Preview per Entry */}
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 text-xs space-y-1.5">
+              <label className="block text-[11px] font-semibold text-slate-700">
+                RFP Format (LUT_Dropdown) *
+              </label>
+              <select
+                value={selectedRfpFormatTemplate?.id || ''}
+                onChange={(e) => {
+                  setSelectedRfpFormatId(e.target.value);
+                  setRfpFormatUserTouched(true);
+                }}
+                className="w-full px-2.5 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-medium text-slate-900 focus:outline-none focus:border-blue-600"
+              >
+                {(snapshot?.rfpFormatTemplates || []).map((tpl) => (
+                  <option key={tpl.id} value={tpl.id}>
+                    {tpl.label}
+                  </option>
+                ))}
+              </select>
+              {rfpFormatPreviewEntries.length > 0 && (
+                <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                  {rfpFormatPreviewEntries.map((entry, idx) => (
+                    <div
+                      key={entry.key}
+                      className="rounded border border-slate-200 bg-white px-2.5 py-1.5"
+                    >
+                      {rfpFormatPreviewEntries.length > 1 && (
+                        <div className="flex items-center justify-between text-[10px] font-semibold text-slate-500 mb-0.5">
+                          <span>Entry #{idx + 1}</span>
+                          <span className="font-mono text-slate-800">
+                            {formatPesoDisplay(entry.amount)}
+                          </span>
+                        </div>
+                      )}
+                      <div className="font-mono text-[10.5px] leading-snug text-slate-700 whitespace-pre-wrap">
+                        {entry.text}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {hasMixedDeveloperOrPayee && (
+              <div className="rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-900 flex items-start gap-2">
                 <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
                 <span>
-                  Mixed developers selected ({selectedDevelopers.join(', ')}). Confirm if this RFP should span multiple entities.
+                  Each RFP must contain only one Developer and one Payee. Remove mismatched lines before creating or printing.
                 </span>
               </div>
             )}
@@ -1518,10 +1954,10 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
 
               {selectedLines.length === 0 ? (
                 <div className="px-4 py-8 text-center text-xs text-slate-500">
-                  Check one or more rows on the left to build a single or multi-account RFP.
+                  Check one or more matching rows on the left (same Developer &amp; same Payee) to build an RFP.
                 </div>
               ) : (
-                <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
+                <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto">
                   {selectedLines.map((line, idx) => (
                     <div
                       key={`${line.soaId}-${line.accountNo}-${idx}`}
@@ -1532,7 +1968,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                           {line.accountNo} · {line.biller || 'Utility'}
                         </div>
                         <div className="text-[10px] text-slate-500 truncate">
-                          {line.month} {line.year} · {line.developer || '—'} · {line.soaId}
+                          {line.developer || '—'} · {line.month} {line.year} · {line.soaId}
                         </div>
                       </div>
                       <input
@@ -1550,7 +1986,11 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                       <button
                         type="button"
                         onClick={() =>
-                          setSelectedLines((prev) => prev.filter((_, i) => i !== idx))
+                          setSelectedLines((prev) => {
+                            const next = prev.filter((_, i) => i !== idx);
+                            if (next.length === 0) setRfpFormatUserTouched(false);
+                            return next;
+                          })
                         }
                         className="p-1 text-slate-400 hover:text-red-600"
                         aria-label="Remove account from RFP"
@@ -1579,16 +2019,33 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
               )}
             </div>
 
-            <button
-              type="button"
-              disabled={busy || selectedLines.length === 0 || !rfpNo.trim()}
-              onClick={requestCreateRfpConfirm}
-              className="w-full py-2.5 rounded-lg bg-blue-700 text-xs font-bold text-white hover:bg-blue-800 disabled:opacity-50 transition-colors"
-            >
-              {busy
-                ? 'Creating RFP…'
-                : `Create RFP ${rfpNo.trim() || ''} (${selectedLines.length} Account${selectedLines.length === 1 ? '' : 's'} · ${formatPesoDisplay(String(selectedTotal))})`}
-            </button>
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+              <button
+                type="button"
+                disabled={selectedLines.length === 0 || hasMixedDeveloperOrPayee}
+                onClick={handleOpenDraftPrintWindow}
+                className="sm:col-span-5 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-800 hover:border-blue-500 hover:text-blue-700 disabled:opacity-50 transition-colors"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                Open Print Window
+              </button>
+
+              <button
+                type="button"
+                disabled={
+                  busy ||
+                  selectedLines.length === 0 ||
+                  !rfpNo.trim() ||
+                  hasMixedDeveloperOrPayee
+                }
+                onClick={requestCreateRfpConfirm}
+                className="sm:col-span-7 py-2.5 px-3 rounded-lg bg-blue-700 text-xs font-bold text-white hover:bg-blue-800 disabled:opacity-50 transition-colors"
+              >
+                {busy
+                  ? 'Creating RFP…'
+                  : `Create RFP (${selectedLines.length} · ${formatPesoDisplay(String(selectedTotal))})`}
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1708,7 +2165,14 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                               <div className="text-[10px] text-slate-500">
                                 {group.isMultiAccount ? 'Multi-Account' : 'Single Account'} ·{' '}
                                 {group.payType || '—'}
-                                {group.expectedEbanking ? ` · ${group.expectedEbanking}` : ''}
+                                {group.expectedEbanking
+                                  ? ` · ${
+                                      resolveEbankingLookup(
+                                        snapshot?.ebankingLookups,
+                                        group.expectedEbanking
+                                      )?.accountName || group.expectedEbanking
+                                    }`
+                                  : ''}
                               </div>
                             </td>
                             <td className="px-3 py-2.5 text-right font-mono font-bold tabular-nums text-slate-900 whitespace-nowrap">
@@ -1721,8 +2185,13 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                                     {group.cvNumber}
                                   </div>
                                   <div className="text-[10px] text-slate-500">
-                                    {group.cvDate || '—'}
+                                    CV: {group.cvDate || '—'}
                                   </div>
+                                  {group.cvReceivedDate && (
+                                    <div className="text-[10px] text-emerald-700">
+                                      Rcvd: {group.cvReceivedDate}
+                                    </div>
+                                  )}
                                 </>
                               ) : (
                                 <span className="text-slate-400">Pending</span>
@@ -1743,17 +2212,20 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                             </td>
                             <td className="px-3 py-2.5 text-right whitespace-nowrap">
                               <div className="inline-flex items-center gap-1.5">
-                                {/* Print Half-Letter */}
+                                {/* Open Print Window */}
                                 <button
                                   type="button"
-                                  onClick={() => setPrintableGroup(group)}
+                                  onClick={() => {
+                                    setPrintableIsDraft(false);
+                                    setPrintableGroup(group);
+                                  }}
                                   className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 bg-white text-[11px] font-semibold text-slate-700 hover:border-blue-400 hover:text-blue-700"
                                 >
                                   <Printer className="w-3.5 h-3.5" />
-                                  Print
+                                  Print Window
                                 </button>
 
-                                {/* Release CV / Cheque */}
+                                {/* Receive CV / Cheque */}
                                 {!group.isCancelled && group.stage === 'Pending CV' && (
                                   <button
                                     type="button"
@@ -1762,8 +2234,8 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                                   >
                                     <CheckCircle2 className="w-3.5 h-3.5" />
                                     {group.isOnlineLiquidation
-                                      ? 'Release CV (Liquidation)'
-                                      : 'Release CV & Cheque'}
+                                      ? 'Receive CV (Liquidation)'
+                                      : 'Receive CV & Cheque'}
                                   </button>
                                 )}
 
@@ -1999,7 +2471,6 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
               <table className="w-full text-left border-collapse text-xs">
                 <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
                   <tr>
-                    <th className="px-3 py-2.5 w-8"></th>
                     <th className="px-3 py-2.5 whitespace-nowrap">RFP No / Date</th>
                     <th className="px-3 py-2.5">Developer &amp; Payee</th>
                     <th className="px-3 py-2.5 whitespace-nowrap">RFP Type / E-Banking</th>
@@ -2012,7 +2483,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                 <tbody className="divide-y divide-slate-100">
                   {filteredCancelledRfpGroups.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="px-4 py-10 text-center text-slate-500">
+                      <td colSpan={7} className="px-4 py-10 text-center text-slate-500">
                         {cancelledRfpGroups.length === 0
                           ? 'No cancelled RFPs recorded yet.'
                           : 'No cancelled RFPs match your search.'}
@@ -2020,204 +2491,95 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                     </tr>
                   ) : (
                     filteredCancelledRfpGroups.map((group) => {
-                      const isExpanded = Boolean(expandedCancelledKeys[group.groupKey]);
-                      const ebMatch = group.expectedEbanking
-                        ? (snapshot?.ebankingLookups || []).find(
-                            (e) =>
-                              e.remark.trim().toLowerCase() ===
-                              group.expectedEbanking.trim().toLowerCase()
-                          )
-                        : undefined;
+                      const ebMatch = resolveEbankingLookup(
+                        snapshot?.ebankingLookups,
+                        group.expectedEbanking
+                      );
                       return (
-                        <React.Fragment key={`cancelled-${group.groupKey}`}>
-                          <tr className="hover:bg-slate-50/80 transition-colors">
-                            <td className="px-3 py-2.5">
+                        <tr
+                          key={`cancelled-${group.groupKey}`}
+                          onClick={() => setCancelledDetailGroup(group)}
+                          className="hover:bg-slate-50/80 transition-colors cursor-pointer"
+                        >
+                          <td className="px-3 py-2.5 whitespace-nowrap">
+                            <div className="font-mono font-bold text-red-700 line-through">
+                              {group.rfpNo}
+                            </div>
+                            <div className="text-[10px] font-mono text-slate-500">
+                              {group.rfpDate || '—'} · {group.accountCount} acct
+                              {group.accountCount > 1 ? 's' : ''}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <div className="font-semibold text-slate-900">
+                              {group.developer || '—'}
+                            </div>
+                            <div className="text-[11px] text-slate-600">{group.billerSummary}</div>
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <div className="font-semibold text-slate-800">
+                              {group.payType || (group.expectedEbanking ? 'E-Banking' : 'Cheque')}
+                              {group.isOnlineLiquidation ? ' (Online Liq.)' : ''}
+                            </div>
+                            {group.expectedEbanking ? (
+                              <div className="text-[10px] text-slate-500">
+                                {ebMatch
+                                  ? `${ebMatch.accountName} (${ebMatch.accountNo})`
+                                  : group.expectedEbanking}
+                              </div>
+                            ) : (
+                              <div className="text-[10px] text-slate-500">
+                                Payable to: {group.billerSummary}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono font-bold tabular-nums text-slate-700 whitespace-nowrap">
+                            {formatPesoDisplay(String(group.totalAmount))}
+                          </td>
+                          <td className="px-3 py-2.5 whitespace-nowrap font-mono text-[11px] text-slate-600">
+                            {group.cvNumber ? (
+                              <>
+                                <div>{group.cvNumber}</div>
+                                <div className="text-[10px] text-slate-400">
+                                  CV: {group.cvDate || '—'}
+                                  {group.cvReceivedDate ? ` · Rcvd: ${group.cvReceivedDate}` : ''}
+                                </div>
+                              </>
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2.5 max-w-[280px]">
+                            <div className="text-[11px] font-medium text-red-800 break-words">
+                              {group.cancelReason || 'Cancelled'}
+                            </div>
+                          </td>
+                          <td
+                            className="px-3 py-2.5 text-right whitespace-nowrap"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <div className="inline-flex items-center gap-1.5">
                               <button
                                 type="button"
-                                onClick={() =>
-                                  setExpandedCancelledKeys((prev) => ({
-                                    ...prev,
-                                    [group.groupKey]: !prev[group.groupKey],
-                                  }))
-                                }
-                                className="p-0.5 text-slate-500 hover:text-slate-900"
-                                aria-label="Toggle cancelled RFP account details"
+                                onClick={() => setCancelledDetailGroup(group)}
+                                className="px-2.5 py-1 rounded border border-slate-200 bg-white text-[11px] font-semibold text-slate-700 hover:border-blue-400 hover:text-blue-700"
                               >
-                                {isExpanded ? (
-                                  <ChevronDown className="w-4 h-4" />
-                                ) : (
-                                  <ChevronRight className="w-4 h-4" />
-                                )}
+                                View Details
                               </button>
-                            </td>
-                            <td className="px-3 py-2.5 whitespace-nowrap">
-                              <div className="font-mono font-bold text-red-700 line-through">
-                                {group.rfpNo}
-                              </div>
-                              <div className="text-[10px] font-mono text-slate-500">
-                                {group.rfpDate || '—'} · {group.accountCount} acct
-                                {group.accountCount > 1 ? 's' : ''}
-                              </div>
-                            </td>
-                            <td className="px-3 py-2.5">
-                              <div className="font-semibold text-slate-900">
-                                {group.developer || '—'}
-                              </div>
-                              <div className="text-[11px] text-slate-600">{group.billerSummary}</div>
-                            </td>
-                            <td className="px-3 py-2.5">
-                              <div className="font-semibold text-slate-800">
-                                {group.payType || (group.expectedEbanking ? 'E-Banking' : 'Cheque')}
-                                {group.isOnlineLiquidation ? ' (Online Liq.)' : ''}
-                              </div>
-                              {group.expectedEbanking ? (
-                                <div className="text-[10px] text-slate-500">
-                                  {group.expectedEbanking}
-                                  {ebMatch
-                                    ? ` · ${ebMatch.accountName} (${ebMatch.accountNo})`
-                                    : ''}
-                                </div>
-                              ) : (
-                                <div className="text-[10px] text-slate-500">
-                                  Payable to: {group.billerSummary}
-                                </div>
-                              )}
-                            </td>
-                            <td className="px-3 py-2.5 text-right font-mono font-bold tabular-nums text-slate-700 whitespace-nowrap">
-                              {formatPesoDisplay(String(group.totalAmount))}
-                            </td>
-                            <td className="px-3 py-2.5 whitespace-nowrap font-mono text-[11px] text-slate-600">
-                              {group.cvNumber ? (
-                                <>
-                                  <div>{group.cvNumber}</div>
-                                  <div className="text-[10px] text-slate-400">
-                                    {group.cvDate || '—'}
-                                  </div>
-                                </>
-                              ) : (
-                                <span className="text-slate-400">—</span>
-                              )}
-                            </td>
-                            <td className="px-3 py-2.5 max-w-[280px]">
-                              <div className="text-[11px] font-medium text-red-800 break-words">
-                                {group.cancelReason || 'Cancelled'}
-                              </div>
-                            </td>
-                            <td className="px-3 py-2.5 text-right whitespace-nowrap">
-                              <div className="inline-flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setExpandedCancelledKeys((prev) => ({
-                                      ...prev,
-                                      [group.groupKey]: !prev[group.groupKey],
-                                    }))
-                                  }
-                                  className="px-2 py-1 rounded border border-slate-200 bg-white text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
-                                >
-                                  {isExpanded ? 'Hide Lines' : 'Full Details'}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setPrintableGroup(group)}
-                                  className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 bg-white text-[11px] font-semibold text-slate-700 hover:border-blue-400 hover:text-blue-700"
-                                >
-                                  <Printer className="w-3.5 h-3.5" />
-                                  Copy
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-
-                          {/* Full Line-by-Line Historical Breakdown */}
-                          {isExpanded && (
-                            <tr className="bg-red-50/30">
-                              <td colSpan={8} className="px-5 py-3">
-                                <div className="space-y-2">
-                                  <div className="text-[11px] font-bold text-slate-800">
-                                    Complete Account Breakdown — Cancelled RFP {group.rfpNo} ({group.rows.length} line{group.rows.length === 1 ? '' : 's'})
-                                  </div>
-                                  <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
-                                    <table className="w-full text-left border-collapse text-[11px]">
-                                      <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase text-slate-500">
-                                        <tr>
-                                          <th className="px-2.5 py-1.5">SOA ID</th>
-                                          <th className="px-2.5 py-1.5">Account No</th>
-                                          <th className="px-2.5 py-1.5">Biller / Site</th>
-                                          <th className="px-2.5 py-1.5">Period</th>
-                                          <th className="px-2.5 py-1.5">Billing Cycle</th>
-                                          <th className="px-2.5 py-1.5">Due Date</th>
-                                          <th className="px-2.5 py-1.5 text-right">Cons.</th>
-                                          <th className="px-2.5 py-1.5 text-right">Amount</th>
-                                          <th className="px-2.5 py-1.5">Current SOA Status</th>
-                                        </tr>
-                                      </thead>
-                                      <tbody className="divide-y divide-slate-100">
-                                        {group.rows.map((r) => {
-                                          const linkedSoa = r.requestId
-                                            ? soaByIdMap.get(r.requestId.trim().toLowerCase())
-                                            : undefined;
-                                          return (
-                                            <tr key={`c-row-${r.rowIndex}`}>
-                                              <td className="px-2.5 py-1.5 font-mono text-slate-600 whitespace-nowrap">
-                                                {r.requestId || '—'}
-                                              </td>
-                                              <td className="px-2.5 py-1.5 font-mono font-bold text-slate-900 whitespace-nowrap">
-                                                {r.accountNo || '—'}
-                                              </td>
-                                              <td className="px-2.5 py-1.5">
-                                                <div className="font-medium text-slate-800">
-                                                  {r.biller || '—'}
-                                                </div>
-                                                <div className="text-[10px] text-slate-500">
-                                                  {r.site || '—'} · {r.transactionType || 'Bills'}
-                                                </div>
-                                              </td>
-                                              <td className="px-2.5 py-1.5 whitespace-nowrap">
-                                                {r.month} {r.year}
-                                              </td>
-                                              <td className="px-2.5 py-1.5 font-mono text-[10.5px] whitespace-nowrap">
-                                                {r.dateFrom || r.dateTo
-                                                  ? `${r.dateFrom || '—'} → ${r.dateTo || '—'}`
-                                                  : '—'}
-                                              </td>
-                                              <td className="px-2.5 py-1.5 font-mono text-[10.5px] whitespace-nowrap">
-                                                {r.dueDate || '—'}
-                                              </td>
-                                              <td className="px-2.5 py-1.5 text-right tabular-nums">
-                                                {r.consumption || '—'}
-                                              </td>
-                                              <td className="px-2.5 py-1.5 text-right font-mono font-semibold tabular-nums whitespace-nowrap">
-                                                {formatPesoDisplay(r.rfpAmount)}
-                                              </td>
-                                              <td className="px-2.5 py-1.5 whitespace-nowrap">
-                                                {linkedSoa ? (
-                                                  linkedSoa.hasRfp ? (
-                                                    <span className="font-semibold text-blue-700">
-                                                      Re-RFP&apos;d ({linkedSoa.matchedRfpRef || linkedSoa.lifecycleStatus})
-                                                    </span>
-                                                  ) : (
-                                                    <span className="font-semibold text-emerald-700">
-                                                      Returned to Without RFP
-                                                    </span>
-                                                  )
-                                                ) : (
-                                                  <span className="text-slate-400">
-                                                    No linked SOA
-                                                  </span>
-                                                )}
-                                              </td>
-                                            </tr>
-                                          );
-                                        })}
-                                      </tbody>
-                                    </table>
-                                  </div>
-                                </div>
-                              </td>
-                            </tr>
-                          )}
-                        </React.Fragment>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPrintableIsDraft(false);
+                                  setPrintableGroup(group);
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 bg-white text-[11px] font-semibold text-slate-700 hover:border-blue-400 hover:text-blue-700"
+                              >
+                                <Printer className="w-3.5 h-3.5" />
+                                Print Window
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
                       );
                     })
                   )}
@@ -2436,7 +2798,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         </div>
       )}
 
-      {/* ==================== MODAL: RELEASE CV (REGULAR OR ONLINE LIQUIDATION) ==================== */}
+      {/* ==================== MODAL: CV RECEIVING (REGULAR OR ONLINE LIQUIDATION) ==================== */}
       {cvModalGroup && (
         <div className="fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-[1px] flex items-center justify-center p-4">
           <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden">
@@ -2444,8 +2806,8 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
               <div>
                 <h3 className="text-sm font-bold text-slate-900">
                   {cvModalGroup.isOnlineLiquidation
-                    ? 'Release CV — Online Payment Liquidation'
-                    : 'Release CV & Cheque (OTC Payment)'}
+                    ? 'CV Receiving — Online Payment Liquidation'
+                    : 'CV Receiving — CV & Cheque (OTC Payment)'}
                 </h3>
                 <p className="text-[11px] text-slate-500 font-mono">
                   {cvModalGroup.rfpNo} · {cvModalGroup.accountCount} account(s) ·{' '}
@@ -2464,13 +2826,13 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
             <div className="p-5 space-y-3.5 text-xs">
               {cvModalGroup.isOnlineLiquidation ? (
                 <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-3 text-blue-950">
-                  <strong>CV Only (No Cheque):</strong> Releasing this CV tags the RFP &amp; SOA(s)
+                  <strong>CV Only (No Cheque):</strong> Recording CV details tags the RFP &amp; SOA(s)
                   as <strong>Paid &amp; Liquidated</strong>. Fund-return monitoring continues in your
                   existing external tracker.
                 </div>
               ) : (
                 <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-950">
-                  <strong>Cheque Released:</strong> Releasing CV &amp; Cheque tags the SOA(s) as{' '}
+                  <strong>Cheque Released:</strong> Recording CV details tags the SOA(s) as{' '}
                   <strong>Cheque Released</strong> (subject to OTC payment &amp; OR encoding).
                 </div>
               )}
@@ -2486,14 +2848,25 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                 />
               </div>
 
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">CV Release Date *</label>
-                <input
-                  type="date"
-                  value={cvDate}
-                  onChange={(e) => setCvDate(e.target.value)}
-                  className="w-full px-3 py-2 rounded-md border border-slate-300 text-xs focus:outline-none focus:border-blue-600"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">CV Date *</label>
+                  <input
+                    type="date"
+                    value={cvDate}
+                    onChange={(e) => setCvDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-md border border-slate-300 text-xs focus:outline-none focus:border-blue-600"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Date Received *</label>
+                  <input
+                    type="date"
+                    value={cvDateReceived}
+                    onChange={(e) => setCvDateReceived(e.target.value)}
+                    className="w-full px-3 py-2 rounded-md border border-slate-300 text-xs focus:outline-none focus:border-blue-600"
+                  />
+                </div>
               </div>
             </div>
 
@@ -2507,13 +2880,13 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
               </button>
               <button
                 type="button"
-                disabled={!cvNumber.trim() || !cvDate}
+                disabled={!cvNumber.trim() || !cvDate || !cvDateReceived}
                 onClick={requestCvReleaseConfirm}
                 className="px-4 py-1.5 rounded-md bg-blue-700 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
               >
                 {cvModalGroup.isOnlineLiquidation
-                  ? 'Release CV (Mark Liquidated)'
-                  : 'Release CV & Cheque'}
+                  ? 'Receive CV (Mark Liquidated)'
+                  : 'Receive CV & Cheque'}
               </button>
             </div>
           </div>
@@ -2791,13 +3164,241 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         </div>
       )}
 
-      {/* ==================== HALF-LETTER PRINTABLE MODAL ==================== */}
+      {/* ==================== MODAL: CANCELLED RFP FULL DETAILS POPUP ==================== */}
+      {cancelledDetailGroup && (() => {
+        const ebMatch = resolveEbankingLookup(
+          snapshot?.ebankingLookups,
+          cancelledDetailGroup.expectedEbanking
+        );
+        return (
+          <div className="fixed inset-0 z-40 bg-slate-950/55 backdrop-blur-[1px] flex items-center justify-center p-4">
+            <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-5xl max-h-[90vh] flex flex-col overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-sm font-bold text-slate-900 font-mono">
+                      Cancelled RFP {cancelledDetailGroup.rfpNo}
+                    </h3>
+                    <span className="px-2 py-0.5 rounded bg-red-100 text-red-700 text-[10px] font-bold uppercase">
+                      Cancelled
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    {cancelledDetailGroup.developer || '—'} · {cancelledDetailGroup.billerSummary} ·{' '}
+                    {cancelledDetailGroup.accountCount} account line
+                    {cancelledDetailGroup.accountCount === 1 ? '' : 's'} ·{' '}
+                    <strong className="font-mono text-slate-800">
+                      {formatPesoDisplay(String(cancelledDetailGroup.totalAmount))}
+                    </strong>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCancelledDetailGroup(null)}
+                  className="p-1.5 rounded text-slate-500 hover:bg-slate-100"
+                  aria-label="Close cancelled RFP details"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 overflow-y-auto space-y-4 text-xs">
+                {/* Summary Metadata Grid */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                  <div>
+                    <div className="text-[10px] font-semibold uppercase text-slate-500">
+                      RFP Date
+                    </div>
+                    <div className="font-mono font-semibold text-slate-900 mt-0.5">
+                      {cancelledDetailGroup.rfpDate || '—'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-semibold uppercase text-slate-500">
+                      RFP Type / Mode
+                    </div>
+                    <div className="font-semibold text-slate-900 mt-0.5">
+                      {cancelledDetailGroup.payType ||
+                        (cancelledDetailGroup.expectedEbanking ? 'E-Banking' : 'Cheque')}
+                      {cancelledDetailGroup.isOnlineLiquidation ? ' (Online Liq.)' : ''}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-semibold uppercase text-slate-500">
+                      {cancelledDetailGroup.expectedEbanking
+                        ? 'E-Banking Account'
+                        : 'Check Payable To'}
+                    </div>
+                    <div className="font-semibold text-slate-900 mt-0.5 truncate">
+                      {cancelledDetailGroup.expectedEbanking
+                        ? ebMatch
+                          ? `${ebMatch.accountName} (${ebMatch.accountNo})`
+                          : cancelledDetailGroup.expectedEbanking
+                        : cancelledDetailGroup.billerSummary}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-semibold uppercase text-slate-500">
+                      Previous CV
+                    </div>
+                    <div className="font-mono text-slate-900 mt-0.5">
+                      {cancelledDetailGroup.cvNumber
+                        ? `${cancelledDetailGroup.cvNumber}${
+                            cancelledDetailGroup.cvDate ? ` · ${cancelledDetailGroup.cvDate}` : ''
+                          }${
+                            cancelledDetailGroup.cvReceivedDate
+                              ? ` · Rcvd ${cancelledDetailGroup.cvReceivedDate}`
+                              : ''
+                          }`
+                        : '—'}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Cancellation Reason Banner */}
+                <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-red-900">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-red-700">
+                    Cancellation Details
+                  </div>
+                  <div className="mt-0.5 font-medium">
+                    {cancelledDetailGroup.cancelReason || 'Cancelled'}
+                  </div>
+                </div>
+
+                {/* Complete Account Line-by-Line Table */}
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-bold text-slate-800">
+                    Complete Account Breakdown ({cancelledDetailGroup.rows.length} line
+                    {cancelledDetailGroup.rows.length === 1 ? '' : 's'})
+                  </div>
+                  <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+                    <table className="w-full text-left border-collapse text-[11px]">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase text-slate-500">
+                        <tr>
+                          <th className="px-2.5 py-2">SOA ID</th>
+                          <th className="px-2.5 py-2">Account No</th>
+                          <th className="px-2.5 py-2">Biller / Site</th>
+                          <th className="px-2.5 py-2">Period</th>
+                          <th className="px-2.5 py-2">Billing Cycle</th>
+                          <th className="px-2.5 py-2">Due Date</th>
+                          <th className="px-2.5 py-2 text-right">Cons.</th>
+                          <th className="px-2.5 py-2 text-right">Amount</th>
+                          <th className="px-2.5 py-2">Current SOA Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {cancelledDetailGroup.rows.map((r) => {
+                          const linkedSoa = r.requestId
+                            ? soaByIdMap.get(r.requestId.trim().toLowerCase())
+                            : undefined;
+                          return (
+                            <tr key={`popup-c-row-${r.rowIndex}`}>
+                              <td className="px-2.5 py-2 font-mono text-slate-600 whitespace-nowrap">
+                                {r.requestId || '—'}
+                              </td>
+                              <td className="px-2.5 py-2 font-mono font-bold text-slate-900 whitespace-nowrap">
+                                {r.accountNo || '—'}
+                              </td>
+                              <td className="px-2.5 py-2">
+                                <div className="font-medium text-slate-800">{r.biller || '—'}</div>
+                                <div className="text-[10px] text-slate-500">
+                                  {r.site || '—'} · {r.transactionType || 'Bills'}
+                                </div>
+                              </td>
+                              <td className="px-2.5 py-2 whitespace-nowrap">
+                                {r.month} {r.year}
+                              </td>
+                              <td className="px-2.5 py-2 font-mono text-[10.5px] whitespace-nowrap">
+                                {r.dateFrom || r.dateTo
+                                  ? `${r.dateFrom || '—'} → ${r.dateTo || '—'}`
+                                  : '—'}
+                              </td>
+                              <td className="px-2.5 py-2 font-mono text-[10.5px] whitespace-nowrap">
+                                {r.dueDate || '—'}
+                              </td>
+                              <td className="px-2.5 py-2 text-right tabular-nums">
+                                {r.consumption || '—'}
+                              </td>
+                              <td className="px-2.5 py-2 text-right font-mono font-semibold tabular-nums whitespace-nowrap">
+                                {formatPesoDisplay(r.rfpAmount)}
+                              </td>
+                              <td className="px-2.5 py-2 whitespace-nowrap">
+                                {linkedSoa ? (
+                                  linkedSoa.hasRfp ? (
+                                    <span className="font-semibold text-blue-700">
+                                      Re-RFP&apos;d (
+                                      {linkedSoa.matchedRfpRef || linkedSoa.lifecycleStatus})
+                                    </span>
+                                  ) : (
+                                    <span className="font-semibold text-emerald-700">
+                                      Returned to Without RFP
+                                    </span>
+                                  )
+                                ) : (
+                                  <span className="text-slate-400">No linked SOA</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+
+              <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = cancelledDetailGroup;
+                    setCancelledDetailGroup(null);
+                    setPrintableIsDraft(false);
+                    setPrintableGroup(target);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:border-blue-500 hover:text-blue-700"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  Open Print Window
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCancelledDetailGroup(null)}
+                  className="px-4 py-1.5 rounded-md bg-slate-900 text-xs font-semibold text-white hover:bg-slate-800"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ==================== OPEN PRINT WINDOW MODAL ==================== */}
       {printableGroup && snapshot && (
         <RfpPrintableModal
+          key={`${printableIsDraft ? 'draft' : 'saved'}::${printableGroup.groupKey}`}
           group={printableGroup}
           snapshot={snapshot}
           preparedBy={currentUser.fullName || currentUser.username}
-          onClose={() => setPrintableGroup(null)}
+          isDraftPreview={printableIsDraft}
+          initialTemplateId={
+            printableIsDraft
+              ? selectedRfpFormatTemplate?.id
+              : rfpFormatMap[printableGroup.rfpNo.trim().toLowerCase()]
+          }
+          onTemplateChange={(tplId) => {
+            if (printableIsDraft) {
+              setSelectedRfpFormatId(tplId);
+              setRfpFormatUserTouched(true);
+            } else if (printableGroup.rfpNo.trim()) {
+              saveRfpFormatForNo(printableGroup.rfpNo, tplId);
+            }
+          }}
+          onClose={() => {
+            setPrintableGroup(null);
+            setPrintableIsDraft(false);
+          }}
         />
       )}
     </div>

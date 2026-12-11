@@ -4,18 +4,46 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 
 ---
 
-## Planned Roadmap (3 Tracked Features)
+## Planned Roadmap (4 Tracked Features)
 
 1. **Operations Overview KPI Dashboard & Live TopBar Badges *(Parked)***
    - Upgrade `BlankWelcomeView` into an actionable Operations Overview (4 KPI cards + Priority Upcoming Due Dates table) and add live queue counts + compact Account dropdown (`Change Password` inside) to `TopBar`.
-2. **Phase 3+ Remaining Portal Modules**
+2. **Pull Migrated Bills History (`Migrated_Bills_2025`) into Account Historical Ledger & History Views**
+   - Map and pull historical utility bill records from `Migrated_Bills_2025` (once populated with live columns) into the 12-Month Account Historical Ledger printout and portal history views alongside live `SOA` and `RFP_Request` records.
+3. **Phase 3+ Remaining Portal Modules**
    - `LUT_Accnts` Account Ledger Management, Meter Reading Validation, and Tariff & Rate Computation.
-3. **Merge External Online Fund-Return Monitoring System *(Future Consideration)***
+4. **Merge External Online Fund-Return Monitoring System *(Future Consideration)***
    - Evaluate merging the external online-payment fund-return monitoring system into the portal after online liquidation CV release (kept separate for now).
 
 ---
 
 ## v1.8.0 — 2026-12-10
+
+### Refined & Optimized — Separate RFP Entries, E-Banking Account Names, Blank Sign-Offs, Cancelled Details Popup & CV Receiving `Date Received`
+- **Separate Line Item Per RFP Entry (`src/components/RfpPrintableModal.tsx`, `src/components/RfpDisbursementWorkbench.tsx`):**
+  - Updated the **Request For Payment** Cover Slip Particulars table and the Builder live format preview to render each account/SOA entry as its own separate Particulars row with its own individual Amount (never combined into a single block), adding a **`TOTAL (N Entries)`** footer row for multi-entry RFPs and individual per-entry editing in the **Edit Fields** drawer.
+- **E-Banking Uses Account Name Instead of Alias (`src/services/billingService.ts`, `src/components/RfpDisbursementWorkbench.tsx`, `src/components/RfpPrintableModal.tsx`):**
+  - Added `resolveEbankingLookup()` matching by Account Name, legacy Remark/Alias, or Account Number so every E-Banking dropdown, preview card, RFP Cover Slip (`Payee Name`, `Mode of Payment`, `E-Banking Account`), Multi-Account Summary footer, Releasing table, Cancelled Details popup, and Cancelled CSV export displays the **Account Name** (`JONATHAN MERQUIADO`, `LOUIE SARMIENTO`) rather than the alias (`EO Funds`, `ELouie Payroll`), while remaining backward-compatible with legacy saved values.
+- **Blank `Checked By` & `Approved By` Sign-Offs (`src/components/RfpPrintableModal.tsx`):**
+  - Initialized **`Checked By`** and **`Approved By`** to blank by default on both the **RFP Cover Slip** and **Multi-Account Summary** (still optionally editable in the **Edit Fields** drawer).
+- **Cancelled RFPs Full Details Popup Modal (`src/components/RfpDisbursementWorkbench.tsx`):**
+  - Replaced the inline collapsed row accordion in **`4. Cancelled RFPs`** with a dedicated **Cancelled RFP Details Popup Modal** (triggered by clicking any row or **`View Details`**), displaying full RFP metadata, Cancellation Details banner, scrollable line-by-line account breakdown with live SOA status, and direct **`Open Print Window`** / **`Close`** actions.
+- **CV Receiving with `CV Number`, `CV Date` & `Date Received` (`src/types/billing.ts`, `src/services/billingService.ts`, `src/components/RfpDisbursementWorkbench.tsx`):**
+  - Updated the **CV Receiving** modal (both Regular CV & Cheque and Online Liquidation CV Only) to capture **CV Number**, **CV Date**, and **Date Received**, automatically and safely appending the trailing `Date Received` column to `RFP_Request` via `Code.gs`'s non-destructive header sync (`syncMissingHeaders_`) and displaying both `CV:` and `Rcvd:` across Active RFPs, Cancelled RFPs, Details Popup, and CSV exports.
+- **Audit & Performance Optimizations:**
+  - Pre-indexed `CV_OR` lookup maps once per RFP print packet (`buildAccountHistoricalLedger` `preindexedCvOrByRfp`) to eliminate repeated O(N) scans on multi-account ledgers, added keyed remounting on `<RfpPrintableModal />` to guarantee clean state when switching RFPs, added `Escape`-key dismissal on the Print Window, and reset Builder format/error state cleanly on **Clear All**.
+- **Roadmap Addition:** Added **Pull Migrated Bills History (`Migrated_Bills_2025`) into Account Historical Ledger & History Views** to the tracked Planned Roadmap (now **4 planned features**).
+
+### Added — RFP Creation Sorting, Same-Developer/Same-Payee Lock, `RFP Format` Selector & Open Print Window
+- **Developer → Payee Sorting & Strict Grouping Restriction (`src/components/RfpDisbursementWorkbench.tsx`):**
+  - Sorted both **From SOA (Regular)** and **From Online Payment** creation queues strictly by **Developer → Payee → Account No** (blanks last), updating the lead column to **Developer & Payee**.
+  - Enforced a strict **same-Developer AND same-Payee** restriction per RFP: selecting the first SOA locks the batch to that Developer and Payee, displays a lock banner with a one-click **Clear Lock**, disables/dims incompatible rows, and guards **Manual SOA** auto-selection and **Create RFP** submission.
+- **`RFP Format` Selector During RFP Creation (`src/components/RfpDisbursementWorkbench.tsx`, `src/components/RfpPrintableModal.tsx`):**
+  - Added an **`RFP Format (LUT_Dropdown)`** dropdown directly inside the RFP Builder with auto-inference on first account selection, live rendered Particulars preview, and per-RFP persistence (`localStorage`) carried straight into the Print Window.
+- **Open Print Window — Separate RFP, Attachments & Attached SOA Bills Printing (`src/components/RfpPrintableModal.tsx`, `src/index.css`):**
+  - Added an **`Open Print Window`** button directly in the RFP Builder (draft preview) and **`Print Window`** buttons across **RFP & CV Releasing** and **Cancelled RFPs**.
+  - Shows both the **Request For Payment (RFP)** cover slip and all **Attachments** (Multi-Account Summary, 12-Month Account Ledgers, and **Attached SOA Bills**) with dedicated **`Print RFP`** (including right on the RFP card), separate **`Print Attachments (N)`**, **`Print Selected SOA Bills (N)`**, and **`Print All`** actions.
+  - Added a selectable left sidebar listing every attachment and an **`Attached SOA Bills`** list where each SOA bill provides **`Open Link`**, immediate **`Print File Now`**, or checkbox selection for selective batch printing.
 
 ### Added — Cancelled RFPs Historical Archive, Automatic SOA Return & Strict `Cheque` / `E-Banking` RFP Types
 - **Cancelled RFPs Historical Register (`4. Cancelled RFPs` tab in `src/components/RfpDisbursementWorkbench.tsx`, `src/services/billingService.ts`):**

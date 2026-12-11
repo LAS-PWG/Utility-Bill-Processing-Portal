@@ -489,7 +489,8 @@ html.dark .half-letter-sheet .text-neutral-700 {
     background: #ffffff !important;
   }
 
-  .rfp-print-hide {
+  .rfp-print-hide,
+  .rfp-print-excluded {
     display: none !important;
   }
 
@@ -504,7 +505,7 @@ html.dark .half-letter-sheet .text-neutral-700 {
     break-after: page;
   }
 
-  .half-letter-sheet:last-child {
+  .half-letter-sheet:last-of-type {
     page-break-after: auto;
     break-after: auto;
   }
