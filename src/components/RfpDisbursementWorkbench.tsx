@@ -1,0 +1,2216 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowRightLeft,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  CreditCard,
+  Download,
+  FilePlus2,
+  FileText,
+  Landmark,
+  Plus,
+  Printer,
+  Receipt,
+  RefreshCw,
+  Search,
+  Trash2,
+  X,
+  XCircle,
+} from 'lucide-react';
+import {
+  BillingWorkspaceSnapshot,
+  CreateRfpLineInput,
+  EncodeOrEntryInput,
+  OnlinePaymentRecord,
+  RfpBatchGroup,
+  SOA_MONTH_OPTIONS,
+  SoaFormValues,
+  SoaRecord,
+} from '../types/billing';
+import { ConfirmDialogState, PortalUser } from '../types/portal';
+import {
+  appendSoaRecord,
+  cancelRfpBatch,
+  createRfpBatch,
+  encodeCvOrReceipts,
+  fetchBillingWorkspaceSnapshot,
+  formatPesoDisplay,
+  generateManualSoaId,
+  generateNextRfpNumber,
+  getCachedBillingSnapshot,
+  isMovedToChequeStatus,
+  isPaidOnlineStatus,
+  moveOnlinePaymentToCheque,
+  normalizeAccountKey,
+  parseMoneyNumber,
+  patchSnapshotAfterAppendSoa,
+  patchSnapshotAfterUpdateOnlinePayment,
+  releaseCvAndCheque,
+  releaseOnlineLiquidationCv,
+  todayIsoDate,
+} from '../services/billingService';
+import { DatabaseConfig } from '../services/sheetsDatabase';
+import { RfpPrintableModal } from './RfpPrintableModal';
+import { ToastBanner } from './ToastBanner';
+
+interface RfpDisbursementWorkbenchProps {
+  currentUser: PortalUser;
+  dbConfig: DatabaseConfig;
+  onRequestConfirm: (dialog: ConfirmDialogState) => void;
+  initialSnapshot?: BillingWorkspaceSnapshot | null;
+  onSnapshotUpdated?: (snapshot: BillingWorkspaceSnapshot) => void;
+}
+
+type WorkbenchTab = 'create' | 'releasing' | 'or_register';
+type CreateSource = 'soa_regular' | 'online_liquidation';
+type StageFilter =
+  | 'ALL'
+  | 'Pending CV'
+  | 'Cheque Released'
+  | 'Paid'
+  | 'Paid & Liquidated'
+  | 'ONLINE'
+  | 'REGULAR'
+  | 'Cancelled';
+
+const RECEIPT_TYPES = [
+  'Official Receipt',
+  'Collection Receipt',
+  'Acknowledgment Receipt',
+  'Utility Validation Slip',
+  'Bank Payment Slip',
+  'Other Receipt',
+] as const;
+
+function getStageTextTone(stage: string): string {
+  switch (stage) {
+    case 'Paid & Liquidated':
+    case 'Paid':
+      return 'text-emerald-700 font-semibold';
+    case 'Cheque Released':
+      return 'text-blue-700 font-semibold';
+    case 'Cancelled':
+      return 'text-red-700 font-semibold';
+    default:
+      return 'text-amber-700 font-semibold';
+  }
+}
+
+export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> = ({
+  currentUser,
+  dbConfig,
+  onRequestConfirm,
+  initialSnapshot,
+  onSnapshotUpdated,
+}) => {
+  const [snapshot, setSnapshot] = useState<BillingWorkspaceSnapshot | null>(
+    () => initialSnapshot || getCachedBillingSnapshot(dbConfig)
+  );
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+
+  const [activeTab, setActiveTab] = useState<WorkbenchTab>('create');
+
+  // --- TAB 1: CREATE RFP STATE ---
+  const [createSource, setCreateSource] = useState<CreateSource>('soa_regular');
+  const [sourceSearch, setSourceSearch] = useState('');
+  const [onlinePaidOnly, setOnlinePaidOnly] = useState(false);
+  const [selectedLines, setSelectedLines] = useState<CreateRfpLineInput[]>([]);
+  const [rfpNo, setRfpNo] = useState('');
+  const [rfpDate, setRfpDate] = useState(() => todayIsoDate());
+  const [rfpPayType, setRfpPayType] = useState('Cheque');
+
+  // Manual SOA Modal state
+  const [manualSoaOpen, setManualSoaOpen] = useState(false);
+  const [manualSoaForm, setManualSoaForm] = useState<SoaFormValues>({
+    soaId: '',
+    type: 'Bills',
+    year: String(new Date().getFullYear()),
+    month: SOA_MONTH_OPTIONS[new Date().getMonth()],
+    accountNo: '',
+    payee: '',
+    site: '',
+    dateSubmitted: todayIsoDate(),
+    link: '',
+    developer: '',
+    from: '',
+    to: '',
+    dueDate: '',
+    gracePeriod: '',
+    consumption: '',
+    arrear: '',
+    currentDue: '',
+    amountBeforeDue: '',
+    totalDue: '',
+  });
+
+  // --- TAB 2: RFP & CV RELEASING STATE ---
+  const [stageFilter, setStageFilter] = useState<StageFilter>('ALL');
+  const [rfpSearch, setRfpSearch] = useState('');
+  const [expandedGroupKeys, setExpandedGroupKeys] = useState<Record<string, boolean>>({});
+  const [printableGroup, setPrintableGroup] = useState<RfpBatchGroup | null>(null);
+
+  // Release CV Modal (handles both Regular CV & Cheque and Online Liquidation CV Only)
+  const [cvModalGroup, setCvModalGroup] = useState<RfpBatchGroup | null>(null);
+  const [cvNumber, setCvNumber] = useState('');
+  const [cvDate, setCvDate] = useState(() => todayIsoDate());
+
+  // Encode OR / Receipts Modal
+  const [orModalGroup, setOrModalGroup] = useState<RfpBatchGroup | null>(null);
+  const [orEntries, setOrEntries] = useState<EncodeOrEntryInput[]>([]);
+
+  // --- TAB 3: OR REGISTER STATE ---
+  const [orSearch, setOrSearch] = useState('');
+
+  const syncWorkspace = useCallback(
+    async (forceRefresh = false) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const fresh = await fetchBillingWorkspaceSnapshot(dbConfig, undefined, { forceRefresh });
+        setSnapshot(fresh);
+        onSnapshotUpdated?.(fresh);
+        setRfpNo((prev) => prev || generateNextRfpNumber(fresh));
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Unable to load operational billing data.');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [dbConfig, onSnapshotUpdated]
+  );
+
+  useEffect(() => {
+    if (!snapshot) {
+      void syncWorkspace(false);
+    } else if (!rfpNo) {
+      setRfpNo(generateNextRfpNumber(snapshot));
+    }
+  }, [snapshot, rfpNo, syncWorkspace]);
+
+  // Switch source cleanly (prevent mixing regular & online liquidation in the same RFP batch)
+  const handleSwitchCreateSource = (next: CreateSource) => {
+    if (next === createSource) return;
+    setCreateSource(next);
+    setSelectedLines([]);
+    setRfpPayType(next === 'online_liquidation' ? 'Online Liquidation' : 'Cheque');
+  };
+
+  // Eligible Regular SOAs (not cancelled, no active RFP, not currently active in Online_Payment)
+  const eligibleRegularSoas = useMemo(() => {
+    if (!snapshot) return [];
+    const q = sourceSearch.trim().toLowerCase();
+    return snapshot.soaWithoutRfp.filter((soa) => {
+      if (soa.isCancelled || soa.hasRfp || soa.isInOnlinePayment) return false;
+      if (!q) return true;
+      return (
+        soa.soaId.toLowerCase().includes(q) ||
+        soa.accountNo.toLowerCase().includes(q) ||
+        soa.payee.toLowerCase().includes(q) ||
+        soa.developer.toLowerCase().includes(q) ||
+        soa.site.toLowerCase().includes(q) ||
+        soa.month.toLowerCase().includes(q)
+      );
+    });
+  }, [snapshot, sourceSearch]);
+
+  // Lookup map of active RFP SOA IDs so we don't offer already-RFP'd Online Payments
+  const activeRfpSoaIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of snapshot?.rfpAll || []) {
+      if (!r.isCancelled && r.requestId) {
+        set.add(r.requestId.trim().toLowerCase());
+      }
+    }
+    return set;
+  }, [snapshot]);
+
+  const soaByIdMap = useMemo(() => {
+    const map = new Map<string, SoaRecord>();
+    for (const s of snapshot?.soaAll || []) {
+      if (s.soaId) map.set(s.soaId.trim().toLowerCase(), s);
+    }
+    return map;
+  }, [snapshot]);
+
+  // Eligible Online Payment records for Liquidation RFP
+  const eligibleOnlinePayments = useMemo(() => {
+    if (!snapshot) return [];
+    const q = sourceSearch.trim().toLowerCase();
+    return snapshot.onlinePaymentRows.filter((op) => {
+      if (isMovedToChequeStatus(op.status)) return false;
+      const stLow = (op.status || '').toLowerCase();
+      if (stLow.includes('liquidat') || stLow.includes('rfp created')) return false;
+      if (op.soaId && activeRfpSoaIds.has(op.soaId.trim().toLowerCase())) return false;
+      if (onlinePaidOnly && !isPaidOnlineStatus(op.status)) return false;
+      if (!q) return true;
+      return (
+        op.soaId.toLowerCase().includes(q) ||
+        op.accountNo.toLowerCase().includes(q) ||
+        op.payee.toLowerCase().includes(q) ||
+        op.developer.toLowerCase().includes(q) ||
+        op.month.toLowerCase().includes(q) ||
+        op.status.toLowerCase().includes(q)
+      );
+    });
+  }, [snapshot, sourceSearch, activeRfpSoaIds, onlinePaidOnly]);
+
+  const selectedKeySet = useMemo(
+    () =>
+      new Set(
+        selectedLines.map((l) => `${l.soaId.toLowerCase()}|${normalizeAccountKey(l.accountNo)}`)
+      ),
+    [selectedLines]
+  );
+
+  const toggleSelectSoa = (soa: SoaRecord) => {
+    const key = `${soa.soaId.toLowerCase()}|${normalizeAccountKey(soa.accountNo)}`;
+    if (selectedKeySet.has(key)) {
+      setSelectedLines((prev) =>
+        prev.filter((l) => `${l.soaId.toLowerCase()}|${normalizeAccountKey(l.accountNo)}` !== key)
+      );
+      return;
+    }
+    const line: CreateRfpLineInput = {
+      soaId: soa.soaId,
+      accountNo: soa.accountNo,
+      year: soa.year,
+      month: soa.month,
+      transactionType: soa.type || 'Bills',
+      biller: soa.payee,
+      site: soa.site,
+      developer: soa.developer,
+      submitted: soa.dateSubmitted,
+      link: soa.link,
+      dateFrom: soa.from,
+      dateTo: soa.to,
+      dueDate: soa.dueDate,
+      consumption: soa.consumption,
+      amount: soa.totalDue || soa.currentDue || '',
+    };
+    setSelectedLines((prev) => [...prev, line]);
+  };
+
+  const toggleSelectOnline = (op: OnlinePaymentRecord) => {
+    const key = `${op.soaId.toLowerCase()}|${normalizeAccountKey(op.accountNo)}`;
+    if (selectedKeySet.has(key)) {
+      setSelectedLines((prev) =>
+        prev.filter((l) => `${l.soaId.toLowerCase()}|${normalizeAccountKey(l.accountNo)}` !== key)
+      );
+      return;
+    }
+    const matchedSoa = op.soaId ? soaByIdMap.get(op.soaId.trim().toLowerCase()) : undefined;
+    const line: CreateRfpLineInput = {
+      soaId: op.soaId,
+      accountNo: op.accountNo,
+      year: op.year,
+      month: op.month,
+      transactionType: op.type || matchedSoa?.type || 'Bills',
+      biller: op.payee || matchedSoa?.payee || '',
+      site: matchedSoa?.site || '',
+      developer: op.developer || matchedSoa?.developer || '',
+      submitted: matchedSoa?.dateSubmitted || op.dateAdded || '',
+      link: op.link || matchedSoa?.link || '',
+      dateFrom: matchedSoa?.from || '',
+      dateTo: matchedSoa?.to || '',
+      dueDate: op.dueDate || matchedSoa?.dueDate || '',
+      consumption: matchedSoa?.consumption || '',
+      amount: op.totalDue || op.amountBeforeDue || matchedSoa?.totalDue || '',
+      onlinePaymentRowIndex: op.rowIndex,
+    };
+    setSelectedLines((prev) => [...prev, line]);
+  };
+
+  const selectedDevelopers = useMemo(
+    () => Array.from(new Set(selectedLines.map((l) => l.developer.trim()).filter(Boolean))),
+    [selectedLines]
+  );
+
+  const selectedTotal = useMemo(
+    () => selectedLines.reduce((sum, l) => sum + (parseMoneyNumber(l.amount) ?? 0), 0),
+    [selectedLines]
+  );
+
+  // Filtered RFP Groups (Tab 2)
+  const filteredRfpGroups = useMemo(() => {
+    if (!snapshot) return [];
+    const q = rfpSearch.trim().toLowerCase();
+    return snapshot.rfpGroups.filter((g) => {
+      if (stageFilter === 'ONLINE' && !g.isOnlineLiquidation) return false;
+      if (stageFilter === 'REGULAR' && g.isOnlineLiquidation) return false;
+      if (
+        stageFilter !== 'ALL' &&
+        stageFilter !== 'ONLINE' &&
+        stageFilter !== 'REGULAR' &&
+        g.stage !== stageFilter
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        g.rfpNo.toLowerCase().includes(q) ||
+        g.developer.toLowerCase().includes(q) ||
+        g.billerSummary.toLowerCase().includes(q) ||
+        g.cvNumber.toLowerCase().includes(q) ||
+        g.rows.some(
+          (r) =>
+            r.accountNo.toLowerCase().includes(q) ||
+            r.requestId.toLowerCase().includes(q) ||
+            r.site.toLowerCase().includes(q)
+        )
+      );
+    });
+  }, [snapshot, stageFilter, rfpSearch]);
+
+  // Filtered OR Register (Tab 3)
+  const filteredOrRecords = useMemo(() => {
+    if (!snapshot) return [];
+    const q = orSearch.trim().toLowerCase();
+    return snapshot.cvOrAll.filter((r) => {
+      if (!q) return true;
+      return (
+        r.developer.toLowerCase().includes(q) ||
+        r.rfpNo.toLowerCase().includes(q) ||
+        r.cvNo.toLowerCase().includes(q) ||
+        r.receiptType.toLowerCase().includes(q) ||
+        r.accountNo.toLowerCase().includes(q) ||
+        r.receiptNo.toLowerCase().includes(q)
+      );
+    });
+  }, [snapshot, orSearch]);
+
+  // KPIs
+  const kpis = useMemo(() => {
+    const groups = snapshot?.rfpGroups || [];
+    let pendingCv = 0;
+    let chequeReleased = 0;
+    let paidRegular = 0;
+    let paidLiquidated = 0;
+    for (const g of groups) {
+      if (g.stage === 'Pending CV') pendingCv += 1;
+      else if (g.stage === 'Cheque Released') chequeReleased += 1;
+      else if (g.stage === 'Paid') paidRegular += 1;
+      else if (g.stage === 'Paid & Liquidated') paidLiquidated += 1;
+    }
+    return {
+      readyRegular: eligibleRegularSoas.length,
+      readyOnline: eligibleOnlinePayments.length,
+      pendingCv,
+      chequeReleased,
+      paidRegular,
+      paidLiquidated,
+    };
+  }, [snapshot, eligibleRegularSoas.length, eligibleOnlinePayments.length]);
+
+  /* ======================= ACTION HANDLERS ======================= */
+
+  const handleOpenManualSoa = () => {
+    const existingIds = new Set(
+      (snapshot?.soaAll || []).map((s) => s.soaId.trim().toLowerCase()).filter(Boolean)
+    );
+    const yr = String(new Date().getFullYear());
+    const mo = SOA_MONTH_OPTIONS[new Date().getMonth()];
+    setManualSoaForm({
+      soaId: generateManualSoaId(existingIds, yr, mo),
+      type: snapshot?.transactionTypes[0] || 'Bills',
+      year: yr,
+      month: mo,
+      accountNo: '',
+      payee: '',
+      site: '',
+      dateSubmitted: todayIsoDate(),
+      link: '',
+      developer: '',
+      from: '',
+      to: '',
+      dueDate: '',
+      gracePeriod: '',
+      consumption: '',
+      arrear: '',
+      currentDue: '',
+      amountBeforeDue: '',
+      totalDue: '',
+    });
+    setManualSoaOpen(true);
+  };
+
+  const handleManualAccountLookup = (val: string) => {
+    const found = snapshot?.accountLookups.find(
+      (a) =>
+        normalizeAccountKey(a.accountNo) === normalizeAccountKey(val) ||
+        a.compositeAccount.toLowerCase() === val.trim().toLowerCase()
+    );
+    setManualSoaForm((prev) => ({
+      ...prev,
+      accountNo: val,
+      payee: found?.payee || prev.payee,
+      site: found?.site || prev.site,
+      developer: found?.developer || prev.developer,
+    }));
+  };
+
+  const requestSaveManualSoaConfirm = () => {
+    if (!snapshot) return;
+    onRequestConfirm({
+      title: 'Save Manual SOA',
+      description: `Append manual SOA ${manualSoaForm.soaId} for Account ${manualSoaForm.accountNo} (${manualSoaForm.month} ${manualSoaForm.year}, ${formatPesoDisplay(manualSoaForm.totalDue)}) to the SOA sheet?`,
+      details: [
+        'Target: Utility Bill V2027 / SOA',
+        `SOA ID: ${manualSoaForm.soaId} · Account: ${manualSoaForm.accountNo}`,
+        `Period: ${manualSoaForm.month} ${manualSoaForm.year} · Total Due: ${formatPesoDisplay(manualSoaForm.totalDue)}`,
+      ],
+      confirmLabel: 'Save SOA',
+      tone: 'primary',
+      onConfirm: async () => {
+        setBusy(true);
+        setError(null);
+        try {
+          const { rowIndex } = await appendSoaRecord(
+            dbConfig,
+            manualSoaForm,
+            undefined,
+            snapshot.soaHeaders
+          );
+          const patched = patchSnapshotAfterAppendSoa(dbConfig, snapshot, manualSoaForm, rowIndex);
+          setSnapshot(patched);
+          onSnapshotUpdated?.(patched);
+
+          if (createSource === 'soa_regular') {
+            setSelectedLines((prev) => [
+              ...prev,
+              {
+                soaId: manualSoaForm.soaId.trim(),
+                accountNo: manualSoaForm.accountNo.trim(),
+                year: manualSoaForm.year,
+                month: manualSoaForm.month,
+                transactionType: manualSoaForm.type || 'Bills',
+                biller: manualSoaForm.payee.trim(),
+                site: manualSoaForm.site.trim(),
+                developer: manualSoaForm.developer.trim(),
+                submitted: manualSoaForm.dateSubmitted,
+                link: manualSoaForm.link.trim(),
+                dateFrom: manualSoaForm.from,
+                dateTo: manualSoaForm.to,
+                dueDate: manualSoaForm.dueDate,
+                consumption: manualSoaForm.consumption.trim(),
+                amount: manualSoaForm.totalDue || manualSoaForm.currentDue || '',
+              },
+            ]);
+          }
+
+          setManualSoaOpen(false);
+          setStatusNotice(
+            `Manual SOA ${manualSoaForm.soaId} added to SOA tab and selected for RFP.`
+          );
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Failed to add manual SOA.');
+          throw err;
+        } finally {
+          setBusy(false);
+        }
+      },
+    });
+  };
+
+  const requestMoveOnlineToChequeConfirm = (target: OnlinePaymentRecord) => {
+    if (!snapshot) return;
+    onRequestConfirm({
+      title: 'Move Online Payment to Regular Cheque',
+      description: `Move ${target.soaId || target.accountNo} (${target.payee}) from Online_Payment back to Regular Cheque? Its Online_Payment status will be set to "Moved to Cheque" and it will immediately reappear under From SOA (Regular).`,
+      details: [
+        `Target: Utility Bill V2027 / Online_Payment (Row #${target.rowIndex})`,
+        `Account: ${target.accountNo} · ${target.month} ${target.year}`,
+        `Amount: ${formatPesoDisplay(target.totalDue || target.amountBeforeDue)} · New Status: Moved to Cheque`,
+      ],
+      confirmLabel: 'Move to Cheque',
+      tone: 'primary',
+      onConfirm: async () => {
+        setBusy(true);
+        setError(null);
+        try {
+          await moveOnlinePaymentToCheque(
+            dbConfig,
+            target,
+            snapshot.onlinePaymentHeaders,
+            currentUser.username
+          );
+          const patched = patchSnapshotAfterUpdateOnlinePayment(
+            dbConfig,
+            snapshot,
+            target.rowIndex,
+            { payType: 'Cheque', status: 'Moved to Cheque' }
+          );
+          setSnapshot(patched);
+          onSnapshotUpdated?.(patched);
+          setSelectedLines((prev) =>
+            prev.filter((l) => l.onlinePaymentRowIndex !== target.rowIndex)
+          );
+          setStatusNotice(
+            `Moved ${target.soaId || target.accountNo} to Regular Cheque — it is now available in From SOA (Regular).`
+          );
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Unable to move online payment to cheque.');
+          throw err;
+        } finally {
+          setBusy(false);
+        }
+      },
+    });
+  };
+
+  const requestCreateRfpConfirm = () => {
+    if (!snapshot || selectedLines.length === 0 || !rfpNo.trim()) return;
+    const createdRfpNo = rfpNo.trim();
+    const linesToWrite = [...selectedLines];
+    const sourceKind = createSource;
+    const payTypeToWrite = rfpPayType;
+    const rfpDateToWrite = rfpDate;
+
+    onRequestConfirm({
+      title: `Create ${sourceKind === 'online_liquidation' ? 'Online Liquidation' : 'Regular'} RFP ${createdRfpNo}`,
+      description: `Write ${linesToWrite.length} account line(s) totaling ${formatPesoDisplay(String(selectedTotal))} to RFP_Request under ${createdRfpNo}? ${
+        sourceKind === 'online_liquidation'
+          ? 'Linked Online_Payment rows will also be tagged RFP Created.'
+          : ''
+      }`,
+      details: [
+        `Target: Utility Bill V2027 / RFP_Request${sourceKind === 'online_liquidation' ? ' + Online_Payment' : ''}`,
+        `RFP No: ${createdRfpNo} · Date: ${rfpDateToWrite} · Pay Type: ${payTypeToWrite}`,
+        `Accounts: ${linesToWrite.length} · Combined Total: ${formatPesoDisplay(String(selectedTotal))}`,
+      ],
+      confirmLabel: 'Create RFP',
+      tone: 'primary',
+      onConfirm: async () => {
+        setBusy(true);
+        setError(null);
+        try {
+          await createRfpBatch(
+            dbConfig,
+            {
+              rfpNo: createdRfpNo,
+              rfpDate: rfpDateToWrite,
+              payType: payTypeToWrite,
+              sourceKind,
+              lines: linesToWrite,
+            },
+            snapshot,
+            currentUser.username
+          );
+          setSelectedLines([]);
+
+          const fresh = await fetchBillingWorkspaceSnapshot(dbConfig, undefined, {
+            forceRefresh: true,
+          });
+          setSnapshot(fresh);
+          onSnapshotUpdated?.(fresh);
+          setRfpNo(generateNextRfpNumber(fresh));
+          setActiveTab('releasing');
+
+          const newlyCreatedGroup = fresh.rfpGroups.find(
+            (g) => g.rfpNo.trim().toLowerCase() === createdRfpNo.toLowerCase()
+          );
+          if (newlyCreatedGroup) {
+            setPrintableGroup(newlyCreatedGroup);
+          }
+
+          setStatusNotice(
+            `Created ${sourceKind === 'online_liquidation' ? 'Online Liquidation' : 'Regular'} RFP ${createdRfpNo} (${linesToWrite.length} account${linesToWrite.length > 1 ? 's' : ''}). Half-letter print packet is ready.`
+          );
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Failed to create RFP.');
+          throw err;
+        } finally {
+          setBusy(false);
+        }
+      },
+    });
+  };
+
+  const openCvModal = (group: RfpBatchGroup) => {
+    setCvModalGroup(group);
+    setCvNumber(group.cvNumber || '');
+    setCvDate(group.cvDate || todayIsoDate());
+  };
+
+  const requestCvReleaseConfirm = () => {
+    if (!snapshot || !cvModalGroup || !cvNumber.trim()) return;
+    const targetGroup = cvModalGroup;
+    const trimmedCv = cvNumber.trim();
+    const selectedDate = cvDate;
+
+    onRequestConfirm({
+      title: targetGroup.isOnlineLiquidation
+        ? `Release Online Liquidation CV ${trimmedCv}`
+        : `Release CV ${trimmedCv} & Cheque`,
+      description: targetGroup.isOnlineLiquidation
+        ? `Record CV ${trimmedCv} (${selectedDate}) on ${targetGroup.rfpNo} (CV Only, no cheque) and tag ${targetGroup.accountCount} SOA(s) as Paid & Liquidated?`
+        : `Record CV ${trimmedCv} (${selectedDate}) & Cheque release on ${targetGroup.rfpNo} and tag ${targetGroup.accountCount} SOA(s) as Cheque Released?`,
+      details: [
+        `Target: Utility Bill V2027 / RFP_Request${targetGroup.isOnlineLiquidation ? ' + Online_Payment' : ''}`,
+        `RFP: ${targetGroup.rfpNo} · CV: ${trimmedCv} · Date: ${selectedDate}`,
+        `Accounts: ${targetGroup.accountCount} · Total: ${formatPesoDisplay(String(targetGroup.totalAmount))}`,
+      ],
+      confirmLabel: targetGroup.isOnlineLiquidation ? 'Release CV' : 'Release CV & Cheque',
+      tone: 'primary',
+      onConfirm: async () => {
+        setBusy(true);
+        setError(null);
+        try {
+          if (targetGroup.isOnlineLiquidation) {
+            await releaseOnlineLiquidationCv(
+              dbConfig,
+              targetGroup,
+              trimmedCv,
+              selectedDate,
+              snapshot,
+              currentUser.username
+            );
+          } else {
+            await releaseCvAndCheque(
+              dbConfig,
+              targetGroup,
+              trimmedCv,
+              selectedDate,
+              snapshot,
+              currentUser.username
+            );
+          }
+          setCvModalGroup(null);
+
+          const fresh = await fetchBillingWorkspaceSnapshot(dbConfig, undefined, {
+            forceRefresh: true,
+          });
+          setSnapshot(fresh);
+          onSnapshotUpdated?.(fresh);
+
+          setStatusNotice(
+            targetGroup.isOnlineLiquidation
+              ? `Released CV ${trimmedCv} for Online Liquidation ${targetGroup.rfpNo} — tagged Paid & Liquidated.`
+              : `Released CV ${trimmedCv} & Cheque for ${targetGroup.rfpNo} — tagged Cheque Released.`
+          );
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Failed to release CV.');
+          throw err;
+        } finally {
+          setBusy(false);
+        }
+      },
+    });
+  };
+
+  const openOrModal = (group: RfpBatchGroup) => {
+    setOrModalGroup(group);
+    const initialRows: EncodeOrEntryInput[] = group.rows.map((r) => ({
+      accountNo: r.accountNo,
+      receiptType: 'Official Receipt',
+      receiptNo: '',
+      receiptDate: todayIsoDate(),
+      amount: r.rfpAmount || '',
+    }));
+    setOrEntries(
+      initialRows.length > 0
+        ? initialRows
+        : [
+            {
+              accountNo: '',
+              receiptType: 'Official Receipt',
+              receiptNo: '',
+              receiptDate: todayIsoDate(),
+              amount: '',
+            },
+          ]
+    );
+  };
+
+  const requestOrEncodeConfirm = () => {
+    if (!snapshot || !orModalGroup) return;
+    const validReceipts = orEntries.filter(
+      (r) => r.receiptType.trim() || r.receiptNo.trim() || r.receiptDate.trim()
+    );
+    if (validReceipts.length === 0) {
+      setError('Add at least one receipt row with a receipt type and date.');
+      return;
+    }
+    const targetGroup = orModalGroup;
+
+    onRequestConfirm({
+      title: `Encode ${validReceipts.length} Receipt(s) for ${targetGroup.rfpNo}`,
+      description: `Append ${validReceipts.length} receipt row(s) to CV_OR and tag ${targetGroup.rfpNo} (${targetGroup.accountCount} account(s)) as Paid?`,
+      details: [
+        'Target: Utility Bill V2027 / CV_OR + RFP_Request',
+        `RFP: ${targetGroup.rfpNo} · CV: ${targetGroup.cvNumber || '—'}`,
+        `Receipts to append: ${validReceipts.length}`,
+      ],
+      confirmLabel: 'Save OR & Mark Paid',
+      tone: 'primary',
+      onConfirm: async () => {
+        setBusy(true);
+        setError(null);
+        try {
+          const res = await encodeCvOrReceipts(
+            dbConfig,
+            targetGroup,
+            validReceipts,
+            snapshot,
+            currentUser.username
+          );
+          setOrModalGroup(null);
+
+          const fresh = await fetchBillingWorkspaceSnapshot(dbConfig, undefined, {
+            forceRefresh: true,
+          });
+          setSnapshot(fresh);
+          onSnapshotUpdated?.(fresh);
+
+          setStatusNotice(
+            `Encoded ${res.createdCount} receipt(s) into CV_OR for ${targetGroup.rfpNo} — SOA tagged Paid.`
+          );
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Failed to encode OR / Receipts.');
+          throw err;
+        } finally {
+          setBusy(false);
+        }
+      },
+    });
+  };
+
+  const requestCancelRfpConfirm = (group: RfpBatchGroup) => {
+    if (!snapshot) return;
+    onRequestConfirm({
+      title: `Cancel RFP ${group.rfpNo}`,
+      description: `Mark ${group.rfpNo} (${group.accountCount} row(s)) as Cancelled in RFP_Request? Linked SOAs will become eligible for re-processing.`,
+      details: [
+        'Target: Utility Bill V2027 / RFP_Request',
+        `RFP: ${group.rfpNo} · Developer: ${group.developer || '—'}`,
+        `Accounts affected: ${group.accountCount} · Total: ${formatPesoDisplay(String(group.totalAmount))}`,
+      ],
+      confirmLabel: 'Cancel RFP',
+      tone: 'danger',
+      onConfirm: async () => {
+        setBusy(true);
+        setError(null);
+        try {
+          await cancelRfpBatch(dbConfig, group, snapshot, currentUser.username);
+          const fresh = await fetchBillingWorkspaceSnapshot(dbConfig, undefined, {
+            forceRefresh: true,
+          });
+          setSnapshot(fresh);
+          onSnapshotUpdated?.(fresh);
+          setStatusNotice(
+            `Cancelled RFP ${group.rfpNo}. Linked SOAs are unlocked for re-processing.`
+          );
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Failed to cancel RFP.');
+          throw err;
+        } finally {
+          setBusy(false);
+        }
+      },
+    });
+  };
+
+  const handleExportOrCsv = () => {
+    if (filteredOrRecords.length === 0) return;
+    const headers = ['Developer', 'RFP No', 'CV No', 'CV Date', 'Receipt Type / Details', 'Receipt Date'];
+    const esc = (v: string) => (/[",\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
+    const lines = [
+      headers.join(','),
+      ...filteredOrRecords.map((r) =>
+        [r.developer, r.rfpNo, r.cvNo, r.cvDate, r.receiptType, r.receiptDate].map(esc).join(',')
+      ),
+    ];
+    const blob = new Blob([lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `cv-or-register-${todayIsoDate()}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="max-w-[1600px] mx-auto px-4 sm:px-6 py-5 space-y-4">
+      <ToastBanner message={statusNotice} onDismiss={() => setStatusNotice(null)} />
+
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-2">
+            <Landmark className="w-5 h-5 text-blue-700" />
+            <h1 className="text-xl font-bold tracking-tight text-slate-900">
+              RFP, CV &amp; OR Disbursement
+            </h1>
+          </div>
+          <p className="text-xs text-slate-600 mt-0.5">
+            Create single or multi-account RFPs from SOA or Online Payments, release CV/Cheques, encode multiple ORs in{' '}
+            <span className="font-mono">CV_OR</span>, and print half-letter ledgers &amp; summaries.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center rounded-md border border-slate-200 bg-white p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setActiveTab('create')}
+              className={`px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
+                activeTab === 'create'
+                  ? 'bg-blue-700 text-white'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+              }`}
+            >
+              1. Create RFP
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('releasing')}
+              className={`px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
+                activeTab === 'releasing'
+                  ? 'bg-blue-700 text-white'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+              }`}
+            >
+              2. RFP &amp; CV Releasing ({snapshot?.rfpGroups.length ?? 0})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('or_register')}
+              className={`px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
+                activeTab === 'or_register'
+                  ? 'bg-blue-700 text-white'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+              }`}
+            >
+              3. OR Register ({snapshot?.cvOrAll.length ?? 0})
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void syncWorkspace(true)}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            Sync Sheets
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 flex items-start gap-2.5">
+          <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {/* Pipeline KPI Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+        <div className="rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
+          <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+            SOA Ready (Cheque)
+          </div>
+          <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
+            {kpis.readyRegular}
+          </div>
+        </div>
+        <div className="rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
+          <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+            Online Liquidation Queue
+          </div>
+          <div className="text-lg font-bold text-blue-700 tabular-nums mt-0.5">
+            {kpis.readyOnline}
+          </div>
+        </div>
+        <div className="rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
+          <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+            RFPs Pending CV
+          </div>
+          <div className="text-lg font-bold text-amber-700 tabular-nums mt-0.5">
+            {kpis.pendingCv}
+          </div>
+        </div>
+        <div className="rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
+          <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+            Cheque Released (For OR)
+          </div>
+          <div className="text-lg font-bold text-blue-700 tabular-nums mt-0.5">
+            {kpis.chequeReleased}
+          </div>
+        </div>
+        <div className="rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
+          <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+            Paid (OR Encoded)
+          </div>
+          <div className="text-lg font-bold text-emerald-700 tabular-nums mt-0.5">
+            {kpis.paidRegular}
+          </div>
+        </div>
+        <div className="rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
+          <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+            Paid &amp; Liquidated
+          </div>
+          <div className="text-lg font-bold text-emerald-700 tabular-nums mt-0.5">
+            {kpis.paidLiquidated}
+          </div>
+        </div>
+      </div>
+
+      {/* ==================== TAB 1: CREATE RFP ==================== */}
+      {activeTab === 'create' && (
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+          {/* Left 7 cols: Source Picker (SOA Regular vs Online Payment Liquidation) */}
+          <div className="xl:col-span-7 rounded-xl border border-slate-200 bg-white overflow-hidden">
+            <div className="p-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2.5 bg-slate-50/70">
+              <div className="inline-flex rounded-md border border-slate-200 bg-white p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => handleSwitchCreateSource('soa_regular')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
+                    createSource === 'soa_regular'
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  From SOA (Regular · {eligibleRegularSoas.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSwitchCreateSource('online_liquidation')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
+                    createSource === 'online_liquidation'
+                      ? 'bg-blue-700 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <CreditCard className="w-3.5 h-3.5" />
+                  From Online Payment ({eligibleOnlinePayments.length})
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {createSource === 'soa_regular' ? (
+                  <button
+                    type="button"
+                    onClick={handleOpenManualSoa}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-emerald-700 text-xs font-semibold text-white hover:bg-emerald-800 whitespace-nowrap"
+                  >
+                    <FilePlus2 className="w-3.5 h-3.5" />
+                    Manual SOA
+                  </button>
+                ) : (
+                  <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={onlinePaidOnly}
+                      onChange={(e) => setOnlinePaidOnly(e.target.checked)}
+                      className="rounded border-slate-300"
+                    />
+                    Paid Only
+                  </label>
+                )}
+              </div>
+            </div>
+
+            <div className="p-3 border-b border-slate-200 flex items-center gap-2">
+              <div className="relative flex-1">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={sourceSearch}
+                  onChange={(e) => setSourceSearch(e.target.value)}
+                  placeholder={
+                    createSource === 'soa_regular'
+                      ? 'Filter SOAs by Account No, Biller, Developer, Site, Month...'
+                      : 'Filter Online Payments by Account No, Payee, Developer, Status...'
+                  }
+                  className="w-full pl-8 pr-3 py-1.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-600"
+                />
+              </div>
+              {createSource === 'online_liquidation' && (
+                <span className="text-[11px] text-slate-500 hidden sm:inline">
+                  Need cheque instead? Click <strong>To Cheque</strong> on any row.
+                </span>
+              )}
+            </div>
+
+            <div className="overflow-x-auto max-h-[60vh]">
+              {createSource === 'soa_regular' ? (
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                    <tr>
+                      <th className="px-3 py-2 w-8"></th>
+                      <th className="px-2.5 py-2">Account / SOA</th>
+                      <th className="px-2.5 py-2">Biller &amp; Developer</th>
+                      <th className="px-2.5 py-2">Period</th>
+                      <th className="px-2.5 py-2">Due Date</th>
+                      <th className="px-2.5 py-2 text-right">Total Due</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {eligibleRegularSoas.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
+                          No un-RFP&apos;d Regular SOAs match your filter. Use <strong>Manual SOA</strong> to add a new one directly.
+                        </td>
+                      </tr>
+                    ) : (
+                      eligibleRegularSoas.map((soa) => {
+                        const key = `${soa.soaId.toLowerCase()}|${normalizeAccountKey(soa.accountNo)}`;
+                        const checked = selectedKeySet.has(key);
+                        return (
+                          <tr
+                            key={`${soa.rowIndex}-${soa.soaId}`}
+                            onClick={() => toggleSelectSoa(soa)}
+                            className={`cursor-pointer transition-colors ${
+                              checked ? 'bg-blue-50/70' : 'hover:bg-slate-50'
+                            }`}
+                          >
+                            <td className="px-3 py-2">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => {}}
+                                className="rounded border-slate-300"
+                              />
+                            </td>
+                            <td className="px-2.5 py-2">
+                              <div className="font-mono font-semibold text-slate-900">
+                                {soa.accountNo || '—'}
+                              </div>
+                              <div className="text-[10px] font-mono text-slate-500">
+                                {soa.soaId} · {soa.site || 'No Site'}
+                              </div>
+                            </td>
+                            <td className="px-2.5 py-2">
+                              <div className="font-semibold text-slate-800">{soa.payee || '—'}</div>
+                              <div className="text-[10px] text-slate-500">{soa.developer || '—'}</div>
+                            </td>
+                            <td className="px-2.5 py-2 whitespace-nowrap">
+                              <div className="text-slate-800">
+                                {soa.month} {soa.year}
+                              </div>
+                              <div className="text-[10px] text-slate-500">{soa.type}</div>
+                            </td>
+                            <td className="px-2.5 py-2 whitespace-nowrap font-mono text-[11px] tabular-nums text-slate-700">
+                              {soa.dueDate || '—'}
+                            </td>
+                            <td className="px-2.5 py-2 text-right font-mono font-semibold tabular-nums text-slate-900 whitespace-nowrap">
+                              {formatPesoDisplay(soa.totalDue || soa.currentDue)}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              ) : (
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                    <tr>
+                      <th className="px-3 py-2 w-8"></th>
+                      <th className="px-2.5 py-2">Account / SOA</th>
+                      <th className="px-2.5 py-2">Payee &amp; Developer</th>
+                      <th className="px-2.5 py-2">Period</th>
+                      <th className="px-2.5 py-2">Status</th>
+                      <th className="px-2.5 py-2 text-right">Amount</th>
+                      <th className="px-2.5 py-2 text-right">Re-route</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {eligibleOnlinePayments.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="px-4 py-10 text-center text-slate-500">
+                          No Online Payments awaiting liquidation RFP.
+                        </td>
+                      </tr>
+                    ) : (
+                      eligibleOnlinePayments.map((op) => {
+                        const key = `${op.soaId.toLowerCase()}|${normalizeAccountKey(op.accountNo)}`;
+                        const checked = selectedKeySet.has(key);
+                        const paidReady = isPaidOnlineStatus(op.status);
+                        return (
+                          <tr
+                            key={`${op.rowIndex}-${op.soaId}`}
+                            onClick={() => toggleSelectOnline(op)}
+                            className={`cursor-pointer transition-colors ${
+                              checked ? 'bg-blue-50/70' : 'hover:bg-slate-50'
+                            }`}
+                          >
+                            <td className="px-3 py-2">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => {}}
+                                className="rounded border-slate-300"
+                              />
+                            </td>
+                            <td className="px-2.5 py-2">
+                              <div className="font-mono font-semibold text-slate-900">
+                                {op.accountNo || '—'}
+                              </div>
+                              <div className="text-[10px] font-mono text-slate-500">
+                                {op.soaId || `Row #${op.rowIndex}`}
+                              </div>
+                            </td>
+                            <td className="px-2.5 py-2">
+                              <div className="font-semibold text-slate-800">{op.payee || '—'}</div>
+                              <div className="text-[10px] text-slate-500">{op.developer || '—'}</div>
+                            </td>
+                            <td className="px-2.5 py-2 whitespace-nowrap text-slate-700">
+                              {op.month} {op.year}
+                            </td>
+                            <td className="px-2.5 py-2 whitespace-nowrap">
+                              <span
+                                className={
+                                  paidReady
+                                    ? 'text-emerald-700 font-semibold'
+                                    : 'text-amber-700 font-medium'
+                                }
+                              >
+                                {paidReady ? 'Paid (For Liquidation)' : op.status || 'Pending'}
+                              </span>
+                            </td>
+                            <td className="px-2.5 py-2 text-right font-mono font-semibold tabular-nums text-slate-900 whitespace-nowrap">
+                              {formatPesoDisplay(op.totalDue || op.amountBeforeDue)}
+                            </td>
+                            <td
+                              className="px-2.5 py-2 text-right whitespace-nowrap"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => requestMoveOnlineToChequeConfirm(op)}
+                                title="Move this online payment back to Regular Cheque processing"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 bg-white text-[11px] font-semibold text-slate-700 hover:border-amber-400 hover:text-amber-800"
+                              >
+                                <ArrowRightLeft className="w-3 h-3" />
+                                To Cheque
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+
+          {/* Right 5 cols: Multi-Account RFP Builder */}
+          <div className="xl:col-span-5 rounded-xl border border-slate-200 bg-white p-4 space-y-4">
+            <div className="flex items-center justify-between gap-2 border-b border-slate-200 pb-3">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">
+                  {createSource === 'online_liquidation'
+                    ? 'Online Liquidation RFP Builder'
+                    : 'Regular Cheque RFP Builder'}
+                </h2>
+                <p className="text-[11px] text-slate-500">
+                  {selectedLines.length > 1
+                    ? `Multi-account RFP (${selectedLines.length} accounts) — includes separate printable summary + ledgers.`
+                    : 'Select 1 or more accounts from the left table.'}
+                </p>
+              </div>
+              {selectedLines.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedLines([])}
+                  className="text-[11px] font-semibold text-slate-500 hover:text-red-700"
+                >
+                  Clear All
+                </button>
+              )}
+            </div>
+
+            {/* RFP Header Controls */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  RFP Number *
+                </label>
+                <input
+                  type="text"
+                  value={rfpNo}
+                  onChange={(e) => setRfpNo(e.target.value)}
+                  placeholder="RFP-202612-001"
+                  className="w-full px-2.5 py-1.5 rounded-md border border-slate-300 font-mono text-xs focus:outline-none focus:border-blue-600"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  RFP Date *
+                </label>
+                <input
+                  type="date"
+                  value={rfpDate}
+                  onChange={(e) => setRfpDate(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded-md border border-slate-300 text-xs focus:outline-none focus:border-blue-600"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  Pay Type
+                </label>
+                <select
+                  value={rfpPayType}
+                  onChange={(e) => setRfpPayType(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded-md border border-slate-300 text-xs bg-white focus:outline-none focus:border-blue-600"
+                >
+                  {createSource === 'online_liquidation' ? (
+                    <>
+                      <option value="Online Liquidation">Online Liquidation</option>
+                      <option value="Online (Replenishment)">Online (Replenishment)</option>
+                    </>
+                  ) : (
+                    <>
+                      <option value="Cheque">Cheque (OTC)</option>
+                      <option value="Manager's Check">Manager&apos;s Check</option>
+                      <option value="Bank Transfer">Bank Transfer</option>
+                      <option value="Cash">Cash</option>
+                    </>
+                  )}
+                </select>
+              </div>
+            </div>
+
+            {selectedDevelopers.length > 1 && (
+              <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+                <span>
+                  Mixed developers selected ({selectedDevelopers.join(', ')}). Confirm if this RFP should span multiple entities.
+                </span>
+              </div>
+            )}
+
+            {/* Selected Accounts List */}
+            <div className="rounded-lg border border-slate-200 overflow-hidden">
+              <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-[11px] font-semibold text-slate-600">
+                <span>Selected Accounts ({selectedLines.length})</span>
+                <span className="font-mono text-slate-900 tabular-nums">
+                  Total: {formatPesoDisplay(String(selectedTotal))}
+                </span>
+              </div>
+
+              {selectedLines.length === 0 ? (
+                <div className="px-4 py-8 text-center text-xs text-slate-500">
+                  Check one or more rows on the left to build a single or multi-account RFP.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
+                  {selectedLines.map((line, idx) => (
+                    <div
+                      key={`${line.soaId}-${line.accountNo}-${idx}`}
+                      className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="font-mono font-semibold text-slate-900 truncate">
+                          {line.accountNo} · {line.biller || 'Utility'}
+                        </div>
+                        <div className="text-[10px] text-slate-500 truncate">
+                          {line.month} {line.year} · {line.developer || '—'} · {line.soaId}
+                        </div>
+                      </div>
+                      <input
+                        type="text"
+                        value={line.amount}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setSelectedLines((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, amount: val } : item))
+                          );
+                        }}
+                        aria-label="RFP line amount"
+                        className="w-24 px-2 py-1 text-right font-mono text-xs rounded border border-slate-300 tabular-nums"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedLines((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="p-1 text-slate-400 hover:text-red-600"
+                        aria-label="Remove account from RFP"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-[11px] text-slate-600">
+              {createSource === 'online_liquidation' ? (
+                <span>
+                  <strong>Online Liquidation Flow:</strong> Creating this RFP queues it for{' '}
+                  <strong>CV Only</strong> release (no cheque). Once CV is released, SOAs are tagged{' '}
+                  <strong>Paid &amp; Liquidated</strong>.
+                </span>
+              ) : (
+                <span>
+                  <strong>Regular OTC Flow:</strong> After RFP creation, Accounting releases{' '}
+                  <strong>CV &amp; Cheque</strong> (tags SOA <em>Cheque Released</em>), followed by{' '}
+                  <strong>OR Encoding</strong> (tags SOA <em>Paid</em>).
+                </span>
+              )}
+            </div>
+
+            <button
+              type="button"
+              disabled={busy || selectedLines.length === 0 || !rfpNo.trim()}
+              onClick={requestCreateRfpConfirm}
+              className="w-full py-2.5 rounded-lg bg-blue-700 text-xs font-bold text-white hover:bg-blue-800 disabled:opacity-50 transition-colors"
+            >
+              {busy
+                ? 'Creating RFP…'
+                : `Create RFP ${rfpNo.trim() || ''} (${selectedLines.length} Account${selectedLines.length === 1 ? '' : 's'} · ${formatPesoDisplay(String(selectedTotal))})`}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== TAB 2: RFP & CV RELEASING ==================== */}
+      {activeTab === 'releasing' && (
+        <div className="space-y-3">
+          {/* Filter Toolbar */}
+          <div className="rounded-lg border border-slate-200 bg-white p-3 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              {(
+                [
+                  ['ALL', 'All'],
+                  ['Pending CV', 'Pending CV'],
+                  ['Cheque Released', 'Cheque Released'],
+                  ['Paid', 'Paid (OR)'],
+                  ['Paid & Liquidated', 'Paid & Liquidated'],
+                  ['REGULAR', 'Regular Cheque'],
+                  ['ONLINE', 'Online Liquidation'],
+                  ['Cancelled', 'Cancelled'],
+                ] as Array<[StageFilter, string]>
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setStageFilter(key)}
+                  className={`px-2.5 py-1 rounded-md font-semibold transition-colors whitespace-nowrap ${
+                    stageFilter === key
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <div className="relative w-full sm:w-64">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={rfpSearch}
+                onChange={(e) => setRfpSearch(e.target.value)}
+                placeholder="Search RFP No, CV No, Account, Biller..."
+                className="w-full pl-8 pr-3 py-1.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-600"
+              />
+            </div>
+          </div>
+
+          {/* RFP Batch Table */}
+          <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+            <div className="overflow-x-auto max-h-[65vh]">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  <tr>
+                    <th className="px-3 py-2.5 w-8"></th>
+                    <th className="px-3 py-2.5 whitespace-nowrap">RFP No / Date</th>
+                    <th className="px-3 py-2.5">Developer &amp; Biller</th>
+                    <th className="px-3 py-2.5 whitespace-nowrap">Mode</th>
+                    <th className="px-3 py-2.5 text-right whitespace-nowrap">Total Amount</th>
+                    <th className="px-3 py-2.5 whitespace-nowrap">CV / Cheque</th>
+                    <th className="px-3 py-2.5 whitespace-nowrap">ORs</th>
+                    <th className="px-3 py-2.5 whitespace-nowrap">Stage</th>
+                    <th className="px-3 py-2.5 text-right whitespace-nowrap">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredRfpGroups.length === 0 ? (
+                    <tr>
+                      <td colSpan={9} className="px-4 py-10 text-center text-slate-500">
+                        No RFP batches match your current filter.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredRfpGroups.map((group) => {
+                      const isExpanded = Boolean(expandedGroupKeys[group.groupKey]);
+                      return (
+                        <React.Fragment key={group.groupKey}>
+                          <tr className="hover:bg-slate-50/80 transition-colors">
+                            <td className="px-3 py-2.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedGroupKeys((prev) => ({
+                                    ...prev,
+                                    [group.groupKey]: !prev[group.groupKey],
+                                  }))
+                                }
+                                className="p-0.5 text-slate-500 hover:text-slate-900"
+                                aria-label="Toggle RFP account details"
+                              >
+                                {isExpanded ? (
+                                  <ChevronDown className="w-4 h-4" />
+                                ) : (
+                                  <ChevronRight className="w-4 h-4" />
+                                )}
+                              </button>
+                            </td>
+                            <td className="px-3 py-2.5 whitespace-nowrap">
+                              <div className="font-mono font-bold text-slate-900">
+                                {group.rfpNo}
+                              </div>
+                              <div className="text-[10px] font-mono text-slate-500">
+                                {group.rfpDate || '—'} · {group.accountCount} acct
+                                {group.accountCount > 1 ? 's' : ''}
+                              </div>
+                            </td>
+                            <td className="px-3 py-2.5">
+                              <div className="font-semibold text-slate-900">
+                                {group.developer || '—'}
+                              </div>
+                              <div className="text-[11px] text-slate-600">{group.billerSummary}</div>
+                            </td>
+                            <td className="px-3 py-2.5 whitespace-nowrap">
+                              <div className="font-medium text-slate-800">
+                                {group.isOnlineLiquidation ? 'Online Liquidation' : 'Regular Cheque'}
+                              </div>
+                              <div className="text-[10px] text-slate-500">
+                                {group.isMultiAccount ? 'Multi-Account' : 'Single Account'} ·{' '}
+                                {group.payType || '—'}
+                              </div>
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-mono font-bold tabular-nums text-slate-900 whitespace-nowrap">
+                              {formatPesoDisplay(String(group.totalAmount))}
+                            </td>
+                            <td className="px-3 py-2.5 whitespace-nowrap font-mono text-[11px]">
+                              {group.cvNumber ? (
+                                <>
+                                  <div className="font-semibold text-slate-900">
+                                    {group.cvNumber}
+                                  </div>
+                                  <div className="text-[10px] text-slate-500">
+                                    {group.cvDate || '—'}
+                                  </div>
+                                </>
+                              ) : (
+                                <span className="text-slate-400">Pending</span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 whitespace-nowrap tabular-nums">
+                              {group.isOnlineLiquidation ? (
+                                <span className="text-[11px] text-slate-400">CV Only</span>
+                              ) : (
+                                <span className="font-semibold text-slate-700">
+                                  {group.orReceipts.length} receipt
+                                  {group.orReceipts.length === 1 ? '' : 's'}
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 whitespace-nowrap">
+                              <span className={getStageTextTone(group.stage)}>{group.stage}</span>
+                            </td>
+                            <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5">
+                                {/* Print Half-Letter */}
+                                <button
+                                  type="button"
+                                  onClick={() => setPrintableGroup(group)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 bg-white text-[11px] font-semibold text-slate-700 hover:border-blue-400 hover:text-blue-700"
+                                >
+                                  <Printer className="w-3.5 h-3.5" />
+                                  Print
+                                </button>
+
+                                {/* Release CV / Cheque */}
+                                {!group.isCancelled && group.stage === 'Pending CV' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openCvModal(group)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-blue-700 text-[11px] font-semibold text-white hover:bg-blue-800"
+                                  >
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                    {group.isOnlineLiquidation
+                                      ? 'Release CV (Liquidation)'
+                                      : 'Release CV & Cheque'}
+                                  </button>
+                                )}
+
+                                {/* Encode OR / Receipts (Non-online Cheque Released or add more to Paid) */}
+                                {!group.isCancelled &&
+                                  !group.isOnlineLiquidation &&
+                                  (group.stage === 'Cheque Released' || group.stage === 'Paid') && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openOrModal(group)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-700 text-[11px] font-semibold text-white hover:bg-emerald-800"
+                                    >
+                                      <Receipt className="w-3.5 h-3.5" />
+                                      {group.orReceipts.length > 0 ? '+ Add OR' : 'Encode OR'}
+                                    </button>
+                                  )}
+
+                                {/* Cancel RFP */}
+                                {!group.isCancelled &&
+                                  (group.stage === 'Pending CV' ||
+                                    group.stage === 'Cheque Released') && (
+                                    <button
+                                      type="button"
+                                      onClick={() => requestCancelRfpConfirm(group)}
+                                      title="Cancel RFP"
+                                      className="p-1 rounded border border-slate-200 bg-white text-slate-500 hover:text-red-700 hover:border-red-300"
+                                    >
+                                      <XCircle className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                              </div>
+                            </td>
+                          </tr>
+
+                          {/* Expanded Account Breakdown */}
+                          {isExpanded && (
+                            <tr className="bg-slate-50/70">
+                              <td colSpan={9} className="px-6 py-3">
+                                <div className="space-y-2">
+                                  <div className="text-[11px] font-semibold text-slate-700">
+                                    Accounts Included in {group.rfpNo} ({group.rows.length})
+                                  </div>
+                                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
+                                    {group.rows.map((r) => (
+                                      <div
+                                        key={r.rowIndex}
+                                        className="rounded-md border border-slate-200 bg-white px-3 py-2 text-[11px]"
+                                      >
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span className="font-mono font-bold text-slate-900">
+                                            {r.accountNo}
+                                          </span>
+                                          <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                                            {formatPesoDisplay(r.rfpAmount)}
+                                          </span>
+                                        </div>
+                                        <div className="text-slate-600 mt-0.5">
+                                          {r.biller || '—'} · {r.site || '—'}
+                                        </div>
+                                        <div className="text-[10px] text-slate-500 mt-0.5">
+                                          {r.month} {r.year} · Cons: {r.consumption || '—'} · Due:{' '}
+                                          {r.dueDate || '—'}
+                                        </div>
+                                      </div>
+                                    ))}
+                                  </div>
+
+                                  {group.orReceipts.length > 0 && (
+                                    <div className="pt-1">
+                                      <div className="text-[11px] font-semibold text-emerald-800 mb-1">
+                                        Encoded OR / Receipts ({group.orReceipts.length})
+                                      </div>
+                                      <div className="space-y-1">
+                                        {group.orReceipts.map((orRec) => (
+                                          <div
+                                            key={orRec.rowIndex}
+                                            className="text-[11px] text-slate-700 font-mono"
+                                          >
+                                            • {orRec.receiptDate || '—'} · {orRec.receiptType}
+                                            {orRec.receiptNo ? ` #${orRec.receiptNo}` : ''}
+                                            {orRec.accountNo ? ` (Acct ${orRec.accountNo})` : ''}
+                                          </div>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== TAB 3: OR REGISTER (CV_OR) ==================== */}
+      {activeTab === 'or_register' && (
+        <div className="space-y-3">
+          <div className="rounded-lg border border-slate-200 bg-white p-3 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="relative flex-1 min-w-[220px]">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={orSearch}
+                onChange={(e) => setOrSearch(e.target.value)}
+                placeholder="Search CV_OR by Developer, RFP No, CV No, Receipt Type, Account..."
+                className="w-full pl-8 pr-3 py-1.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-600"
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={handleExportOrCsv}
+              disabled={filteredOrRecords.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Export CSV
+            </button>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+            <div className="overflow-x-auto max-h-[65vh]">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  <tr>
+                    <th className="px-3 py-2.5">Developer</th>
+                    <th className="px-3 py-2.5 whitespace-nowrap">RFP No</th>
+                    <th className="px-3 py-2.5 whitespace-nowrap">CV No</th>
+                    <th className="px-3 py-2.5 whitespace-nowrap">CV Date</th>
+                    <th className="px-3 py-2.5">Receipt Type / Details</th>
+                    <th className="px-3 py-2.5 whitespace-nowrap">Receipt Date</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredOrRecords.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
+                        No OR / Receipt records encoded in CV_OR yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredOrRecords.map((rec) => (
+                      <tr key={rec.rowIndex} className="hover:bg-slate-50/70">
+                        <td className="px-3 py-2 font-semibold text-slate-900">
+                          {rec.developer || '—'}
+                        </td>
+                        <td className="px-3 py-2 font-mono font-semibold text-blue-700 whitespace-nowrap">
+                          {rec.rfpNo || '—'}
+                        </td>
+                        <td className="px-3 py-2 font-mono text-slate-800 whitespace-nowrap">
+                          {rec.cvNo || '—'}
+                        </td>
+                        <td className="px-3 py-2 font-mono text-slate-600 tabular-nums whitespace-nowrap">
+                          {rec.cvDate || '—'}
+                        </td>
+                        <td className="px-3 py-2 text-slate-800">{rec.receiptType || '—'}</td>
+                        <td className="px-3 py-2 font-mono text-slate-700 tabular-nums whitespace-nowrap">
+                          {rec.receiptDate || '—'}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL: MANUAL SOA ==================== */}
+      {manualSoaOpen && (
+        <div className="fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Add Manual SOA</h3>
+                <p className="text-[11px] text-slate-500">
+                  Saves directly to the <span className="font-mono">SOA</span> sheet and immediately selects it for your RFP.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setManualSoaOpen(false)}
+                className="p-1.5 rounded text-slate-500 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">SOA ID *</label>
+                <input
+                  type="text"
+                  value={manualSoaForm.soaId}
+                  onChange={(e) => setManualSoaForm((p) => ({ ...p, soaId: e.target.value }))}
+                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Account No *</label>
+                <input
+                  type="text"
+                  list="rfp-manual-acct-list"
+                  value={manualSoaForm.accountNo}
+                  onChange={(e) => handleManualAccountLookup(e.target.value)}
+                  placeholder="Type or pick account..."
+                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono"
+                />
+                <datalist id="rfp-manual-acct-list">
+                  {(snapshot?.accountLookups || []).map((a) => (
+                    <option key={a.accountNo} value={a.accountNo}>
+                      {a.payee} · {a.site}
+                    </option>
+                  ))}
+                </datalist>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Transaction Type</label>
+                <select
+                  value={manualSoaForm.type}
+                  onChange={(e) => setManualSoaForm((p) => ({ ...p, type: e.target.value }))}
+                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white"
+                >
+                  {(snapshot?.transactionTypes || ['Bills']).map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Payee / Biller</label>
+                <input
+                  type="text"
+                  value={manualSoaForm.payee}
+                  onChange={(e) => setManualSoaForm((p) => ({ ...p, payee: e.target.value }))}
+                  className="w-full px-2.5 py-1.5 rounded border border-slate-300"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Site</label>
+                <input
+                  type="text"
+                  value={manualSoaForm.site}
+                  onChange={(e) => setManualSoaForm((p) => ({ ...p, site: e.target.value }))}
+                  className="w-full px-2.5 py-1.5 rounded border border-slate-300"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Developer</label>
+                <input
+                  type="text"
+                  value={manualSoaForm.developer}
+                  onChange={(e) => setManualSoaForm((p) => ({ ...p, developer: e.target.value }))}
+                  className="w-full px-2.5 py-1.5 rounded border border-slate-300"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Month *</label>
+                <select
+                  value={manualSoaForm.month}
+                  onChange={(e) => setManualSoaForm((p) => ({ ...p, month: e.target.value }))}
+                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white"
+                >
+                  {SOA_MONTH_OPTIONS.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Year *</label>
+                <input
+                  type="text"
+                  value={manualSoaForm.year}
+                  onChange={(e) => setManualSoaForm((p) => ({ ...p, year: e.target.value }))}
+                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Due Date</label>
+                <input
+                  type="date"
+                  value={manualSoaForm.dueDate}
+                  onChange={(e) => setManualSoaForm((p) => ({ ...p, dueDate: e.target.value }))}
+                  className="w-full px-2.5 py-1.5 rounded border border-slate-300"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Cycle From</label>
+                <input
+                  type="date"
+                  value={manualSoaForm.from}
+                  onChange={(e) => setManualSoaForm((p) => ({ ...p, from: e.target.value }))}
+                  className="w-full px-2.5 py-1.5 rounded border border-slate-300"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Cycle To</label>
+                <input
+                  type="date"
+                  value={manualSoaForm.to}
+                  onChange={(e) => setManualSoaForm((p) => ({ ...p, to: e.target.value }))}
+                  className="w-full px-2.5 py-1.5 rounded border border-slate-300"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Consumption</label>
+                <input
+                  type="text"
+                  value={manualSoaForm.consumption}
+                  onChange={(e) => setManualSoaForm((p) => ({ ...p, consumption: e.target.value }))}
+                  placeholder="e.g. 420 kWh"
+                  className="w-full px-2.5 py-1.5 rounded border border-slate-300"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Current Due</label>
+                <input
+                  type="text"
+                  value={manualSoaForm.currentDue}
+                  onChange={(e) => setManualSoaForm((p) => ({ ...p, currentDue: e.target.value }))}
+                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Total Due *</label>
+                <input
+                  type="text"
+                  value={manualSoaForm.totalDue}
+                  onChange={(e) => setManualSoaForm((p) => ({ ...p, totalDue: e.target.value }))}
+                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono font-semibold"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Bill Scan Link</label>
+                <input
+                  type="url"
+                  value={manualSoaForm.link}
+                  onChange={(e) => setManualSoaForm((p) => ({ ...p, link: e.target.value }))}
+                  placeholder="https://drive.google.com/..."
+                  className="w-full px-2.5 py-1.5 rounded border border-slate-300"
+                />
+              </div>
+            </div>
+
+            <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setManualSoaOpen(false)}
+                className="px-3.5 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={
+                  !manualSoaForm.soaId.trim() ||
+                  !manualSoaForm.accountNo.trim() ||
+                  !manualSoaForm.totalDue.trim()
+                }
+                onClick={requestSaveManualSoaConfirm}
+                className="px-4 py-1.5 rounded-md bg-emerald-700 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+              >
+                Save Manual SOA
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL: RELEASE CV (REGULAR OR ONLINE LIQUIDATION) ==================== */}
+      {cvModalGroup && (
+        <div className="fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  {cvModalGroup.isOnlineLiquidation
+                    ? 'Release CV — Online Payment Liquidation'
+                    : 'Release CV & Cheque (OTC Payment)'}
+                </h3>
+                <p className="text-[11px] text-slate-500 font-mono">
+                  {cvModalGroup.rfpNo} · {cvModalGroup.accountCount} account(s) ·{' '}
+                  {formatPesoDisplay(String(cvModalGroup.totalAmount))}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCvModalGroup(null)}
+                className="p-1.5 rounded text-slate-500 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3.5 text-xs">
+              {cvModalGroup.isOnlineLiquidation ? (
+                <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-3 text-blue-950">
+                  <strong>CV Only (No Cheque):</strong> Releasing this CV tags the RFP &amp; SOA(s)
+                  as <strong>Paid &amp; Liquidated</strong>. Fund-return monitoring continues in your
+                  existing external tracker.
+                </div>
+              ) : (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-950">
+                  <strong>Cheque Released:</strong> Releasing CV &amp; Cheque tags the SOA(s) as{' '}
+                  <strong>Cheque Released</strong> (subject to OTC payment &amp; OR encoding).
+                </div>
+              )}
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">CV Number *</label>
+                <input
+                  type="text"
+                  value={cvNumber}
+                  onChange={(e) => setCvNumber(e.target.value)}
+                  placeholder="e.g. CV-2026-00412"
+                  className="w-full px-3 py-2 rounded-md border border-slate-300 font-mono text-xs focus:outline-none focus:border-blue-600"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">CV Release Date *</label>
+                <input
+                  type="date"
+                  value={cvDate}
+                  onChange={(e) => setCvDate(e.target.value)}
+                  className="w-full px-3 py-2 rounded-md border border-slate-300 text-xs focus:outline-none focus:border-blue-600"
+                />
+              </div>
+            </div>
+
+            <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCvModalGroup(null)}
+                className="px-3.5 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-semibold text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={!cvNumber.trim() || !cvDate}
+                onClick={requestCvReleaseConfirm}
+                className="px-4 py-1.5 rounded-md bg-blue-700 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
+              >
+                {cvModalGroup.isOnlineLiquidation
+                  ? 'Release CV (Mark Liquidated)'
+                  : 'Release CV & Cheque'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL: ENCODE MULTI-OR / RECEIPTS ==================== */}
+      {orModalGroup && (
+        <div className="fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Encode Official Receipts / Payment Receipts (CV_OR)
+                </h3>
+                <p className="text-[11px] text-slate-500 font-mono">
+                  {orModalGroup.rfpNo} · CV {orModalGroup.cvNumber || '—'} ·{' '}
+                  {orModalGroup.accountCount} account(s) — supports multiple ORs per RFP/CV
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOrModalGroup(null)}
+                className="p-1.5 rounded text-slate-500 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-3 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-600">
+                  Add one row per OR or receipt issued for the accounts under this CV. Once saved,
+                  linked SOAs are tagged <strong>Paid</strong>.
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setOrEntries((prev) => [
+                      ...prev,
+                      {
+                        accountNo: orModalGroup.rows[0]?.accountNo || '',
+                        receiptType: 'Official Receipt',
+                        receiptNo: '',
+                        receiptDate: todayIsoDate(),
+                        amount: '',
+                      },
+                    ])
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-blue-300 bg-blue-50 text-blue-700 font-semibold hover:bg-blue-100 whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Add Receipt Row
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                {orEntries.map((entry, idx) => (
+                  <div
+                    key={idx}
+                    className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center rounded-lg border border-slate-200 p-2.5 bg-slate-50/50"
+                  >
+                    <div className="sm:col-span-3">
+                      <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                        Account No
+                      </label>
+                      <select
+                        value={entry.accountNo}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          setOrEntries((prev) =>
+                            prev.map((row, i) => (i === idx ? { ...row, accountNo: v } : row))
+                          );
+                        }}
+                        className="w-full px-2 py-1.5 rounded border border-slate-300 bg-white font-mono text-[11px]"
+                      >
+                        <option value="">(All / Shared)</option>
+                        {orModalGroup.rows.map((r) => (
+                          <option key={r.rowIndex} value={r.accountNo}>
+                            {r.accountNo} ({r.biller || r.site})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="sm:col-span-3">
+                      <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                        Receipt Type
+                      </label>
+                      <select
+                        value={entry.receiptType}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          setOrEntries((prev) =>
+                            prev.map((row, i) => (i === idx ? { ...row, receiptType: v } : row))
+                          );
+                        }}
+                        className="w-full px-2 py-1.5 rounded border border-slate-300 bg-white text-[11px]"
+                      >
+                        {RECEIPT_TYPES.map((rt) => (
+                          <option key={rt} value={rt}>
+                            {rt}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                        OR / Ref #
+                      </label>
+                      <input
+                        type="text"
+                        value={entry.receiptNo}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          setOrEntries((prev) =>
+                            prev.map((row, i) => (i === idx ? { ...row, receiptNo: v } : row))
+                          );
+                        }}
+                        placeholder="OR-12345"
+                        className="w-full px-2 py-1.5 rounded border border-slate-300 font-mono text-[11px]"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                        Receipt Date
+                      </label>
+                      <input
+                        type="date"
+                        value={entry.receiptDate}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          setOrEntries((prev) =>
+                            prev.map((row, i) => (i === idx ? { ...row, receiptDate: v } : row))
+                          );
+                        }}
+                        className="w-full px-2 py-1.5 rounded border border-slate-300 text-[11px]"
+                      />
+                    </div>
+                    <div className="sm:col-span-2 flex items-end gap-1">
+                      <div className="flex-1">
+                        <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                          Amount
+                        </label>
+                        <input
+                          type="text"
+                          value={entry.amount}
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            setOrEntries((prev) =>
+                              prev.map((row, i) => (i === idx ? { ...row, amount: v } : row))
+                            );
+                          }}
+                          className="w-full px-2 py-1.5 rounded border border-slate-300 font-mono text-[11px] text-right"
+                        />
+                      </div>
+                      {orEntries.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOrEntries((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="p-1.5 text-slate-400 hover:text-red-600"
+                          aria-label="Remove receipt row"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setOrModalGroup(null)}
+                className="px-3.5 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-semibold text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={orEntries.length === 0}
+                onClick={requestOrEncodeConfirm}
+                className="px-4 py-1.5 rounded-md bg-emerald-700 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+              >
+                Save {orEntries.length} Receipt{orEntries.length === 1 ? '' : 's'} &amp; Mark Paid
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== HALF-LETTER PRINTABLE MODAL ==================== */}
+      {printableGroup && snapshot && (
+        <RfpPrintableModal
+          group={printableGroup}
+          snapshot={snapshot}
+          preparedBy={currentUser.fullName || currentUser.username}
+          onClose={() => setPrintableGroup(null)}
+        />
+      )}
+    </div>
+  );
+};

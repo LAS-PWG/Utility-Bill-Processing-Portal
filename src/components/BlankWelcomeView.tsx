@@ -20,9 +20,16 @@ export function BlankWelcomeView({ user, defaultsMap, onNavigate }: BlankWelcome
   const canAccessSoa = effectiveModules.some((m) => m.key === ModuleKey.BillsIntake);
   const canAccessOnlinePayment =
     canAccessSoa || effectiveModules.some((m) => m.key === ModuleKey.PaymentBatching);
+  const canAccessRfp =
+    canAccessSoa ||
+    canAccessOnlinePayment ||
+    effectiveModules.some((m) => m.key === ModuleKey.InvoiceApproval);
+  const canAccessChangeLog =
+    canAccessAdmin || effectiveModules.some((m) => m.key === ModuleKey.AuditReports);
   const canAccessSoaDirectory =
     canAccessSoa ||
     canAccessOnlinePayment ||
+    canAccessRfp ||
     effectiveModules.some((m) => m.key === ModuleKey.AuditReports);
 
   return (
@@ -76,6 +83,26 @@ export function BlankWelcomeView({ user, defaultsMap, onNavigate }: BlankWelcome
                 className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 whitespace-nowrap shrink-0"
               >
                 Online Payment
+                <ArrowRight className="h-4 w-4" />
+              </button>
+            )}
+            {canAccessRfp && (
+              <button
+                type="button"
+                onClick={() => onNavigate('rfp_disbursement')}
+                className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 whitespace-nowrap shrink-0"
+              >
+                RFP &amp; CV
+                <ArrowRight className="h-4 w-4" />
+              </button>
+            )}
+            {canAccessChangeLog && (
+              <button
+                type="button"
+                onClick={() => onNavigate('change_log')}
+                className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 whitespace-nowrap shrink-0"
+              >
+                Change Log
                 <ArrowRight className="h-4 w-4" />
               </button>
             )}
@@ -140,6 +167,22 @@ export function BlankWelcomeView({ user, defaultsMap, onNavigate }: BlankWelcome
                       <button
                         type="button"
                         onClick={() => onNavigate('online_payment')}
+                        className="font-medium text-blue-700 underline-offset-4 hover:underline whitespace-nowrap"
+                      >
+                        Open
+                      </button>
+                    ) : entry.key === ModuleKey.InvoiceApproval ? (
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('rfp_disbursement')}
+                        className="font-medium text-blue-700 underline-offset-4 hover:underline whitespace-nowrap"
+                      >
+                        Open
+                      </button>
+                    ) : entry.key === ModuleKey.AuditReports ? (
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('change_log')}
                         className="font-medium text-blue-700 underline-offset-4 hover:underline whitespace-nowrap"
                       >
                         Open

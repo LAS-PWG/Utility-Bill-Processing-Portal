@@ -28,12 +28,15 @@ import {
   saveAccessDefaultsInSheet,
   updateUserInSheet,
 } from './services/sheetsDatabase';
+import { setAuditActorContext } from './services/auditLogService';
 import { AdminDashboard } from './components/AdminDashboard';
 import { BlankWelcomeView } from './components/BlankWelcomeView';
+import { ChangeLogView } from './components/ChangeLogView';
 import { ConfirmModal } from './components/ConfirmModal';
 import { LoginView } from './components/LoginView';
 import { OnlinePaymentWorkbench } from './components/OnlinePaymentWorkbench';
 import { PasswordChangeView } from './components/PasswordChangeView';
+import { RfpDisbursementWorkbench } from './components/RfpDisbursementWorkbench';
 import { SoaDirectoryView } from './components/SoaDirectoryView';
 import { SoaProcessingWorkbench } from './components/SoaProcessingWorkbench';
 import { TopBar } from './components/TopBar';
@@ -140,8 +143,21 @@ const PERSISTABLE_ROUTES = new Set<PortalRoute>([
   'soa_processing',
   'soa_directory',
   'online_payment',
+  'rfp_disbursement',
+  'change_log',
   'admin',
 ]);
+
+const ROUTE_AUDIT_LABELS: Record<PortalRoute, string> = {
+  welcome: 'Welcome',
+  soa_processing: 'SOA Processing',
+  soa_directory: 'SOA Directory',
+  online_payment: 'Online Payment',
+  rfp_disbursement: 'RFP & CV Disbursement',
+  change_log: 'Site-Wide Change Log',
+  admin: 'Admin Dashboard',
+  password: 'Password Rotation',
+};
 
 function loadPersistedPortalRoute(): PortalRoute {
   if (typeof window === 'undefined') return 'welcome';
@@ -191,6 +207,29 @@ export default function App() {
       }
     }
   }, [activeUser, activeRoute]);
+
+  // Keep global audit actor context synced for every User DB & Operational DB write
+  useEffect(() => {
+    if (activeUser) {
+      setAuditActorContext({
+        actorUsername: activeUser.username,
+        actorRole: activeUser.accessLevel,
+        moduleSource: ROUTE_AUDIT_LABELS[activeRoute] || 'Portal',
+      });
+    } else if (pendingPasswordRotationUser) {
+      setAuditActorContext({
+        actorUsername: pendingPasswordRotationUser.username,
+        actorRole: pendingPasswordRotationUser.accessLevel,
+        moduleSource: 'Password Rotation',
+      });
+    } else {
+      setAuditActorContext({
+        actorUsername: 'system',
+        actorRole: '',
+        moduleSource: 'Login',
+      });
+    }
+  }, [activeUser, pendingPasswordRotationUser, activeRoute]);
 
   // Theme state (persisted in localStorage)
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
@@ -456,9 +495,16 @@ export default function App() {
   const canAccessSoa = userHasModule(activeUser, defaultsMap, ModuleKey.BillsIntake);
   const canAccessOnlinePayment =
     canAccessSoa || userHasModule(activeUser, defaultsMap, ModuleKey.PaymentBatching);
+  const canAccessRfp =
+    canAccessSoa ||
+    canAccessOnlinePayment ||
+    userHasModule(activeUser, defaultsMap, ModuleKey.InvoiceApproval);
+  const canAccessChangeLog =
+    canAccessAdmin || userHasModule(activeUser, defaultsMap, ModuleKey.AuditReports);
   const canAccessSoaDirectory =
     canAccessSoa ||
     canAccessOnlinePayment ||
+    canAccessRfp ||
     userHasModule(activeUser, defaultsMap, ModuleKey.AuditReports);
   const canEditSoa = canAccessSoa && activeUser.accessLevel !== AccessLevel.Viewer;
 
@@ -467,7 +513,9 @@ export default function App() {
     (activeRoute === 'admin' && !canAccessAdmin) ||
     (activeRoute === 'soa_processing' && !canAccessSoa) ||
     (activeRoute === 'soa_directory' && !canAccessSoaDirectory) ||
-    (activeRoute === 'online_payment' && !canAccessOnlinePayment)
+    (activeRoute === 'online_payment' && !canAccessOnlinePayment) ||
+    (activeRoute === 'rfp_disbursement' && !canAccessRfp) ||
+    (activeRoute === 'change_log' && !canAccessChangeLog)
       ? 'welcome'
       : activeRoute;
 
@@ -478,6 +526,8 @@ export default function App() {
         canAccessSoa={canAccessSoa}
         canAccessSoaDirectory={canAccessSoaDirectory}
         canAccessOnlinePayment={canAccessOnlinePayment}
+        canAccessRfp={canAccessRfp}
+        canAccessChangeLog={canAccessChangeLog}
         canAccessAdmin={canAccessAdmin}
         theme={theme}
         onToggleTheme={toggleTheme}
@@ -515,6 +565,23 @@ export default function App() {
           currentUser={activeUser}
           dbConfig={dbConfig}
           onRequestConfirm={setConfirmDialog}
+        />
+      )}
+
+      {resolvedRoute === 'rfp_disbursement' && canAccessRfp && (
+        <RfpDisbursementWorkbench
+          currentUser={activeUser}
+          dbConfig={dbConfig}
+          onRequestConfirm={setConfirmDialog}
+        />
+      )}
+
+      {resolvedRoute === 'change_log' && canAccessChangeLog && (
+        <ChangeLogView
+          currentUser={activeUser}
+          dbConfig={dbConfig}
+          onRequestConfirm={setConfirmDialog}
+          onDataReverted={() => void loadDirectoryData(dbConfig)}
         />
       )}
 

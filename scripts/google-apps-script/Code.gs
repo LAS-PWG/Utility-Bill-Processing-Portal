@@ -1,46 +1,75 @@
 /**
- * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.3.0)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.4.1)
  *
- * Single Web App deployment serving TWO strictly isolated Google Spreadsheets:
+ * Single Web App deployment serving THREE strictly isolated Google Spreadsheets:
  *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
  *        Tabs: Users, AccessLevelDefaults
  *        Actions: syncAll, inspect, initialize, readUsers, createUser, updateUser,
  *                 deleteUser, readAccessDefaults, writeAccessDefaults
  *
  *   2. Operational Billing DB:  1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc
- *        Focus Tabs: For_Process, SOA, Online_Payment, RFP_Request, Migrated_Bills_2025, IR_SiteSub, LUT_*
+ *        Focus Tabs: For_Process (READ-ONLY), SOA, Online_Payment, RFP_Request, CV_OR,
+ *                    Migrated_Bills_2025, IR_SiteSub, LUT_*
  *        Actions: opsInspect (whole workbook), opsReadSheet, opsReadMultiple, opsAppendRow,
- *                 opsBatchAppendRows, opsUpdateRow, opsDeleteRow
+ *                 opsBatchAppendRows, opsUpdateRow, opsBatchUpdateRows, opsDeleteRow, opsSyncHeaders
  *
- * Performance & Safety (v2.3.0):
- *   - Lock-free reads (LockService acquired ONLY for mutating write/delete actions)
- *   - Fast TextFinder last-row trimming: skips 50,000+ blank trailing formula rows on For_Process & RFP_Request (~20x faster reads)
- *   - Whole-workbook `opsInspect` analyzes every tab in the spreadsheet in a single call
- *   - Single-RPC row updates in `opsUpdateRow` (1 `setValues` instead of 17 sequential `setValue` calls)
- *   - Short-TTL ScriptCache (120s) for lookup/reference tabs (`LUT_*`, `Migrated_Bills_2025`, `IR_SiteSub`), bypassed on manual Sync
- *   - Plain-URL fast path skips redundant `getFormulas`/`getRichTextValues` RPCs when URLs are plain text
- *   - Container-bound fast path (`getActiveSpreadsheet()` when bound to the target file, `openById` otherwise)
- *   - Auto-initializes Row 1 headers on empty tabs (and optional `createIfMissing`) during append/batch append
- *   - Strict spreadsheet ID isolation per action group & formula-injection sanitization
+ *   3. Dedicated Audit & Change Log DB: 1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY
+ *        Tab: Audit_Change_Log (7-14 day rolling retention, daily pruning & safe revert)
+ *        Actions: auditReadLogs, auditRevertLog, auditPruneLogs
+ *
+ * Performance, Header Safety & Reliability (v2.4.1):
+ *   - Safe additive header updating (`syncMissingHeaders_`, `opsSyncHeaders`, `syncAllPortalHeaders`):
+ *     auto-initializes blank header rows and appends missing trailing columns without ever
+ *     reordering, renaming, or shifting existing data or spreadsheet formulas
+ *   - Server-side read-only guard on `For_Process`, `Migrated_Bills_2025`, `IR_SiteSub`, and `LUT_*`
+ *   - 10x faster `opsBatchUpdateRows`: single bounding-range read + contiguous-run `setValues()` writes
+ *   - Execution-scoped `Spreadsheet` memoization & chunked 120s `ScriptCache` (up to ~350 KB via getAll/putAll)
+ *   - Exact `TextFinder` lookup for `auditRevertLog`, early cutoff break & 1-14d read window fix
+ *   - Accurate rollback of previously empty cells + frozen-row-safe deletion (`safeDeleteRow_`/`safeDeleteRows_`)
+ *   - Formula-grid-aware append on `RFP_Request` with safe max-row overlap bounds & `SpreadsheetApp.flush()`
  *
  * Updating your existing deployment (keeps the EXACT SAME /exec URL — no secret changes needed):
  *   1. Open Extensions -> Apps Script in your spreadsheet.
  *   2. Replace Code.gs with this entire file and click Save.
- *   3. Click Deploy -> Manage deployments -> pencil icon (Edit) -> Version: New version -> Deploy.
+ *   3. Run `setupDailyChangeLogPruneTrigger` once from the Apps Script editor (also initializes/syncs headers).
+ *   4. Click Deploy -> Manage deployments -> pencil icon (Edit) -> Version: New version -> Deploy.
  */
 
 var USER_DB_SPREADSHEET_ID = '1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY';
 var BILLING_DB_SPREADSHEET_ID = '1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc';
+var AUDIT_LOG_SPREADSHEET_ID = '1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY';
 
 var DEFAULT_USERS_SHEET = 'Users';
 var DEFAULTS_SHEET = 'AccessLevelDefaults';
+var AUDIT_LOG_SHEET = 'Audit_Change_Log';
 var DEFAULT_BILLING_FOCUS_TABS = ['For_Process', 'SOA'];
 var LOOKUP_CACHE_TTL_SECONDS = 120;
+var CACHE_CHUNK_SIZE = 85000;
+var CACHE_MAX_CHUNKS = 4;
+var DEFAULT_AUDIT_RETENTION_DAYS = 14;
+var MIN_AUDIT_RETENTION_DAYS = 7;
+var MAX_AUDIT_RETENTION_DAYS = 14;
+var LAZY_PRUNE_CACHE_KEY = 'ubpp_audit_lazy_prune_v1';
+var LAZY_PRUNE_INTERVAL_SECONDS = 21600; // 6 hours
+
+// Execution-scoped memoization maps (cleared automatically after each Apps Script invocation)
+var __SS_MEMO__ = {};
+var __AUDIT_READY_MEMO__ = {};
+
 var CACHEABLE_LOOKUP_TABS = {
   lut_accnts: true,
   lut_sites: true,
   lut_dropdown: true,
   migrated_bills_2025: true,
+  ir_sitesub: true
+};
+
+var READ_ONLY_OPERATIONAL_TABS = {
+  for_process: true,
+  migrated_bills_2025: true,
+  lut_accnts: true,
+  lut_sites: true,
+  lut_dropdown: true,
   ir_sitesub: true
 };
 
@@ -67,6 +96,26 @@ var DEFAULTS_HEADERS = [
   'updated_by'
 ];
 
+var AUDIT_LOG_HEADERS = [
+  'log_id',
+  'timestamp',
+  'actor_username',
+  'actor_role',
+  'db_scope',
+  'sheet_name',
+  'module_source',
+  'action_type',
+  'record_key',
+  'target_row_index',
+  'batch_id',
+  'summary',
+  'before_json',
+  'after_json',
+  'revert_status'
+];
+
+var REDACTED_HASH_MARKER = '[REDACTED_HASH]';
+
 var INITIAL_DEFAULTS = [
   ['administrator', 'bills_intake,meter_validation,tariff_computation,invoice_approval,payment_batching,account_ledger,audit_reports,admin_users'],
   ['sub_administrator', 'bills_intake,meter_validation,tariff_computation,invoice_approval,account_ledger,audit_reports,admin_users'],
@@ -82,7 +131,8 @@ var READ_ONLY_ACTIONS = {
   readAccessDefaults: true,
   opsInspect: true,
   opsReadSheet: true,
-  opsReadMultiple: true
+  opsReadMultiple: true,
+  auditReadLogs: true
 };
 
 var BILLING_ACTIONS = {
@@ -92,20 +142,82 @@ var BILLING_ACTIONS = {
   opsAppendRow: true,
   opsBatchAppendRows: true,
   opsUpdateRow: true,
-  opsDeleteRow: true
+  opsBatchUpdateRows: true,
+  opsDeleteRow: true,
+  opsSyncHeaders: true
 };
+
+var AUDIT_ACTIONS = {
+  auditReadLogs: true,
+  auditRevertLog: true,
+  auditPruneLogs: true
+};
+
+/**
+ * Manual utility callable from the Apps Script editor to verify/update headers across
+ * User DB (`Users`, `AccessLevelDefaults`) and Audit Log DB (`Audit_Change_Log`) safely.
+ * Never alters read-only operational tabs or reorders existing columns.
+ */
+function syncAllPortalHeaders() {
+  var userSs = openSpreadsheetFast_(USER_DB_SPREADSHEET_ID);
+  initializeSheetsInternal_(userSs, DEFAULT_USERS_SHEET, 'apps_script_header_sync');
+  var auditSs = openSpreadsheetFast_(AUDIT_LOG_SPREADSHEET_ID);
+  ensureAuditLogSheet_(auditSs);
+  SpreadsheetApp.flush();
+  Logger.log('Portal system headers verified/updated safely across User DB and Audit Log DB.');
+}
 
 /**
  * Manual utility callable from the Apps Script editor to verify/initialize User DB tabs.
  */
 function initializePortalSheets() {
-  var ss = SpreadsheetApp.openById(USER_DB_SPREADSHEET_ID);
+  var ss = openSpreadsheetFast_(USER_DB_SPREADSHEET_ID);
   initializeSheetsInternal_(ss, DEFAULT_USERS_SHEET, 'apps_script_setup');
 }
 
 /**
+ * Manual utility callable from the Apps Script editor to initialize/sync the dedicated Change Log tab.
+ */
+function initializeAuditLogSheet() {
+  var ss = openSpreadsheetFast_(AUDIT_LOG_SPREADSHEET_ID);
+  ensureAuditLogSheet_(ss);
+  Logger.log('Audit_Change_Log initialized/synced on spreadsheet ' + AUDIT_LOG_SPREADSHEET_ID);
+}
+
+/**
+ * Time-driven trigger target (also callable manually) to prune Audit_Change_Log rows older than
+ * `retentionDays` (clamped between 7 and 14 days, default 14).
+ */
+function pruneExpiredChangeLogs(retentionDays) {
+  var days = clampRetentionDays_(retentionDays);
+  var ss = openSpreadsheetFast_(AUDIT_LOG_SPREADSHEET_ID);
+  var res = pruneAuditLogsInternal_(ss, days);
+  Logger.log('pruneExpiredChangeLogs(' + days + 'd): ' + JSON.stringify(res));
+  return res;
+}
+
+/**
+ * Run ONCE in the Apps Script editor to register a daily 2:00 AM rolling retention pruner
+ * and verify/sync portal system headers.
+ */
+function setupDailyChangeLogPruneTrigger() {
+  var existing = ScriptApp.getProjectTriggers();
+  for (var i = 0; i < existing.length; i++) {
+    if (existing[i].getHandlerFunction() === 'pruneExpiredChangeLogs') {
+      ScriptApp.deleteTrigger(existing[i]);
+    }
+  }
+  ScriptApp.newTrigger('pruneExpiredChangeLogs')
+    .timeBased()
+    .everyDays(1)
+    .atHour(2)
+    .create();
+  syncAllPortalHeaders();
+  Logger.log('Daily 2:00 AM trigger installed for pruneExpiredChangeLogs() and headers verified.');
+}
+
+/**
  * Manual utility callable from the Apps Script editor to inspect the ENTIRE operational workbook.
- * Prints the full JSON schema profile (all tabs) to Execution Log.
  */
 function testInspectOperationalSheet() {
   var ss = openSpreadsheetFast_(BILLING_DB_SPREADSHEET_ID);
@@ -120,7 +232,7 @@ function testInspectOperationalSheet() {
 function testBenchmarkSoaSync() {
   var started = Date.now();
   var ss = openSpreadsheetFast_(BILLING_DB_SPREADSHEET_ID);
-  var tabs = ['For_Process', 'SOA', 'Online_Payment', 'RFP_Request', 'Migrated_Bills_2025', 'LUT_Accnts', 'LUT_Sites', 'LUT_Dropdown'];
+  var tabs = ['For_Process', 'SOA', 'Online_Payment', 'RFP_Request', 'CV_OR', 'Migrated_Bills_2025', 'LUT_Accnts', 'LUT_Sites', 'LUT_Dropdown'];
   var out = {};
   for (var i = 0; i < tabs.length; i++) {
     var name = tabs[i];
@@ -147,17 +259,24 @@ function doGet(e) {
       ok: true,
       data: {
         service: 'Utility Bills Processing Portal Unified Sheets Bridge',
-        version: '2.3.0',
+        version: '2.4.1',
         userDbSpreadsheetId: USER_DB_SPREADSHEET_ID,
         billingDbSpreadsheetId: BILLING_DB_SPREADSHEET_ID,
+        auditLogSpreadsheetId: AUDIT_LOG_SPREADSHEET_ID,
         usersSheetName: DEFAULT_USERS_SHEET,
+        auditLogSheetName: AUDIT_LOG_SHEET,
         billingFocusTabs: DEFAULT_BILLING_FOCUS_TABS,
         supportsSyncAll: true,
         supportsOperationalBilling: true,
         supportsRichTextLinks: true,
         supportsAutoHeaders: true,
+        supportsAdditiveHeaderSync: true,
         supportsWholeFileInspect: true,
-        supportsFastLastRowTrim: true
+        supportsFastLastRowTrim: true,
+        supportsChunkedLookupCache: true,
+        supportsBatchUpdate: true,
+        supportsAuditChangeLog: true,
+        supportsAuditRevert: true
       }
     });
   } catch (err) {
@@ -170,36 +289,55 @@ function doGet(e) {
 
 function doPost(e) {
   var lock = null;
+  var isMutating = false;
   try {
     var body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
     var action = String(body.action || '');
+    isMutating = !READ_ONLY_ACTIONS[action];
 
     // Acquire ScriptLock ONLY for mutating operations so reads stay fast and never queue.
-    if (!READ_ONLY_ACTIONS[action]) {
+    if (isMutating) {
       lock = LockService.getScriptLock();
-      lock.waitLock(15000);
+      if (!lock.tryLock(20000)) {
+        throw new Error('Another user is saving changes right now. Please retry in a moment.');
+      }
     }
 
-    // Route Operational Billing DB actions (strictly pinned to BILLING_DB_SPREADSHEET_ID)
-    if (BILLING_ACTIONS[action]) {
+    var response;
+
+    // Route Dedicated Audit & Change Log DB actions (strictly pinned to AUDIT_LOG_SPREADSHEET_ID)
+    if (AUDIT_ACTIONS[action]) {
+      var auditId = String(body.spreadsheetId || AUDIT_LOG_SPREADSHEET_ID);
+      if (auditId !== AUDIT_LOG_SPREADSHEET_ID) {
+        throw new Error('Audit log actions are restricted to spreadsheet ' + AUDIT_LOG_SPREADSHEET_ID + '.');
+      }
+      var auditSs = openSpreadsheetFast_(auditId);
+      response = handleAuditAction_(auditSs, action, body);
+    } else if (BILLING_ACTIONS[action]) {
+      // Route Operational Billing DB actions (strictly pinned to BILLING_DB_SPREADSHEET_ID)
       var billingId = String(body.spreadsheetId || BILLING_DB_SPREADSHEET_ID);
       if (billingId !== BILLING_DB_SPREADSHEET_ID) {
         throw new Error('Operational billing actions are restricted to spreadsheet ' + BILLING_DB_SPREADSHEET_ID + '.');
       }
       var billingSs = openSpreadsheetFast_(billingId);
-      return handleBillingAction_(billingSs, action, body);
+      response = handleBillingAction_(billingSs, action, body);
+    } else {
+      // Route User & Permissions DB actions (strictly pinned to USER_DB_SPREADSHEET_ID)
+      var userDbId = String(body.spreadsheetId || USER_DB_SPREADSHEET_ID);
+      var usersSheetName = String(body.usersSheetName || DEFAULT_USERS_SHEET);
+
+      if (userDbId !== USER_DB_SPREADSHEET_ID) {
+        throw new Error('User directory actions are restricted to spreadsheet ' + USER_DB_SPREADSHEET_ID + '.');
+      }
+
+      var userSs = openSpreadsheetFast_(userDbId);
+      response = handleUserDbAction_(userSs, usersSheetName, action, body);
     }
 
-    // Route User & Permissions DB actions (strictly pinned to USER_DB_SPREADSHEET_ID)
-    var userDbId = String(body.spreadsheetId || USER_DB_SPREADSHEET_ID);
-    var usersSheetName = String(body.usersSheetName || DEFAULT_USERS_SHEET);
-
-    if (userDbId !== USER_DB_SPREADSHEET_ID) {
-      throw new Error('User directory actions are restricted to spreadsheet ' + USER_DB_SPREADSHEET_ID + '.');
+    if (isMutating) {
+      SpreadsheetApp.flush();
     }
-
-    var userSs = openSpreadsheetFast_(userDbId);
-    return handleUserDbAction_(userSs, usersSheetName, action, body);
+    return response;
   } catch (err) {
     return jsonResponse_({
       ok: false,
@@ -217,6 +355,7 @@ function doPost(e) {
 /* =========================== USER DB HANDLERS =========================== */
 
 function handleUserDbAction_(ss, usersSheetName, action, body) {
+  var auditMeta = body.auditMeta || {};
   switch (action) {
     case 'syncAll':
       return jsonResponse_({ ok: true, data: syncAll_(ss, usersSheetName) });
@@ -233,25 +372,93 @@ function handleUserDbAction_(ss, usersSheetName, action, body) {
 
     case 'createUser': {
       var createdRowIndex = createUser_(ss, usersSheetName, body.row);
-      return jsonResponse_({ ok: true, data: { created: true, rowIndex: createdRowIndex } });
+      var afterUserObj = redactUserObject_(arrayToObject_(USERS_HEADERS, body.row));
+      var auditWarnCreate = appendAuditLogsSafe_([
+        buildAuditEntry_({
+          auditMeta: auditMeta,
+          dbScope: 'user_db',
+          sheetName: usersSheetName,
+          actionType: 'CREATE',
+          recordKey: String((body.row && body.row[1]) || (body.row && body.row[0]) || ''),
+          targetRowIndex: createdRowIndex,
+          summary: auditMeta.summary || ('Created user ' + String((body.row && body.row[1]) || '')),
+          beforeObj: null,
+          afterObj: afterUserObj
+        })
+      ]);
+      var createResp = { created: true, rowIndex: createdRowIndex };
+      if (auditWarnCreate) createResp.auditWarning = auditWarnCreate;
+      return jsonResponse_({ ok: true, data: createResp });
     }
 
     case 'updateUser': {
-      var updatedRowIndex = updateUser_(ss, usersSheetName, Number(body.rowIndex), String(body.userId || ''), body.row);
-      return jsonResponse_({ ok: true, data: { updated: true, rowIndex: updatedRowIndex } });
+      var updResult = updateUser_(ss, usersSheetName, Number(body.rowIndex), String(body.userId || ''), body.row, !auditMeta.skipAudit);
+      var auditWarnUpd = null;
+      if (!auditMeta.skipAudit) {
+        var afterUpdObj = redactUserObject_(arrayToObject_(USERS_HEADERS, body.row));
+        auditWarnUpd = appendAuditLogsSafe_([
+          buildAuditEntry_({
+            auditMeta: auditMeta,
+            dbScope: 'user_db',
+            sheetName: usersSheetName,
+            actionType: 'UPDATE',
+            recordKey: String((body.row && body.row[1]) || body.userId || ''),
+            targetRowIndex: updResult.rowIndex,
+            summary: auditMeta.summary || ('Updated user ' + String((body.row && body.row[1]) || body.userId || '')),
+            beforeObj: updResult.beforeObj,
+            afterObj: afterUpdObj
+          })
+        ]);
+      }
+      var updResp = { updated: true, rowIndex: updResult.rowIndex };
+      if (auditWarnUpd) updResp.auditWarning = auditWarnUpd;
+      return jsonResponse_({ ok: true, data: updResp });
     }
 
     case 'deleteUser': {
-      var deletedRowIndex = deleteUser_(ss, usersSheetName, Number(body.rowIndex), String(body.userId || ''));
-      return jsonResponse_({ ok: true, data: { deleted: true, rowIndex: deletedRowIndex } });
+      var delResult = deleteUser_(ss, usersSheetName, Number(body.rowIndex), String(body.userId || ''));
+      var auditWarnDel = appendAuditLogsSafe_([
+        buildAuditEntry_({
+          auditMeta: auditMeta,
+          dbScope: 'user_db',
+          sheetName: usersSheetName,
+          actionType: 'DELETE',
+          recordKey: delResult.recordKey,
+          targetRowIndex: delResult.rowIndex,
+          summary: auditMeta.summary || ('Deleted user ' + delResult.recordKey),
+          beforeObj: delResult.beforeObj,
+          afterObj: null
+        })
+      ]);
+      var delResp = { deleted: true, rowIndex: delResult.rowIndex };
+      if (auditWarnDel) delResp.auditWarning = auditWarnDel;
+      return jsonResponse_({ ok: true, data: delResp });
     }
 
     case 'readAccessDefaults':
       return jsonResponse_({ ok: true, data: readAccessDefaults_(ss) });
 
-    case 'writeAccessDefaults':
+    case 'writeAccessDefaults': {
+      var beforeDefaults = readAccessDefaults_(ss);
       writeAccessDefaults_(ss, body.rows);
-      return jsonResponse_({ ok: true, data: { updated: true } });
+      var afterDefaults = Array.isArray(body.rows) ? body.rows.slice(1) : [];
+      var auditWarnDef = appendAuditLogsSafe_([
+        buildAuditEntry_({
+          auditMeta: auditMeta,
+          dbScope: 'user_db',
+          sheetName: DEFAULTS_SHEET,
+          actionType: 'UPDATE',
+          recordKey: 'AccessLevelDefaults',
+          targetRowIndex: 2,
+          summary: auditMeta.summary || 'Updated Access Level Default Module Matrix',
+          beforeObj: { rows: beforeDefaults },
+          afterObj: { rows: afterDefaults }
+        })
+      ]);
+      var defResp = { updated: true };
+      if (auditWarnDef) defResp.auditWarning = auditWarnDef;
+      return jsonResponse_({ ok: true, data: defResp });
+    }
 
     default:
       throw new Error('Unsupported action: ' + action);
@@ -284,16 +491,12 @@ function initializeSheetsInternal_(ss, usersSheetName, updatedBy) {
   var usersSheet = ss.getSheetByName(usersSheetName);
   if (!usersSheet) {
     usersSheet = ss.insertSheet(usersSheetName);
-    usersSheet.setFrozenRows(1);
   }
-  if (usersSheet.getLastRow() === 0) {
-    usersSheet.getRange(1, 1, 1, USERS_HEADERS.length).setValues([USERS_HEADERS]);
-  }
+  syncMissingHeaders_(usersSheet, 1, USERS_HEADERS);
 
   var defaultsSheet = ss.getSheetByName(DEFAULTS_SHEET);
   if (!defaultsSheet) {
     defaultsSheet = ss.insertSheet(DEFAULTS_SHEET);
-    defaultsSheet.setFrozenRows(1);
   }
   if (defaultsSheet.getLastRow() < 2) {
     var now = new Date().toISOString();
@@ -303,6 +506,10 @@ function initializeSheetsInternal_(ss, usersSheetName, updatedBy) {
       })
     );
     defaultsSheet.getRange(1, 1, rows.length, DEFAULTS_HEADERS.length).setValues(rows);
+    defaultsSheet.getRange(1, 1, 1, DEFAULTS_HEADERS.length).setFontWeight('bold');
+    defaultsSheet.setFrozenRows(1);
+  } else {
+    syncMissingHeaders_(defaultsSheet, 1, DEFAULTS_HEADERS);
   }
 }
 
@@ -333,7 +540,7 @@ function createUser_(ss, usersSheetName, row) {
   return nextRow;
 }
 
-function updateUser_(ss, usersSheetName, rowIndex, userId, row) {
+function updateUser_(ss, usersSheetName, rowIndex, userId, row, captureBefore) {
   if (!Array.isArray(row) || row.length !== USERS_HEADERS.length) {
     throw new Error('Invalid user row payload.');
   }
@@ -341,16 +548,25 @@ function updateUser_(ss, usersSheetName, rowIndex, userId, row) {
   if (!sheet) throw new Error('Users sheet does not exist.');
 
   var resolvedRow = resolveRowIndex_(sheet, rowIndex, userId);
-  sheet.getRange(resolvedRow, 1, 1, USERS_HEADERS.length).setValues([row.map(sanitizeUserCell_)]);
-  return resolvedRow;
+  var targetRange = sheet.getRange(resolvedRow, 1, 1, USERS_HEADERS.length);
+  var beforeObj = null;
+  if (captureBefore) {
+    var prevVals = targetRange.getDisplayValues()[0];
+    beforeObj = redactUserObject_(arrayToObject_(USERS_HEADERS, prevVals));
+  }
+  targetRange.setValues([row.map(sanitizeUserCell_)]);
+  return { rowIndex: resolvedRow, beforeObj: beforeObj };
 }
 
 function deleteUser_(ss, usersSheetName, rowIndex, userId) {
   var sheet = ss.getSheetByName(usersSheetName);
   if (!sheet) throw new Error('Users sheet does not exist.');
   var resolvedRow = resolveRowIndex_(sheet, rowIndex, userId);
-  sheet.deleteRow(resolvedRow);
-  return resolvedRow;
+  var prevVals = sheet.getRange(resolvedRow, 1, 1, USERS_HEADERS.length).getDisplayValues()[0];
+  var beforeObj = redactUserObject_(arrayToObject_(USERS_HEADERS, prevVals));
+  var recordKey = prevVals[1] ? String(prevVals[1]) : String(userId || '');
+  safeDeleteRow_(sheet, resolvedRow);
+  return { rowIndex: resolvedRow, beforeObj: beforeObj, recordKey: recordKey };
 }
 
 function resolveRowIndex_(sheet, rowIndex, userId) {
@@ -407,6 +623,7 @@ function writeAccessDefaults_(ss, rows) {
 /* ====================== OPERATIONAL BILLING DB HANDLERS ====================== */
 
 function handleBillingAction_(ss, action, body) {
+  var auditMeta = body.auditMeta || {};
   switch (action) {
     case 'opsInspect': {
       var tabs = !body.inspectAll && Array.isArray(body.tabs) && body.tabs.length > 0
@@ -477,8 +694,33 @@ function handleBillingAction_(ss, action, body) {
       return jsonResponse_({ ok: true, data: results });
     }
 
+    case 'opsSyncHeaders': {
+      var syncSheetName = String(body.sheetName || '');
+      assertWritableOperationalTab_(syncSheetName);
+      var synced = ensureOperationalHeaders_(
+        ss,
+        syncSheetName,
+        body.headers,
+        null,
+        Boolean(body.createIfMissing),
+        Number(body.headerRowIndex || 0)
+      );
+      invalidateCachedTabPayload_(ss.getId(), syncSheetName);
+      return jsonResponse_({
+        ok: true,
+        data: {
+          sheetName: synced.sheet.getName(),
+          headerRowIndex: synced.headerRowIndex,
+          headers: synced.headers,
+          initializedHeaders: synced.initializedHeaders,
+          addedHeaders: synced.addedHeaders || []
+        }
+      });
+    }
+
     case 'opsAppendRow': {
       var appendSheetName = String(body.sheetName || '');
+      assertWritableOperationalTab_(appendSheetName);
       var appended = appendOperationalRow_(
         ss,
         appendSheetName,
@@ -489,11 +731,28 @@ function handleBillingAction_(ss, action, body) {
         Boolean(body.createIfMissing)
       );
       invalidateCachedTabPayload_(ss.getId(), appendSheetName);
+      var afterAppendObj = appended._afterObj || null;
+      delete appended._afterObj;
+      var warnAppend = appendAuditLogsSafe_([
+        buildAuditEntry_({
+          auditMeta: auditMeta,
+          dbScope: 'billing_db',
+          sheetName: appended.sheetName,
+          actionType: 'CREATE',
+          recordKey: auditMeta.recordKey || inferOperationalRecordKey_(afterAppendObj, appended.rowIndex),
+          targetRowIndex: appended.rowIndex,
+          summary: auditMeta.summary || ('Added row #' + appended.rowIndex + ' to ' + appended.sheetName),
+          beforeObj: null,
+          afterObj: afterAppendObj
+        })
+      ]);
+      if (warnAppend) appended.auditWarning = warnAppend;
       return jsonResponse_({ ok: true, data: appended });
     }
 
     case 'opsBatchAppendRows': {
       var batchSheetName = String(body.sheetName || '');
+      assertWritableOperationalTab_(batchSheetName);
       var batchResult = batchAppendOperationalRows_(
         ss,
         batchSheetName,
@@ -504,22 +763,131 @@ function handleBillingAction_(ss, action, body) {
         Boolean(body.createIfMissing)
       );
       invalidateCachedTabPayload_(ss.getId(), batchSheetName);
+      var batchAfterList = batchResult._afterList || [];
+      delete batchResult._afterList;
+      var sharedBatchId = auditMeta.batchId || generateBatchId_();
+      var batchAuditEntries = [];
+      for (var bi = 0; bi < batchAfterList.length; bi++) {
+        var rIdx = batchResult.startRowIndex + bi;
+        var rowObj = batchAfterList[bi];
+        var recKey = inferOperationalRecordKey_(rowObj, rIdx);
+        batchAuditEntries.push(
+          buildAuditEntry_({
+            auditMeta: auditMeta,
+            dbScope: 'billing_db',
+            sheetName: batchResult.sheetName,
+            actionType: 'BATCH_CREATE',
+            recordKey: recKey,
+            targetRowIndex: rIdx,
+            batchId: sharedBatchId,
+            summary: auditMeta.summary
+              ? (auditMeta.summary + ' (' + recKey + ')')
+              : ('Batch added ' + recKey + ' to ' + batchResult.sheetName),
+            beforeObj: null,
+            afterObj: rowObj
+          })
+        );
+      }
+      var warnBatch = appendAuditLogsSafe_(batchAuditEntries);
+      if (warnBatch) batchResult.auditWarning = warnBatch;
+      batchResult.batchId = sharedBatchId;
       return jsonResponse_({ ok: true, data: batchResult });
     }
 
     case 'opsUpdateRow': {
       var updateSheetName = String(body.sheetName || '');
+      assertWritableOperationalTab_(updateSheetName);
       var targetRow = Number(body.rowIndex || 0);
-      var updated = updateOperationalRow_(ss, updateSheetName, targetRow, body.values, body.record, Number(body.headerRowIndex || 0));
+      var updated = updateOperationalRow_(
+        ss,
+        updateSheetName,
+        targetRow,
+        body.values,
+        body.record,
+        Number(body.headerRowIndex || 0),
+        body.headers
+      );
       invalidateCachedTabPayload_(ss.getId(), updateSheetName);
+      var beforeUpdObj = updated._beforeObj || null;
+      var afterUpdOpObj = updated._afterObj || null;
+      delete updated._beforeObj;
+      delete updated._afterObj;
+      var isCancelAction = auditMeta.actionType === 'CANCEL';
+      var warnUpd = appendAuditLogsSafe_([
+        buildAuditEntry_({
+          auditMeta: auditMeta,
+          dbScope: 'billing_db',
+          sheetName: updated.sheetName,
+          actionType: isCancelAction ? 'CANCEL' : 'UPDATE',
+          recordKey: auditMeta.recordKey || inferOperationalRecordKey_(afterUpdOpObj || beforeUpdObj, targetRow),
+          targetRowIndex: targetRow,
+          summary: auditMeta.summary || ('Updated row #' + targetRow + ' in ' + updated.sheetName),
+          beforeObj: beforeUpdObj,
+          afterObj: afterUpdOpObj
+        })
+      ]);
+      if (warnUpd) updated.auditWarning = warnUpd;
       return jsonResponse_({ ok: true, data: updated });
+    }
+
+    case 'opsBatchUpdateRows': {
+      var buSheetName = String(body.sheetName || '');
+      assertWritableOperationalTab_(buSheetName);
+      var buResult = batchUpdateOperationalRows_(
+        ss,
+        buSheetName,
+        body.updates,
+        Number(body.headerRowIndex || 0),
+        body.headers
+      );
+      invalidateCachedTabPayload_(ss.getId(), buSheetName);
+      var buLogs = buResult._auditItems || [];
+      delete buResult._auditItems;
+      var buBatchId = auditMeta.batchId || generateBatchId_();
+      var buActionType = auditMeta.actionType === 'CANCEL' ? 'CANCEL' : 'UPDATE';
+      var buEntries = buLogs.map(function (item) {
+        var rKey = item.recordKey || inferOperationalRecordKey_(item.afterObj || item.beforeObj, item.rowIndex);
+        return buildAuditEntry_({
+          auditMeta: auditMeta,
+          dbScope: 'billing_db',
+          sheetName: buResult.sheetName,
+          actionType: buActionType,
+          recordKey: rKey,
+          targetRowIndex: item.rowIndex,
+          batchId: buBatchId,
+          summary: item.summary || (auditMeta.summary ? (auditMeta.summary + ' (' + rKey + ')') : ('Updated ' + rKey + ' in ' + buResult.sheetName)),
+          beforeObj: item.beforeObj,
+          afterObj: item.afterObj
+        });
+      });
+      var warnBu = appendAuditLogsSafe_(buEntries);
+      if (warnBu) buResult.auditWarning = warnBu;
+      buResult.batchId = buBatchId;
+      return jsonResponse_({ ok: true, data: buResult });
     }
 
     case 'opsDeleteRow': {
       var deleteSheetName = String(body.sheetName || '');
+      assertWritableOperationalTab_(deleteSheetName);
       var deleteRowIndex = Number(body.rowIndex || 0);
       var deleted = deleteOperationalRow_(ss, deleteSheetName, deleteRowIndex, Number(body.headerRowIndex || 0));
       invalidateCachedTabPayload_(ss.getId(), deleteSheetName);
+      var beforeDelOpObj = deleted._beforeObj || null;
+      delete deleted._beforeObj;
+      var warnDel = appendAuditLogsSafe_([
+        buildAuditEntry_({
+          auditMeta: auditMeta,
+          dbScope: 'billing_db',
+          sheetName: deleted.sheetName,
+          actionType: 'DELETE',
+          recordKey: auditMeta.recordKey || inferOperationalRecordKey_(beforeDelOpObj, deleteRowIndex),
+          targetRowIndex: deleteRowIndex,
+          summary: auditMeta.summary || ('Deleted row #' + deleteRowIndex + ' from ' + deleted.sheetName),
+          beforeObj: beforeDelOpObj,
+          afterObj: null
+        })
+      ]);
+      if (warnDel) deleted.auditWarning = warnDel;
       return jsonResponse_({ ok: true, data: deleted });
     }
 
@@ -527,6 +895,576 @@ function handleBillingAction_(ss, action, body) {
       throw new Error('Unsupported operational action: ' + action);
   }
 }
+
+/* ==================== AUDIT & CHANGE LOG HANDLERS ==================== */
+
+function handleAuditAction_(auditSs, action, body) {
+  switch (action) {
+    case 'auditReadLogs': {
+      var days = clampReadWindowDays_(body.days || DEFAULT_AUDIT_RETENTION_DAYS);
+      var limit = Math.max(0, Number(body.limit || 600));
+      return jsonResponse_({
+        ok: true,
+        data: readAuditLogs_(auditSs, days, limit, body.filters || {})
+      });
+    }
+
+    case 'auditRevertLog': {
+      var result = revertAuditLogEntry_(auditSs, body);
+      return jsonResponse_({ ok: true, data: result });
+    }
+
+    case 'auditPruneLogs': {
+      var retention = clampRetentionDays_(body.retentionDays || DEFAULT_AUDIT_RETENTION_DAYS);
+      return jsonResponse_({
+        ok: true,
+        data: pruneAuditLogsInternal_(auditSs, retention)
+      });
+    }
+
+    default:
+      throw new Error('Unsupported audit action: ' + action);
+  }
+}
+
+function ensureAuditLogSheet_(ss) {
+  var ssId = ss.getId();
+  if (__AUDIT_READY_MEMO__[ssId]) {
+    return __AUDIT_READY_MEMO__[ssId];
+  }
+  var sheet = findSheetCaseInsensitive_(ss, AUDIT_LOG_SHEET);
+  if (!sheet) {
+    sheet = ss.insertSheet(AUDIT_LOG_SHEET);
+  }
+  syncMissingHeaders_(sheet, 1, AUDIT_LOG_HEADERS);
+  __AUDIT_READY_MEMO__[ssId] = sheet;
+  return sheet;
+}
+
+function clampReadWindowDays_(raw) {
+  var n = Number(raw);
+  if (!isFinite(n) || n <= 0) return DEFAULT_AUDIT_RETENTION_DAYS;
+  if (n < 1) return 1;
+  if (n > MAX_AUDIT_RETENTION_DAYS) return MAX_AUDIT_RETENTION_DAYS;
+  return Math.floor(n);
+}
+
+function clampRetentionDays_(raw) {
+  var n = Number(raw);
+  if (!isFinite(n) || n <= 0) return DEFAULT_AUDIT_RETENTION_DAYS;
+  if (n < MIN_AUDIT_RETENTION_DAYS) return MIN_AUDIT_RETENTION_DAYS;
+  if (n > MAX_AUDIT_RETENTION_DAYS) return MAX_AUDIT_RETENTION_DAYS;
+  return Math.floor(n);
+}
+
+function generateLogId_() {
+  var ts = Utilities.formatDate(new Date(), 'UTC', 'yyyyMMdd-HHmmss');
+  var rand = Utilities.getUuid().replace(/-/g, '').slice(0, 6).toUpperCase();
+  return 'CHG-' + ts + '-' + rand;
+}
+
+function generateBatchId_() {
+  var ts = Utilities.formatDate(new Date(), 'UTC', 'yyyyMMddHHmmss');
+  var rand = Utilities.getUuid().replace(/-/g, '').slice(0, 5).toUpperCase();
+  return 'BATCH-' + ts + '-' + rand;
+}
+
+function buildAuditEntry_(opts) {
+  var meta = opts.auditMeta || {};
+  return [
+    generateLogId_(),
+    new Date().toISOString(),
+    sanitizeUserCell_(meta.actorUsername || 'portal_user'),
+    sanitizeUserCell_(meta.actorRole || ''),
+    sanitizeUserCell_(opts.dbScope || 'billing_db'),
+    sanitizeUserCell_(opts.sheetName || ''),
+    sanitizeUserCell_(meta.moduleSource || opts.moduleSource || ''),
+    sanitizeUserCell_(opts.actionType || 'UPDATE'),
+    sanitizeUserCell_(opts.recordKey || ''),
+    Number(opts.targetRowIndex || 0),
+    sanitizeUserCell_(opts.batchId || meta.batchId || ''),
+    sanitizeUserCell_(opts.summary || ''),
+    opts.beforeObj ? JSON.stringify(opts.beforeObj) : '',
+    opts.afterObj ? JSON.stringify(opts.afterObj) : '',
+    opts.revertStatus || 'active'
+  ];
+}
+
+function appendAuditLogsSafe_(rows) {
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  try {
+    var auditSs = openSpreadsheetFast_(AUDIT_LOG_SPREADSHEET_ID);
+    var sheet = ensureAuditLogSheet_(auditSs);
+    var nextRow = Math.max(sheet.getLastRow() + 1, 2);
+    sheet.getRange(nextRow, 1, rows.length, AUDIT_LOG_HEADERS.length).setValues(rows);
+    maybeLazyPruneAuditLogs_(auditSs);
+    return null;
+  } catch (err) {
+    return 'Audit log write skipped: ' + (err && err.message ? err.message : String(err));
+  }
+}
+
+function maybeLazyPruneAuditLogs_(auditSs) {
+  try {
+    var cache = CacheService.getScriptCache();
+    if (cache.get(LAZY_PRUNE_CACHE_KEY)) return;
+    cache.put(LAZY_PRUNE_CACHE_KEY, '1', LAZY_PRUNE_INTERVAL_SECONDS);
+    pruneAuditLogsInternal_(auditSs, DEFAULT_AUDIT_RETENTION_DAYS);
+  } catch (_) {
+    // Non-fatal
+  }
+}
+
+function pruneAuditLogsInternal_(auditSs, retentionDays) {
+  var sheet = ensureAuditLogSheet_(auditSs);
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) {
+    return { prunedCount: 0, remainingCount: 0, retentionDays: retentionDays };
+  }
+
+  var cutoffMs = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
+  var timestamps = sheet.getRange(2, 2, lastRow - 1, 1).getDisplayValues();
+
+  // Audit_Change_Log is strictly append-only chronological; find the contiguous prefix older than cutoff.
+  var expiredPrefixCount = 0;
+  for (var i = 0; i < timestamps.length; i++) {
+    var rawTs = String(timestamps[i][0] || '').trim();
+    if (!rawTs) {
+      expiredPrefixCount += 1;
+      continue;
+    }
+    var ms = Date.parse(rawTs);
+    if (!isNaN(ms) && ms < cutoffMs) {
+      expiredPrefixCount += 1;
+    } else {
+      break;
+    }
+  }
+
+  if (expiredPrefixCount > 0) {
+    safeDeleteRows_(sheet, 2, expiredPrefixCount);
+  }
+
+  var remaining = Math.max(0, sheet.getLastRow() - 1);
+  return {
+    prunedCount: expiredPrefixCount,
+    remainingCount: remaining,
+    retentionDays: retentionDays,
+    prunedAt: new Date().toISOString()
+  };
+}
+
+function readAuditLogs_(auditSs, days, limit, filters) {
+  var sheet = ensureAuditLogSheet_(auditSs);
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) {
+    return {
+      spreadsheetId: auditSs.getId(),
+      sheetName: sheet.getName(),
+      retentionDays: DEFAULT_AUDIT_RETENTION_DAYS,
+      totalInWindow: 0,
+      entries: []
+    };
+  }
+
+  var rawValues = sheet.getRange(2, 1, lastRow - 1, AUDIT_LOG_HEADERS.length).getDisplayValues();
+  var cutoffMs = Date.now() - days * 24 * 60 * 60 * 1000;
+  var actorFilter = String(filters.actor || '').trim().toLowerCase();
+  var sheetFilter = String(filters.sheetName || '').trim().toLowerCase();
+  var actionFilter = String(filters.actionType || '').trim().toUpperCase();
+  var statusFilter = String(filters.revertStatus || '').trim().toLowerCase();
+
+  var entries = [];
+  for (var i = rawValues.length - 1; i >= 0; i--) {
+    var r = rawValues[i];
+    var logId = String(r[0] || '').trim();
+    if (!logId) continue;
+    var ts = String(r[1] || '').trim();
+    var tsMs = Date.parse(ts);
+    if (!isNaN(tsMs) && tsMs < cutoffMs) {
+      // Chronological append-only; all earlier rows are older than cutoffMs
+      break;
+    }
+
+    var actor = String(r[2] || '').trim();
+    var sName = String(r[5] || '').trim();
+    var actType = String(r[7] || '').trim();
+    var revStatus = String(r[14] || 'active').trim() || 'active';
+
+    if (actorFilter && actor.toLowerCase() !== actorFilter) continue;
+    if (sheetFilter && sName.toLowerCase() !== sheetFilter) continue;
+    if (actionFilter && actType.toUpperCase() !== actionFilter) continue;
+    if (statusFilter && revStatus.toLowerCase() !== statusFilter) continue;
+
+    entries.push({
+      logRowIndex: i + 2,
+      logId: logId,
+      timestamp: ts,
+      actorUsername: actor,
+      actorRole: String(r[3] || '').trim(),
+      dbScope: String(r[4] || '').trim(),
+      sheetName: sName,
+      moduleSource: String(r[6] || '').trim(),
+      actionType: actType,
+      recordKey: String(r[8] || '').trim(),
+      targetRowIndex: Number(r[9] || 0),
+      batchId: String(r[10] || '').trim(),
+      summary: String(r[11] || '').trim(),
+      beforeJson: String(r[12] || ''),
+      afterJson: String(r[13] || ''),
+      revertStatus: revStatus
+    });
+
+    if (limit > 0 && entries.length >= limit) {
+      break;
+    }
+  }
+
+  return {
+    spreadsheetId: auditSs.getId(),
+    sheetName: sheet.getName(),
+    retentionDays: DEFAULT_AUDIT_RETENTION_DAYS,
+    totalInWindow: entries.length,
+    entries: entries
+  };
+}
+
+function revertAuditLogEntry_(auditSs, body) {
+  var logId = String(body.logId || '').trim();
+  if (!logId) throw new Error('logId is required to revert a change.');
+  var actorUsername = String(body.actorUsername || 'admin').trim();
+  var actorRole = String(body.actorRole || 'administrator').trim();
+  var reason = String(body.reason || '').trim();
+  var forceConflict = Boolean(body.forceConflict);
+
+  var auditSheet = ensureAuditLogSheet_(auditSs);
+  var lastRow = auditSheet.getLastRow();
+  if (lastRow < 2) throw new Error('Audit_Change_Log is empty.');
+
+  // Fast exact lookup on Column A via TextFinder instead of reading the entire sheet
+  var foundCell = auditSheet
+    .getRange(2, 1, lastRow - 1, 1)
+    .createTextFinder(logId)
+    .matchEntireCell(true)
+    .findPrevious();
+  if (!foundCell) {
+    throw new Error('Audit entry ' + logId + ' was not found (it may have been pruned).');
+  }
+
+  var logRowNumber = foundCell.getRow();
+  var row = auditSheet.getRange(logRowNumber, 1, 1, AUDIT_LOG_HEADERS.length).getDisplayValues()[0];
+  var dbScope = String(row[4] || '').trim();
+  var targetSheetName = String(row[5] || '').trim();
+  var actionType = String(row[7] || '').trim().toUpperCase();
+  var recordKey = String(row[8] || '').trim();
+  var targetRowIndex = Number(row[9] || 0);
+  var beforeJson = String(row[12] || '').trim();
+  var afterJson = String(row[13] || '').trim();
+  var currentRevertStatus = String(row[14] || 'active').trim().toLowerCase();
+
+  if (currentRevertStatus === 'reverted') {
+    throw new Error('Change ' + logId + ' has already been reverted.');
+  }
+  if (actionType === 'REVERT') {
+    throw new Error('Cannot recursively revert a REVERT entry directly.');
+  }
+
+  var beforeObj = beforeJson ? safeParseJson_(beforeJson) : null;
+  var afterObj = afterJson ? safeParseJson_(afterJson) : null;
+
+  var targetSsId = dbScope === 'user_db' ? USER_DB_SPREADSHEET_ID : BILLING_DB_SPREADSHEET_ID;
+  if (dbScope !== 'user_db') {
+    assertWritableOperationalTab_(targetSheetName);
+  }
+  var targetSs = openSpreadsheetFast_(targetSsId);
+  var targetSheet = findSheetCaseInsensitive_(targetSs, targetSheetName);
+  if (!targetSheet) {
+    throw new Error('Target sheet "' + targetSheetName + '" no longer exists.');
+  }
+
+  var revertActionDetail = '';
+  var liveBeforeRevertObj = null;
+  var liveAfterRevertObj = null;
+
+  if (dbScope === 'user_db' && targetSheetName === DEFAULTS_SHEET) {
+    if (!beforeObj || !Array.isArray(beforeObj.rows)) {
+      throw new Error('No prior AccessLevelDefaults snapshot available to restore.');
+    }
+    var restoredRows = [DEFAULTS_HEADERS].concat(beforeObj.rows);
+    liveBeforeRevertObj = { rows: readAccessDefaults_(targetSs) };
+    writeAccessDefaults_(targetSs, restoredRows);
+    liveAfterRevertObj = { rows: beforeObj.rows };
+    revertActionDetail = 'Restored AccessLevelDefaults matrix';
+  } else if (dbScope === 'user_db') {
+    // Users sheet rollback (never overwrites password hashes!)
+    var userLastRow = targetSheet.getLastRow();
+    if (actionType === 'UPDATE') {
+      if (!beforeObj) throw new Error('Missing before_json snapshot for user update rollback.');
+      var resolvedUserRow = resolveRowIndex_(targetSheet, targetRowIndex, String(beforeObj.user_id || ''));
+      var liveVals = targetSheet.getRange(resolvedUserRow, 1, 1, USERS_HEADERS.length).getDisplayValues()[0];
+      liveBeforeRevertObj = redactUserObject_(arrayToObject_(USERS_HEADERS, liveVals));
+
+      if (!forceConflict && afterObj && !objectsMatchIgnoringRedacted_(liveBeforeRevertObj, afterObj)) {
+        return {
+          reverted: false,
+          conflict: true,
+          message: 'This user row has been modified since this change was recorded. Review and confirm Force Revert to proceed.',
+          currentRow: liveBeforeRevertObj,
+          expectedAfter: afterObj
+        };
+      }
+
+      var restoredUserRow = [];
+      for (var u = 0; u < USERS_HEADERS.length; u++) {
+        var hdr = USERS_HEADERS[u];
+        if (hdr === 'default_password_hash' || hdr === 'current_password_hash') {
+          restoredUserRow.push(liveVals[u]); // preserve live password hash
+        } else {
+          restoredUserRow.push(sanitizeUserCell_(beforeObj[hdr] !== undefined ? beforeObj[hdr] : liveVals[u]));
+        }
+      }
+      targetSheet.getRange(resolvedUserRow, 1, 1, USERS_HEADERS.length).setValues([restoredUserRow]);
+      liveAfterRevertObj = redactUserObject_(arrayToObject_(USERS_HEADERS, restoredUserRow));
+      revertActionDetail = 'Restored user row #' + resolvedUserRow + ' (' + recordKey + ')';
+    } else if (actionType === 'CREATE' || actionType === 'BATCH_CREATE') {
+      var createUserId = afterObj && afterObj.user_id ? String(afterObj.user_id) : '';
+      var delUserRow = resolveRowIndex_(targetSheet, targetRowIndex, createUserId);
+      var liveCreateVals = targetSheet.getRange(delUserRow, 1, 1, USERS_HEADERS.length).getDisplayValues()[0];
+      liveBeforeRevertObj = redactUserObject_(arrayToObject_(USERS_HEADERS, liveCreateVals));
+      safeDeleteRow_(targetSheet, delUserRow);
+      liveAfterRevertObj = null;
+      revertActionDetail = 'Removed created user row #' + delUserRow + ' (' + recordKey + ')';
+    } else if (actionType === 'DELETE') {
+      if (!beforeObj) throw new Error('Missing before_json snapshot to restore deleted user.');
+      var reRow = USERS_HEADERS.map(function (h) {
+        if (h === 'default_password_hash' || h === 'current_password_hash') return '';
+        return sanitizeUserCell_(beforeObj[h] || '');
+      });
+      var insRow = Math.max(userLastRow + 1, 2);
+      targetSheet.getRange(insRow, 1, 1, USERS_HEADERS.length).setValues([reRow]);
+      liveAfterRevertObj = redactUserObject_(arrayToObject_(USERS_HEADERS, reRow));
+      revertActionDetail = 'Restored deleted user (' + recordKey + ') at row #' + insRow + ' (reset password required)';
+    } else {
+      throw new Error('Unsupported user DB rollback action: ' + actionType);
+    }
+  } else {
+    // Operational Billing DB rollback
+    var meta = resolveHeaders_(targetSheet, 0);
+    var colCount = meta.headers.length;
+
+    if (actionType === 'UPDATE' || actionType === 'CANCEL') {
+      if (!beforeObj) throw new Error('Missing before_json snapshot for rollback.');
+      if (!targetRowIndex || targetRowIndex <= meta.headerRowIndex || targetRowIndex > targetSheet.getLastRow()) {
+        throw new Error('Target row #' + targetRowIndex + ' is out of bounds on ' + targetSheet.getName() + '.');
+      }
+      var rowRange = targetSheet.getRange(targetRowIndex, 1, 1, colCount);
+      var liveDisp = rowRange.getDisplayValues()[0];
+      var liveFormulas = rowRange.getFormulas()[0];
+      var liveRawVals = rowRange.getValues()[0];
+      liveBeforeRevertObj = buildNonFormulaObject_(meta.headers, liveDisp, liveFormulas);
+
+      if (!forceConflict && afterObj && !objectsMatchOperational_(liveBeforeRevertObj, afterObj)) {
+        return {
+          reverted: false,
+          conflict: true,
+          message: 'Row #' + targetRowIndex + ' in ' + targetSheet.getName() + ' was modified after this log entry. Review diff or choose Force Revert.',
+          currentRow: liveBeforeRevertObj,
+          expectedAfter: afterObj
+        };
+      }
+
+      var restoredOpRow = [];
+      for (var c = 0; c < colCount; c++) {
+        var f = String(liveFormulas[c] || '').trim();
+        if (f.indexOf('=') === 0) {
+          restoredOpRow.push(f);
+        } else {
+          var hName = meta.headers[c];
+          if (Object.prototype.hasOwnProperty.call(beforeObj, hName)) {
+            restoredOpRow.push(sanitizeTypedCell_(beforeObj[hName]));
+          } else if (afterObj && Object.prototype.hasOwnProperty.call(afterObj, hName)) {
+            // Column was previously blank before this update populated it — clear back to ''
+            restoredOpRow.push('');
+          } else {
+            restoredOpRow.push(liveRawVals[c]);
+          }
+        }
+      }
+      rowRange.setValues([restoredOpRow]);
+      liveAfterRevertObj = beforeObj;
+      revertActionDetail = 'Restored row #' + targetRowIndex + ' in ' + targetSheet.getName();
+    } else if (actionType === 'CREATE' || actionType === 'BATCH_CREATE') {
+      if (!targetRowIndex || targetRowIndex <= meta.headerRowIndex || targetRowIndex > targetSheet.getLastRow()) {
+        throw new Error('Created row #' + targetRowIndex + ' no longer exists in ' + targetSheet.getName() + '.');
+      }
+      var cRange = targetSheet.getRange(targetRowIndex, 1, 1, colCount);
+      var cDisp = cRange.getDisplayValues()[0];
+      var cFormulas = cRange.getFormulas()[0];
+      liveBeforeRevertObj = buildNonFormulaObject_(meta.headers, cDisp, cFormulas);
+
+      if (!forceConflict && afterObj && !objectsMatchOperational_(liveBeforeRevertObj, afterObj)) {
+        return {
+          reverted: false,
+          conflict: true,
+          message: 'Row #' + targetRowIndex + ' in ' + targetSheet.getName() + ' no longer matches the originally created record. Confirm Force Remove only if sure.',
+          currentRow: liveBeforeRevertObj,
+          expectedAfter: afterObj
+        };
+      }
+
+      // If this row contains formulas (e.g., RFP_Request 1,000-row formula grid), clear only non-formula cells
+      // so we NEVER break or shift downstream formula row references!
+      var rowHasFormulas = cFormulas.some(function (f) { return String(f || '').trim().indexOf('=') === 0; });
+      if (rowHasFormulas) {
+        var clearedRow = [];
+        for (var cf = 0; cf < colCount; cf++) {
+          var cfFormula = String(cFormulas[cf] || '').trim();
+          clearedRow.push(cfFormula.indexOf('=') === 0 ? cfFormula : '');
+        }
+        cRange.setValues([clearedRow]);
+        revertActionDetail = 'Cleared created values on formula-grid row #' + targetRowIndex + ' in ' + targetSheet.getName();
+      } else {
+        safeDeleteRow_(targetSheet, targetRowIndex);
+        revertActionDetail = 'Removed created row #' + targetRowIndex + ' from ' + targetSheet.getName();
+      }
+      liveAfterRevertObj = null;
+    } else if (actionType === 'DELETE') {
+      if (!beforeObj) throw new Error('Missing before_json snapshot to restore deleted row.');
+      var reAppended = appendOperationalRow_(targetSs, targetSheetName, null, beforeObj, 0, meta.headers, false);
+      liveAfterRevertObj = beforeObj;
+      revertActionDetail = 'Re-inserted deleted record into ' + targetSheet.getName() + ' at row #' + reAppended.rowIndex;
+    } else {
+      throw new Error('Unsupported operational rollback action: ' + actionType);
+    }
+
+    invalidateCachedTabPayload_(targetSs.getId(), targetSheetName);
+  }
+
+  // Mark original log row as reverted
+  auditSheet.getRange(logRowNumber, 15).setValue('reverted');
+
+  // Append a new REVERT entry documenting who performed the rollback
+  var revertSummary = 'Reverted ' + logId + ' (' + revertActionDetail + ')' + (reason ? ' — Reason: ' + reason : '');
+  var revertRow = buildAuditEntry_({
+    auditMeta: {
+      actorUsername: actorUsername,
+      actorRole: actorRole,
+      moduleSource: 'Change Log'
+    },
+    dbScope: dbScope,
+    sheetName: targetSheetName,
+    actionType: 'REVERT',
+    recordKey: recordKey || logId,
+    targetRowIndex: targetRowIndex,
+    batchId: logId,
+    summary: revertSummary,
+    beforeObj: liveBeforeRevertObj,
+    afterObj: liveAfterRevertObj,
+    revertStatus: 'n/a'
+  });
+
+  var nextAuditRow = Math.max(auditSheet.getLastRow() + 1, 2);
+  auditSheet.getRange(nextAuditRow, 1, 1, AUDIT_LOG_HEADERS.length).setValues([revertRow]);
+
+  return {
+    reverted: true,
+    conflict: false,
+    revertedLogId: logId,
+    revertEntryId: revertRow[0],
+    detail: revertActionDetail
+  };
+}
+
+function arrayToObject_(headers, arr) {
+  var out = {};
+  if (!Array.isArray(arr)) return out;
+  for (var i = 0; i < headers.length; i++) {
+    out[headers[i]] = arr[i] === null || arr[i] === undefined ? '' : String(arr[i]);
+  }
+  return out;
+}
+
+function buildNonFormulaObject_(headers, displayVals, formulaVals) {
+  var out = {};
+  for (var i = 0; i < headers.length; i++) {
+    var f = formulaVals && formulaVals[i] ? String(formulaVals[i]).trim() : '';
+    if (f.indexOf('=') === 0) continue;
+    var val = displayVals && displayVals[i] !== undefined && displayVals[i] !== null ? String(displayVals[i]).trim() : '';
+    if (val !== '') {
+      out[headers[i]] = val;
+    }
+  }
+  return out;
+}
+
+function redactUserObject_(obj) {
+  if (!obj || typeof obj !== 'object') return obj;
+  var copy = {};
+  Object.keys(obj).forEach(function (k) {
+    if (k === 'default_password_hash' || k === 'current_password_hash') {
+      copy[k] = obj[k] ? REDACTED_HASH_MARKER : '';
+    } else {
+      copy[k] = obj[k];
+    }
+  });
+  return copy;
+}
+
+function inferOperationalRecordKey_(obj, rowIndex) {
+  if (obj && typeof obj === 'object') {
+    var candidates = ['RFP No', 'SOA ID', 'Request ID', 'CV No', 'CV Number', 'Account No', 'Account_No', 'username', 'user_id'];
+    for (var i = 0; i < candidates.length; i++) {
+      var val = obj[candidates[i]];
+      if (val !== undefined && val !== null && String(val).trim() !== '') {
+        return String(val).trim();
+      }
+    }
+  }
+  return 'Row #' + rowIndex;
+}
+
+function safeParseJson_(str) {
+  try {
+    return JSON.parse(str);
+  } catch (_) {
+    return null;
+  }
+}
+
+function normalizeCompareVal_(v) {
+  var s = v === null || v === undefined ? '' : String(v).trim();
+  // Normalize numeric formatting like "1234.50" vs "1,234.5"
+  var numClean = s.replace(/[₱$,\s]/g, '');
+  if (numClean !== '' && /^-?\d+(\.\d+)?$/.test(numClean)) {
+    return String(Number(numClean));
+  }
+  return s.toLowerCase();
+}
+
+function objectsMatchIgnoringRedacted_(liveObj, expectedObj) {
+  var keys = Object.keys(expectedObj || {});
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    if (k === 'default_password_hash' || k === 'current_password_hash' || k === 'last_login') continue;
+    if (normalizeCompareVal_(liveObj[k]) !== normalizeCompareVal_(expectedObj[k])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function objectsMatchOperational_(liveObj, expectedObj) {
+  var keys = Object.keys(expectedObj || {});
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    if (normalizeCompareVal_(liveObj[k]) !== normalizeCompareVal_(expectedObj[k])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/* ==================== OPERATIONAL SHEET ENGINE ==================== */
 
 function inspectOperational_(ss, requestedTabs) {
   var sheets = ss.getSheets();
@@ -696,11 +1634,8 @@ function readOperationalSheet_(ss, sheetName, headerRowOverride, offset, limit, 
     };
   }
 
-  // Fast trim for sheets with thousands of trailing blank formula rows (e.g., For_Process with 50,500 rows
-  // or RFP_Request with 1,000 rows where only the top rows actually display values).
   var effectiveLastRow = findEffectiveLastDataRow_(sheet, lastRow, lastCol);
 
-  // Single RPC call reads both headers and populated data rows cleanly
   var allValues = sheet.getRange(1, 1, effectiveLastRow, lastCol).getDisplayValues();
   var headerRowIndex = headerRowOverride >= 1
     ? headerRowOverride
@@ -722,7 +1657,6 @@ function readOperationalSheet_(ss, sheetName, headerRowOverride, offset, limit, 
     };
   }
 
-  // Fast pure-JS pass to collect non-empty rows only
   var nonEmpty = [];
   var maxDataOffset = -1;
   for (var r = headerRowIndex; r < allValues.length; r++) {
@@ -745,7 +1679,6 @@ function readOperationalSheet_(ss, sheetName, headerRowOverride, offset, limit, 
     }
   }
 
-  // Targeted hyperlink extraction: ONLY on link-named columns & ONLY up to the last non-empty row
   if (extractLinks && nonEmpty.length > 0 && maxDataOffset >= 0) {
     var linkColIndices = [];
     for (var h = 0; h < headers.length; h++) {
@@ -758,8 +1691,6 @@ function readOperationalSheet_(ss, sheetName, headerRowOverride, offset, limit, 
     for (var lc = 0; lc < linkColIndices.length; lc++) {
       var colIdx = linkColIndices[lc];
 
-      // Fast path: if every non-empty row already has a plain http(s) URL in display values,
-      // skip extra getFormulas() & getRichTextValues() RPC calls completely.
       var needsDeepExtract = false;
       for (var chk = 0; chk < nonEmpty.length; chk++) {
         var existingDisp = String(nonEmpty[chk].values[colIdx] || '').trim();
@@ -807,7 +1738,6 @@ function readOperationalSheet_(ss, sheetName, headerRowOverride, offset, limit, 
     }
   }
 
-  // Strip internal dataOffset before serializing
   var cleaned = nonEmpty.map(function (item) {
     var obj = {
       rowIndex: item.rowIndex,
@@ -858,12 +1788,123 @@ function extractCellUrl_(displayVal, formulaVal, richTextVal) {
           }
         }
       }
-    } catch (_) {
-      // ignore RichText parse failures on non-text cells
-    }
+    } catch (_) {}
   }
 
   return '';
+}
+
+function assertWritableOperationalTab_(sheetName) {
+  var norm = String(sheetName || '').trim().toLowerCase();
+  if (!norm) {
+    throw new Error('Operational sheetName is required.');
+  }
+  if (READ_ONLY_OPERATIONAL_TABS[norm]) {
+    throw new Error('Sheet "' + sheetName + '" is strictly read-only and cannot be modified.');
+  }
+}
+
+/**
+ * Safely initializes an empty header row OR appends any missing expected headers to the right
+ * of existing headers in `headerRowIndex`. NEVER reorders, renames, or deletes existing columns.
+ */
+function syncMissingHeaders_(sheet, headerRowIndex, expectedHeaders) {
+  var targetRow = headerRowIndex >= 1 ? headerRowIndex : 1;
+  var cleanExpected = [];
+  if (Array.isArray(expectedHeaders)) {
+    for (var i = 0; i < expectedHeaders.length; i++) {
+      var h = String(expectedHeaders[i] || '').trim();
+      if (h) cleanExpected.push(h);
+    }
+  }
+
+  var lastRow = sheet.getLastRow();
+  var lastCol = sheet.getLastColumn();
+
+  if (lastRow === 0 || lastCol === 0) {
+    if (cleanExpected.length === 0) {
+      throw new Error('Sheet "' + sheet.getName() + '" has no header row yet.');
+    }
+    var initRange = sheet.getRange(targetRow, 1, 1, cleanExpected.length);
+    initRange.setValues([cleanExpected]);
+    initRange.setFontWeight('bold');
+    if (targetRow === 1) sheet.setFrozenRows(1);
+    return {
+      headerRowIndex: targetRow,
+      headers: cleanExpected,
+      initializedHeaders: true,
+      addedHeaders: cleanExpected.slice()
+    };
+  }
+
+  var existingRow = sheet.getRange(targetRow, 1, 1, lastCol).getDisplayValues()[0];
+  var hasAnyHeader = false;
+  var lastPopulatedHeaderCol = 0;
+  var existingNormMap = {};
+
+  for (var c = 0; c < existingRow.length; c++) {
+    var trimmed = String(existingRow[c] || '').trim();
+    if (trimmed !== '') {
+      hasAnyHeader = true;
+      lastPopulatedHeaderCol = c + 1;
+      existingNormMap[trimmed.toLowerCase()] = true;
+    }
+  }
+
+  if (!hasAnyHeader) {
+    if (cleanExpected.length === 0) {
+      throw new Error('Sheet "' + sheet.getName() + '" has an empty header row #' + targetRow + '.');
+    }
+    var emptyInitRange = sheet.getRange(targetRow, 1, 1, cleanExpected.length);
+    emptyInitRange.setValues([cleanExpected]);
+    emptyInitRange.setFontWeight('bold');
+    if (targetRow === 1) sheet.setFrozenRows(1);
+    return {
+      headerRowIndex: targetRow,
+      headers: cleanExpected,
+      initializedHeaders: true,
+      addedHeaders: cleanExpected.slice()
+    };
+  }
+
+  var finalHeaders = [];
+  for (var k = 0; k < lastCol; k++) {
+    var val = String(existingRow[k] || '').trim();
+    finalHeaders.push(val || 'Column_' + indexToColumnLetter_(k));
+  }
+
+  var missing = [];
+  for (var m = 0; m < cleanExpected.length; m++) {
+    var exp = cleanExpected[m];
+    var expNorm = exp.toLowerCase();
+    if (!existingNormMap[expNorm]) {
+      existingNormMap[expNorm] = true;
+      missing.push(exp);
+    }
+  }
+
+  if (missing.length > 0) {
+    var startAppendCol = Math.max(lastPopulatedHeaderCol, lastCol) + 1;
+    var appendRange = sheet.getRange(targetRow, startAppendCol, 1, missing.length);
+    appendRange.setValues([missing]);
+    appendRange.setFontWeight('bold');
+    if (targetRow === 1 && sheet.getFrozenRows() < 1) {
+      sheet.setFrozenRows(1);
+    }
+    while (finalHeaders.length < startAppendCol - 1) {
+      finalHeaders.push('Column_' + indexToColumnLetter_(finalHeaders.length));
+    }
+    for (var a = 0; a < missing.length; a++) {
+      finalHeaders.push(missing[a]);
+    }
+  }
+
+  return {
+    headerRowIndex: targetRow,
+    headers: finalHeaders,
+    initializedHeaders: false,
+    addedHeaders: missing
+  };
 }
 
 function ensureOperationalHeaders_(ss, sheetName, fallbackHeaders, sampleRecord, createIfMissing, headerRowOverride) {
@@ -876,57 +1917,140 @@ function ensureOperationalHeaders_(ss, sheetName, fallbackHeaders, sampleRecord,
     }
   }
 
-  if (sheet.getLastRow() === 0) {
-    var initHeaders = [];
-    if (Array.isArray(fallbackHeaders) && fallbackHeaders.length > 0) {
-      for (var i = 0; i < fallbackHeaders.length; i++) {
-        var h = String(fallbackHeaders[i] || '').trim();
-        if (h) initHeaders.push(h);
-      }
+  var candidateHeaders = [];
+  if (Array.isArray(fallbackHeaders) && fallbackHeaders.length > 0) {
+    for (var i = 0; i < fallbackHeaders.length; i++) {
+      var h = String(fallbackHeaders[i] || '').trim();
+      if (h) candidateHeaders.push(h);
     }
-    if (initHeaders.length === 0 && sampleRecord && typeof sampleRecord === 'object' && !Array.isArray(sampleRecord)) {
-      initHeaders = Object.keys(sampleRecord).filter(function (k) {
+  }
+
+  if (sheet.getLastRow() === 0) {
+    if (candidateHeaders.length === 0 && sampleRecord && typeof sampleRecord === 'object' && !Array.isArray(sampleRecord)) {
+      candidateHeaders = Object.keys(sampleRecord).filter(function (k) {
         return String(k || '').trim() !== '';
       });
     }
-    if (initHeaders.length === 0) {
-      throw new Error('Sheet "' + sheet.getName() + '" has no header row yet.');
-    }
-
-    var headerRange = sheet.getRange(1, 1, 1, initHeaders.length);
-    headerRange.setValues([initHeaders]);
-    headerRange.setFontWeight('bold');
-    sheet.setFrozenRows(1);
+    var initRes = syncMissingHeaders_(sheet, 1, candidateHeaders);
     return {
       sheet: sheet,
-      headerRowIndex: 1,
-      headers: initHeaders,
-      initializedHeaders: true
+      headerRowIndex: initRes.headerRowIndex,
+      headers: initRes.headers,
+      initializedHeaders: initRes.initializedHeaders,
+      addedHeaders: initRes.addedHeaders
     };
   }
 
   var meta = resolveHeaders_(sheet, headerRowOverride);
+  // If caller explicitly supplied expected `headers`, safely append any missing trailing columns
+  // without altering existing columns or shifting any data/formulas.
+  if (candidateHeaders.length > 0) {
+    var existingMap = {};
+    for (var e = 0; e < meta.headers.length; e++) {
+      existingMap[meta.headers[e].trim().toLowerCase()] = true;
+    }
+    var hasMissing = false;
+    for (var c = 0; c < candidateHeaders.length; c++) {
+      if (!existingMap[candidateHeaders[c].toLowerCase()]) {
+        hasMissing = true;
+        break;
+      }
+    }
+    if (hasMissing) {
+      var syncRes = syncMissingHeaders_(sheet, meta.headerRowIndex, candidateHeaders);
+      return {
+        sheet: sheet,
+        headerRowIndex: syncRes.headerRowIndex,
+        headers: syncRes.headers,
+        initializedHeaders: syncRes.initializedHeaders,
+        addedHeaders: syncRes.addedHeaders
+      };
+    }
+  }
+
   return {
     sheet: sheet,
     headerRowIndex: meta.headerRowIndex,
     headers: meta.headers,
-    initializedHeaders: false
+    initializedHeaders: false,
+    addedHeaders: []
   };
+}
+
+/**
+ * Finds the next truly empty data row on a sheet, even when trailing drag-down formulas exist
+ * (e.g., RFP_Request has 1,000 rows of formulas in Bill Code / RFP Code / Expected Ebanking).
+ */
+function findNextInsertRow_(sheet, headerRowIndex, colCount) {
+  var lastRow = sheet.getLastRow();
+  if (lastRow <= headerRowIndex) {
+    return headerRowIndex + 1;
+  }
+  try {
+    var probeCols = Math.min(Math.max(colCount, 1), 10);
+    var lastMatch = sheet
+      .getRange(headerRowIndex + 1, 1, lastRow - headerRowIndex, probeCols)
+      .createTextFinder('\\S')
+      .useRegularExpression(true)
+      .matchFormulaText(false)
+      .findPrevious();
+    if (!lastMatch) {
+      return headerRowIndex + 1;
+    }
+    return lastMatch.getRow() + 1;
+  } catch (_) {
+    return Math.max(lastRow + 1, headerRowIndex + 1);
+  }
+}
+
+/**
+ * Writes rows into `startRow` while preserving any pre-filled spreadsheet formulas in target cells.
+ * Safely handles ranges that partially overlap or extend past existing sheet `lastRow` / `maxRows`.
+ */
+function writeRowsPreservingFormulas_(sheet, startRow, builtRows, colCount) {
+  var sheetLastRow = sheet.getLastRow();
+  var maxRows = sheet.getMaxRows();
+  var targetRange = sheet.getRange(startRow, 1, builtRows.length, colCount);
+
+  if (startRow <= sheetLastRow && startRow <= maxRows) {
+    var overlapRows = Math.min(builtRows.length, Math.min(sheetLastRow, maxRows) - startRow + 1);
+    var existingFormulas = overlapRows > 0
+      ? sheet.getRange(startRow, 1, overlapRows, colCount).getFormulas()
+      : [];
+    var merged = [];
+    for (var r = 0; r < builtRows.length; r++) {
+      var rowOut = builtRows[r].slice();
+      var fRow = r < existingFormulas.length ? (existingFormulas[r] || []) : [];
+      for (var c = 0; c < colCount; c++) {
+        var f = String(fRow[c] || '').trim();
+        if (f.indexOf('=') === 0) {
+          rowOut[c] = f;
+        }
+      }
+      merged.push(rowOut);
+    }
+    targetRange.setValues(merged);
+  } else {
+    targetRange.setValues(builtRows);
+  }
 }
 
 function appendOperationalRow_(ss, sheetName, values, record, headerRowOverride, fallbackHeaders, createIfMissing) {
   var meta = ensureOperationalHeaders_(ss, sheetName, fallbackHeaders, record, createIfMissing, headerRowOverride);
   var sheet = meta.sheet;
-  var rowArray = buildRowArray_(meta.headers, values, record);
-  var nextRow = Math.max(sheet.getLastRow() + 1, meta.headerRowIndex + 1);
+  var rowArray = buildRowArray_(meta.headers, values, record).map(sanitizeTypedCell_);
+  var nextRow = findNextInsertRow_(sheet, meta.headerRowIndex, meta.headers.length);
 
-  sheet.getRange(nextRow, 1, 1, rowArray.length).setValues([rowArray.map(sanitizeTypedCell_)]);
+  writeRowsPreservingFormulas_(sheet, nextRow, [rowArray], meta.headers.length);
+  var afterObj = buildNonFormulaObject_(meta.headers, rowArray, []);
   return {
     created: true,
     sheetName: sheet.getName(),
     rowIndex: nextRow,
     initializedHeaders: meta.initializedHeaders,
-    headers: meta.headers
+    addedHeaders: meta.addedHeaders || [],
+    headers: meta.headers,
+    _afterObj: afterObj
   };
 }
 
@@ -948,8 +2072,12 @@ function batchAppendOperationalRows_(ss, sheetName, rows, records, headerRowOver
     throw new Error('Provide a non-empty `rows` or `records` array.');
   }
 
-  var startRow = Math.max(sheet.getLastRow() + 1, meta.headerRowIndex + 1);
-  sheet.getRange(startRow, 1, built.length, meta.headers.length).setValues(built);
+  var startRow = findNextInsertRow_(sheet, meta.headerRowIndex, meta.headers.length);
+  writeRowsPreservingFormulas_(sheet, startRow, built, meta.headers.length);
+
+  var afterList = built.map(function (rowArr) {
+    return buildNonFormulaObject_(meta.headers, rowArr, []);
+  });
 
   return {
     createdCount: built.length,
@@ -957,27 +2085,37 @@ function batchAppendOperationalRows_(ss, sheetName, rows, records, headerRowOver
     startRowIndex: startRow,
     endRowIndex: startRow + built.length - 1,
     initializedHeaders: meta.initializedHeaders,
-    headers: meta.headers
+    addedHeaders: meta.addedHeaders || [],
+    headers: meta.headers,
+    _afterList: afterList
   };
 }
 
-function updateOperationalRow_(ss, sheetName, rowIndex, values, record, headerRowOverride) {
-  var sheet = findSheetCaseInsensitive_(ss, sheetName);
-  if (!sheet) throw new Error('Sheet tab not found: ' + sheetName);
+function updateOperationalRow_(ss, sheetName, rowIndex, values, record, headerRowOverride, fallbackHeaders) {
+  var meta = Array.isArray(fallbackHeaders) && fallbackHeaders.length > 0
+    ? ensureOperationalHeaders_(ss, sheetName, fallbackHeaders, null, false, headerRowOverride)
+    : (function () {
+        var s = findSheetCaseInsensitive_(ss, sheetName);
+        if (!s) throw new Error('Sheet tab not found: ' + sheetName);
+        var rMeta = resolveHeaders_(s, headerRowOverride);
+        return { sheet: s, headerRowIndex: rMeta.headerRowIndex, headers: rMeta.headers, addedHeaders: [] };
+      })();
+  var sheet = meta.sheet;
 
-  var meta = resolveHeaders_(sheet, headerRowOverride);
   if (!rowIndex || rowIndex <= meta.headerRowIndex) {
     throw new Error('Invalid rowIndex: must be greater than header row #' + meta.headerRowIndex + '.');
   }
 
-  // Fast single-RPC partial record patch: reads formulas + values once, merges specified columns
-  // (skipping formula-protected cells), and writes the row in ONE setValues() call (~5x faster).
+  var colCount = meta.headers.length;
+  var rowRange = sheet.getRange(rowIndex, 1, 1, colCount);
+  var currentDisp = rowRange.getDisplayValues()[0];
+  var currentValues = rowRange.getValues()[0];
+  var currentFormulas = rowRange.getFormulas()[0];
+  var beforeObj = buildNonFormulaObject_(meta.headers, currentDisp, currentFormulas);
+
   if (record && typeof record === 'object' && !Array.isArray(record)) {
-    var colCount = meta.headers.length;
-    var rowRange = sheet.getRange(rowIndex, 1, 1, colCount);
-    var currentValues = rowRange.getValues()[0];
-    var currentFormulas = rowRange.getFormulas()[0];
     var mergedRow = [];
+    var afterDispSim = currentDisp.slice();
     for (var c = 0; c < colCount; c++) {
       var existingFormula = String(currentFormulas[c] || '').trim();
       mergedRow.push(existingFormula.indexOf('=') === 0 ? existingFormula : currentValues[c]);
@@ -989,7 +2127,9 @@ function updateOperationalRow_(ss, sheetName, rowIndex, values, record, headerRo
       if (colIdx !== -1) {
         var existingFormula = String(currentFormulas[colIdx] || '').trim();
         if (existingFormula.indexOf('=') !== 0) {
-          mergedRow[colIdx] = sanitizeTypedCell_(record[key]);
+          var cleanVal = sanitizeTypedCell_(record[key]);
+          mergedRow[colIdx] = cleanVal;
+          afterDispSim[colIdx] = cleanVal === null || cleanVal === undefined ? '' : String(cleanVal);
           updatedColumns.push(meta.headers[colIdx]);
         }
       }
@@ -999,11 +2139,15 @@ function updateOperationalRow_(ss, sheetName, rowIndex, values, record, headerRo
     }
 
     rowRange.setValues([mergedRow]);
+    var afterObj = buildNonFormulaObject_(meta.headers, afterDispSim, currentFormulas);
     return {
       updated: true,
       sheetName: sheet.getName(),
       rowIndex: rowIndex,
-      updatedColumns: updatedColumns
+      updatedColumns: updatedColumns,
+      addedHeaders: meta.addedHeaders || [],
+      _beforeObj: beforeObj,
+      _afterObj: afterObj
     };
   }
 
@@ -1011,12 +2155,166 @@ function updateOperationalRow_(ss, sheetName, rowIndex, values, record, headerRo
     throw new Error('Provide either `record` or `values` for opsUpdateRow.');
   }
 
-  var rowArray = buildRowArray_(meta.headers, values, null);
-  sheet.getRange(rowIndex, 1, 1, rowArray.length).setValues([rowArray.map(sanitizeTypedCell_)]);
+  var rowArray = buildRowArray_(meta.headers, values, null).map(sanitizeTypedCell_);
+  writeRowsPreservingFormulas_(sheet, rowIndex, [rowArray], colCount);
   return {
     updated: true,
     sheetName: sheet.getName(),
-    rowIndex: rowIndex
+    rowIndex: rowIndex,
+    addedHeaders: meta.addedHeaders || [],
+    _beforeObj: beforeObj,
+    _afterObj: buildNonFormulaObject_(meta.headers, rowArray, currentFormulas)
+  };
+}
+
+/**
+ * High-speed batched multi-row update:
+ * Reads targeted row clusters in bulk (instead of N per-row RPCs), preserves all formulas,
+ * and writes contiguous row runs in single `setValues()` calls.
+ */
+function batchUpdateOperationalRows_(ss, sheetName, updates, headerRowOverride, fallbackHeaders) {
+  if (!Array.isArray(updates) || updates.length === 0) {
+    throw new Error('Provide a non-empty `updates` array for opsBatchUpdateRows.');
+  }
+  var meta = Array.isArray(fallbackHeaders) && fallbackHeaders.length > 0
+    ? ensureOperationalHeaders_(ss, sheetName, fallbackHeaders, null, false, headerRowOverride)
+    : (function () {
+        var s = findSheetCaseInsensitive_(ss, sheetName);
+        if (!s) throw new Error('Sheet tab not found: ' + sheetName);
+        var rMeta = resolveHeaders_(s, headerRowOverride);
+        return { sheet: s, headerRowIndex: rMeta.headerRowIndex, headers: rMeta.headers, addedHeaders: [] };
+      })();
+  var sheet = meta.sheet;
+  var colCount = meta.headers.length;
+
+  // Validate and sort items by rowIndex so we can cluster reads and batch contiguous writes
+  var normalized = [];
+  for (var i = 0; i < updates.length; i++) {
+    var item = updates[i] || {};
+    var rIdx = Number(item.rowIndex || 0);
+    if (!rIdx || rIdx <= meta.headerRowIndex) {
+      throw new Error('Invalid rowIndex in batch update: ' + rIdx);
+    }
+    var rec = item.record;
+    if (!rec || typeof rec !== 'object' || Array.isArray(rec)) {
+      throw new Error('Each batch update item requires a `record` object.');
+    }
+    normalized.push({
+      rowIndex: rIdx,
+      record: rec,
+      recordKey: item.recordKey || '',
+      summary: item.summary || ''
+    });
+  }
+  normalized.sort(function (a, b) { return a.rowIndex - b.rowIndex; });
+
+  // Group into row clusters (merge gaps <= 40 rows into one bulk read)
+  var clusters = [];
+  var currentCluster = [normalized[0]];
+  for (var n = 1; n < normalized.length; n++) {
+    var prevRow = normalized[n - 1].rowIndex;
+    if (normalized[n].rowIndex - prevRow <= 40 && (normalized[n].rowIndex - currentCluster[0].rowIndex) < 250) {
+      currentCluster.push(normalized[n]);
+    } else {
+      clusters.push(currentCluster);
+      currentCluster = [normalized[n]];
+    }
+  }
+  clusters.push(currentCluster);
+
+  var auditItems = [];
+  var updatedRowIndices = [];
+
+  for (var cl = 0; cl < clusters.length; cl++) {
+    var cluster = clusters[cl];
+    var minRow = cluster[0].rowIndex;
+    var maxRow = cluster[cluster.length - 1].rowIndex;
+    var span = maxRow - minRow + 1;
+
+    var clusterRange = sheet.getRange(minRow, 1, span, colCount);
+    var clusterDisp = clusterRange.getDisplayValues();
+    var clusterVals = clusterRange.getValues();
+    var clusterFormulas = clusterRange.getFormulas();
+
+    // Map modified rows by rowIndex (handles duplicate rowIndex entries cleanly)
+    var modifiedByRow = {};
+    var modifiedOrder = [];
+
+    for (var u = 0; u < cluster.length; u++) {
+      var upd = cluster[u];
+      var rIdxCur = upd.rowIndex;
+      var offset = rIdxCur - minRow;
+      var curDisp = clusterDisp[offset];
+      var curVals = clusterVals[offset];
+      var curFormulas = clusterFormulas[offset];
+      var beforeObj = buildNonFormulaObject_(meta.headers, curDisp, curFormulas);
+
+      var mergedRow = modifiedByRow[rIdxCur] ? modifiedByRow[rIdxCur].slice() : (function () {
+        var base = [];
+        for (var c = 0; c < colCount; c++) {
+          var ef = String(curFormulas[c] || '').trim();
+          base.push(ef.indexOf('=') === 0 ? ef : curVals[c]);
+        }
+        return base;
+      })();
+      var afterDispSim = curDisp.slice();
+
+      var changedCols = 0;
+      Object.keys(upd.record).forEach(function (key) {
+        var colIdx = findHeaderColumnIndex_(meta.headers, key);
+        if (colIdx !== -1) {
+          var existingFormula = String(curFormulas[colIdx] || '').trim();
+          if (existingFormula.indexOf('=') !== 0) {
+            var cleanVal = sanitizeTypedCell_(upd.record[key]);
+            mergedRow[colIdx] = cleanVal;
+            afterDispSim[colIdx] = cleanVal === null || cleanVal === undefined ? '' : String(cleanVal);
+            changedCols += 1;
+          }
+        }
+      });
+
+      if (changedCols > 0) {
+        if (!modifiedByRow[rIdxCur]) {
+          modifiedOrder.push(rIdxCur);
+        }
+        modifiedByRow[rIdxCur] = mergedRow;
+        clusterDisp[offset] = afterDispSim;
+        var afterObj = buildNonFormulaObject_(meta.headers, afterDispSim, curFormulas);
+        updatedRowIndices.push(rIdxCur);
+        auditItems.push({
+          rowIndex: rIdxCur,
+          recordKey: upd.recordKey,
+          summary: upd.summary,
+          beforeObj: beforeObj,
+          afterObj: afterObj
+        });
+      }
+    }
+
+    // Write contiguous runs in single `setValues()` RPCs
+    if (modifiedOrder.length > 0) {
+      var runStart = modifiedOrder[0];
+      var runRows = [modifiedByRow[runStart]];
+      for (var m = 1; m < modifiedOrder.length; m++) {
+        var curR = modifiedOrder[m];
+        if (curR === modifiedOrder[m - 1] + 1) {
+          runRows.push(modifiedByRow[curR]);
+        } else {
+          sheet.getRange(runStart, 1, runRows.length, colCount).setValues(runRows);
+          runStart = curR;
+          runRows = [modifiedByRow[curR]];
+        }
+      }
+      sheet.getRange(runStart, 1, runRows.length, colCount).setValues(runRows);
+    }
+  }
+
+  return {
+    updatedCount: updatedRowIndices.length,
+    sheetName: sheet.getName(),
+    rowIndices: updatedRowIndices,
+    addedHeaders: meta.addedHeaders || [],
+    _auditItems: auditItems
   };
 }
 
@@ -1029,33 +2327,61 @@ function deleteOperationalRow_(ss, sheetName, rowIndex, headerRowOverride) {
     throw new Error('Invalid rowIndex for deletion: ' + rowIndex);
   }
 
-  sheet.deleteRow(rowIndex);
+  var rowRange = sheet.getRange(rowIndex, 1, 1, meta.headers.length);
+  var beforeDisp = rowRange.getDisplayValues()[0];
+  var beforeFormulas = rowRange.getFormulas()[0];
+  var beforeObj = buildNonFormulaObject_(meta.headers, beforeDisp, beforeFormulas);
+
+  safeDeleteRow_(sheet, rowIndex);
   return {
     deleted: true,
     sheetName: sheet.getName(),
-    rowIndex: rowIndex
+    rowIndex: rowIndex,
+    _beforeObj: beforeObj
   };
 }
 
 /* =========================== SHARED HELPERS =========================== */
 
 function openSpreadsheetFast_(spreadsheetId) {
+  if (__SS_MEMO__[spreadsheetId]) {
+    return __SS_MEMO__[spreadsheetId];
+  }
   try {
     var active = SpreadsheetApp.getActiveSpreadsheet();
     if (active && active.getId() === spreadsheetId) {
+      __SS_MEMO__[spreadsheetId] = active;
       return active;
     }
-  } catch (_) {
-    // Standalone web app execution has no active spreadsheet; fall through to openById.
-  }
-  return SpreadsheetApp.openById(spreadsheetId);
+  } catch (_) {}
+  var opened = SpreadsheetApp.openById(spreadsheetId);
+  __SS_MEMO__[spreadsheetId] = opened;
+  return opened;
 }
 
 /**
- * Finds the true last row containing displayed non-whitespace text in primary columns (A:E)
- * using Sheets' native C++ TextFinder engine. Avoids pulling 50,000+ blank trailing formula rows
- * (such as For_Process's 50,500-row formula grid) over the wire.
+ * Deletes a single row safely even if the sheet has a frozen header row and only 1 data row left.
  */
+function safeDeleteRow_(sheet, rowIndex) {
+  var minKeepRows = Math.max(sheet.getFrozenRows(), 1) + 1;
+  if (sheet.getMaxRows() <= minKeepRows) {
+    sheet.insertRowAfter(sheet.getMaxRows());
+  }
+  sheet.deleteRow(rowIndex);
+}
+
+/**
+ * Deletes a block of rows safely without hitting Google Sheets' "cannot delete all non-frozen rows" error.
+ */
+function safeDeleteRows_(sheet, startRow, count) {
+  if (count <= 0) return;
+  var frozen = Math.max(sheet.getFrozenRows(), 1);
+  if (sheet.getMaxRows() - count <= frozen) {
+    sheet.insertRowAfter(sheet.getMaxRows());
+  }
+  sheet.deleteRows(startRow, count);
+}
+
 function findEffectiveLastDataRow_(sheet, lastRow, lastCol) {
   if (lastRow <= 300) return lastRow;
   try {
@@ -1074,13 +2400,30 @@ function findEffectiveLastDataRow_(sheet, lastRow, lastCol) {
 }
 
 function buildTabCacheKey_(spreadsheetId, normSheetName) {
-  return 'ubpp_tab_v1_' + spreadsheetId + '_' + normSheetName;
+  return 'ubpp_tab_v2_' + spreadsheetId + '_' + normSheetName;
 }
 
 function getCachedTabPayload_(spreadsheetId, normSheetName) {
   try {
-    var raw = CacheService.getScriptCache().get(buildTabCacheKey_(spreadsheetId, normSheetName));
-    return raw ? JSON.parse(raw) : null;
+    var cache = CacheService.getScriptCache();
+    var baseKey = buildTabCacheKey_(spreadsheetId, normSheetName);
+    var raw = cache.get(baseKey);
+    if (!raw) return null;
+    if (raw.indexOf('{"__chunked":true') === 0) {
+      var meta = JSON.parse(raw);
+      var partKeys = [];
+      for (var i = 0; i < meta.parts; i++) {
+        partKeys.push(baseKey + '_p' + i);
+      }
+      var partMap = cache.getAll(partKeys);
+      var joined = '';
+      for (var p = 0; p < partKeys.length; p++) {
+        if (!partMap[partKeys[p]]) return null;
+        joined += partMap[partKeys[p]];
+      }
+      return JSON.parse(joined);
+    }
+    return JSON.parse(raw);
   } catch (_) {
     return null;
   }
@@ -1088,28 +2431,35 @@ function getCachedTabPayload_(spreadsheetId, normSheetName) {
 
 function putCachedTabPayload_(spreadsheetId, normSheetName, payload) {
   try {
+    var cache = CacheService.getScriptCache();
+    var baseKey = buildTabCacheKey_(spreadsheetId, normSheetName);
     var serialized = JSON.stringify(payload);
-    // ScriptCache limit is 100KB per entry; skip oversized tabs cleanly.
-    if (serialized.length < 92000) {
-      CacheService.getScriptCache().put(
-        buildTabCacheKey_(spreadsheetId, normSheetName),
-        serialized,
-        LOOKUP_CACHE_TTL_SECONDS
-      );
+    if (serialized.length <= CACHE_CHUNK_SIZE) {
+      cache.put(baseKey, serialized, LOOKUP_CACHE_TTL_SECONDS);
+      return;
     }
-  } catch (_) {
-    // Ignore cache write limits or transient errors
-  }
+    var partsCount = Math.ceil(serialized.length / CACHE_CHUNK_SIZE);
+    if (partsCount > CACHE_MAX_CHUNKS) return;
+    var batch = {};
+    batch[baseKey] = JSON.stringify({ __chunked: true, parts: partsCount });
+    for (var i = 0; i < partsCount; i++) {
+      batch[baseKey + '_p' + i] = serialized.slice(i * CACHE_CHUNK_SIZE, (i + 1) * CACHE_CHUNK_SIZE);
+    }
+    cache.putAll(batch, LOOKUP_CACHE_TTL_SECONDS);
+  } catch (_) {}
 }
 
 function invalidateCachedTabPayload_(spreadsheetId, sheetName) {
   try {
     var norm = String(sheetName || '').trim().toLowerCase();
     if (!norm) return;
-    CacheService.getScriptCache().remove(buildTabCacheKey_(spreadsheetId, norm));
-  } catch (_) {
-    // Ignore cache eviction errors
-  }
+    var baseKey = buildTabCacheKey_(spreadsheetId, norm);
+    var keys = [baseKey];
+    for (var i = 0; i < CACHE_MAX_CHUNKS; i++) {
+      keys.push(baseKey + '_p' + i);
+    }
+    CacheService.getScriptCache().removeAll(keys);
+  } catch (_) {}
 }
 
 function findSheetCaseInsensitive_(ss, name) {
@@ -1137,13 +2487,15 @@ function resolveHeaders_(sheet, headerRowOverride) {
     ? headerRowOverride
     : detectHeaderRowIndex_(probeValues) + 1;
 
-  var headers = sheet
-    .getRange(headerRowIndex, 1, 1, lastCol)
-    .getDisplayValues()[0]
-    .map(function (h, idx) {
-      var trimmed = String(h || '').trim();
-      return trimmed || 'Column_' + indexToColumnLetter_(idx);
-    });
+  // Reuse already-fetched probeValues row when headerRowIndex <= probeCount (saves 1 RPC!)
+  var rawHeaderRow = headerRowIndex <= probeCount
+    ? probeValues[headerRowIndex - 1]
+    : sheet.getRange(headerRowIndex, 1, 1, lastCol).getDisplayValues()[0];
+
+  var headers = rawHeaderRow.map(function (h, idx) {
+    var trimmed = String(h || '').trim();
+    return trimmed || 'Column_' + indexToColumnLetter_(idx);
+  });
 
   return { headerRowIndex: headerRowIndex, headers: headers };
 }
@@ -1248,9 +2600,6 @@ function inferColumnType_(values) {
   return 'mixed';
 }
 
-/**
- * Generates a salted SHA-256 hash compatible with the portal verifier (`sha256$<saltHex>$<hashHex>`).
- */
 function hashPasswordSaltedSha256(plainPassword) {
   var salt = Utilities.getUuid().replace(/-/g, '');
   var bytes = Utilities.computeDigest(

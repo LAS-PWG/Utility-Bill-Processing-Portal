@@ -19,6 +19,8 @@ import {
   SpreadsheetInspection,
   UserStatus,
 } from '../types/portal';
+import { AuditWriteMeta } from '../types/audit';
+import { buildAuditMeta } from './auditLogService';
 import { getAccessToken } from './googleAuth';
 
 const SHEETS_API_BASE = 'https://sheets.googleapis.com/v4/spreadsheets';
@@ -523,7 +525,8 @@ export async function fetchAccessDefaults(config: DatabaseConfig): Promise<Acces
 export async function createUserInSheet(
   config: DatabaseConfig,
   user: Omit<PortalUser, 'rowIndex'>,
-  fallbackNextRowIndex?: number
+  fallbackNextRowIndex?: number,
+  auditMeta?: AuditWriteMeta
 ): Promise<PortalUser> {
   const row = portalUserToRow(user);
 
@@ -535,6 +538,12 @@ export async function createUserInSheet(
         spreadsheetId: config.spreadsheetId,
         usersSheetName: config.usersSheetName,
         row,
+        auditMeta: buildAuditMeta({
+          moduleSource: 'Admin Dashboard',
+          recordKey: user.username || user.userId,
+          summary: `Created user ${user.username} (${user.accessLevel})`,
+          ...auditMeta,
+        }),
       }
     );
     return {
@@ -561,7 +570,8 @@ export async function createUserInSheet(
 
 export async function updateUserInSheet(
   config: DatabaseConfig,
-  user: PortalUser
+  user: PortalUser,
+  auditMeta?: AuditWriteMeta
 ): Promise<PortalUser> {
   const row = portalUserToRow(user);
 
@@ -575,6 +585,12 @@ export async function updateUserInSheet(
         rowIndex: user.rowIndex,
         userId: user.userId,
         row,
+        auditMeta: buildAuditMeta({
+          moduleSource: 'Admin Dashboard',
+          recordKey: user.username || user.userId,
+          summary: `Updated user ${user.username}`,
+          ...auditMeta,
+        }),
       }
     );
     return {
@@ -598,7 +614,8 @@ export async function updateUserInSheet(
 
 export async function deleteUserInSheet(
   config: DatabaseConfig,
-  user: PortalUser
+  user: PortalUser,
+  auditMeta?: AuditWriteMeta
 ): Promise<number> {
   if (config.mode === 'apps_script') {
     const res = await appsScriptCall<{ deleted?: boolean; rowIndex?: number }>(
@@ -609,6 +626,12 @@ export async function deleteUserInSheet(
         usersSheetName: config.usersSheetName,
         rowIndex: user.rowIndex,
         userId: user.userId,
+        auditMeta: buildAuditMeta({
+          moduleSource: 'Admin Dashboard',
+          recordKey: user.username || user.userId,
+          summary: `Deleted user ${user.username}`,
+          ...auditMeta,
+        }),
       }
     );
     return res?.rowIndex ?? user.rowIndex;
@@ -666,6 +689,12 @@ export async function saveAccessDefaultsInSheet(
       action: 'writeAccessDefaults',
       spreadsheetId: config.spreadsheetId,
       rows,
+      auditMeta: buildAuditMeta({
+        actorUsername: updatedBy,
+        moduleSource: 'Admin Dashboard',
+        recordKey: DEFAULTS_SHEET_NAME,
+        summary: 'Updated Access Level Default Module Matrix',
+      }),
     });
     return;
   }

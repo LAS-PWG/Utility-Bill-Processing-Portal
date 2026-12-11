@@ -54,11 +54,11 @@ const BUNDLED_SCRIPTS: Array<{
 }> = [
   {
     key: 'apps_script',
-    label: 'Code.gs (Unified Bridge v2.3.0)',
+    label: 'Code.gs (Unified Bridge v2.4.1)',
     filename: 'Code.gs',
     path: 'scripts/google-apps-script/Code.gs',
     description:
-      'Single Apps Script Web App serving BOTH User DB (1Wxh...YaY) and Operational Billing DB (1gcA...swc) with fast TextFinder last-row trimming (fixes 50,500-row For_Process scans), IR_SiteSub + lookup 120s ScriptCache, whole-file opsInspect, single-RPC updates, auto-headers, and RichText Drive link extraction.',
+      'Single Apps Script Web App serving 3 strictly isolated spreadsheets: User DB (1Wxh...YaY), Operational Billing DB (1gcA...swc), and Dedicated Change Log DB (1Dz-...MxY) — with safe additive header sync, read-only tab guards, batched cluster updates, chunked lookup cache, automatic 7–14 day audit logging, and conflict-checked revert.',
     content: appsScriptSource,
   },
   {
@@ -771,10 +771,11 @@ export function AdminDashboard({
                       Portal Database Read &amp; Write Scripts
                     </h2>
                     <p className="mt-0.5 text-xs text-slate-600">
-                      Single unified Apps Script (<span className="font-mono">Code.gs v2.3.0</span>)
+                      Single unified Apps Script (<span className="font-mono">Code.gs v2.4.1</span>)
                       strictly isolating User DB (
-                      <span className="font-mono">1Wxh...YaY</span>) and Operational Billing DB (
-                      <span className="font-mono">1gcA...swc</span>).
+                      <span className="font-mono">1Wxh...YaY</span>), Operational Billing DB (
+                      <span className="font-mono">1gcA...swc</span>), and Dedicated Change Log DB (
+                      <span className="font-mono">1Dz-...MxY</span>).
                     </p>
                   </div>
                 </div>

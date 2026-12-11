@@ -4,6 +4,47 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 
 ---
 
+## Planned Roadmap (3 Tracked Features)
+
+1. **Operations Overview KPI Dashboard & Live TopBar Badges *(Parked)***
+   - Upgrade `BlankWelcomeView` into an actionable Operations Overview (4 KPI cards + Priority Upcoming Due Dates table) and add live queue counts + compact Account dropdown (`Change Password` inside) to `TopBar`.
+2. **Phase 3+ Remaining Portal Modules**
+   - `LUT_Accnts` Account Ledger Management, Meter Reading Validation, and Tariff & Rate Computation.
+3. **Merge External Online Fund-Return Monitoring System *(Future Consideration)***
+   - Evaluate merging the external online-payment fund-return monitoring system into the portal after online liquidation CV release (kept separate for now).
+
+---
+
+## v1.8.0 — 2026-12-10
+
+### Hardened (`Code.gs v2.4.1`) — Pre-Deployment Audit: Additive Header Updating, Speed & Reliability
+- **Safe Non-Destructive Header Updating (`syncMissingHeaders_`, `opsSyncHeaders`, `syncAllPortalHeaders`):**
+  - Auto-initializes blank header rows and safely appends missing trailing columns to the right of existing headers on `Users`, `AccessLevelDefaults`, `Audit_Change_Log`, and writable operational tabs (`SOA`, `Online_Payment`, `RFP_Request`, `CV_OR`) without ever reordering, renaming, or shifting existing data or spreadsheet formulas.
+  - Added a strict server-side read-only guard (`READ_ONLY_OPERATIONAL_TABS`) protecting `For_Process`, `Migrated_Bills_2025`, `LUT_*`, and `IR_SiteSub` from accidental writes or header changes.
+- **Speed & Reliability Optimizations:**
+  - Upgraded `opsBatchUpdateRows` from per-row RPC loops (~50 RPCs for 10 RFP rows) to clustered bulk reads + contiguous-run `setValues()` writes (~4 RPCs total) and eliminated redundant post-write `getDisplayValues()` calls.
+  - Added execution-scoped `Spreadsheet` memoization (`openSpreadsheetFast_`), zero-redundancy header probing (`resolveHeaders_`), single-pass `updateUser_`/`deleteUser_`, and chunked 120s `ScriptCache` (`getAll`/`putAll`, up to ~340 KB) so larger lookup tabs like `IR_SiteSub` and `LUT_Accnts` cache cleanly.
+  - Fixed `auditReadLogs` clamping so `Today (1d)` and `3 Days (3d)` filter windows work accurately (1–14d read window vs. 7–14d pruning retention) and break early past cutoff; upgraded `auditRevertLog` to exact `TextFinder` lookup on Column A and fixed rollback of previously empty cells; added frozen-row-safe deletion (`safeDeleteRow_`/`safeDeleteRows_`), `RFP_Request` max-row formula overlap guards, `tryLock(20000)` friendly retry messaging, and `SpreadsheetApp.flush()` before lock release.
+
+### Added — Site-Wide User Change Log & Safe Revert (`Code.gs v2.4.0`) + Complete RFP, CV/Cheque, Multi-OR (`CV_OR`) & Half-Letter Printables
+- **Site-Wide User Change Log & Safe Revert (`scripts/google-apps-script/Code.gs` v2.4.0, `src/types/audit.ts`, `src/services/auditLogService.ts`, `src/components/ChangeLogView.tsx`)**
+  - Connected the dedicated 3rd Google Spreadsheet **`1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY`** (`Audit_Change_Log`, `A:O`) strictly isolated from User DB and Operational Billing DB sync traffic.
+  - Every User DB (`createUser`, `updateUser`, `deleteUser`, `writeAccessDefaults`) and Operational DB (`opsAppendRow`, `opsBatchAppendRows`, `opsUpdateRow`, `opsBatchUpdateRows`, `opsDeleteRow`) write now automatically logs actor, role, module, action, stable record key, batch ID, and Before/After JSON snapshots (with password hashes redacted) inside `LockService`.
+  - Built the **Change Log** view (`change_log`, wired to `ModuleKey.AuditReports` + Admin access) with `Today` / `3d` / `7d` / `14d` window pills, User/Sheet/Action/Status filters, CSV export, side-by-side field-level Before vs. After diff modal, batch sibling navigation, manual `Prune >14d`, and conflict-checked safe **Revert / Remove** (restricted to Administrator & Sub-Administrator, guarded by `ConfirmModal`).
+  - Added daily O(1) top-of-sheet batched pruning (`pruneExpiredChangeLogs()` + `setupDailyChangeLogPruneTrigger()`) plus a 6-hour lazy guard keeping 7–14 days of rolling change history.
+- **RFP Creation, Manual SOA, Online Liquidation & Move to Cheque (`src/components/RfpDisbursementWorkbench.tsx`, `src/components/OnlinePaymentWorkbench.tsx`, `src/services/billingService.ts`)**
+  - Added the **RFP & CV** workbench (`rfp_disbursement`, wired to `ModuleKey.InvoiceApproval` + billing access) with a formula-grid-safe `RFP_Request` writer (`findNextInsertRow_()` + `writeRowsPreservingFormulas_()` in `Code.gs v2.4.0` preserving `Bill Code`, `RFP Code`, `Expected Ebanking`, `Duplicate`, `Multiple`).
+  - **Create RFP** supports both **From SOA (Regular)** (with an inline **`+ Manual SOA`** modal that appends directly to `SOA` and selects it) and **From Online Payment (Liquidation)** (pulling online-paid SOAs for liquidation & fund replenishment), for single or multi-account RFPs.
+  - Added **`To Cheque`** reassignment in both **Online Payment** and **RFP → From Online Payment**, setting `Online_Payment` status to `Moved to Cheque` so previously tagged online payments immediately return to Regular Cheque SOA RFP processing.
+- **CV & Cheque Releasing (OTC), Multi-OR Encoding (`CV_OR`) & Online Liquidation CV Only**
+  - **Regular / OTC RFPs:** Accounting releases **CV & Cheque** (batch-updating `RFP_Request` in 1 POST via `opsBatchUpdateRows`), tagging linked SOAs **`Cheque Released`**. Afterward, users encode one or multiple **ORs / Receipts** per RFP/CV/account into **`CV_OR`** (with an **OR Register** + CSV export), tagging linked SOAs **`Paid`**.
+  - **Online Payment Liquidation RFPs:** Accounting releases **CV Only** (no cheque), tagging linked SOAs **`Paid & Liquidated`** (leaving the external fund-return monitoring tracker untouched for now).
+  - Updated **SOA Directory** (`src/components/SoaDirectoryView.tsx`) with live lifecycle status filters and badges (`Cheque Released`, `Paid`, `Paid & Liquidated`, `Paid Online (For Liquidation)`, `Queued Online`, `RFP Processing`, `No RFP`, `Cancelled`) plus RFP & CV references.
+- **Half-Letter Printable Historical Account Ledgers & Multi-Account Current Summary (`src/components/RfpPrintableModal.tsx`, `src/index.css`)**
+  - Every RFP generates a printable **`8.5in × 5.5in` half-letter** packet containing a **Historical Account Ledger** per account (billing cycle, consumption, amount, RFP No, CV No compiled across `SOA`, `RFP_Request`, and `Migrated_Bills_2025`), plus a **separate printable Current Account Summary** sheet whenever an RFP includes multiple accounts.
+
+---
+
 ## v1.7.0 — 2026-12-10
 
 ### Improved — Clean Login & Persistent Session, Streamlined SOA Workbench, Wide-Table UX & Toasts

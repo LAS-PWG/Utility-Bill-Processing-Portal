@@ -1,10 +1,10 @@
 {
-  "schemaVersion": "1.7.0",
+  "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.7.0",
-  "syncedFrom": "Antigravity",
+  "version": "1.8.0",
+  "syncedFrom": "Google AI Studio",
   "lastUpdated": "2026-12-10",
-  "status": "phase_2_soa_and_online_payment_verified",
+  "status": "phase_2c_changelog_rfp_cv_or_implemented",
   "branding": {
     "favicon": "public/favicon.svg",
     "logoComponent": "src/components/PortalLogo.tsx",
@@ -81,6 +81,7 @@
         "SOA",
         "Online_Payment",
         "RFP_Request",
+        "CV_OR",
         "Migrated_Bills_2025",
         "LUT_Accnts",
         "LUT_Sites",
@@ -245,13 +246,29 @@
           ]
         }
       },
-      "appsScriptBridge": "scripts/google-apps-script/Code.gs (unified v2.3.0: TextFinder fast last-row trim, IR_SiteSub + lookup 120s ScriptCache, whole-file opsInspect, auto-headers, single-RPC opsUpdateRow, plain-URL fast path, openSpreadsheetFast_, opsBatchAppendRows)",
+      "appsScriptBridge": "scripts/google-apps-script/Code.gs (unified v2.4.1: 3-spreadsheet strict isolation, safe additive header sync, server-side read-only tab guards, 10x faster clustered opsBatchUpdateRows, chunked 120s ScriptCache up to 340KB, execution-scoped spreadsheet memoization, exact TextFinder revert lookup + blank-cell rollback fix, 1-14d read window fix, frozen-row-safe deletion, formula-grid-safe RFP_Request inserts, SpreadsheetApp.flush under tryLock)",
       "accessStatus": "private_served_by_unified_apps_script",
       "inspectorComponent": "src/components/OperationalSheetInspector.tsx",
       "workbenchComponent": "src/components/SoaProcessingWorkbench.tsx",
       "soaDirectoryComponent": "src/components/SoaDirectoryView.tsx",
       "onlinePaymentComponent": "src/components/OnlinePaymentWorkbench.tsx",
-      "status": "phase_2_soa_and_online_payment_verified"
+      "rfpDisbursementComponent": "src/components/RfpDisbursementWorkbench.tsx",
+      "rfpPrintableComponent": "src/components/RfpPrintableModal.tsx",
+      "status": "phase_2c_rfp_cv_or_implemented"
+    },
+    "auditLogDb": {
+      "provider": "Google Sheets",
+      "scope": "dedicated_site_wide_user_change_log_only",
+      "spreadsheetId": "1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY",
+      "tabName": "Audit_Change_Log",
+      "serviceFile": "src/services/auditLogService.ts",
+      "uiComponent": "src/components/ChangeLogView.tsx",
+      "retentionDays": {
+        "min": 7,
+        "max": 14,
+        "default": 14
+      },
+      "status": "implemented_hardened_awaiting_code_gs_v2_4_1_deploy_and_trigger"
     }
   },
   "security": {
@@ -307,7 +324,14 @@
     "modalRecordStepping": true,
     "dueDateUrgencyFiltersAndBadges": true,
     "nonBlockingToastNotifications": true,
-    "confirmModalEscapePrecedence": true
+    "confirmModalEscapePrecedence": true,
+    "siteWideUserChangeLogAndSafeRevert": true,
+    "rfpCreationFromSoaManualAndOnline": true,
+    "moveOnlinePaymentToRegularCheque": true,
+    "regularCvChequeReleaseAndMultiOrEncoding": true,
+    "onlineLiquidationCvOnlyRelease": true,
+    "halfLetterPrintableAccountLedgerAndMultiAccountSummary": true,
+    "soaLiveDisbursementLifecycleStatuses": true
   },
   "accessLevels": [
     "administrator",
@@ -317,13 +341,17 @@
     "viewer"
   ],
   "modules": {
-    "active": ["bills_intake", "payment_batching", "admin_users"],
+    "active": [
+      "bills_intake",
+      "payment_batching",
+      "invoice_approval",
+      "audit_reports",
+      "admin_users"
+    ],
     "planned": [
       "meter_validation",
       "tariff_computation",
-      "invoice_approval",
-      "account_ledger",
-      "audit_reports"
+      "account_ledger"
     ]
   },
   "environmentVariables": {
@@ -349,10 +377,51 @@
     "scripts/sheets-db.mjs",
     "scripts/hash-password.mjs"
   ],
+  "workflowRules": {
+    "alwaysStateUserActionNeeded": true,
+    "alwaysRemindPlannedFeaturesCount": true,
+    "alwaysPersistPlansInReports": true,
+    "alwaysUpdateReportsAndSyncFiles": true,
+    "standingPasswordPolicyTrigger": "remove temporary and placeholder"
+  },
+  "plannedFeaturesCount": 3,
+  "completedMajorFeatures": [
+    "Site-Wide User Change Log & Safe Revert (v1.8.0 / Code.gs v2.4.1 on dedicated file 1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY)",
+    "Phase 2C — RFP Creation (Regular SOA, Manual SOA, Online Liquidation), Online->Cheque Reassignment, CV & Cheque Release, Multi-OR CV_OR Encoding, Online Liquidation CV Only, and Half-Letter Printable Ledgers & Multi-Account Summaries (v1.8.0)"
+  ],
+  "plannedFeatures": {
+    "1_operationsOverviewAndTopBar": {
+      "id": 1,
+      "title": "Operations Overview KPI Dashboard & Live TopBar Badges",
+      "status": "parked",
+      "priority": "medium",
+      "purpose": "Convert BlankWelcomeView into an actionable Operations Overview (4 KPI cards + Priority Upcoming Due Dates table) and add live queue badge counts + compact Account dropdown in TopBar."
+    },
+    "2_phase3PortalModules": {
+      "id": 2,
+      "title": "Phase 3+ Portal Modules (Account Ledger, Meter Validation & Tariff Computation)",
+      "status": "planned",
+      "priority": "normal",
+      "modules": ["account_ledger", "meter_validation", "tariff_computation"],
+      "purpose": "Master LUT_Accnts account management, meter reading validation, and tariff/rate computation."
+    },
+    "3_mergeOnlineFundReturnMonitoring": {
+      "id": 3,
+      "title": "Merge External Online Fund-Return Monitoring System",
+      "status": "planned",
+      "priority": "low",
+      "purpose": "Potentially merge the existing external online-payment fund-return monitoring workflow into the portal after Paid & Liquidated CV release (currently kept separate per user instruction)."
+    }
+  },
+  "pendingUserActions": [
+    "Paste & republish Code.gs v2.4.1 (Deploy -> Manage deployments -> Edit -> New version -> Deploy; keeps the same /exec URL)",
+    "Verify the Google account running Code.gs has Editor access to the dedicated Change Log spreadsheet (1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY)",
+    "Run setupDailyChangeLogPruneTrigger() once from the Apps Script editor to verify/sync portal headers, initialize Audit_Change_Log, and enable the automatic daily 14-day retention pruner"
+  ],
   "nextMilestones": [
-    "Republish Code.gs v2.3.0 (Deploy -> Manage deployments -> Edit -> New version) to activate fast 50,500-row For_Process trimming",
-    "Design Phase 2C SOA / Online_Payment -> RFP_Request -> CV_OR workflow",
-    "Parked UX Proposal: Convert BlankWelcomeView into Operations Overview KPI dashboard + add live queue count pills & Account dropdown in TopBar (revisit once all Phase 2 modules are built)",
-    "Restore strict password policy (PASSWORD_POLICY_MODE = 'strict') before production release"
+    "1. Build Parked UX Proposal: Operations Overview KPI dashboard + TopBar live queue badges & Account dropdown",
+    "2. Build Phase 3+ Modules (LUT_Accnts Account Ledger, Meter Validation, Tariff Computation)",
+    "3. Evaluate & Merge External Online Fund-Return Monitoring System (if approved)",
+    "Pre-Production Gate: Restore strict password policy (PASSWORD_POLICY_MODE = 'strict')"
   ]
 }

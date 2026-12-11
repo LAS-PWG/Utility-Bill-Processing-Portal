@@ -432,3 +432,69 @@ html.dark {
   --portal-logo-curl-shadow-opacity: 0.45;
   --portal-logo-curl-stroke: #d1fae5;
 }
+
+/* ==================== HALF-LETTER PRINTABLES (8.5in x 5.5in) ==================== */
+.half-letter-sheet {
+  width: 8.5in;
+  min-height: 5.5in;
+  background: #ffffff;
+  color: #0f172a;
+  box-sizing: border-box;
+}
+
+@media print {
+  @page {
+    size: 8.5in 5.5in;
+    margin: 0.22in;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  body * {
+    visibility: hidden;
+  }
+
+  .rfp-print-root,
+  .rfp-print-root * {
+    visibility: visible !important;
+  }
+
+  .rfp-print-root {
+    position: absolute !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+
+  .rfp-print-hide {
+    display: none !important;
+  }
+
+  .half-letter-sheet {
+    width: 100% !important;
+    min-height: 4.95in !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    page-break-after: always;
+    break-after: page;
+  }
+
+  .half-letter-sheet:last-child {
+    page-break-after: auto;
+    break-after: auto;
+  }
+}
+

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
+  ArrowRightLeft,
   ArrowUp,
   ArrowUpDown,
   Check,
@@ -36,7 +37,9 @@ import {
   fetchBillingWorkspaceSnapshot,
   formatPesoDisplay,
   getCachedBillingSnapshot,
+  isMovedToChequeStatus,
   isOnlinePayMethod,
+  moveOnlinePaymentToCheque,
   parseMoneyNumber,
   parseMoneyString,
   parseSheetDateToIso,
@@ -107,7 +110,16 @@ interface OnlineEditFormValues {
   status: string;
 }
 
-const ONLINE_PAYMENT_STATUS_OPTIONS = ['Pending', 'Processing', 'Paid', 'Hold', 'Cancelled'];
+const ONLINE_PAYMENT_STATUS_OPTIONS = [
+  'Pending',
+  'Processing',
+  'Paid',
+  'RFP Created',
+  'Paid & Liquidated',
+  'Moved to Cheque',
+  'Hold',
+  'Cancelled',
+];
 const ONLINE_PAYMENT_PAY_TYPE_OPTIONS = [
   'Online',
   'Online - GCash to Site',
@@ -624,6 +636,45 @@ export function OnlinePaymentWorkbench({
     });
   };
 
+  const requestMoveOnlineRowToCheque = (row: OnlinePaymentRecord) => {
+    onRequestConfirm({
+      title: `Move ${row.accountNo} to Regular Cheque`,
+      description:
+        'Tags this Online_Payment row as "Moved to Cheque" (Pay Type: Cheque) so the underlying SOA immediately becomes eligible for Regular Cheque RFP processing.',
+      details: [
+        `Target: Utility Bill V2027 / Online_Payment (Row #${row.rowIndex})`,
+        `SOA ID: ${row.soaId || '—'} · ${row.payee || row.accountNo} (${row.month} ${row.year})`,
+        `Amount: ${formatPesoDisplay(row.totalDue)} · Status: ${row.status || 'Pending'} → Moved to Cheque`,
+      ],
+      confirmLabel: 'Move to Cheque',
+      tone: 'primary',
+      onConfirm: async () => {
+        await moveOnlinePaymentToCheque(
+          dbConfig,
+          row,
+          snapshot?.onlinePaymentHeaders || [],
+          currentUser.username,
+          DEFAULT_OPERATIONAL_SPREADSHEET_ID
+        );
+        setStatusNotice(
+          `Moved ${row.soaId || row.accountNo} to Regular Cheque — it is now available under Regular SOA RFP.`
+        );
+        if (snapshot) {
+          const next = patchSnapshotAfterUpdateOnlinePayment(
+            dbConfig,
+            snapshot,
+            row.rowIndex,
+            { payType: 'Cheque', status: 'Moved to Cheque' },
+            DEFAULT_OPERATIONAL_SPREADSHEET_ID
+          );
+          setSnapshot(next);
+        } else {
+          await loadWorkspace(true);
+        }
+      },
+    });
+  };
+
   // Right pane: Online_Payment live rows & search
   const rightQuery = rightSearch.trim().toLowerCase();
 
@@ -641,7 +692,15 @@ export function OnlinePaymentWorkbench({
 
   const rowIsUrgent = useCallback((row: OnlinePaymentRecord): boolean => {
     const st = (row.status || '').trim().toLowerCase();
-    if (st === 'paid' || st === 'cancel' || st === 'cancelled') return false;
+    if (
+      st === 'paid' ||
+      st === 'paid & liquidated' ||
+      st === 'moved to cheque' ||
+      st === 'cancel' ||
+      st === 'cancelled'
+    ) {
+      return false;
+    }
     return isUrgentDueDate(row.dueDate);
   }, []);
 
@@ -1522,14 +1581,28 @@ export function OnlinePaymentWorkbench({
                           );
                         })}
                         <td className="sticky right-0 z-10 bg-white px-3.5 py-2.5 text-right shadow-[-1px_0_0_0_rgba(241,245,249,1)] group-hover:bg-slate-50 whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => openEditOnlineModal(row)}
-                            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-800 transition-colors hover:border-blue-700 hover:text-blue-700"
-                          >
-                            <Pencil className="h-3 w-3" />
-                            Edit
-                          </button>
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            {!isMovedToChequeStatus(row.status) &&
+                              !/liquidated|cancel/i.test(row.status || '') && (
+                                <button
+                                  type="button"
+                                  onClick={() => requestMoveOnlineRowToCheque(row)}
+                                  title="Move this online payment back to Regular Cheque processing"
+                                  className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:border-amber-500 hover:text-amber-800"
+                                >
+                                  <ArrowRightLeft className="h-3 w-3" />
+                                  To Cheque
+                                </button>
+                              )}
+                            <button
+                              type="button"
+                              onClick={() => openEditOnlineModal(row)}
+                              className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-800 transition-colors hover:border-blue-700 hover:text-blue-700"
+                            >
+                              <Pencil className="h-3 w-3" />
+                              Edit
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );

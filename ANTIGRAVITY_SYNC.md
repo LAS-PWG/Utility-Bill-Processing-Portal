@@ -3,8 +3,8 @@
 > **Purpose:** Keep this file synced to GitHub so **Antigravity** can immediately read the current architecture, spreadsheet boundaries, verified operational schemas, authentication rules, completed milestones, and pending handoff tasks from Google AI Studio without re-discovering context.
 
 - **Project Name:** Utility Bills Processing Portal
-- **Current Version:** `v1.7.0` (Phase 2 — Streamlined SOA Workbench, Wide-Table Sticky UX, Clean Login & Persistent Session)
-- **Last Updated (Antigravity):** `2026-12-10`
+- **Current Version:** `v1.8.0` (Phase 2C — Site-Wide User Change Log & Safe Revert + RFP, CV/Cheque, Multi-OR `CV_OR` & Half-Letter Printables)
+- **Last Updated (AI Studio):** `2026-12-10`
 - **Frontend Stack:** React 19 + TypeScript + Vite 8 + Tailwind CSS v4 + Firebase Auth (Google OAuth)
 - **GitHub Sync & Hosting Status:** Live on GitHub Pages (`https://las-pwg.github.io/Utility-Bill-Processing-Portal/`)
 
@@ -13,17 +13,20 @@
 ## 1. Multi-Spreadsheet Database Architecture
 
 > **Strict Architectural Isolation:**
-> Spreadsheet `1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY` is dedicated **exclusively to the User & Permissions Database** (`Users` and `AccessLevelDefaults`). Operational utility billing data lives strictly in `1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc` (`Utility Bill V2027`). Both are served by a single unified `Code.gs` (`v2.3.0`) deployment with strict per-action-group spreadsheet ID allowlists.
+> Spreadsheet `1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY` is dedicated **exclusively to the User & Permissions Database** (`Users` and `AccessLevelDefaults`). Operational utility billing data lives strictly in `1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc` (`Utility Bill V2027`). Site-wide user change logs live strictly in the dedicated 3rd Audit Log spreadsheet `1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY` (`Audit_Change_Log`). All three are isolated by strict per-action-group spreadsheet ID allowlists in the unified `Code.gs v2.4.1` deployment.
 
 - **User DB Google Spreadsheet ID:** `1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY`
   - **Tabs:** `Users` (`A:M`), `AccessLevelDefaults` (`A:D`)
   - **Status:** Initialized, deployed, and verified end-to-end
 - **Operational Billing Spreadsheet ID (`Utility Bill V2027`):** `1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc`
   - **Verified Live Workbook Tabs (13 Tabs Total):** `For_Process` (50,500×19), `SOA` (6×16), `RFP_Request` (1,000×31), `Online_Payment` (2×15), `CV_OR` (1×6), `Migrated_Bills_2025` (0×0), `LUT_Accnts` (1×15), `LUT_AccntStatus` (1×3), `LUT_AccntUsage` (1×4), `LUT_Dropdown` (24×9), `LUT_Sites` (97×3), `IR_BillAIRead` (323×22), `IR_SiteSub` (347×14)
-  - **Active Phase 2 Read/Write Tabs:** `For_Process`, `SOA`, `Online_Payment`, `RFP_Request`, `Migrated_Bills_2025`, `LUT_Accnts`, `LUT_Sites`, `LUT_Dropdown`, `IR_SiteSub`
-  - **Unified Apps Script Bridge:** `scripts/google-apps-script/Code.gs` (`v2.3.0`, same `VITE_APPS_SCRIPT_URL` `/exec` endpoint) with native `TextFinder` fast last-row trimming (`findEffectiveLastDataRow_`, eliminating 50,500-row drag-down formula scans on `For_Process` and 1,000-row scans on `RFP_Request`), 120s `ScriptCache` for lookup/archive tabs (`LUT_Accnts`, `LUT_Sites`, `LUT_Dropdown`, `Migrated_Bills_2025`, `IR_SiteSub`), whole-file `opsInspect`, auto-header initialization (`ensureOperationalHeaders_`), plain-URL fast path + targeted link-column RichText/Smart-Chip/`=HYPERLINK()` Drive URL extraction, `openSpreadsheetFast_()` active-spreadsheet reuse, single-RPC formula-preserving `opsUpdateRow`, and locked batch writes.
+  - **Active Phase 2 Read/Write Tabs:** `For_Process` (read-only), `SOA`, `Online_Payment`, `RFP_Request`, `CV_OR`, `Migrated_Bills_2025`, `LUT_Accnts`, `LUT_Sites`, `LUT_Dropdown`, `IR_SiteSub`
+- **Dedicated Audit & Change Log Spreadsheet ID (Active — `Code.gs v2.4.1`):** `1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY`
+  - **Tab:** `Audit_Change_Log` (`A:O`, 15 columns, 7–14 day rolling retention with daily O(1) batched pruning)
+  - **Status:** Built & hardened end-to-end (`Code.gs v2.4.1`, `auditLogService.ts`, `ChangeLogView.tsx`); awaits user republishing `Code.gs v2.4.1` and running `setupDailyChangeLogPruneTrigger()` once.
+  - **Unified Apps Script Bridge:** `scripts/google-apps-script/Code.gs` (`v2.4.1`, same `VITE_APPS_SCRIPT_URL` `/exec` endpoint) with 3-spreadsheet strict isolation, safe non-destructive additive header updating (`syncMissingHeaders_`, `opsSyncHeaders`, `syncAllPortalHeaders`), server-side read-only guard on `For_Process`/lookup tabs, 10× faster clustered `opsBatchUpdateRows`, chunked 120s lookup `ScriptCache` (up to ~340 KB via `getAll`/`putAll`), execution-scoped `Spreadsheet` memoization, automatic server-side before/after audit logging with password hash redaction (`[REDACTED_HASH]`), exact `TextFinder` `auditRevertLog` with blank-cell rollback fix, 1–14d read-window fix, frozen-row-safe deletion (`safeDeleteRow_`/`safeDeleteRows_`), formula-grid-safe `RFP_Request` inserts with max-row overlap bounds, `SpreadsheetApp.flush()` under `tryLock(20000)`, native `TextFinder` fast last-row trimming, and whole-file `opsInspect`.
 - **Connection Modes Supported:**
-  1. `apps_script` *(Default when `VITE_APPS_SCRIPT_URL` is configured)*: Unified `Code.gs` v2.3.0 serving both User DB (`syncAll` + CRUD) and Operational Billing DB (`ops*` actions) under one `/exec` URL.
+  1. `apps_script` *(Default when `VITE_APPS_SCRIPT_URL` is configured)*: Unified `Code.gs` v2.4.1 serving User DB (`syncAll` + CRUD), Operational Billing DB (`ops*` actions), and Dedicated Change Log DB (`audit*` actions) under one `/exec` URL.
   2. `sheets_oauth`: Direct Google Sheets API v4 using `values:batchGet` and Firebase Auth (`https://www.googleapis.com/auth/spreadsheets`, in-memory token cache).
 
 ### Verified Live Operational Schemas (`Utility Bill V2027`)
@@ -99,12 +102,17 @@
 
 - **Active Modules:**
   - `bills_intake` — **SOA Processing** (3-tab segmented left queue + 3-section grouped SOA form with sticky `Transfer & Next →` bar & `Ctrl+Enter` shortcut, Pay Method & Date Submitted display, due-date urgency badges, `LUT_Dropdown` Col A types with `Cancel`, `Payee`/`Site`/`Date Submitted` backfill, duplicate checking, manual on-hand SOA entry, SOA updates & cancellation, scanned bill viewer)
-  - `soa_directory` (**SOA** tab, `SoaDirectoryView`) — Dedicated searchable & filterable `SOA` view/edit directory sorted by `Due Date → Payee → Developer → Pay Method`, with sticky edge columns, `Due ≤ 3d / Overdue` filter, Export CSV, and `← Prev`/`Next →` modal stepping (accessible to `bills_intake`, `payment_batching`, and `audit_reports`; editing restricted to non-`viewer` `bills_intake` users)
-  - `payment_batching` — **Online Payment** (collapsible 2-pane un-RFP'd SOA → `Online_Payment` queue with `LUT_Dropdown H:I` suggested pay type tagging, Pay Type sorting, default `Online` auto-filter, pre-posting **Inspect / Override** & post-posting **Edit** non-destructive overrides without modifying `SOA`, sticky edge columns, `Due ≤ 3d / Overdue` & `Overridden` quick filters, Export CSV, `← Prev`/`Next →` modal stepping, view-only temporary sorters, `Account No` first column, Copy Row 1 Headers helper, and single/batch Add)
-  - `admin_users` — **Admin Dashboard** (User accounts, password resets, Access Level Defaults matrix, Whole-File Operational Workbook Analyzer, Database & Scripts viewer, PBKDF2 hash generator)
+  - `soa_directory` (**SOA** tab, `SoaDirectoryView`) — Dedicated searchable & filterable `SOA` view/edit directory sorted by `Due Date → Payee → Developer → Pay Method`, showing live disbursement lifecycle statuses (`No RFP`, `Queued Online`, `Paid Online (For Liquidation)`, `RFP Processing`, `Cheque Released`, `Paid`, `Paid & Liquidated`, `Cancelled`) with RFP/CV references, sticky edge columns, `Due ≤ 3d / Overdue` filter, Export CSV, and `← Prev`/`Next →` modal stepping
+  - `payment_batching` — **Online Payment** (collapsible 2-pane un-RFP'd SOA → `Online_Payment` queue with `LUT_Dropdown H:I` suggested pay type tagging, Pay Type sorting, default `Online` auto-filter, pre-posting **Inspect / Override** & post-posting **Edit** non-destructive overrides without modifying `SOA`, **`To Cheque`** reassignment back to regular cheque processing, sticky edge columns, `Due ≤ 3d / Overdue` & `Overridden` quick filters, Export CSV, `← Prev`/`Next →` modal stepping, view-only temporary sorters, and single/batch Add)
+  - `invoice_approval` — **RFP & CV Disbursement** (`RfpDisbursementWorkbench`, route `rfp_disbursement`):
+    1. **Create RFP:** Pulls from **Regular SOA** (with built-in **`+ Manual SOA`** modal that appends to `SOA` and auto-selects it) AND from **Online Payment** (for liquidation / fund replenishment, with one-click **`To Cheque`** reassignment back to Regular SOA). Supports single and multi-account RFPs with formula-grid-safe insertion into `RFP_Request`.
+    2. **RFP & CV Releasing:** Regular OTC RFPs release **CV & Cheque** (tags SOA **`Cheque Released`**) → encode single or multiple **ORs / Receipts** into **`CV_OR`** (tags SOA **`Paid`**). Online Liquidation RFPs release **CV Only** (no cheque, tags SOA **`Paid & Liquidated`**; external fund-return tracker remains untouched for now).
+    3. **Half-Letter Printables (`RfpPrintableModal`):** Every RFP includes a printable **Historical Account Ledger** per account (`8.5in × 5.5in` half-letter minimum: cycle, consumption, amount, RFP, CV pulled from `SOA`, `RFP_Request`, and `Migrated_Bills_2025`), plus a **separate printable Current Account Summary** sheet whenever an RFP covers multiple accounts.
+  - `audit_reports` — **Site-Wide Change Log** (`ChangeLogView`, route `change_log`): Dedicated 7–14 day rolling audit log on `1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY` (`Audit_Change_Log`), window pills (`Today`, `3d`, `7d`, `14d`), filters (User, Sheet, Action, Status, Search), CSV export, field-level Before vs. After diff modal, batch sibling navigation, manual `Prune >14d`, and conflict-checked safe **Revert / Remove** (restricted to Administrator & Sub-Administrator).
+  - `admin_users` — **Admin Dashboard** (User accounts, password resets, Access Level Defaults matrix, Whole-File Operational Workbook Analyzer, Database & Scripts viewer updated to `Code.gs v2.4.1`, PBKDF2 hash generator)
 - **Global Theme & Login UX:** Persisted **Dark Mode** toggle (`ubpp_theme`) in `TopBar` and `LoginView`, theme-adaptive `PortalLogo`, centered `LoginView` with creator attribution (`Created by : Engr Louie Sarmiento - PWG 2026`) & AI disclosure, and non-blocking `ToastBanner` notifications.
-- **Upcoming Phase 2+ Modules:**
-  - `meter_validation`, `tariff_computation`, `invoice_approval` (`RFP_Request`), `account_ledger` (`LUT_Accnts`), `audit_reports` (`CV_OR`)
+- **Upcoming Phase 3+ Modules:**
+  - `account_ledger` (`LUT_Accnts`), `meter_validation`, `tariff_computation`
 - **Effective Module Formula:**
   `Effective(user) = (AccessLevelDefaults[user.accessLevel] ∪ user.addedModules) \ user.removedModules`
 
@@ -114,14 +122,75 @@
 
 ### Completed
 - [x] Phase 1: Auth, PBKDF2-SHA256, forced default-password rotation, RBAC, Admin Dashboard, GitHub Pages live deploy
-- [x] Unified Dual-Spreadsheet `Code.gs` (`v2.3.0`) with fast `TextFinder` last-row trimming (50,500-row `For_Process` fix), 120s lookup + `IR_SiteSub` `ScriptCache`, whole-file `opsInspect`, auto-header initialization, single-RPC `opsUpdateRow`, plain-URL fast path, `openSpreadsheetFast_()`, and locked batch writes
+- [x] Unified 3-Spreadsheet `Code.gs` (`v2.4.1`) isolating User DB, Operational Billing DB, and Dedicated Change Log DB (`1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY`) with safe additive header sync (`syncMissingHeaders_`/`opsSyncHeaders`/`syncAllPortalHeaders`), read-only tab guards, 10× faster clustered `opsBatchUpdateRows`, chunked 120s lookup `ScriptCache`, automatic before/after audit capture, exact `TextFinder` conflict-checked revert, daily 14-day pruning, and formula-grid-safe `RFP_Request` writes
 - [x] Phase 2A (`For_Process` → `SOA`): Streamlined SOA Processing Workbench (3-tab segmented queue, 3-section grouped form, sticky `Transfer & Next →` bar + `Ctrl+Enter`, Pay Method, Date Submitted & urgency badges)
-- [x] Phase 2A+ (Dedicated `SOA` Directory): Full searchable/filterable `SOA` view & edit tab (`SoaDirectoryView`) sorted by `Due Date → Payee → Developer → Pay Method` with sticky columns, CSV export, and `← Prev`/`Next →` modal stepping
-- [x] Phase 2B (`SOA` → `Online_Payment`): Collapsible 2-pane Online Payment tab verified live with non-destructive Total Due & Due Date overwrites, sticky columns, urgency/overridden filters, CSV export, temporary sorters, `← Prev`/`Next →` modal stepping, `Account No` first column, and `IR_SiteSub` payee resolution
+- [x] Phase 2A+ (Dedicated `SOA` Directory): Full searchable/filterable `SOA` view & edit tab (`SoaDirectoryView`) with live disbursement lifecycle statuses (`Cheque Released`, `Paid`, `Paid & Liquidated`, `Paid Online (For Liquidation)`), sticky columns, CSV export, and `← Prev`/`Next →` modal stepping
+- [x] Phase 2B (`SOA` → `Online_Payment`): Collapsible 2-pane Online Payment tab with non-destructive overrides, `To Cheque` reassignment, sticky columns, urgency/overridden filters, CSV export, temporary sorters, and `IR_SiteSub` payee resolution
+- [x] Phase 2C (`SOA` / `Online_Payment` → `RFP_Request` → `CV_OR`): Single & multi-account RFP creation (Regular SOA + Manual SOA + Online Liquidation), Online→Cheque reassignment, Regular CV & Cheque release (`Cheque Released`), multi-OR `CV_OR` encoding (`Paid`), Online Liquidation CV-only release (`Paid & Liquidated`), and half-letter (`8.5in × 5.5in`) printable historical account ledgers & multi-account current summaries
+- [x] Site-Wide User Change Log & Safe Revert (`ChangeLogView`, `auditLogService.ts`, `Code.gs v2.4.1`): Automatic mutation logging across all User DB and Operational DB writes into dedicated file `1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY`, 1–14 day window viewer, Before/After diff modal, CSV export, and conflict-checked revert/remove
 - [x] Clean centered `LoginView`, theme-adaptive `PortalLogo`, persistent stay-logged-in session, global Dark Mode toggle, `ConfirmModal` Escape fix, and non-blocking `ToastBanner` notifications
 
-### Immediate Next Steps & Parked Backlog
-1. **Republish `Code.gs` v2.3.0:** Paste `scripts/google-apps-script/Code.gs` into Apps Script and deploy (`Deploy → Manage deployments → Edit → New version → Deploy`, same `/exec` URL) to activate fast 50,500-row `For_Process` trimming and `IR_SiteSub` server caching.
-2. **Next Operational Stage (`SOA` / `Online_Payment` → `RFP_Request` → `CV_OR`):** Build the RFP generation and CV/OR disbursement tracking workflow.
-3. **Parked UI/UX Proposal (Item 1 — Deferred Until All Phase 2 Modules Are Built):** Upgrade `BlankWelcomeView` into an actionable **Operations Overview** (4 KPI cards + Priority Upcoming Due Dates table) and update `TopBar` with live queue badge counts + compact Account dropdown (`Change Password` moved inside).
-4. **Restore Strict Password Policy Before Production:** Switch `PASSWORD_POLICY_MODE` in `src/utils/crypto.ts` back to `'strict'` (prompt automatically whenever the user says *"remove temporary and placeholder"*).
+### Standing Workflow Rules (AI Studio & Antigravity)
+1. **End-of-Turn Action Check:** After every prompt, explicitly state whether any action is needed from the user (e.g., republishing `Code.gs`, creating/sharing a sheet, setting a trigger) or confirm **None**.
+2. **Planned Features Counter & Persistence:** Remind the user of the current count of remaining planned features (**3 planned features**) and always store every feature plan inside `ANTIGRAVITY_SYNC.md`, `antigravity-sync.json`, and `PATCH_NOTES.md` so nothing is ever lost across sessions.
+3. **Always Sync Reports:** Update `ANTIGRAVITY_SYNC.md`, `antigravity-sync.json`, and `PATCH_NOTES.md` on every feature change, schema change, or plan addition.
+4. **Temporary Password Policy Reminder:** Whenever the user says *"remove temporary and placeholder"*, explicitly prompt to restore `PASSWORD_POLICY_MODE = 'strict'` in `src/utils/crypto.ts`.
+
+### Pending User Actions
+- **Republish `Code.gs` v2.4.1:** Paste `scripts/google-apps-script/Code.gs` into Apps Script and deploy (**Deploy → Manage deployments → Edit (pencil) → New version → Deploy**, keeping the exact same `/exec` URL) to activate Site-Wide Change Log capture/revert, safe additive header syncing, clustered batch updates, chunked lookup caching, and formula-grid-safe `RFP_Request` inserts.
+- **Ensure Editor Access on Dedicated Audit Spreadsheet (`1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY`):** Confirm the Google account running the Apps Script Web App has **Editor** permission on this file.
+- **Run `setupDailyChangeLogPruneTrigger()` Once:** In the Apps Script editor toolbar, select `setupDailyChangeLogPruneTrigger` and click **Run** once to verify/sync portal headers, initialize `Audit_Change_Log`, and activate the automatic 2:00 AM daily 14-day retention pruner.
+
+### Planned Features Registry (3 Planned Features)
+1. **Operations Overview KPI Dashboard & Live TopBar Badges *(Parked)*:** Upgrade `BlankWelcomeView` into an actionable Operations Overview (4 KPI cards + Priority Upcoming Due Dates table) and add live queue badge counts + compact Account dropdown (`Change Password` moved inside) to `TopBar`.
+2. **Phase 3+ Remaining Portal Modules (`LUT_Accnts` & Validation):** Build `account_ledger` (`LUT_Accnts` master account directory), `meter_validation`, and `tariff_computation`.
+3. **Merge External Online Fund-Return Monitoring System *(Future Integration)*:** Currently kept separate per user instruction (online liquidation ends at `Paid & Liquidated` CV release); potential future milestone to merge fund-return tracking directly into the portal.
+
+---
+
+## 6. Implemented Architecture — Site-Wide User Change Log & Safe Revert (`v1.8.0` / `Code.gs v2.4.1`)
+
+> **Status: Implemented.** Tracks every site-wide user mutation (what was changed or added, when, and by whom) across high-traffic daily operations with a **7 to 14 day rolling retention window**, enabling authorized administrators to inspect exact before/after diffs and safely **revert** erroneous edits or **remove** erroneous additions.
+
+### 6.1 Storage Isolation & High-Traffic Strategy
+- **Dedicated 3rd Spreadsheet (Zero Impact on Operational & User DB Sync):** Store all change logs exclusively in the dedicated Google Spreadsheet **`1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY`** (`AUDIT_LOG_SPREADSHEET_ID` in `Code.gs`, tab **`Audit_Change_Log`**), keeping both `Users` (`1Wxh...YaY`) and `Utility Bill V2027` (`1gcA...swc`) completely unaffected by high-volume log rows and cell budgets.
+- **Server-Side Automatic Capture (`Code.gs` v2.4.0+):** Every write action (`createUser`, `updateUser`, `deleteUser`, `saveAccessDefaults`, `opsAppendRow`, `opsBatchAppendRows`, `opsUpdateRow`, `opsDeleteRow`) captures the `before` snapshot and `after` snapshot inside the existing `LockService.getScriptLock()` write transaction and appends directly to `1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY` (**zero extra client roundtrip**).
+- **Sensitive Field Redaction:** Password hashes (`default_password_hash`, `current_password_hash`) are redacted (`[REDACTED_HASH]`) in diff previews so credentials are never exposed in logs.
+
+### 6.2 `Audit_Change_Log` Schema (`A:O`, Append-Only Chronological)
+| Col | Field | Purpose |
+| :---: | :--- | :--- |
+| A | `log_id` | Unique ID (`LOG-YYYYMMDD-XXXXXX`) |
+| B | `timestamp` | ISO-8601 timestamp (strictly ascending for O(1) top-of-sheet pruning) |
+| C | `actor_username` | Authenticated portal username who performed the change |
+| D | `actor_role` | Access level at time of change (`administrator`, `processor`, etc.) |
+| E | `db_scope` | `user_db` or `operational_db` |
+| F | `sheet_name` | Target worksheet (`Users`, `AccessLevelDefaults`, `SOA`, `Online_Payment`, `RFP_Request`, etc.) |
+| G | `module_source` | Portal screen (`soa_processing`, `soa_directory`, `online_payment`, `admin_users`, etc.) |
+| H | `action_type` | `CREATE`, `BATCH_CREATE`, `UPDATE`, `CANCEL`, `DELETE`, or `REVERT` |
+| I | `record_key` | Stable business key (`SOA ID`, `Account No + Period`, `user_id`, etc.) used to re-locate rows even if row numbers shift |
+| J | `target_row_index` | Sheet row number at time of mutation |
+| K | `batch_id` | Shared ID grouping bulk operations (e.g., `Add Selected` in `Online_Payment`) for single or batch revert |
+| L | `summary` | Human-readable 1-line summary (e.g., `Updated Total Due ₱1,200.00 → ₱1,450.00`) |
+| M | `before_json` | JSON snapshot of row values prior to mutation (empty for `CREATE`) |
+| N | `after_json` | JSON snapshot of row values after mutation (empty for `DELETE`) |
+| O | `revert_status` | `active` \| `reverted` (plus linked `reverted_by_log_id` / reason metadata) |
+
+### 6.3 Rolling 7–14 Day Retention & Fast Pruning
+- **Configurable Retention:** Script Property `CHANGE_LOG_RETENTION_DAYS` (valid range **7–14 days**, default **14 days**; user-selectable 7d / 14d filter in UI).
+- **O(1) Daily Batch Pruning:** Because rows are appended in chronological order, all expired rows (`timestamp < now - retentionDays`) sit contiguously starting at Row 2. A scheduled daily Apps Script trigger `pruneExpiredChangeLogs()` (plus a throttled 6-hour lazy guard via `ScriptCache`) deletes all expired rows in **one** `sheet.deleteRows(2, expiredCount)` RPC call.
+- **Windowed Reads (`auditReadLogs`):** Newest-first paginated/windowed fetch (default **Last 7 Days**, expandable to **14 Days**) so the Change Log screen stays responsive under heavy traffic.
+
+### 6.4 Safe Revert / Remove Mechanics & Safeguards
+- **Row-Shift & Conflict Verification:** Before applying any revert, `Code.gs` locates the live row by `record_key` (checking `target_row_index` first, then scanning the key column if rows shifted) and compares live values against `after_json`. If the row was edited again later, the UI displays a **Conflict Warning** showing current live values before allowing confirmation.
+- **Action-Specific Rollback Rules:**
+  - **Revert `UPDATE` / `CANCEL`:** Restores `before_json` fields via formula-preserving single-RPC update (`opsUpdateRow` / `updateUser`).
+  - **Revert / Remove `CREATE` or `BATCH_CREATE`:** Verifies no downstream dependency blocks removal (e.g., an `SOA` already tagged in active `RFP_Request` cannot be hard-deleted and offers safe `Cancel` instead); removes erroneous `Online_Payment` or unlinked rows cleanly. Supports single-row or full `batch_id` rollback.
+  - **Revert `DELETE`:** Re-appends the saved `before_json` record.
+- **Immutable Audit Trail:** Every revert marks the source entry `reverted` and appends a **new `REVERT` log entry** recording who reverted it, when, the reason, and the target `log_id`.
+- **RBAC & Confirmation:** Viewing Change Logs restricted to `Administrator`, `Sub-Administrator`, and `Supervisor` (`audit_reports` / Admin access); executing **Revert / Remove** restricted to `Administrator` (and optionally `Sub-Administrator`) with mandatory `ConfirmModal` diff review and revert reason.
+
+### 6.5 UI / UX — Change Log Screen
+- **Controls:** Quick window pills (`Today`, `3 Days`, `7 Days` default, `14 Days`), filters for **User**, **Module / Sheet**, **Action Type**, and **Status** (`Active` / `Reverted`), instant search (`Account No`, `SOA ID`, `Batch ID`, `Username`), and **Export CSV** (for external archiving before 14-day rollover).
+- **Diff Inspection Modal:** Side-by-side field-level comparison (`Before` vs `After` highlighting only changed fields), batch sibling list when `batch_id` is present, and direct **`Revert Change`** / **`Remove Added Row`** button guarded by `ConfirmModal`.
+

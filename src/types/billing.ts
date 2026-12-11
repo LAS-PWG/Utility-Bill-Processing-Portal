@@ -146,6 +146,23 @@ export interface ForProcessItem {
   duplicateMatches: DuplicateMatch[];
 }
 
+export type SoaLifecycleStatus =
+  | 'Cancelled'
+  | 'Paid & Liquidated'
+  | 'Paid'
+  | 'Cheque Released'
+  | 'RFP Processing'
+  | 'Paid Online (For Liquidation)'
+  | 'Queued Online'
+  | 'No RFP';
+
+export type RfpStage =
+  | 'Cancelled'
+  | 'Paid & Liquidated'
+  | 'Paid'
+  | 'Cheque Released'
+  | 'Pending CV';
+
 export interface SoaRecord {
   rowIndex: number;
   soaId: string;
@@ -171,7 +188,10 @@ export interface SoaRecord {
   isCancelled: boolean;
   hasRfp: boolean;
   matchedRfpRef: string | null;
+  matchedCvNo: string | null;
   isInOnlinePayment: boolean;
+  onlinePaymentStatus: string;
+  lifecycleStatus: SoaLifecycleStatus;
 }
 
 export interface OnlinePaymentRecord {
@@ -200,6 +220,142 @@ export interface OnlinePaymentOverride {
   amountBeforeDue?: string;
   payType?: string;
   status?: string;
+}
+
+export interface RfpRecord {
+  rowIndex: number;
+  requestId: string; // Links to SOA ID
+  accountNo: string;
+  year: string;
+  month: string;
+  transactionType: string;
+  accountStatus: string;
+  biller: string;
+  site: string;
+  developer: string;
+  rfpCategory: string; // Col J 'Type' (e.g. 'Regular' vs 'Online Liquidation')
+  submitted: string;
+  link: string;
+  dateFrom: string;
+  dateTo: string;
+  dueDate: string;
+  consumption: string;
+  payType: string;
+  rfpNo: string;
+  rfpDate: string;
+  rfpAmount: string;
+  rfpCancel: string;
+  rfpStatus: string;
+  cvNumber: string;
+  cvDate: string;
+  paymentDate: string;
+  isCancelled: boolean;
+  isOnlineLiquidation: boolean;
+}
+
+export interface CvOrRecord {
+  rowIndex: number;
+  developer: string;
+  rfpNo: string;
+  cvNo: string;
+  cvDate: string;
+  receiptType: string;
+  receiptDate: string;
+  accountNo: string;
+  receiptNo: string;
+  amount: string;
+}
+
+export interface MigratedBillRecord {
+  rowIndex: number;
+  referenceId: string;
+  accountNo: string;
+  year: string;
+  month: string;
+  type: string;
+  biller: string;
+  site: string;
+  developer: string;
+  consumption: string;
+  amount: string;
+  rfpNo: string;
+  cvNo: string;
+  status: string;
+}
+
+export interface RfpBatchGroup {
+  groupKey: string;
+  rfpNo: string;
+  rfpDate: string;
+  developer: string;
+  billerSummary: string;
+  payType: string;
+  isOnlineLiquidation: boolean;
+  isCancelled: boolean;
+  isMultiAccount: boolean;
+  accountCount: number;
+  totalAmount: number;
+  cvNumber: string;
+  cvDate: string;
+  paymentDate: string;
+  stage: RfpStage;
+  rows: RfpRecord[];
+  orReceipts: CvOrRecord[];
+}
+
+export interface AccountLedgerRow {
+  id: string;
+  source: 'Migrated_Bills_2025' | 'SOA' | 'RFP_Request';
+  year: string;
+  month: string;
+  sortKey: number;
+  periodLabel: string;
+  cycleFrom: string;
+  cycleTo: string;
+  consumption: string;
+  amount: string;
+  rfpNo: string;
+  rfpDate: string;
+  cvNo: string;
+  cvDate: string;
+  orSummary: string;
+  status: string;
+  isCurrentTarget?: boolean;
+}
+
+export interface CreateRfpLineInput {
+  soaId: string;
+  accountNo: string;
+  year: string;
+  month: string;
+  transactionType: string;
+  biller: string;
+  site: string;
+  developer: string;
+  submitted: string;
+  link: string;
+  dateFrom: string;
+  dateTo: string;
+  dueDate: string;
+  consumption: string;
+  amount: string;
+  onlinePaymentRowIndex?: number;
+}
+
+export interface CreateRfpPayload {
+  rfpNo: string;
+  rfpDate: string;
+  payType: string;
+  sourceKind: 'soa_regular' | 'online_liquidation';
+  lines: CreateRfpLineInput[];
+}
+
+export interface EncodeOrEntryInput {
+  accountNo: string;
+  receiptType: string;
+  receiptNo: string;
+  receiptDate: string;
+  amount: string;
 }
 
 export interface PayMethodLookupEntry {
@@ -237,6 +393,49 @@ export interface SoaFormValues {
   totalDue: string;
 }
 
+export const DEFAULT_CV_OR_HEADERS = [
+  'Developer',
+  'RFP No',
+  'CV No',
+  'CV Date',
+  'Receipt Type',
+  'Receipt Date',
+] as const;
+
+export const DEFAULT_RFP_HEADERS = [
+  'Request ID',
+  'Account_No',
+  'Year',
+  'Month',
+  'Transaction Type',
+  'Account Status',
+  'Biller',
+  'Site',
+  'Developer',
+  'Type',
+  'Submitted',
+  'Link',
+  'View',
+  'Date From',
+  'Date To',
+  'Due Date',
+  'Consumption',
+  'Pay Type',
+  'RFP No',
+  'RFP Date',
+  'RFP Amount',
+  'RFP Cancel',
+  'RFP Status',
+  'Bill Code',
+  'RFP Code',
+  'CV Number',
+  'CV Date',
+  'Payment Date',
+  'Expected Ebanking',
+  'Duplicate',
+  'Multiple',
+] as const;
+
 export interface BillingWorkspaceSnapshot {
   forProcessAll: ForProcessItem[];
   forProcessQueue: ForProcessItem[];
@@ -248,6 +447,12 @@ export interface BillingWorkspaceSnapshot {
   onlinePaymentHeaders: string[];
   onlinePaymentTabMissing: boolean;
   onlinePaymentHeadersEmpty: boolean;
+  rfpAll: RfpRecord[];
+  rfpGroups: RfpBatchGroup[];
+  rfpHeaders: string[];
+  cvOrAll: CvOrRecord[];
+  cvOrHeaders: string[];
+  migratedAll: MigratedBillRecord[];
   rfpCount: number;
   migratedCount: number;
   duplicateIndex: Map<string, DuplicateMatch[]>;

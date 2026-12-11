@@ -57,6 +57,9 @@ type StatusFilter =
   | 'urgent'
   | 'no_rfp'
   | 'with_rfp'
+  | 'cheque_released'
+  | 'paid'
+  | 'paid_liquidated'
   | 'online_payment'
   | 'cancelled';
 
@@ -67,8 +70,11 @@ const STATUS_PILLS: Array<{ key: StatusFilter; label: string }> = [
   { key: 'active', label: 'Active' },
   { key: 'urgent', label: 'Due ≤ 3d / Overdue' },
   { key: 'no_rfp', label: 'No RFP' },
-  { key: 'with_rfp', label: 'With RFP' },
-  { key: 'online_payment', label: 'In Online Payment' },
+  { key: 'with_rfp', label: 'RFP Processing' },
+  { key: 'cheque_released', label: 'Cheque Released' },
+  { key: 'paid', label: 'Paid (OR)' },
+  { key: 'paid_liquidated', label: 'Paid & Liquidated' },
+  { key: 'online_payment', label: 'Online Payment' },
   { key: 'cancelled', label: 'Cancelled' },
 ];
 
@@ -310,11 +316,24 @@ export function SoaDirectoryView({
     const q = searchQuery.trim().toLowerCase();
     const filtered = soaAll.filter((r) => {
       if (statusFilter === 'active' && r.isCancelled) return false;
-      if (statusFilter === 'urgent' && (r.isCancelled || !isUrgentDueDate(r.dueDate))) {
+      if (
+        statusFilter === 'urgent' &&
+        (r.isCancelled ||
+          r.lifecycleStatus === 'Paid' ||
+          r.lifecycleStatus === 'Paid & Liquidated' ||
+          !isUrgentDueDate(r.dueDate))
+      ) {
         return false;
       }
       if (statusFilter === 'no_rfp' && (r.isCancelled || r.hasRfp)) return false;
       if (statusFilter === 'with_rfp' && (r.isCancelled || !r.hasRfp)) return false;
+      if (statusFilter === 'cheque_released' && r.lifecycleStatus !== 'Cheque Released') {
+        return false;
+      }
+      if (statusFilter === 'paid' && r.lifecycleStatus !== 'Paid') return false;
+      if (statusFilter === 'paid_liquidated' && r.lifecycleStatus !== 'Paid & Liquidated') {
+        return false;
+      }
       if (statusFilter === 'online_payment' && (r.isCancelled || !r.isInOnlinePayment)) {
         return false;
       }
@@ -349,6 +368,8 @@ export function SoaDirectoryView({
         r.dateSubmitted.toLowerCase().includes(q) ||
         r.dueDate.toLowerCase().includes(q) ||
         (r.matchedRfpRef || '').toLowerCase().includes(q) ||
+        (r.matchedCvNo || '').toLowerCase().includes(q) ||
+        (r.lifecycleStatus || '').toLowerCase().includes(q) ||
         r.totalDue.toLowerCase().includes(q)
       );
     });
@@ -399,6 +420,8 @@ export function SoaDirectoryView({
       'Pay Method',
       'Total Due',
       'Status',
+      'RFP Ref',
+      'CV No',
       'Link',
     ];
     const rows = filteredRecords.map((r) => [
@@ -413,13 +436,9 @@ export function SoaDirectoryView({
       r.dueDate,
       r.recommendedPayType || 'Unassigned',
       r.totalDue,
-      r.isCancelled
-        ? 'Cancelled'
-        : r.hasRfp
-        ? `RFP: ${r.matchedRfpRef || 'Tagged'}`
-        : r.isInOnlinePayment
-        ? 'Online_Payment'
-        : 'No RFP',
+      r.lifecycleStatus || (r.isCancelled ? 'Cancelled' : 'No RFP'),
+      r.matchedRfpRef || '',
+      r.matchedCvNo || '',
       r.link,
     ]);
     exportRowsToCsv('soa-directory.csv', headers, rows);
@@ -628,29 +647,77 @@ export function SoaDirectoryView({
   };
 
   const renderStatusBadge = (record: SoaRecord) => {
-    if (record.isCancelled) {
+    const status = record.lifecycleStatus;
+    if (record.isCancelled || status === 'Cancelled') {
       return (
         <span className="inline-flex items-center rounded border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-medium text-red-700 whitespace-nowrap">
           Cancelled
         </span>
       );
     }
-    if (record.hasRfp) {
+    if (status === 'Paid & Liquidated') {
       return (
-        <span className="inline-flex items-center rounded border border-slate-200 bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-medium text-slate-700 whitespace-nowrap">
-          RFP: {record.matchedRfpRef || 'Tagged'}
+        <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
+          <span className="inline-flex items-center rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+            Paid &amp; Liquidated
+          </span>
+          {(record.matchedCvNo || record.matchedRfpRef) && (
+            <span className="font-mono text-[10px] text-slate-500">
+              {record.matchedCvNo || record.matchedRfpRef}
+            </span>
+          )}
+        </div>
+      );
+    }
+    if (status === 'Paid') {
+      return (
+        <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
+          <span className="inline-flex items-center rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+            Paid
+          </span>
+          {(record.matchedCvNo || record.matchedRfpRef) && (
+            <span className="font-mono text-[10px] text-slate-500">
+              {record.matchedCvNo || record.matchedRfpRef}
+            </span>
+          )}
+        </div>
+      );
+    }
+    if (status === 'Cheque Released') {
+      return (
+        <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
+          <span className="inline-flex items-center rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700">
+            Cheque Released
+          </span>
+          {record.matchedCvNo && (
+            <span className="font-mono text-[10px] text-slate-500">{record.matchedCvNo}</span>
+          )}
+        </div>
+      );
+    }
+    if (status === 'Paid Online (For Liquidation)') {
+      return (
+        <span className="inline-flex items-center rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 whitespace-nowrap">
+          Paid Online (For Liquidation)
         </span>
       );
     }
-    if (record.isInOnlinePayment) {
+    if (record.hasRfp || status === 'RFP Processing') {
+      return (
+        <span className="inline-flex items-center rounded border border-slate-200 bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-medium text-slate-700 whitespace-nowrap">
+          RFP: {record.matchedRfpRef || 'Processing'}
+        </span>
+      );
+    }
+    if (record.isInOnlinePayment || status === 'Queued Online') {
       return (
         <span className="inline-flex items-center rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 whitespace-nowrap">
-          Online_Payment
+          Queued Online
         </span>
       );
     }
     return (
-      <span className="inline-flex items-center rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700 whitespace-nowrap">
+      <span className="inline-flex items-center rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-600 whitespace-nowrap">
         No RFP
       </span>
     );

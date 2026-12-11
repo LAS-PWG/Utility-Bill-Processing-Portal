@@ -62,10 +62,11 @@ export const PORTAL_MODULES: PortalModuleDefinition[] = [
   },
   {
     key: ModuleKey.InvoiceApproval,
-    label: 'Approval Queue',
+    label: 'RFP & CV Disbursement',
     category: 'Finance',
-    description: 'Review and authorize verified utility bills prior to settlement.',
-    availableNow: false,
+    description:
+      'Create single or multi-account RFPs (Regular SOA, Manual SOA, or Online Liquidation), release CV/Cheques, encode ORs in CV_OR, and print half-letter ledgers.',
+    availableNow: true,
   },
   {
     key: ModuleKey.PaymentBatching,
@@ -84,10 +85,11 @@ export const PORTAL_MODULES: PortalModuleDefinition[] = [
   },
   {
     key: ModuleKey.AuditReports,
-    label: 'Audit & Variance Reports',
+    label: 'Site-Wide Change Log',
     category: 'Oversight',
-    description: 'Inspect historical consumption trends and payment audit trails.',
-    availableNow: false,
+    description:
+      'Inspect 7–14 day user change activity across all tabs with before/after diffs and safe conflict-checked revert.',
+    availableNow: true,
   },
   {
     key: ModuleKey.AdminUsers,
