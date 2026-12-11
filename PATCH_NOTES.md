@@ -25,6 +25,15 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 
 ---
 
+## v1.8.3 — 2026-12-11
+
+### Fixed — Print Window Strict Isolation (No Background Workbench / Wrong Reports)
+- **Portaled `RfpPrintableModal` to `document.body` (`src/components/RfpPrintableModal.tsx`, `src/index.css`):**
+  - Rendered `RfpPrintableModal` via `createPortal(..., document.body)` as a direct sibling of `#root` and hid `#root` during printing via `body.rfp-modal-print-active > :not(.rfp-print-modal-shell) { display: none !important; }`, ensuring **only** the Print Window's selected pages print with zero background workbench leakage or duplicated/blank pages.
+  - Added double `requestAnimationFrame` settlement before `window.print()` so selective batch print jobs (`Print All`, `Print Summary + Ledger`, `Print All Attachments`, `Print All Except RFP`, `Print RFP`) finish painting before print preview opens.
+
+---
+
 ## v1.8.2 — 2026-12-11
 
 ### Added & Refined — Portal-Wide `MM-DD-YYYY` Inputs / `MMM DD, YYYY` Views, 3-Part RFP Number, Online Receipt Confirmation, Cancel-RFP Guardrail, Per-Account Receipts & Occupied-Height Smart Print

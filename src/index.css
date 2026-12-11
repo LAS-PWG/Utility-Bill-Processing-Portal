@@ -570,11 +570,9 @@ html.dark .report-print-sheet .text-white {
     print-color-adjust: exact;
   }
 
-  /* When printing from the RFP Print Window modal, remove background app chrome from layout
-     so hidden page height never produces duplicated or blank ghost pages. */
-  body.rfp-modal-print-active header,
-  body.rfp-modal-print-active main,
-  body.rfp-modal-print-active nav {
+  /* When printing from the RFP Print Window modal (portaled directly onto document.body),
+     hide #root and every non-modal sibling completely so only the Print Window pages print. */
+  body.rfp-modal-print-active > :not(.rfp-print-modal-shell) {
     display: none !important;
   }
 

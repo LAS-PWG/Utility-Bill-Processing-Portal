@@ -1,7 +1,7 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.8.2",
+  "version": "1.8.3",
   "syncedFrom": "Google AI Studio",
   "lastUpdated": "2026-12-11",
   "status": "phase_2c_reports_smartprint_v250_optimized",
@@ -389,7 +389,8 @@
     "onlineLiquidationRfpReceiptPopupAndAtomicCvOr": true,
     "perAccountCvOrReceiptFiltering": true,
     "reportsAccountBillingHistoryStickyUpToYear": true,
-    "smartPrintSingleMultiRulesSoloAttachmentsAndNoDuplicates": true
+    "smartPrintSingleMultiRulesSoloAttachmentsAndNoDuplicates": true,
+    "rfpPrintModalBodyPortalStrictIsolation": true
   },
   "accessLevels": [
     "administrator",

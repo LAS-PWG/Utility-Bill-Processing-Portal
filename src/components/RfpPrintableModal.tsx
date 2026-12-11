@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   CheckSquare,
   ExternalLink,
@@ -443,13 +444,21 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
       setPrintJob(null);
     };
     window.addEventListener('afterprint', reset);
+    let raf1 = 0;
+    let raf2 = 0;
     const timer = window.setTimeout(() => {
-      window.print();
-      // Fallback cleanup in environments where afterprint does not fire reliably
-      window.setTimeout(reset, 500);
-    }, 80);
+      raf1 = window.requestAnimationFrame(() => {
+        raf2 = window.requestAnimationFrame(() => {
+          window.print();
+          // Fallback cleanup in environments where afterprint does not fire reliably
+          window.setTimeout(reset, 500);
+        });
+      });
+    }, 100);
     return () => {
       window.clearTimeout(timer);
+      if (raf1) window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
       window.removeEventListener('afterprint', reset);
     };
   }, [printJob]);
@@ -957,7 +966,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
     setSelectedBillIds(nextBills);
   };
 
-  return (
+  const modalNode = (
     <div className="rfp-print-modal-shell fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-[1px] flex flex-col overflow-hidden p-3 sm:p-4">
       <div className="rfp-print-modal-card w-full max-w-[1440px] mx-auto flex flex-col h-full bg-white rounded-xl border border-slate-200 shadow-2xl overflow-hidden">
         {/* ==================== TOP PRINT WINDOW BAR (SCREEN ONLY) ==================== */}
@@ -2218,4 +2227,6 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalNode, document.body) : modalNode;
 };
