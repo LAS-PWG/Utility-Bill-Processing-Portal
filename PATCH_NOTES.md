@@ -4,20 +4,32 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 
 ---
 
-## Planned Roadmap (4 Tracked Features)
+## Planned Roadmap (5 Tracked Features)
 
-1. **Operations Overview KPI Dashboard & Live TopBar Badges *(Parked)***
-   - Upgrade `BlankWelcomeView` into an actionable Operations Overview (4 KPI cards + Priority Upcoming Due Dates table) and add live queue counts + compact Account dropdown (`Change Password` inside) to `TopBar`.
-2. **Pull Migrated Bills History (`Migrated_Bills_2025`) into Account Historical Ledger & History Views**
-   - Map and pull historical utility bill records from `Migrated_Bills_2025` (once populated with live columns) into the 12-Month Account Historical Ledger printout and portal history views alongside live `SOA` and `RFP_Request` records.
-3. **Phase 3+ Remaining Portal Modules**
-   - `LUT_Accnts` Account Ledger Management, Meter Reading Validation, and Tariff & Rate Computation.
-4. **Merge External Online Fund-Return Monitoring System *(Future Consideration)***
-   - Evaluate merging the external online-payment fund-return monitoring system into the portal after online liquidation CV release (kept separate for now).
+1. **Operations Overview KPI Dashboard & Live TopBar Badges *(Parked — Medium Priority)***
+   - **Scope:** Upgrade `BlankWelcomeView` into an actionable **Operations Overview** featuring 4 clickable pipeline stage KPI cards (`For Process`, `SOA Ready`, `Online & Cheque`, `RFP & CV Releasing`) plus a **Priority Upcoming Due Dates** table.
+   - **Navigation Polish:** Streamline `TopBar` with live queue badge counts and move `Change Password`, theme switcher, and `Sign Out` into a compact User Profile dropdown.
+2. **Pull Migrated Bills History (`Migrated_Bills_2025`) into Account Historical Ledger & History Views *(Planned — High Priority)***
+   - **Scope:** Map and pull historical utility bill records from `Migrated_Bills_2025` (once populated with live columns) into the **Reports → Account Historical Ledger**, the **12-Month RFP Attachment Ledger** printout, and portal history views alongside live `SOA`, `Online_Payment`, `RFP_Request`, and `CV_OR` records.
+   - **Compatibility:** Preserve duplicate-key checks (`Account No + Year + Month + Type`) across migrated and live records.
+3. **Account Management (`LUT_Accnts` — Master Directory, Status, Account Number Change Tracking & Linked History) *(Planned — High Priority)***
+   - **Master Account Directory:** Full searchable and filterable listing of all utility accounts in **`LUT_Accnts`** (`AccntID`, `AccountNo`, `AccountNoAlt`, `AccountRef`, `Biller`, `Site`, `Developer` via `LUT_Sites`, `Type`, `Group`, `Area`, `Block`, `Lot`, `Modifier`/Service Rate, `Used For` via `LUT_AccntUsage`, `Status`, `User`).
+   - **Account Status Management:** Track, filter, and update lifecycle statuses (e.g., Active, Disconnected, Inactive, Transferred) aligned with `LUT_AccntStatus` and logged to `Audit_Change_Log`.
+   - **Account Number Change Tracking:** Record whenever a utility biller reissues or changes an account number (old account number → new account number, effective date, reason/reference, and actor) leveraging `AccountNo` / `AccountNoAlt` and a linked change chain.
+   - **Unified Cross-Account History Linking:** Automatically link and consolidate historical billing, `SOA`, `Online_Payment`, `RFP_Request`, `CV_OR`, and `Migrated_Bills_2025` records across old and new account numbers so the **Reports → Account Historical Ledger**, **RFP Attachment Ledger**, and duplicate checks display one uninterrupted timeline for the account.
+4. **Phase 3+ Remaining Portal Modules — Meter Reading Validation & Tariff Computation *(Planned — Normal Priority)***
+   - **Meter Reading Validation (`meter_validation`):** Validate current vs. previous meter readings, flag abnormal consumption spikes or missing readings against historical baselines, and cross-check billed kWh / cubic meters.
+   - **Tariff & Rate Computation (`tariff_computation`):** Calculate expected charges from provider tariff schedules and `LUT_Accnts!Modifier` service rates to highlight billing variances before SOA approval.
+5. **PRF Tagging Back to Database *(Future Consideration — Low Priority)***
+   - **Scope:** Tag PRF (Payment Return / Fund Return) details back to the database after `Paid & Liquidated` online CV release, evaluating integration with the existing external online-payment fund-return monitoring workflow (currently kept separate per user instruction).
 
 ---
 
-## v1.8.0 — 2026-12-10
+## v1.8.0 — 2026-12-11
+
+### Maintained — Workspace Cleanup & Roadmap Sync
+- **Workspace Cleanup:** Removed temporary UI/UX mockup files and ~8.6 MB of unreferenced generated images and uploaded chat assets (`app/`, `public/assets/aistudio/`, `public/mockups/`) so production builds and GitHub Pages deployments stay lean.
+- **Planned Roadmap Expanded to 5 Detailed Plans:** Added dedicated **Account Management (`LUT_Accnts`)** plan (master account list, account status management, account number change tracking, and unified cross-account history linking) and renamed Plan #5 to **PRF Tagging Back to Database**.
 
 ### Optimized — Code Audit & Read/Write Speed and Accuracy Upgrades (`Code.gs v2.5.0`)
 - **2×–3× Faster Reads & Batched 300s Lookup Cache (`scripts/google-apps-script/Code.gs`, `src/services/billingService.ts`):**

@@ -3,8 +3,8 @@
   "project": "Utility Bills Processing Portal",
   "version": "1.8.0",
   "syncedFrom": "Google AI Studio",
-  "lastUpdated": "2026-12-10",
-  "status": "phase_2c_changelog_rfp_cv_or_implemented",
+  "lastUpdated": "2026-12-11",
+  "status": "phase_2c_reports_smartprint_v250_optimized",
   "branding": {
     "favicon": "public/favicon.svg",
     "logoComponent": "src/components/PortalLogo.tsx",
@@ -269,7 +269,7 @@
           ]
         }
       },
-      "appsScriptBridge": "scripts/google-apps-script/Code.gs (unified v2.4.2: 3-spreadsheet strict isolation, dedicated LUT_Dropdown Col K:O analyzer analyzeLutDropdownColKtoO/opsInspectLutKtoO + 500-row/100-distinct LUT_* inspection, safe additive header sync, server-side read-only tab guards, 10x faster clustered opsBatchUpdateRows, chunked 120s ScriptCache up to 340KB, execution-scoped spreadsheet memoization, exact TextFinder revert lookup + blank-cell rollback fix, 1-14d read window fix, frozen-row-safe deletion, formula-grid-safe RFP_Request inserts, SpreadsheetApp.flush under tryLock)",
+      "appsScriptBridge": "scripts/google-apps-script/Code.gs (unified v2.5.0: 3-spreadsheet strict isolation, atomic single-lock opsMultiWrite cross-tab writes, 2x-3x faster blank-link skip on reads, batched 300s lookup ScriptCache including LUT_AccntUsage, wider LUT_*-safe last-row probing, normalized header fallback, server-side row-identity verification, dedicated LUT_Dropdown Col K:O analyzer analyzeLutDropdownColKtoO/opsInspectLutKtoO, safe additive header sync, read-only tab guards, clustered opsBatchUpdateRows, exact TextFinder revert lookup, frozen-row-safe deletion, formula-grid-safe RFP_Request inserts, SpreadsheetApp.flush under tryLock)",
       "accessStatus": "private_served_by_unified_apps_script",
       "inspectorComponent": "src/components/OperationalSheetInspector.tsx",
       "workbenchComponent": "src/components/SoaProcessingWorkbench.tsx",
@@ -277,7 +277,8 @@
       "onlinePaymentComponent": "src/components/OnlinePaymentWorkbench.tsx",
       "rfpDisbursementComponent": "src/components/RfpDisbursementWorkbench.tsx",
       "rfpPrintableComponent": "src/components/RfpPrintableModal.tsx",
-      "status": "phase_2c_rfp_cv_or_implemented"
+      "reportsComponent": "src/components/ReportsView.tsx",
+      "status": "phase_2c_reports_smartprint_v250_optimized"
     },
     "auditLogDb": {
       "provider": "Google Sheets",
@@ -431,10 +432,10 @@
     "alwaysUpdateReportsAndSyncFiles": true,
     "standingPasswordPolicyTrigger": "remove temporary and placeholder"
   },
-  "plannedFeaturesCount": 4,
+  "plannedFeaturesCount": 5,
   "completedMajorFeatures": [
     "Site-Wide User Change Log & Safe Revert (v1.8.0 / Code.gs v2.4.1 on dedicated file 1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY)",
-    "Phase 2C — RFP Creation (Regular SOA, Manual SOA, Online Liquidation, Separate Entries, E-Banking Account Names, Blank Sign-Offs), Online->Cheque Reassignment, CV Receiving (CV No, CV Date, Date Received), Multi-OR CV_OR Encoding, Cancelled RFPs Historical Popup Register, and Half-Letter Printable Ledgers & Multi-Account Summaries (v1.8.0)"
+    "Phase 2C — RFP Creation (Regular SOA, Manual SOA, Online Liquidation, Separate Entries, E-Banking Account Names, Blank Sign-Offs), Online->Cheque Reassignment, CV Receiving (CV No, CV Date, Date Received), Multi-OR CV_OR Encoding, Cancelled RFPs Historical Popup Register, Letter Portrait Smart Print Engine, Reports Tab Account Historical Ledger, and Code.gs v2.5.0 Read/Write Optimizations (v1.8.0)"
   ],
   "plannedFeatures": {
     "1_operationsOverviewAndTopBar": {
@@ -442,7 +443,12 @@
       "title": "Operations Overview KPI Dashboard & Live TopBar Badges",
       "status": "parked",
       "priority": "medium",
-      "purpose": "Convert BlankWelcomeView into an actionable Operations Overview (4 KPI cards + Priority Upcoming Due Dates table) and add live queue badge counts + compact Account dropdown in TopBar."
+      "purpose": "Convert BlankWelcomeView into an actionable Operations Overview with 4 clickable pipeline stage KPI cards (For Process, SOA Ready, Online & Cheque, RFP & CV Releasing) plus a Priority Upcoming Due Dates table, and streamline TopBar with live queue badge counts and a compact User Profile dropdown (moving Change Password, theme toggle, and Sign Out inside).",
+      "details": [
+        "4 clickable pipeline KPI cards summarizing live billing queue counts and overdue alerts",
+        "Priority Upcoming Due Dates action table sorted by urgency",
+        "Streamlined TopBar with live queue count badges and compact User Profile menu"
+      ]
     },
     "2_migratedBillsHistoryIntegration": {
       "id": 2,
@@ -450,22 +456,49 @@
       "status": "planned",
       "priority": "high",
       "sheet": "Migrated_Bills_2025",
-      "purpose": "Map and pull historical utility bill records from Migrated_Bills_2025 (once populated with live columns) into the 12-Month Account Historical Ledger printout and portal history views alongside live SOA and RFP_Request records."
+      "purpose": "Map and pull historical utility bill records from Migrated_Bills_2025 (once populated with live columns) into the Reports Account Historical Ledger, 12-Month RFP Attachment Ledger printout, and portal history views alongside live SOA, Online_Payment, RFP_Request, and CV_OR records.",
+      "details": [
+        "Auto-map Migrated_Bills_2025 columns into unified historical billing entries",
+        "Merge migrated history into Reports Account Historical Ledger and RFP Attachment Ledger printouts",
+        "Preserve Account No + Year + Month + Type duplicate validation across migrated and live records"
+      ]
     },
-    "3_phase3PortalModules": {
+    "3_accountManagementLutAccnts": {
       "id": 3,
-      "title": "Phase 3+ Portal Modules (Account Ledger, Meter Validation & Tariff Computation)",
+      "title": "Account Management (LUT_Accnts — Master Directory, Status, Account Number Changes & Linked History)",
+      "status": "planned",
+      "priority": "high",
+      "module": "account_ledger",
+      "sheets": ["LUT_Accnts", "LUT_AccntStatus", "LUT_AccntUsage", "LUT_Sites"],
+      "purpose": "Dedicated Account Management module displaying all registered utility accounts in LUT_Accnts with account status management, tracking of utility account number changes, and automatic linking of billing/disbursement history across old and new account numbers.",
+      "details": [
+        "Master searchable & filterable list of all accounts from LUT_Accnts (AccntID, AccountNo, AccountNoAlt, AccountRef, Biller, Site, Developer, Type, Group, Area, Block, Lot, Modifier/Service Rate, Used For, Status, User)",
+        "Account status management (Active, Disconnected, Inactive, Transferred, etc.) aligned with LUT_AccntStatus and logged in Audit_Change_Log",
+        "Account number change tracking recording old account number -> new account number, effective date, reason/notes, and actor via AccountNo / AccountNoAlt and a linked change chain",
+        "Unified cross-account history linking that consolidates SOA, Online_Payment, RFP_Request, CV_OR, and Migrated_Bills_2025 history across old and new account numbers inside Reports Account Historical Ledger, RFP Attachment Ledger, and duplicate checks"
+      ]
+    },
+    "4_phase3MeterAndTariffModules": {
+      "id": 4,
+      "title": "Phase 3+ Remaining Portal Modules (Meter Reading Validation & Tariff Computation)",
       "status": "planned",
       "priority": "normal",
-      "modules": ["account_ledger", "meter_validation", "tariff_computation"],
-      "purpose": "Master LUT_Accnts account management, meter reading validation, and tariff/rate computation."
+      "modules": ["meter_validation", "tariff_computation"],
+      "purpose": "Add automated meter reading validation and biller tariff/rate computation to flag abnormal consumption or billing variances before SOA approval.",
+      "details": [
+        "Meter Reading Validation: verify previous vs. current meter readings, detect consumption spikes or missing reads, and cross-check billed usage",
+        "Tariff & Rate Computation: compute expected charges using provider tariff tables and LUT_Accnts Modifier service rates to surface variances"
+      ]
     },
-    "4_mergeOnlineFundReturnMonitoring": {
-      "id": 4,
-      "title": "Merge External Online Fund-Return Monitoring System",
+    "5_prfTaggingBackToDatabase": {
+      "id": 5,
+      "title": "PRF Tagging Back to Database",
       "status": "planned",
       "priority": "low",
-      "purpose": "Potentially merge the existing external online-payment fund-return monitoring workflow into the portal after Paid & Liquidated CV release (currently kept separate per user instruction)."
+      "purpose": "Tag PRF (Payment Return / Fund Return) details back to the database after Paid & Liquidated online CV release, evaluating integration with the existing external online-payment fund-return monitoring workflow (currently kept separate per user instruction).",
+      "details": [
+        "Write PRF tagging and post-liquidation fund-return reconciliation status back to the operational database once approved"
+      ]
     }
   },
   "pendingUserActions": [
@@ -476,8 +509,9 @@
   "nextMilestones": [
     "1. Build Parked UX Proposal: Operations Overview KPI dashboard + TopBar live queue badges & Account dropdown",
     "2. Pull Migrated_Bills_2025 history into Account Historical Ledger & History views once live columns are populated",
-    "3. Build Phase 3+ Modules (LUT_Accnts Account Ledger, Meter Validation, Tariff Computation)",
-    "4. Evaluate & Merge External Online Fund-Return Monitoring System (if approved)",
+    "3. Build Account Management (LUT_Accnts master list, status management, account number change tracking & unified cross-account history linking)",
+    "4. Build Phase 3+ Modules (Meter Reading Validation & Tariff Computation)",
+    "5. Implement PRF Tagging Back to Database (if approved)",
     "Pre-Production Gate: Restore strict password policy (PASSWORD_POLICY_MODE = 'strict')"
   ]
 }

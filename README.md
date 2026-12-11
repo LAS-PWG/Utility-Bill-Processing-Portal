@@ -13,7 +13,7 @@ npm run dev
 
 Authenticated Administrators can view, copy, or download all User DB scripts inside **Admin Dashboard → Database & Scripts**, or directly from the repository:
 
-- **`scripts/google-apps-script/Code.gs`**: Google Apps Script Web App bridge for the User DB spreadsheet (see `scripts/google-apps-script/README.md`).
+- **`scripts/google-apps-script/Code.gs`**: Unified 3-spreadsheet Google Apps Script Web App bridge (`v2.5.0`, see `scripts/google-apps-script/README.md`).
 - **`scripts/sheets-db.mjs`**: Node.js CLI to inspect, initialize, read, and write `Users` and `AccessLevelDefaults` via Google Sheets API v4.
 - **`scripts/hash-password.mjs`**: Generate or verify PBKDF2-SHA256 password hashes matching the browser app.
 
@@ -28,5 +28,5 @@ Authenticated Administrators can view, copy, or download all User DB scripts ins
 
 ## Sync & Changelog
 
-- **`PATCH_NOTES.md`**: Versioned release history (`v1.0.0`).
+- **`PATCH_NOTES.md`**: Versioned release history (`v1.8.0`) and 5-item Planned Roadmap.
 - **`ANTIGRAVITY_SYNC.md`** & **`antigravity-sync.json`**: Live architectural handoff manifests for syncing updates between AI Studio, GitHub, and Antigravity.
