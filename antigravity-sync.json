@@ -368,7 +368,10 @@
     "rfpBlankCheckedAndApprovedBy": true,
     "cancelledRfpDetailsPopupModal": true,
     "cvReceivingWithDateReceived": true,
-    "soaLiveDisbursementLifecycleStatuses": true
+    "soaLiveDisbursementLifecycleStatuses": true,
+    "rfpSmartPrintLetterPortraitAutoPacking": true,
+    "rfpVariableHalfOrFullCoverSlip": true,
+    "rfpCleanFullPageAttachedSoaBills": true
   },
   "accessLevels": [
     "administrator",

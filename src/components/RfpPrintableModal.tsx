@@ -1,11 +1,13 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckSquare,
   ExternalLink,
   FileText,
+  Layers,
   Paperclip,
   Printer,
   RotateCcw,
+  Scissors,
   SlidersHorizontal,
   Square,
   X,
@@ -47,6 +49,105 @@ type PrintJob =
   | { kind: 'single_summary' }
   | { kind: 'single_ledger'; accountKey: string }
   | { kind: 'single_bill'; billId: string };
+
+type SmartPrintItem =
+  | { id: 'rfp'; kind: 'rfp'; label: string; size: 'half' | 'full' }
+  | { id: 'summary'; kind: 'summary'; label: string; size: 'half' | 'full' }
+  | { id: string; kind: 'ledger'; label: string; accountKey: string; size: 'half' }
+  | { id: string; kind: 'soa_bill'; label: string; billId: string; size: 'full' };
+
+interface SmartPackedPage {
+  pageNo: number;
+  mode: 'paired_half' | 'single_half' | 'full_form' | 'full_soa_bill';
+  items: SmartPrintItem[];
+}
+
+function packItemsIntoLetterPages(
+  items: SmartPrintItem[],
+  smartEnabled: boolean
+): SmartPackedPage[] {
+  const pages: SmartPackedPage[] = [];
+  if (!smartEnabled) {
+    for (const item of items) {
+      pages.push({
+        pageNo: pages.length + 1,
+        mode:
+          item.kind === 'soa_bill'
+            ? 'full_soa_bill'
+            : item.size === 'half'
+            ? 'single_half'
+            : 'full_form',
+        items: [item],
+      });
+    }
+    return pages;
+  }
+
+  let pendingHalf: SmartPrintItem | null = null;
+  const deferredFull: SmartPrintItem[] = [];
+
+  for (const item of items) {
+    if (item.kind === 'soa_bill') {
+      // Attached SOA bills ALWAYS print on their own clean full Letter Portrait pages
+      deferredFull.push(item);
+      continue;
+    }
+    if (item.size === 'full') {
+      if (pendingHalf) {
+        deferredFull.push(item);
+        continue;
+      }
+      pages.push({
+        pageNo: pages.length + 1,
+        mode: 'full_form',
+        items: [item],
+      });
+      continue;
+    }
+    // Half-page item (RFP when it fits half, Summary, or 12-Month Ledger)
+    if (!pendingHalf) {
+      pendingHalf = item;
+    } else {
+      pages.push({
+        pageNo: pages.length + 1,
+        mode: 'paired_half',
+        items: [pendingHalf, item],
+      });
+      pendingHalf = null;
+    }
+  }
+
+  if (pendingHalf) {
+    pages.push({
+      pageNo: pages.length + 1,
+      mode: 'single_half',
+      items: [pendingHalf],
+    });
+  }
+
+  for (const fullItem of deferredFull) {
+    pages.push({
+      pageNo: pages.length + 1,
+      mode: fullItem.kind === 'soa_bill' ? 'full_soa_bill' : 'full_form',
+      items: [fullItem],
+    });
+  }
+
+  return pages;
+}
+
+function estimateRfpFitsHalf(entries: Array<{ text: string }>): boolean {
+  if (entries.length > 4) return false;
+  let visualLines = 0;
+  for (const entry of entries) {
+    const rawLines = (entry.text || '').split('\n');
+    for (const line of rawLines) {
+      visualLines += Math.max(1, Math.ceil(line.length / 72));
+    }
+    visualLines += 1; // row padding / divider
+  }
+  return 260 + visualLines * 13.5 <= 475;
+}
 
 const MONTH_SHORT = [
   'Jan',
@@ -279,7 +380,11 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
 }) => {
   const [showPrintOptions, setShowPrintOptions] = useState(false);
   const [printJob, setPrintJob] = useState<PrintJob>(null);
+  const [smartPrintEnabled, setSmartPrintEnabled] = useState(true);
+  const [showCutGuide, setShowCutGuide] = useState(true);
   const [failedThumbIds, setFailedThumbIds] = useState<Record<string, boolean>>({});
+  const rfpTopRef = useRef<HTMLDivElement | null>(null);
+  const rfpSigRef = useRef<HTMLTableElement | null>(null);
 
   // Close print window on Escape key (when no print job is active)
   useEffect(() => {
@@ -378,7 +483,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
         preview.kind === 'direct_image'
           ? preview.embedUrl
           : driveFileId
-          ? `https://drive.google.com/thumbnail?id=${driveFileId}&sz=w1600`
+          ? `https://drive.google.com/thumbnail?id=${driveFileId}&sz=w2000`
           : '';
       return {
         billId: `bill-${r.rowIndex}-${idx}`,
@@ -618,6 +723,24 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
   const selectedAttachmentsTotal =
     (group.isMultiAccount && includeSummary ? 1 : 0) + selectedLedgerCount + selectedBillCount;
 
+  // Variable RFP auto-sizing: fits to half-page when content fits, expands to full Letter when taller
+  const [rfpFitsHalf, setRfpFitsHalf] = useState<boolean>(() =>
+    estimateRfpFitsHalf(effectiveEntries)
+  );
+
+  useLayoutEffect(() => {
+    const topEl = rfpTopRef.current;
+    const sigEl = rfpSigRef.current;
+    if (!topEl || !sigEl) return;
+    // Half-letter slot is 5.14in (~493px at 96dpi); reserve 28px for slot padding & breathing room
+    const naturalHeight = topEl.scrollHeight + sigEl.offsetHeight + 28;
+    const fits = naturalHeight <= 482;
+    setRfpFitsHalf((prev) => (prev === fits ? prev : fits));
+  }, [effectiveEntries, rfpPrintType, selectedEbankingAccountName, group.cvNumber, dateNeeded]);
+
+  // Multi-Account Summary fits to half-page (unless unusually large > 11 accounts)
+  const summaryFitsHalf = group.rows.length <= 11;
+
   // Print inclusion helpers (for selective window.print() jobs)
   const shouldPrintCover =
     printJob === null || printJob.kind === 'all' || printJob.kind === 'rfp';
@@ -645,6 +768,79 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
     }
     return false;
   };
+
+  // Build ordered active items for current preview OR active printJob and pack onto Letter Portrait pages
+  const activePrintItems = useMemo<SmartPrintItem[]>(() => {
+    const list: SmartPrintItem[] = [];
+    if (shouldPrintCover) {
+      list.push({
+        id: 'rfp',
+        kind: 'rfp',
+        label: `RFP Cover Slip (${rfpFitsHalf ? 'Half' : 'Full'})`,
+        size: rfpFitsHalf ? 'half' : 'full',
+      });
+    }
+    if (shouldPrintSummary) {
+      list.push({
+        id: 'summary',
+        kind: 'summary',
+        label: 'Multi-Account Summary',
+        size: summaryFitsHalf ? 'half' : 'full',
+      });
+    }
+    for (const acct of accountLedgers) {
+      if (shouldPrintLedger(acct.accountKey)) {
+        list.push({
+          id: `ledger-${acct.accountKey}`,
+          kind: 'ledger',
+          label: `12-Month Ledger (${acct.accountNo})`,
+          accountKey: acct.accountKey,
+          size: 'half',
+        });
+      }
+    }
+    for (const bill of attachedSoaBills) {
+      if (bill.hasLink && shouldPrintBill(bill.billId)) {
+        list.push({
+          id: `bill-${bill.billId}`,
+          kind: 'soa_bill',
+          label: `SOA Bill (${bill.accountNo} · ${bill.month} ${bill.year})`,
+          billId: bill.billId,
+          size: 'full',
+        });
+      }
+    }
+    return list;
+  }, [
+    shouldPrintCover,
+    shouldPrintSummary,
+    rfpFitsHalf,
+    summaryFitsHalf,
+    accountLedgers,
+    attachedSoaBills,
+    printJob,
+    selectedLedgerKeys,
+    selectedBillIds,
+  ]);
+
+  const packedPages = useMemo(
+    () => packItemsIntoLetterPages(activePrintItems, smartPrintEnabled),
+    [activePrintItems, smartPrintEnabled]
+  );
+
+  const pagesSavedBySmartPrint = Math.max(0, activePrintItems.length - packedPages.length);
+
+  const ledgerByAccountKey = useMemo(() => {
+    const map = new Map<string, (typeof accountLedgers)[number]>();
+    for (const acct of accountLedgers) map.set(acct.accountKey, acct);
+    return map;
+  }, [accountLedgers]);
+
+  const billByIdMap = useMemo(() => {
+    const map = new Map<string, (typeof attachedSoaBills)[number]>();
+    for (const b of attachedSoaBills) map.set(b.billId, b);
+    return map;
+  }, [attachedSoaBills]);
 
   const isEbankingSlip = rfpPrintType === 'E-Banking';
   // Payee Name is ALWAYS the Biller / Payee (even for E-Banking)
@@ -674,7 +870,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
         {/* ==================== TOP PRINT WINDOW BAR (SCREEN ONLY) ==================== */}
         <div className="rfp-print-hide px-4 py-3 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-sm font-bold text-slate-900">
                 Print Window — {group.rfpNo}
               </h2>
@@ -688,15 +884,39 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                   Cancelled Copy
                 </span>
               )}
+              {smartPrintEnabled && pagesSavedBySmartPrint > 0 && (
+                <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                  Smart Print saved {pagesSavedBySmartPrint} sheet
+                  {pagesSavedBySmartPrint === 1 ? '' : 's'}
+                </span>
+              )}
             </div>
             <p className="text-[11px] text-slate-500">
-              {group.developer || '—'} · {group.billerSummary} · 8.5&quot; × 5.5&quot; Half-Letter ·{' '}
-              1 RFP Slip + {selectedAttachmentsTotal} Selected Attachment
-              {selectedAttachmentsTotal === 1 ? '' : 's'}
+              {group.developer || '—'} · {group.billerSummary} · Letter Portrait (8.5&quot; × 11&quot;) ·{' '}
+              <strong>
+                {packedPages.length} Page{packedPages.length === 1 ? '' : 's'}
+              </strong>{' '}
+              (RFP: {rfpFitsHalf ? 'Half Page' : 'Full Page'} + {selectedAttachmentsTotal}{' '}
+              Attachment{selectedAttachmentsTotal === 1 ? '' : 's'})
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Smart Print Toggle */}
+            <button
+              type="button"
+              onClick={() => setSmartPrintEnabled((v) => !v)}
+              title="Automatically pack half-page forms (RFP + Summary/Ledgers) 2-up onto Letter Portrait pages while keeping attached SOA bills clean full-page"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-semibold whitespace-nowrap transition-colors ${
+                smartPrintEnabled
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                  : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              Smart Print: {smartPrintEnabled ? 'ON' : 'OFF'}
+            </button>
+
             {/* Print RFP Only */}
             <button
               type="button"
@@ -725,7 +945,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
             >
               <Printer className="w-3.5 h-3.5" />
-              Print All
+              Print All ({packedPages.length}p)
             </button>
 
             <button
@@ -959,6 +1179,47 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
             </div>
 
             <div className="p-3.5 space-y-4 text-xs flex-1">
+              {/* Smart Print Layout Rules Summary */}
+              <div className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-1.5 text-[11px]">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-slate-800 inline-flex items-center gap-1">
+                    <Layers className="w-3.5 h-3.5 text-emerald-700" />
+                    Smart Print (Letter Portrait)
+                  </span>
+                  <span className="font-mono font-bold text-slate-900">
+                    {packedPages.length}p
+                  </span>
+                </div>
+                <div className="space-y-0.5 text-[10.5px] text-slate-600">
+                  <div className="flex justify-between gap-2">
+                    <span>RFP Cover Slip:</span>
+                    <span className="font-semibold text-slate-900">
+                      {rfpFitsHalf ? 'Half Page (Auto-Fit)' : 'Full Page (Expanded)'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span>Ledger &amp; Summary:</span>
+                    <span className="font-semibold text-slate-900">Half Page</span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span>Attached SOA Bills:</span>
+                    <span className="font-semibold text-slate-900">Full Page (Clean Only)</span>
+                  </div>
+                </div>
+                {smartPrintEnabled && (
+                  <label className="pt-1 border-t border-slate-100 flex items-center gap-1.5 text-[10.5px] text-slate-600 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={showCutGuide}
+                      onChange={(e) => setShowCutGuide(e.target.checked)}
+                      className="rounded border-slate-300"
+                    />
+                    <Scissors className="w-3 h-3 text-slate-400" />
+                    Show dashed cut line on 2-up pages
+                  </label>
+                )}
+              </div>
+
               {/* Group 1: Generated Ledger & Summary Attachments */}
               <div className="space-y-1.5">
                 <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
@@ -1157,536 +1418,554 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
             </div>
           </aside>
 
-          {/* RIGHT PANE: LIVE PREVIEW & PRINT ROOT (RFP + ATTACHMENTS) */}
+          {/* RIGHT PANE: SMART-PACKED LETTER PORTRAIT PREVIEW & PRINT ROOT */}
           <div className="flex-1 overflow-y-auto bg-slate-300/80 p-4 sm:p-5">
             <div className="rfp-print-root flex flex-col items-center space-y-6">
-              {/* ===================================================================== */}
-              {/* SECTION 1: CORPORATE REQUEST FOR PAYMENT COVER SLIP (Matches Photo 3) */}
-              {/* ===================================================================== */}
-              <div className="w-full max-w-[8.5in] space-y-2">
-                <div className="rfp-print-hide flex items-center justify-between px-1">
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
-                    <FileText className="w-3.5 h-3.5 text-blue-700" />
-                    Request For Payment (RFP Cover Slip)
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setPrintJob({ kind: 'rfp' })}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-blue-700 text-[11px] font-semibold text-white hover:bg-blue-800"
-                  >
-                    <Printer className="w-3 h-3" />
-                    Print RFP
-                  </button>
-                </div>
+              {packedPages.map((page) => {
+                const renderFormItem = (item: SmartPrintItem) => {
+                  if (item.kind === 'rfp') {
+                    const isHalf = item.size === 'half';
+                    return (
+                      <div
+                        key={item.id}
+                        className={`${
+                          isHalf ? 'smart-slot-half px-3 py-2' : 'smart-slot-full px-3 py-3'
+                        } justify-between text-[10.5px] leading-snug text-neutral-950 bg-white`}
+                      >
+                        <div ref={rfpTopRef} className="space-y-2">
+                          <div className="relative text-center">
+                            {group.isCancelled && (
+                              <div className="absolute left-0 top-0 px-2 py-0.5 border border-red-700 text-red-700 font-bold text-[8.5px] uppercase tracking-wider">
+                                CANCELLED COPY
+                              </div>
+                            )}
+                            <div className="text-[12.5px] font-bold tracking-wide text-neutral-950 uppercase">
+                              {resolveDeveloperFullName(group.developer)}
+                            </div>
+                            <div className="text-[11.5px] font-bold tracking-wide text-neutral-950 uppercase mt-0.5">
+                              REQUEST FOR PAYMENT
+                            </div>
+                            <div className="absolute right-0 top-0 text-[9px] text-neutral-700">
+                              Page 1 of 1
+                            </div>
+                          </div>
 
-                <section
-                  className={`half-letter-sheet border border-neutral-400 shadow-md px-6 py-5 flex flex-col justify-between text-[11px] leading-snug text-neutral-950 bg-white ${
-                    shouldPrintCover ? '' : 'rfp-print-excluded'
-                  }`}
-                >
-                  <div className="space-y-3">
-                    <div className="relative text-center">
-                      {group.isCancelled && (
-                        <div className="absolute left-0 top-0 px-2 py-0.5 border border-red-700 text-red-700 font-bold text-[9px] uppercase tracking-wider">
-                          CANCELLED COPY
-                        </div>
-                      )}
-                      <div className="text-[13px] font-bold tracking-wide text-neutral-950 uppercase">
-                        {resolveDeveloperFullName(group.developer)}
-                      </div>
-                      <div className="text-[12.5px] font-bold tracking-wide text-neutral-950 uppercase mt-1.5">
-                        REQUEST FOR PAYMENT
-                      </div>
-                      <div className="absolute right-0 top-0 text-[9.5px] text-neutral-700">
-                        Page 1 of 1
-                      </div>
-                    </div>
-
-                    <div className="flex items-center justify-between text-[11px] pt-1">
-                      <div>
-                        <span className="text-neutral-700">RFP No. :</span>{' '}
-                        <span className="font-bold text-[12px] tracking-wide ml-2">
-                          {group.rfpNo}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-neutral-700">RFP Date :</span>{' '}
-                        <span className="font-semibold ml-2 tabular-nums">
-                          {formatSlashDate(group.rfpDate) || '—'}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="border border-neutral-800 px-3 py-2.5 grid grid-cols-12 gap-2">
-                      <div className="col-span-8 space-y-1">
-                        <div className="grid grid-cols-12 items-baseline">
-                          <span className="col-span-4 text-neutral-800">Payee Name :</span>
-                          <span className="col-span-8 font-bold uppercase text-neutral-950">
-                            {coverPayeeName}
-                          </span>
-                        </div>
-                        <div className="grid grid-cols-12 items-baseline">
-                          <span className="col-span-4 text-neutral-800">Payment For :</span>
-                          <span className="col-span-8 font-bold uppercase text-neutral-950">
-                            {group.isOnlineLiquidation ? 'ONLINE LIQUIDATION (RFP)' : 'OTHERS (RFP)'}
-                          </span>
-                        </div>
-                        <div className="grid grid-cols-12 items-baseline">
-                          <span className="col-span-4 text-neutral-800">Mode of Payment :</span>
-                          <span className="col-span-8 font-bold text-neutral-950">
-                            {coverModeOfPayment}
-                          </span>
-                        </div>
-                        {isEbankingSlip ? (
-                          <>
-                            <div className="grid grid-cols-12 items-baseline pt-1.5">
-                              <span className="col-span-4 text-neutral-800">Account Name :</span>
-                              <span className="col-span-8 font-bold uppercase text-neutral-950">
-                                {ebankingFullName}
+                          <div className="flex items-center justify-between text-[10.5px]">
+                            <div>
+                              <span className="text-neutral-700">RFP No. :</span>{' '}
+                              <span className="font-bold text-[11.5px] tracking-wide ml-1.5">
+                                {group.rfpNo}
                               </span>
                             </div>
-                            <div className="grid grid-cols-12 items-baseline">
-                              <span className="col-span-4 text-neutral-800">Account Number :</span>
-                              <span className="col-span-8 font-bold font-mono text-neutral-950">
-                                {ebankingAccountNo}
+                            <div>
+                              <span className="text-neutral-700">RFP Date :</span>{' '}
+                              <span className="font-semibold ml-1.5 tabular-nums">
+                                {formatSlashDate(group.rfpDate) || '—'}
                               </span>
                             </div>
-                          </>
-                        ) : (
-                          <div className="grid grid-cols-12 items-baseline pt-2">
-                            <span className="col-span-4 text-neutral-800">Check Payable To :</span>
-                            <span className="col-span-8 font-bold uppercase text-neutral-950">
-                              {coverPayeeName}
-                            </span>
                           </div>
-                        )}
-                      </div>
 
-                      <div className="col-span-4 flex flex-col justify-center space-y-1.5 text-[10.5px]">
-                        <div className="flex items-baseline justify-between gap-2">
-                          <span className="text-neutral-800 whitespace-nowrap">Date Needed :</span>
-                          <span className="font-semibold tabular-nums">
-                            {formatSlashDate(dateNeeded) || '—'}
-                          </span>
-                        </div>
-                        <div className="flex items-baseline justify-between gap-2">
-                          <span className="text-neutral-800 whitespace-nowrap">Amount :</span>
-                          <span className="font-bold text-[12px] tabular-nums">
-                            {formatPeso(group.totalAmount, false)}
-                          </span>
-                        </div>
-                        {group.cvNumber && (
-                          <div className="flex items-baseline justify-between gap-2 pt-1 text-[9.5px] text-neutral-700">
-                            <span>CV No. :</span>
-                            <span className="font-mono font-semibold">{group.cvNumber}</span>
+                          <div className="border border-neutral-800 px-2.5 py-2 grid grid-cols-12 gap-2">
+                            <div className="col-span-8 space-y-0.5">
+                              <div className="grid grid-cols-12 items-baseline">
+                                <span className="col-span-4 text-neutral-800">Payee Name :</span>
+                                <span className="col-span-8 font-bold uppercase text-neutral-950">
+                                  {coverPayeeName}
+                                </span>
+                              </div>
+                              <div className="grid grid-cols-12 items-baseline">
+                                <span className="col-span-4 text-neutral-800">Payment For :</span>
+                                <span className="col-span-8 font-bold uppercase text-neutral-950">
+                                  {group.isOnlineLiquidation
+                                    ? 'ONLINE LIQUIDATION (RFP)'
+                                    : 'OTHERS (RFP)'}
+                                </span>
+                              </div>
+                              <div className="grid grid-cols-12 items-baseline">
+                                <span className="col-span-4 text-neutral-800">
+                                  Mode of Payment :
+                                </span>
+                                <span className="col-span-8 font-bold text-neutral-950">
+                                  {coverModeOfPayment}
+                                </span>
+                              </div>
+                              {isEbankingSlip ? (
+                                <>
+                                  <div className="grid grid-cols-12 items-baseline pt-1">
+                                    <span className="col-span-4 text-neutral-800">
+                                      Account Name :
+                                    </span>
+                                    <span className="col-span-8 font-bold uppercase text-neutral-950">
+                                      {ebankingFullName}
+                                    </span>
+                                  </div>
+                                  <div className="grid grid-cols-12 items-baseline">
+                                    <span className="col-span-4 text-neutral-800">
+                                      Account Number :
+                                    </span>
+                                    <span className="col-span-8 font-bold font-mono text-neutral-950">
+                                      {ebankingAccountNo}
+                                    </span>
+                                  </div>
+                                </>
+                              ) : (
+                                <div className="grid grid-cols-12 items-baseline pt-1.5">
+                                  <span className="col-span-4 text-neutral-800">
+                                    Check Payable To :
+                                  </span>
+                                  <span className="col-span-8 font-bold uppercase text-neutral-950">
+                                    {coverPayeeName}
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="col-span-4 flex flex-col justify-center space-y-1 text-[10px]">
+                              <div className="flex items-baseline justify-between gap-2">
+                                <span className="text-neutral-800 whitespace-nowrap">
+                                  Date Needed :
+                                </span>
+                                <span className="font-semibold tabular-nums">
+                                  {formatSlashDate(dateNeeded) || '—'}
+                                </span>
+                              </div>
+                              <div className="flex items-baseline justify-between gap-2">
+                                <span className="text-neutral-800 whitespace-nowrap">Amount :</span>
+                                <span className="font-bold text-[11.5px] tabular-nums">
+                                  {formatPeso(group.totalAmount, false)}
+                                </span>
+                              </div>
+                              {group.cvNumber && (
+                                <div className="flex items-baseline justify-between gap-2 pt-0.5 text-[9px] text-neutral-700">
+                                  <span>CV No. :</span>
+                                  <span className="font-mono font-semibold">{group.cvNumber}</span>
+                                </div>
+                              )}
+                            </div>
                           </div>
-                        )}
-                      </div>
-                    </div>
 
-                    <table className="w-full border-collapse border border-neutral-800 text-[10px]">
-                      <thead>
-                        <tr>
-                          <th className="border border-neutral-800 px-2.5 py-1 text-left font-bold w-[82%]">
-                            Particulars
-                          </th>
-                          <th className="border border-neutral-800 px-2.5 py-1 text-center font-bold w-[18%]">
-                            Amount
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {effectiveEntries.map((entry) => (
-                          <tr key={entry.entryKey}>
-                            <td
-                              className={`border border-neutral-800 px-2.5 align-top whitespace-pre-line font-medium leading-snug ${
-                                effectiveEntries.length === 1 ? 'py-2.5 min-h-[78px] h-[82px]' : 'py-1.5'
-                              }`}
-                            >
-                              {entry.text}
-                            </td>
-                            <td
-                              className={`border border-neutral-800 px-2.5 align-top text-right font-bold tabular-nums whitespace-nowrap ${
-                                effectiveEntries.length === 1 ? 'py-2.5' : 'py-1.5'
-                              }`}
-                            >
-                              {formatPeso(entry.amount, false)}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                      {effectiveEntries.length > 1 && (
-                        <tfoot>
-                          <tr className="bg-neutral-50">
-                            <td className="border border-neutral-800 px-2.5 py-1 text-right font-bold uppercase tracking-wide">
-                              Total ({effectiveEntries.length} Entries)
-                            </td>
-                            <td className="border border-neutral-800 px-2.5 py-1 text-right font-bold tabular-nums whitespace-nowrap">
-                              {formatPeso(group.totalAmount, false)}
-                            </td>
-                          </tr>
-                        </tfoot>
-                      )}
-                    </table>
-                  </div>
+                          <table className="w-full border-collapse border border-neutral-800 text-[9.5px]">
+                            <thead>
+                              <tr>
+                                <th className="border border-neutral-800 px-2 py-0.5 text-left font-bold w-[82%]">
+                                  Particulars
+                                </th>
+                                <th className="border border-neutral-800 px-2 py-0.5 text-center font-bold w-[18%]">
+                                  Amount
+                                </th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {effectiveEntries.map((entry) => (
+                                <tr key={entry.entryKey}>
+                                  <td
+                                    className={`border border-neutral-800 px-2 align-top whitespace-pre-line font-medium leading-snug ${
+                                      effectiveEntries.length === 1
+                                        ? 'py-2 min-h-[62px] h-[66px]'
+                                        : 'py-1'
+                                    }`}
+                                  >
+                                    {entry.text}
+                                  </td>
+                                  <td
+                                    className={`border border-neutral-800 px-2 align-top text-right font-bold tabular-nums whitespace-nowrap ${
+                                      effectiveEntries.length === 1 ? 'py-2' : 'py-1'
+                                    }`}
+                                  >
+                                    {formatPeso(entry.amount, false)}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                            {effectiveEntries.length > 1 && (
+                              <tfoot>
+                                <tr className="bg-neutral-50">
+                                  <td className="border border-neutral-800 px-2 py-0.5 text-right font-bold uppercase tracking-wide">
+                                    Total ({effectiveEntries.length} Entries)
+                                  </td>
+                                  <td className="border border-neutral-800 px-2 py-0.5 text-right font-bold tabular-nums whitespace-nowrap">
+                                    {formatPeso(group.totalAmount, false)}
+                                  </td>
+                                </tr>
+                              </tfoot>
+                            )}
+                          </table>
+                        </div>
 
-                  <table className="w-full border-collapse border border-neutral-800 text-[10.5px] mt-4">
-                    <tbody>
-                      <tr>
-                        <td className="border border-neutral-800 px-2.5 py-2 w-[16%] text-neutral-800">
-                          Prepared By :
-                        </td>
-                        <td className="border border-neutral-800 px-2.5 py-2 w-[34%] font-semibold">
-                          {preparedBy}
-                        </td>
-                        <td className="border border-neutral-800 px-2.5 py-2 w-[16%] text-neutral-800">
-                          Approved By :
-                        </td>
-                        <td className="border border-neutral-800 px-2.5 py-2 w-[34%] font-bold uppercase text-center">
-                          {approvedBy || '\u00A0'}
-                        </td>
-                      </tr>
-                      <tr>
-                        <td className="border border-neutral-800 px-2.5 py-2 text-neutral-800">
-                          Checked By :
-                        </td>
-                        <td className="border border-neutral-800 px-2.5 py-2 font-medium">
-                          {checkedBy || '\u00A0'}
-                        </td>
-                        <td className="border border-neutral-800 px-2.5 py-2 text-neutral-800">
-                          Received By :
-                        </td>
-                        <td className="border border-neutral-800 px-2.5 py-2">&nbsp;</td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </section>
-              </div>
-
-              {/* ===================================================================== */}
-              {/* SECTION 2: ATTACHMENTS HEADER (SCREEN ONLY)                           */}
-              {/* ===================================================================== */}
-              <div className="rfp-print-hide w-full max-w-[8.5in] flex items-center justify-between border-t border-slate-400/60 pt-4 px-1">
-                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
-                  <Paperclip className="w-3.5 h-3.5 text-slate-700" />
-                  Attachments ({selectedAttachmentsTotal} selected for printing)
-                </div>
-                <button
-                  type="button"
-                  disabled={selectedAttachmentsTotal === 0}
-                  onClick={() => setPrintJob({ kind: 'attachments' })}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-900 text-[11px] font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-                >
-                  <Printer className="w-3 h-3" />
-                  Print Selected Attachments ({selectedAttachmentsTotal})
-                </button>
-              </div>
-
-              {/* ATTACHMENT A: MULTI-ACCOUNT RFP SUMMARY (Matches Photo 2) */}
-              {group.isMultiAccount && (
-                <section
-                  className={`half-letter-sheet border border-neutral-400 shadow-md px-5 py-5 flex flex-col justify-between text-[10.5px] leading-snug text-neutral-950 bg-white ${
-                    shouldPrintSummary ? '' : 'rfp-print-excluded'
-                  } ${!includeSummary ? 'opacity-50' : ''}`}
-                >
-                  <div className="space-y-4">
-                    <div>
-                      <div className="h-3.5 bg-neutral-800 w-full" />
-                      <table className="w-full border-collapse border border-neutral-800 text-[11px]">
-                        <tbody>
-                          <tr>
-                            <td className="border border-neutral-800 px-3 py-1.5 font-semibold w-[16%]">
-                              RFP No:
-                            </td>
-                            <td className="border border-neutral-800 px-3 py-1.5 font-bold font-mono text-[12px] w-[38%]">
-                              {group.rfpNo}
-                            </td>
-                            <td className="border border-neutral-800 px-3 py-1.5 font-semibold text-center w-[28%]">
-                              Total Consumption
-                            </td>
-                            <td className="border border-neutral-800 px-3 py-1.5 font-bold text-center tabular-nums w-[18%]">
-                              {totalSummaryConsumption > 0
-                                ? totalSummaryConsumption.toLocaleString('en-PH', {
-                                    maximumFractionDigits: 2,
-                                  })
-                                : '0'}
-                            </td>
-                          </tr>
-                          <tr>
-                            <td className="border border-neutral-800 px-3 py-1.5 font-semibold">
-                              Developer:
-                            </td>
-                            <td className="border border-neutral-800 px-3 py-1.5 font-bold text-center">
-                              {group.developer || '—'}
-                            </td>
-                            <td className="border border-neutral-800 px-3 py-1.5 font-semibold text-center">
-                              Total Amount
-                            </td>
-                            <td className="border border-neutral-800 px-3 py-1.5 font-bold text-center tabular-nums">
-                              {formatPeso(group.totalAmount, true)}
-                            </td>
-                          </tr>
-                        </tbody>
-                      </table>
-                    </div>
-
-                    <div className="flex items-center justify-between px-4 pt-3 text-[11px]">
-                      <div>
-                        <span className="font-bold text-neutral-900">Prepared By</span>
-                        <span className="ml-3 font-semibold text-neutral-950">{preparedBy}</span>
-                      </div>
-                      <div className="flex items-baseline">
-                        <span className="font-bold text-neutral-900">Checked By</span>
-                        <span className="ml-3 font-semibold text-neutral-950 inline-block min-w-[140px] border-b border-neutral-400">
-                          {checkedBy || '\u00A0'}
-                        </span>
-                      </div>
-                    </div>
-
-                    <table className="w-full border-collapse text-[10.5px]">
-                      <thead>
-                        <tr className="bg-neutral-800 text-white">
-                          <th className="px-2 py-1.5 text-center font-semibold w-8">No</th>
-                          <th className="px-2 py-1.5 text-center font-semibold">Account Number</th>
-                          <th className="px-2 py-1.5 text-center font-semibold w-14">Year</th>
-                          <th className="px-2 py-1.5 text-center font-semibold w-20">Month</th>
-                          <th className="px-2 py-1.5 text-center font-semibold w-16">Site</th>
-                          <th className="px-2 py-1.5 text-center font-semibold">Type</th>
-                          <th className="px-2 py-1.5 text-center font-semibold w-22">Consumption</th>
-                          <th className="px-2 py-1.5 text-right font-semibold w-24">RFP Amount</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {group.rows.map((r, idx) => {
-                          const lookup = accountLookupByNorm.get(normalizeAccountKey(r.accountNo));
-                          const cat = inferAccountCategoryInfo(r.biller, lookup, r.rfpCategory);
-                          const consNum = parseNumericConsumption(r.consumption);
-                          return (
-                            <tr key={`${r.rowIndex}-${idx}`} className="border-b border-neutral-200">
-                              <td className="px-2 py-1.5 text-center tabular-nums">{idx + 1}</td>
-                              <td className="px-2 py-1.5 text-center font-mono font-medium">
-                                {r.accountNo || '—'}
+                        <table
+                          ref={rfpSigRef}
+                          className="w-full border-collapse border border-neutral-800 text-[10px] mt-2"
+                        >
+                          <tbody>
+                            <tr>
+                              <td className="border border-neutral-800 px-2 py-1.5 w-[16%] text-neutral-800">
+                                Prepared By :
                               </td>
-                              <td className="px-2 py-1.5 text-center tabular-nums">
-                                {r.year || '—'}
+                              <td className="border border-neutral-800 px-2 py-1.5 w-[34%] font-semibold">
+                                {preparedBy}
                               </td>
-                              <td className="px-2 py-1.5 text-center">{r.month || '—'}</td>
-                              <td className="px-2 py-1.5 text-center font-medium">
-                                {r.site || '—'}
+                              <td className="border border-neutral-800 px-2 py-1.5 w-[16%] text-neutral-800">
+                                Approved By :
                               </td>
-                              <td className="px-2 py-1.5 text-center">{cat.smeType}</td>
-                              <td className="px-2 py-1.5 text-center tabular-nums">
-                                {r.consumption
-                                  ? consNum.toLocaleString('en-PH', {
-                                      minimumFractionDigits: 2,
-                                      maximumFractionDigits: 2,
-                                    })
-                                  : '0.00'}
-                              </td>
-                              <td className="px-2 py-1.5 text-right font-medium tabular-nums whitespace-nowrap">
-                                {formatPeso(r.rfpAmount, true)}
+                              <td className="border border-neutral-800 px-2 py-1.5 w-[34%] font-bold uppercase text-center">
+                                {approvedBy || '\u00A0'}
                               </td>
                             </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
+                            <tr>
+                              <td className="border border-neutral-800 px-2 py-1.5 text-neutral-800">
+                                Checked By :
+                              </td>
+                              <td className="border border-neutral-800 px-2 py-1.5 font-medium">
+                                {checkedBy || '\u00A0'}
+                              </td>
+                              <td className="border border-neutral-800 px-2 py-1.5 text-neutral-800">
+                                Received By :
+                              </td>
+                              <td className="border border-neutral-800 px-2 py-1.5">&nbsp;</td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+                    );
+                  }
 
-                  <div className="pt-2 border-t border-neutral-200 flex items-center justify-between text-[9px] text-neutral-600">
-                    <span>
-                      {isEbankingSlip
-                        ? `E-Banking · Payee: ${group.billerSummary} · Account Name: ${ebankingFullName} · Account No: ${ebankingAccountNo}`
-                        : `Cheque Payable To: ${group.billerSummary}`}
-                    </span>
-                    <span>
-                      {group.rows.length} Accounts · CV: {group.cvNumber || 'Pending'}
-                    </span>
-                  </div>
-                </section>
-              )}
+                  if (item.kind === 'summary') {
+                    const isHalf = item.size === 'half';
+                    return (
+                      <div
+                        key={item.id}
+                        className={`${
+                          isHalf ? 'smart-slot-half px-3 py-2' : 'smart-slot-full px-3 py-3'
+                        } justify-between text-[10px] leading-snug text-neutral-950 bg-white`}
+                      >
+                        <div className="space-y-2.5">
+                          <div>
+                            <div className="h-3 bg-neutral-800 w-full" />
+                            <table className="w-full border-collapse border border-neutral-800 text-[10.5px]">
+                              <tbody>
+                                <tr>
+                                  <td className="border border-neutral-800 px-2.5 py-1 font-semibold w-[16%]">
+                                    RFP No:
+                                  </td>
+                                  <td className="border border-neutral-800 px-2.5 py-1 font-bold font-mono text-[11px] w-[38%]">
+                                    {group.rfpNo}
+                                  </td>
+                                  <td className="border border-neutral-800 px-2.5 py-1 font-semibold text-center w-[28%]">
+                                    Total Consumption
+                                  </td>
+                                  <td className="border border-neutral-800 px-2.5 py-1 font-bold text-center tabular-nums w-[18%]">
+                                    {totalSummaryConsumption > 0
+                                      ? totalSummaryConsumption.toLocaleString('en-PH', {
+                                          maximumFractionDigits: 2,
+                                        })
+                                      : '0'}
+                                  </td>
+                                </tr>
+                                <tr>
+                                  <td className="border border-neutral-800 px-2.5 py-1 font-semibold">
+                                    Developer:
+                                  </td>
+                                  <td className="border border-neutral-800 px-2.5 py-1 font-bold text-center">
+                                    {group.developer || '—'}
+                                  </td>
+                                  <td className="border border-neutral-800 px-2.5 py-1 font-semibold text-center">
+                                    Total Amount
+                                  </td>
+                                  <td className="border border-neutral-800 px-2.5 py-1 font-bold text-center tabular-nums">
+                                    {formatPeso(group.totalAmount, true)}
+                                  </td>
+                                </tr>
+                              </tbody>
+                            </table>
+                          </div>
 
-              {/* ATTACHMENT B: 12-MONTH HISTORICAL ACCOUNT LEDGERS (Matches Photo 1) */}
-              {accountLedgers.map((acct, sheetIdx) => {
-                const includePrint = shouldPrintLedger(acct.accountKey);
-                const isChecked = Boolean(selectedLedgerKeys[acct.accountKey]);
-                return (
-                  <section
-                    key={`${acct.accountNo}-${sheetIdx}`}
-                    className={`half-letter-sheet border border-neutral-400 shadow-md px-5 py-4 flex flex-col justify-between text-[9.5px] leading-tight text-neutral-950 bg-white ${
-                      includePrint ? '' : 'rfp-print-excluded'
-                    } ${!isChecked ? 'opacity-50' : ''}`}
-                  >
-                    <div className="space-y-1.5">
-                      <div className="flex items-baseline justify-between text-[10.5px] px-1">
-                        <div className="font-mono font-bold text-neutral-900">{acct.accountNo}</div>
-                        <div className="font-semibold text-neutral-800">
-                          Last Submission{' '}
-                          <span className="ml-2 font-mono font-bold">
-                            {formatLedgerDate(acct.lastSubmission) || '—'}
+                          <div className="flex items-center justify-between px-3 pt-1 text-[10.5px]">
+                            <div>
+                              <span className="font-bold text-neutral-900">Prepared By</span>
+                              <span className="ml-2.5 font-semibold text-neutral-950">
+                                {preparedBy}
+                              </span>
+                            </div>
+                            <div className="flex items-baseline">
+                              <span className="font-bold text-neutral-900">Checked By</span>
+                              <span className="ml-2.5 font-semibold text-neutral-950 inline-block min-w-[140px] border-b border-neutral-400">
+                                {checkedBy || '\u00A0'}
+                              </span>
+                            </div>
+                          </div>
+
+                          <table className="w-full border-collapse text-[10px]">
+                            <thead>
+                              <tr className="bg-neutral-800 text-white">
+                                <th className="px-1.5 py-1 text-center font-semibold w-8">No</th>
+                                <th className="px-1.5 py-1 text-center font-semibold">
+                                  Account Number
+                                </th>
+                                <th className="px-1.5 py-1 text-center font-semibold w-12">Year</th>
+                                <th className="px-1.5 py-1 text-center font-semibold w-18">Month</th>
+                                <th className="px-1.5 py-1 text-center font-semibold w-14">Site</th>
+                                <th className="px-1.5 py-1 text-center font-semibold">Type</th>
+                                <th className="px-1.5 py-1 text-center font-semibold w-20">
+                                  Consumption
+                                </th>
+                                <th className="px-1.5 py-1 text-right font-semibold w-22">
+                                  RFP Amount
+                                </th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {group.rows.map((r, idx) => {
+                                const lookup = accountLookupByNorm.get(
+                                  normalizeAccountKey(r.accountNo)
+                                );
+                                const cat = inferAccountCategoryInfo(
+                                  r.biller,
+                                  lookup,
+                                  r.rfpCategory
+                                );
+                                const consNum = parseNumericConsumption(r.consumption);
+                                return (
+                                  <tr
+                                    key={`${r.rowIndex}-${idx}`}
+                                    className="border-b border-neutral-200"
+                                  >
+                                    <td className="px-1.5 py-1 text-center tabular-nums">
+                                      {idx + 1}
+                                    </td>
+                                    <td className="px-1.5 py-1 text-center font-mono font-medium">
+                                      {r.accountNo || '—'}
+                                    </td>
+                                    <td className="px-1.5 py-1 text-center tabular-nums">
+                                      {r.year || '—'}
+                                    </td>
+                                    <td className="px-1.5 py-1 text-center">{r.month || '—'}</td>
+                                    <td className="px-1.5 py-1 text-center font-medium">
+                                      {r.site || '—'}
+                                    </td>
+                                    <td className="px-1.5 py-1 text-center">{cat.smeType}</td>
+                                    <td className="px-1.5 py-1 text-center tabular-nums">
+                                      {r.consumption
+                                        ? consNum.toLocaleString('en-PH', {
+                                            minimumFractionDigits: 2,
+                                            maximumFractionDigits: 2,
+                                          })
+                                        : '0.00'}
+                                    </td>
+                                    <td className="px-1.5 py-1 text-right font-medium tabular-nums whitespace-nowrap">
+                                      {formatPeso(r.rfpAmount, true)}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+
+                        <div className="pt-1.5 border-t border-neutral-200 flex items-center justify-between text-[8.5px] text-neutral-600">
+                          <span>
+                            {isEbankingSlip
+                              ? `E-Banking · Payee: ${group.billerSummary} · Account Name: ${ebankingFullName} · Account No: ${ebankingAccountNo}`
+                              : `Cheque Payable To: ${group.billerSummary}`}
+                          </span>
+                          <span>
+                            {group.rows.length} Accounts · CV: {group.cvNumber || 'Pending'}
                           </span>
                         </div>
                       </div>
+                    );
+                  }
 
-                      <table className="w-full border-collapse border border-neutral-800 text-center text-[9.5px]">
-                        <tbody>
-                          <tr className="bg-neutral-800 text-white font-semibold">
-                            <td colSpan={2} className="border border-neutral-700 py-0.5 px-2 w-[50%]">
-                              Account Name
-                            </td>
-                            <td colSpan={2} className="border border-neutral-700 py-0.5 px-2 w-[50%]">
-                              Provider
-                            </td>
-                          </tr>
-                          <tr className="bg-white font-semibold text-neutral-900">
-                            <td colSpan={2} className="border border-neutral-800 py-1 px-2">
-                              {resolveDeveloperDisplayName(acct.developer)}
-                            </td>
-                            <td colSpan={2} className="border border-neutral-800 py-1 px-2">
-                              {acct.biller || '—'}
-                            </td>
-                          </tr>
-                          <tr className="bg-neutral-800 text-white font-semibold">
-                            <td className="border border-neutral-700 py-0.5 px-2 w-[15%]">
-                              Category
-                            </td>
-                            <td className="border border-neutral-700 py-0.5 px-2 w-[25%]">
-                              SME Type
-                            </td>
-                            <td className="border border-neutral-700 py-0.5 px-2 w-[15%]">
-                              Service Rate
-                            </td>
-                            <td className="border border-neutral-700 py-0.5 px-2 w-[45%]">
-                              Used for
-                            </td>
-                          </tr>
-                          <tr className="bg-white font-medium text-neutral-900">
-                            <td className="border border-neutral-800 py-1 px-2 uppercase">
-                              {acct.categoryInfo.category}
-                            </td>
-                            <td className="border border-neutral-800 py-1 px-2">
-                              {acct.categoryInfo.smeType}
-                            </td>
-                            <td className="border border-neutral-800 py-1 px-2">
-                              {acct.categoryInfo.serviceRate}
-                            </td>
-                            <td className="border border-neutral-800 py-1 px-2">
-                              {acct.categoryInfo.usedFor}
-                            </td>
-                          </tr>
-                        </tbody>
-                      </table>
+                  if (item.kind === 'ledger') {
+                    const acct = ledgerByAccountKey.get(item.accountKey);
+                    if (!acct) return null;
+                    return (
+                      <div
+                        key={item.id}
+                        className="smart-slot-half px-2.5 py-2 justify-between text-[9px] leading-tight text-neutral-950 bg-white"
+                      >
+                        <div className="space-y-1">
+                          <div className="flex items-baseline justify-between text-[10px] px-0.5">
+                            <div className="font-mono font-bold text-neutral-900">
+                              {acct.accountNo}
+                            </div>
+                            <div className="font-semibold text-neutral-800">
+                              Last Submission{' '}
+                              <span className="ml-2 font-mono font-bold">
+                                {formatLedgerDate(acct.lastSubmission) || '—'}
+                              </span>
+                            </div>
+                          </div>
 
-                      <table className="w-full border-collapse text-[9px]">
-                        <thead>
-                          <tr className="bg-neutral-800 text-white font-semibold">
-                            <th className="py-1 px-1.5 text-left">Month</th>
-                            <th className="py-1 px-1 text-center">Year</th>
-                            <th className="py-1 px-1 text-center">From</th>
-                            <th className="py-1 px-1 text-center">To</th>
-                            <th className="py-1 px-1 text-center">Due Date</th>
-                            <th className="py-1 px-1 text-center">Site Sub Date</th>
-                            <th className="py-1 px-1 text-center">Consumption</th>
-                            <th className="py-1 px-1.5 text-right">Amount</th>
-                            <th className="py-1 px-1 text-center">Payment</th>
-                            <th className="py-1 px-1.5 text-center">Status</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {acct.twelveMonths.map((row) => {
-                            const e = row.entry;
-                            const isTarget = Boolean(e?.isCurrentTarget);
-                            return (
-                              <tr
-                                key={row.monthName}
-                                className={`border-b border-neutral-200 ${
-                                  isTarget ? 'bg-neutral-100 font-semibold' : ''
-                                }`}
-                              >
-                                <td className="py-0.5 px-1.5 text-left font-medium text-neutral-900">
-                                  {row.monthName}
+                          <table className="w-full border-collapse border border-neutral-800 text-center text-[9px]">
+                            <tbody>
+                              <tr className="bg-neutral-800 text-white font-semibold">
+                                <td
+                                  colSpan={2}
+                                  className="border border-neutral-700 py-0.5 px-2 w-[50%]"
+                                >
+                                  Account Name
                                 </td>
-                                <td className="py-0.5 px-1 text-center tabular-nums text-neutral-800">
-                                  {row.year}
-                                </td>
-                                <td className="py-0.5 px-1 text-center tabular-nums whitespace-nowrap">
-                                  {e ? formatLedgerDate(e.cycleFrom) : ''}
-                                </td>
-                                <td className="py-0.5 px-1 text-center tabular-nums whitespace-nowrap">
-                                  {e ? formatLedgerDate(e.cycleTo) : ''}
-                                </td>
-                                <td className="py-0.5 px-1 text-center tabular-nums whitespace-nowrap">
-                                  {e ? formatLedgerDate(e.dueDate) : ''}
-                                </td>
-                                <td className="py-0.5 px-1 text-center tabular-nums whitespace-nowrap">
-                                  {e ? formatLedgerDate(e.siteSubDate) : ''}
-                                </td>
-                                <td className="py-0.5 px-1 text-center tabular-nums">
-                                  {e && e.consumption && e.consumption !== '—' ? e.consumption : ''}
-                                </td>
-                                <td className="py-0.5 px-1.5 text-right tabular-nums whitespace-nowrap">
-                                  {e && e.amount ? formatPeso(e.amount, true) : ''}
-                                </td>
-                                <td className="py-0.5 px-1 text-center tabular-nums whitespace-nowrap">
-                                  {e ? formatLedgerDate(e.paymentDate) : ''}
-                                </td>
-                                <td className="py-0.5 px-1.5 text-center uppercase whitespace-nowrap font-medium">
-                                  {e ? normalizeLedgerStatusLabel(e.status, isTarget) : ''}
+                                <td
+                                  colSpan={2}
+                                  className="border border-neutral-700 py-0.5 px-2 w-[50%]"
+                                >
+                                  Provider
                                 </td>
                               </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
+                              <tr className="bg-white font-semibold text-neutral-900">
+                                <td colSpan={2} className="border border-neutral-800 py-0.5 px-2">
+                                  {resolveDeveloperDisplayName(acct.developer)}
+                                </td>
+                                <td colSpan={2} className="border border-neutral-800 py-0.5 px-2">
+                                  {acct.biller || '—'}
+                                </td>
+                              </tr>
+                              <tr className="bg-neutral-800 text-white font-semibold">
+                                <td className="border border-neutral-700 py-0.5 px-2 w-[15%]">
+                                  Category
+                                </td>
+                                <td className="border border-neutral-700 py-0.5 px-2 w-[25%]">
+                                  SME Type
+                                </td>
+                                <td className="border border-neutral-700 py-0.5 px-2 w-[15%]">
+                                  Service Rate
+                                </td>
+                                <td className="border border-neutral-700 py-0.5 px-2 w-[45%]">
+                                  Used for
+                                </td>
+                              </tr>
+                              <tr className="bg-white font-medium text-neutral-900">
+                                <td className="border border-neutral-800 py-0.5 px-2 uppercase">
+                                  {acct.categoryInfo.category}
+                                </td>
+                                <td className="border border-neutral-800 py-0.5 px-2">
+                                  {acct.categoryInfo.smeType}
+                                </td>
+                                <td className="border border-neutral-800 py-0.5 px-2">
+                                  {acct.categoryInfo.serviceRate}
+                                </td>
+                                <td className="border border-neutral-800 py-0.5 px-2">
+                                  {acct.categoryInfo.usedFor}
+                                </td>
+                              </tr>
+                            </tbody>
+                          </table>
 
-                    <div className="bg-neutral-800 text-white px-3 py-1.5 mt-1.5 flex items-center justify-between text-[10px] font-bold">
-                      <div className="flex items-center gap-4">
-                        <span>Total Requested</span>
-                        <span className="tabular-nums">{formatPeso(acct.totalRequested, true)}</span>
-                      </div>
-                      <div className="flex items-center gap-4">
-                        <span>Total Paid</span>
-                        <span className="tabular-nums">{formatPeso(acct.totalPaid, true)}</span>
-                      </div>
-                      <div className="flex items-center gap-4">
-                        <span>Total Bill Amount</span>
-                        <span className="tabular-nums">
-                          {formatPeso(acct.totalBillAmount, true)}
-                        </span>
-                      </div>
-                    </div>
-                  </section>
-                );
-              })}
+                          <table className="w-full border-collapse text-[8.5px]">
+                            <thead>
+                              <tr className="bg-neutral-800 text-white font-semibold">
+                                <th className="py-0.5 px-1.5 text-left">Month</th>
+                                <th className="py-0.5 px-1 text-center">Year</th>
+                                <th className="py-0.5 px-1 text-center">From</th>
+                                <th className="py-0.5 px-1 text-center">To</th>
+                                <th className="py-0.5 px-1 text-center">Due Date</th>
+                                <th className="py-0.5 px-1 text-center">Site Sub Date</th>
+                                <th className="py-0.5 px-1 text-center">Consumption</th>
+                                <th className="py-0.5 px-1.5 text-right">Amount</th>
+                                <th className="py-0.5 px-1 text-center">Payment</th>
+                                <th className="py-0.5 px-1.5 text-center">Status</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {acct.twelveMonths.map((row) => {
+                                const e = row.entry;
+                                const isTarget = Boolean(e?.isCurrentTarget);
+                                return (
+                                  <tr
+                                    key={row.monthName}
+                                    className={`border-b border-neutral-200 ${
+                                      isTarget ? 'bg-neutral-100 font-semibold' : ''
+                                    }`}
+                                  >
+                                    <td className="py-0.5 px-1.5 text-left font-medium text-neutral-900">
+                                      {row.monthName}
+                                    </td>
+                                    <td className="py-0.5 px-1 text-center tabular-nums text-neutral-800">
+                                      {row.year}
+                                    </td>
+                                    <td className="py-0.5 px-1 text-center tabular-nums whitespace-nowrap">
+                                      {e ? formatLedgerDate(e.cycleFrom) : ''}
+                                    </td>
+                                    <td className="py-0.5 px-1 text-center tabular-nums whitespace-nowrap">
+                                      {e ? formatLedgerDate(e.cycleTo) : ''}
+                                    </td>
+                                    <td className="py-0.5 px-1 text-center tabular-nums whitespace-nowrap">
+                                      {e ? formatLedgerDate(e.dueDate) : ''}
+                                    </td>
+                                    <td className="py-0.5 px-1 text-center tabular-nums whitespace-nowrap">
+                                      {e ? formatLedgerDate(e.siteSubDate) : ''}
+                                    </td>
+                                    <td className="py-0.5 px-1 text-center tabular-nums">
+                                      {e && e.consumption && e.consumption !== '—'
+                                        ? e.consumption
+                                        : ''}
+                                    </td>
+                                    <td className="py-0.5 px-1.5 text-right tabular-nums whitespace-nowrap">
+                                      {e && e.amount ? formatPeso(e.amount, true) : ''}
+                                    </td>
+                                    <td className="py-0.5 px-1 text-center tabular-nums whitespace-nowrap">
+                                      {e ? formatLedgerDate(e.paymentDate) : ''}
+                                    </td>
+                                    <td className="py-0.5 px-1.5 text-center uppercase whitespace-nowrap font-medium">
+                                      {e ? normalizeLedgerStatusLabel(e.status, isTarget) : ''}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
 
-              {/* ATTACHMENT C: ATTACHED SOA BILL SCANS / FILES */}
-              {attachedSoaBills
-                .filter((b) => b.hasLink)
-                .map((bill) => {
-                  const includePrint = shouldPrintBill(bill.billId);
-                  const isChecked = Boolean(selectedBillIds[bill.billId]);
+                        <div className="bg-neutral-800 text-white px-2.5 py-1 mt-1 flex items-center justify-between text-[9.5px] font-bold">
+                          <div className="flex items-center gap-3">
+                            <span>Total Requested</span>
+                            <span className="tabular-nums">
+                              {formatPeso(acct.totalRequested, true)}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-3">
+                            <span>Total Paid</span>
+                            <span className="tabular-nums">
+                              {formatPeso(acct.totalPaid, true)}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-3">
+                            <span>Total Bill Amount</span>
+                            <span className="tabular-nums">
+                              {formatPeso(acct.totalBillAmount, true)}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  return null;
+                };
+
+                // ATTACHED SOA BILL PAGE — PRINT CLEANLY AS ATTACHED (FULL PAGE ONLY, NOTHING ADDED)
+                if (page.mode === 'full_soa_bill') {
+                  const billItem = page.items[0];
+                  const bill =
+                    billItem && billItem.kind === 'soa_bill'
+                      ? billByIdMap.get(billItem.billId)
+                      : undefined;
+                  if (!bill) return null;
                   const thumbFailed = Boolean(failedThumbIds[bill.billId]);
 
                   return (
-                    <section
-                      key={`sheet-${bill.billId}`}
-                      className={`half-letter-sheet border border-neutral-400 shadow-md p-4 flex flex-col gap-2 text-[10px] text-neutral-950 bg-white ${
-                        includePrint ? '' : 'rfp-print-excluded'
-                      } ${!isChecked ? 'opacity-50' : ''}`}
+                    <div
+                      key={`page-${page.pageNo}-${bill.billId}`}
+                      className="letter-print-page-wrap w-full max-w-[8.5in] space-y-1.5"
                     >
-                      <div className="flex items-center justify-between border-b border-neutral-800 pb-1.5 gap-2">
-                        <div>
-                          <div className="font-bold text-[11px] text-neutral-950">
-                            ATTACHED SOA BILL — {bill.accountNo} ({bill.month} {bill.year})
-                          </div>
-                          <div className="text-[9.5px] text-neutral-700">
-                            RFP: <span className="font-mono font-semibold">{group.rfpNo}</span> ·{' '}
-                            {bill.biller} · Site: {bill.site} · Amount:{' '}
-                            <strong className="tabular-nums">{formatPeso(bill.amount, true)}</strong>
-                          </div>
+                      {/* Screen-only page label & quick actions (never printed!) */}
+                      <div className="rfp-print-hide flex flex-wrap items-center justify-between gap-2 px-1">
+                        <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                          <Paperclip className="w-3.5 h-3.5 text-slate-700" />
+                          Page {page.pageNo} of {packedPages.length} · Attached SOA Bill (Full Page
+                          Clean) — {bill.accountNo} ({bill.month} {bill.year})
                         </div>
-                        <div className="rfp-print-hide flex items-center gap-1.5 shrink-0">
+                        <div className="flex items-center gap-1.5">
                           <a
                             href={bill.rawLink}
                             target="_blank"
@@ -1704,56 +1983,126 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                             className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-900 text-[10.5px] font-semibold text-white hover:bg-slate-800"
                           >
                             <Printer className="w-3 h-3" />
-                            Print Now
+                            Print File Now
                           </button>
                         </div>
                       </div>
 
-                      <div className="flex-1 flex flex-col items-center justify-center min-h-[3.9in] border border-neutral-200 bg-neutral-50 overflow-hidden">
+                      {/* PURE FULL-PAGE ATTACHED BILL — NOTHING ELSE ADDED */}
+                      <section className="letter-print-page letter-print-page-clean border border-neutral-400 shadow-md items-center justify-center bg-white">
                         {bill.printableImageUrl && !thumbFailed ? (
                           <img
                             src={bill.printableImageUrl}
-                            alt={`SOA Bill ${bill.accountNo} ${bill.month} ${bill.year}`}
+                            alt=""
                             onError={() =>
                               setFailedThumbIds((prev) => ({ ...prev, [bill.billId]: true }))
                             }
-                            className="max-h-[4.3in] w-auto object-contain"
+                            className="soa-bill-clean-img"
                           />
                         ) : bill.preview.kind === 'drive_file' ||
                           bill.preview.kind === 'drive_folder' ||
                           bill.preview.kind === 'direct_pdf' ? (
-                          <div className="w-full h-full flex flex-col">
-                            <iframe
-                              src={bill.preview.embedUrl}
-                              title={`SOA Bill ${bill.accountNo}`}
-                              className="w-full flex-1 min-h-[3.7in] border-0 bg-white"
-                            />
-                            <div className="px-2 py-1 bg-neutral-100 border-t border-neutral-200 text-[9px] text-neutral-600 flex items-center justify-between">
-                              <span className="truncate max-w-[72%] font-mono">{bill.rawLink}</span>
-                              <a
-                                href={bill.rawLink}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="rfp-print-hide text-blue-700 font-semibold hover:underline"
-                              >
-                                Open original in Drive to print full PDF
-                              </a>
-                            </div>
-                          </div>
+                          <iframe
+                            src={bill.preview.embedUrl}
+                            title={`SOA Bill ${bill.accountNo}`}
+                            className="w-full h-full border-0 bg-white"
+                          />
                         ) : (
-                          <div className="p-6 text-center space-y-1.5">
-                            <div className="font-semibold text-neutral-800">
-                              External SOA Bill Attachment
-                            </div>
-                            <div className="font-mono text-[9.5px] text-neutral-600 break-all">
-                              {bill.rawLink}
-                            </div>
+                          <div className="rfp-print-hide p-6 text-center space-y-2 text-xs text-slate-600">
+                            <p className="font-semibold text-slate-800">
+                              Preview unavailable — open original link to print this attachment.
+                            </p>
+                            <a
+                              href={bill.rawLink}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-blue-700 font-semibold hover:underline"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                              Open Attached File
+                            </a>
                           </div>
                         )}
-                      </div>
-                    </section>
+                      </section>
+                    </div>
                   );
-                })}
+                }
+
+                // FORM PAGE (PAIRED 2-UP HALF, SINGLE HALF, OR FULL FORM ON LETTER PORTRAIT)
+                const hasRfpOnPage = page.items.some((i) => i.kind === 'rfp');
+                const modeBadge =
+                  page.mode === 'paired_half'
+                    ? 'Smart Packed (2-Up Half)'
+                    : page.mode === 'single_half'
+                    ? 'Half Page on Letter'
+                    : 'Full Page (Auto-Expanded)';
+
+                return (
+                  <div
+                    key={`page-${page.pageNo}-${page.items.map((i) => i.id).join('+')}`}
+                    className="letter-print-page-wrap w-full max-w-[8.5in] space-y-1.5"
+                  >
+                    {/* Screen-only Letter Page Header */}
+                    <div className="rfp-print-hide flex flex-wrap items-center justify-between gap-2 px-1">
+                      <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-800">
+                        <FileText className="w-3.5 h-3.5 text-blue-700" />
+                        <span>
+                          Page {page.pageNo} of {packedPages.length}
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                            page.mode === 'paired_half'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-slate-200 text-slate-700'
+                          }`}
+                        >
+                          {modeBadge}
+                        </span>
+                        <span className="font-normal text-slate-600">
+                          {page.items.map((i) => i.label).join(' + ')}
+                        </span>
+                      </div>
+
+                      {hasRfpOnPage && (
+                        <button
+                          type="button"
+                          onClick={() => setPrintJob({ kind: 'rfp' })}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-blue-700 text-[11px] font-semibold text-white hover:bg-blue-800"
+                        >
+                          <Printer className="w-3 h-3" />
+                          Print RFP Only
+                        </button>
+                      )}
+                    </div>
+
+                    <section
+                      className={`letter-print-page ${
+                        page.mode === 'full_form' ? '' : 'letter-print-page-fixed'
+                      } border border-neutral-400 shadow-md bg-white`}
+                    >
+                      {renderFormItem(page.items[0])}
+
+                      {page.mode === 'paired_half' && page.items[1] && (
+                        <>
+                          <div className="smart-cut-divider">
+                            {showCutGuide && (
+                              <div className="w-full border-t border-dashed border-neutral-300" />
+                            )}
+                          </div>
+                          {renderFormItem(page.items[1])}
+                        </>
+                      )}
+                    </section>
+                  </div>
+                );
+              })}
+
+              {packedPages.length === 0 && (
+                <div className="rfp-print-hide rounded-xl border border-slate-300 bg-white px-8 py-12 text-center text-xs text-slate-500">
+                  No sheets selected for printing. Check attachments on the left or click{' '}
+                  <strong>Print RFP</strong>.
+                </div>
+              )}
             </div>
           </div>
         </div>

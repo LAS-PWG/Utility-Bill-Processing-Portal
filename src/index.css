@@ -433,31 +433,78 @@ html.dark {
   --portal-logo-curl-stroke: #d1fae5;
 }
 
-/* ==================== HALF-LETTER PRINTABLES (8.5in x 5.5in) ==================== */
-.half-letter-sheet,
-html.dark .half-letter-sheet {
+/* ==================== LETTER PORTRAIT SMART PRINTABLES (8.5in x 11in) ==================== */
+.letter-print-page,
+html.dark .letter-print-page {
   width: 8.5in;
-  min-height: 5.5in;
+  min-height: 11in;
+  padding: 0.25in;
   background: #ffffff !important;
   color: #0a0a0a !important;
   box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
 }
 
-html.dark .half-letter-sheet .bg-white {
+.letter-print-page-fixed {
+  height: 11in;
+  overflow: hidden;
+}
+
+.letter-print-page-clean {
+  height: 11in;
+  padding: 0.15in;
+  overflow: hidden;
+}
+
+html.dark .letter-print-page .bg-white {
   background-color: #ffffff !important;
 }
 
-html.dark .half-letter-sheet .text-neutral-950,
-html.dark .half-letter-sheet .text-neutral-900,
-html.dark .half-letter-sheet .text-neutral-800,
-html.dark .half-letter-sheet .text-neutral-700 {
+html.dark .letter-print-page .text-neutral-950,
+html.dark .letter-print-page .text-neutral-900,
+html.dark .letter-print-page .text-neutral-800,
+html.dark .letter-print-page .text-neutral-700 {
   color: #0a0a0a !important;
+}
+
+.smart-slot-half {
+  height: 5.14in;
+  max-height: 5.14in;
+  overflow: hidden;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+}
+
+.smart-slot-full {
+  min-height: 10.45in;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+}
+
+.smart-cut-divider {
+  height: 0.2in;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.soa-bill-clean-img {
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: 10.65in;
+  object-fit: contain;
+  display: block;
 }
 
 @media print {
   @page {
-    size: 8.5in 5.5in;
-    margin: 0.22in;
+    size: letter portrait;
+    margin: 0.25in;
   }
 
   html,
@@ -486,6 +533,7 @@ html.dark .half-letter-sheet .text-neutral-700 {
     width: 100% !important;
     margin: 0 !important;
     padding: 0 !important;
+    gap: 0 !important;
     background: #ffffff !important;
   }
 
@@ -494,20 +542,56 @@ html.dark .half-letter-sheet .text-neutral-700 {
     display: none !important;
   }
 
-  .half-letter-sheet {
+  .letter-print-page-wrap {
     width: 100% !important;
-    min-height: 4.95in !important;
+    max-width: none !important;
     margin: 0 !important;
     padding: 0 !important;
-    border: none !important;
-    box-shadow: none !important;
     page-break-after: always;
     break-after: page;
   }
 
-  .half-letter-sheet:last-of-type {
+  .letter-print-page-wrap:last-child {
     page-break-after: auto;
     break-after: auto;
   }
+
+  .letter-print-page {
+    width: 100% !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+  }
+
+  .letter-print-page-fixed {
+    height: 10.48in !important;
+    overflow: hidden !important;
+  }
+
+  .letter-print-page-clean {
+    height: 10.48in !important;
+    padding: 0 !important;
+    overflow: hidden !important;
+  }
+
+  .smart-slot-half {
+    height: 5.14in !important;
+    max-height: 5.14in !important;
+    overflow: hidden !important;
+  }
+
+  .smart-slot-full {
+    min-height: 10.45in !important;
+  }
+
+  .soa-bill-clean-img {
+    width: 100% !important;
+    height: 10.48in !important;
+    max-height: 10.48in !important;
+    object-fit: contain !important;
+  }
 }
+
 

@@ -19,6 +19,18 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 
 ## v1.8.0 — 2026-12-10
 
+### Added — Smart Print Engine (Letter Portrait, Auto 2-Up Packing, Variable RFP & Clean Full-Page SOA Bills)
+- **Letter Portrait (`8.5in × 11in`) Default Print Sheet (`src/index.css`, `src/components/RfpPrintableModal.tsx`):**
+  - Switched `@page` and Print Window page geometry to **Letter Portrait (`8.5in × 11in`, `0.25in` margins)** so all forms and attachments print cleanly on standard Letter paper without clipping or custom paper setup.
+- **Half-Page Ledger & Multi-Account Summary:**
+  - Compacted **12-Month Account Historical Ledgers** and **Multi-Account Summaries** to fit exact half-Letter slots (`5.14in` height), auto-expanding the Multi-Account Summary to a full page only when exceeding 11 accounts.
+- **Variable-Height RFP Cover Slip (`Half` or `Full` Auto-Sizing):**
+  - Measures the natural rendered height of the **Request For Payment (RFP)** Cover Slip dynamically (accounting for entry count and wrapped particulars): when it fits within a half-page (`≤ 482px`), it automatically occupies a **Half-Page** slot; when taller, it cleanly expands to a **Full Letter Page**.
+- **Clean Full-Page Attached SOA Bills (No Extra Framing):**
+  - Attached **Billing / SOA** files always print on their own **Full Letter Portrait page** with **nothing else added** (zero headers, zero titles, zero borders, zero footer links), upgraded to high-resolution `sz=w2000` preview images. Screen-only sheet labels and `Open Link` / `Print File Now` buttons remain hidden during printing.
+- **Smart Print Auto 2-Up Page Packing:**
+  - Automatically combines compatible half-page items onto a single Letter Portrait sheet—such as **RFP (Half) + Ledger**, **RFP (Half) + Multi-Account Summary**, or **2 Account Ledgers together**—across live preview and every selective print job (`Print All`, `Print Attachments`, `Print RFP`, `Print Selected SOA Bills`), with a top-bar **`Smart Print: ON / OFF`** toggle, live **`saved N sheet(s)`** counter, and optional dashed fold/cut line.
+
 ### Refined & Optimized — Per-Entry RFP Format, E-Banking Payee & Account Name/Number, Blank Sign-Offs, Cancelled Details Popup & CV Receiving `Date Received`
 - **Individual Per-Entry `RFP Format` & Separate Particulars Rows (`src/types/billing.ts`, `src/components/RfpPrintableModal.tsx`, `src/components/RfpDisbursementWorkbench.tsx`):**
   - Replaced the generalized batch-level RFP Format dropdown with **per-entry `RFP Format` selection**: every selected SOA/account in the **Create RFP** builder and every entry in the **Open Print Window** (`Edit Fields`) now has its own auto-inferred, individually selectable `RFP Format` dropdown and live Particulars preview (persisted per entry via `ubpp_rfp_entry_formats_v2` with backward-compatible fallback).
