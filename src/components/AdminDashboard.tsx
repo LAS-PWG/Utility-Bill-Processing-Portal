@@ -36,6 +36,7 @@ import {
 } from '../types/portal';
 import { DatabaseConfig } from '../services/sheetsDatabase';
 import { hashPassword } from '../utils/crypto';
+import { LegacyMigrationPanel } from './LegacyMigrationPanel';
 import { OperationalSheetInspector } from './OperationalSheetInspector';
 import { PasswordResetModal } from './PasswordResetModal';
 import { UserEditorModal } from './UserEditorModal';
@@ -45,7 +46,7 @@ export type AdminTab = 'users' | 'defaults' | 'database';
 type ScriptTabKey = 'apps_script' | 'sheets_cli' | 'hash_cli' | 'setup_guide';
 
 const APPS_SCRIPT_VERSION =
-  appsScriptSource.match(/version:\s*'([^']+)'/)?.[1] || '2.5.0';
+  appsScriptSource.match(/version:\s*'([^']+)'/)?.[1] || '2.6.0';
 
 const BUNDLED_SCRIPTS: Array<{
   key: ScriptTabKey;
@@ -61,7 +62,7 @@ const BUNDLED_SCRIPTS: Array<{
     filename: 'Code.gs',
     path: 'scripts/google-apps-script/Code.gs',
     description:
-      'Single Apps Script Web App serving 3 strictly isolated spreadsheets: User DB (1Wxh...YaY), Operational Billing DB (1gcA...swc), and Dedicated Change Log DB (1Dz-...MxY) — with atomic opsMultiWrite, 2×–3× faster blank-link reads, batched 300s lookup cache, row-identity overwrite guards, safe additive header sync, read-only tab guards, automatic 7–14 day audit logging, and conflict-checked revert.',
+      'Single Apps Script Web App serving 3 strictly isolated spreadsheets — User DB (1Wxh...YaY), Operational Billing DB (1gcA...swc), and Dedicated Change Log DB (1Dz-...MxY) — plus Read-Only Legacy 2026 Source Discovery, Dry-Run Staging (EQUAL_SPLIT / PRIMARY_ACCOUNT non-SOA fee allocation), atomic Migrated_Bills_2025 commit with auto-rollback, and hard-pinned Isolated Emergency Wipe Safeguard.',
     content: appsScriptSource,
   },
   {
@@ -762,6 +763,14 @@ export function AdminDashboard({
               googleAccountEmail={googleAccountEmail}
               isConnectingGoogle={isConnectingGoogle}
               onConnectGoogleReadOnly={onConnectGoogleReadOnly}
+            />
+
+            {/* Legacy 2026 Historical Migration & Isolated Emergency Wipe Safeguard */}
+            <LegacyMigrationPanel
+              currentUser={currentUser}
+              dbConfig={dbConfig}
+              isFullAdmin={isFullAdmin}
+              onRequestConfirm={onRequestConfirm}
             />
 
             {/* Full Database Scripts Viewer */}

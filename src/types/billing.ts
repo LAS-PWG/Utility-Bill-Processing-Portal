@@ -284,6 +284,30 @@ export interface MigratedBillRecord {
   rfpNo: string;
   cvNo: string;
   status: string;
+  // Flat migrated historical fields (Code.gs v2.6.0)
+  legacyRow?: string;
+  migrationStatus?: string;
+  feeAllocationMode?: string;
+  cvMatchQuality?: string;
+  migrationNotes?: string;
+  dateSubmitted?: string;
+  dateFrom?: string;
+  dateTo?: string;
+  dueDate?: string;
+  link?: string;
+  payType?: string;
+  rfpDate?: string;
+  rfpAmount?: string;
+  rfpCancel?: string;
+  expectedEbanking?: string;
+  cvDate?: string;
+  cvReceivedDate?: string;
+  paymentDate?: string;
+  orSummary?: string;
+  orCount?: number;
+  receiptTypes?: string;
+  isCancelled?: boolean;
+  isDuplicateSuperseded?: boolean;
 }
 
 export interface RfpBatchGroup {
@@ -516,4 +540,116 @@ export interface BillingWorkspaceSnapshot {
   rfpFormatTemplates: RfpFormatTemplate[];
   ebankingLookups: EBankingLookupEntry[];
   loadedAt: string;
+}
+
+export type LegacyFeeAllocationMode = 'EQUAL_SPLIT' | 'PRIMARY_ACCOUNT';
+
+export interface LegacySourceColumnProfile {
+  colIndex: number;
+  colLetter: string;
+  header: string;
+  isHiddenColumn: boolean;
+  formulaRatePct: number;
+  nonEmptyRatePct: number;
+  errorCellCountInSample: number;
+  isLikelyFiller: boolean;
+  sampleValues: string[];
+}
+
+export interface LegacySheetProfile {
+  found: boolean;
+  label?: string;
+  name?: string;
+  headerRowNumber?: number;
+  sheetLastRow?: number;
+  effectiveLastRow?: number;
+  populatedRows?: number;
+  totalColumns?: number;
+  hiddenColumnsCount?: number;
+  likelyFillerColumnsCount?: number;
+  columns?: LegacySourceColumnProfile[];
+  sampleRows?: Array<Record<string, string | number>>;
+}
+
+export interface LegacySourceInspectionReport {
+  inspectedAt: string;
+  sourceSpreadsheetId: string;
+  sourceSpreadsheetTitle: string;
+  tabCount: number;
+  tabs: Array<{
+    name: string;
+    isHiddenSheet: boolean;
+    maxRows: number;
+    maxCols: number;
+    lastRow: number;
+    lastCol: number;
+    frozenRows: number;
+    frozenCols: number;
+  }>;
+  rfpRequest: LegacySheetProfile;
+  rfpDiagnostics: {
+    nonEmptyDataRows: number;
+    distinctRfpCount: number;
+    cancelledRowCount: number;
+    nonSoaFeeCandidateCount: number;
+    mappedKeyColumns: Record<string, string>;
+  } | null;
+  cvOr: LegacySheetProfile;
+  cvOrDiagnostics: {
+    nonEmptyRows: number;
+    distinctRfpCount: number;
+    exactDuplicateRows: number;
+    blankRfpRows: number;
+    multiCvConflictRfps: number;
+  } | null;
+  dataBase: LegacySheetProfile;
+}
+
+export interface LegacyMigrationDryRunResult {
+  dryRunCompletedAt: string;
+  feeAllocationMode: LegacyFeeAllocationMode;
+  stageSheetName: string;
+  auditSheetName: string;
+  totalStagedRows: number;
+  proceededRows: number;
+  cancelledRows: number;
+  duplicateSupersededRows: number;
+  needsReviewRows: number;
+  cvOrMatchedRows: number;
+  cvOrStats: {
+    totalRows: number;
+    duplicatesRemoved: number;
+    conflicts: number;
+    orphans: number;
+  };
+  orphanCvOrRfps: number;
+  feeStats: {
+    sourceFeeRows: number;
+    generatedFeeRows: number;
+    orphanFeeRows: number;
+  };
+  auditFindingCount: number;
+  monthlyReconciliation: Array<{
+    month: string;
+    migratedActiveTotal: number;
+    dataBaseSummaryTotal: number;
+    variance: number;
+  }>;
+}
+
+export interface LegacyMigrationCommitResult {
+  committed: boolean;
+  archiveSheetName: string;
+  committedRows: number;
+  committedAt: string;
+  auditWarning?: string;
+}
+
+export interface ClearMigratedArchiveResult {
+  cleared: boolean;
+  archiveSheetName: string;
+  clearedRows: number;
+  removedStagingTabs: string[];
+  clearedAt: string;
+  auditWarning?: string;
 }

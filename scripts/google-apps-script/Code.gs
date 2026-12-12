@@ -1,5 +1,5 @@
 /**
- * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.5.0)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.6.3)
  *
  * Single Web App deployment serving THREE strictly isolated Google Spreadsheets:
  *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
@@ -39,11 +39,52 @@
 var USER_DB_SPREADSHEET_ID = '1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY';
 var BILLING_DB_SPREADSHEET_ID = '1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc';
 var AUDIT_LOG_SPREADSHEET_ID = '1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY';
+var LEGACY_MIGRATION_SPREADSHEET_ID = '1gXmyP3pctlwR75ry9-x3bTwpGqRNZDQ5TK_pAtenYsc';
 
 var DEFAULT_USERS_SHEET = 'Users';
 var DEFAULTS_SHEET = 'AccessLevelDefaults';
 var AUDIT_LOG_SHEET = 'Audit_Change_Log';
+var MIGRATED_ARCHIVE_SHEET = 'Migrated_Bills_2025';
+var MIGRATION_STAGE_BILLS_SHEET = '_Stage_Migrated_Bills';
+var MIGRATION_AUDIT_REVIEW_SHEET = '_Migration_Audit_Review';
 var DEFAULT_BILLING_FOCUS_TABS = ['For_Process', 'SOA'];
+
+var MIGRATED_ARCHIVE_HEADERS = [
+  'Legacy Row',
+  'Migration Status',
+  'Fee Allocation Mode',
+  'CV Match Quality',
+  'Migration Notes',
+  'Reference ID',
+  'Account No',
+  'Year',
+  'Month',
+  'Transaction Type',
+  'Biller',
+  'Site',
+  'Developer',
+  'Date Submitted',
+  'Date From',
+  'Date To',
+  'Due Date',
+  'Consumption',
+  'Amount',
+  'Link',
+  'Pay Type',
+  'RFP No',
+  'RFP Date',
+  'RFP Amount',
+  'RFP Status',
+  'RFP Cancel',
+  'Expected Ebanking',
+  'CV Number',
+  'CV Date',
+  'Date Received',
+  'Payment Date',
+  'OR Summary',
+  'OR Count',
+  'Receipt Types'
+];
 var LOOKUP_CACHE_TTL_SECONDS = 300;
 var CACHE_CHUNK_SIZE = 85000;
 var CACHE_MAX_CHUNKS = 4;
@@ -134,6 +175,7 @@ var READ_ONLY_ACTIONS = {
   readAccessDefaults: true,
   opsInspect: true,
   opsInspectLutKtoO: true,
+  opsInspectLegacySource: true,
   opsReadSheet: true,
   opsReadMultiple: true,
   auditReadLogs: true
@@ -142,6 +184,10 @@ var READ_ONLY_ACTIONS = {
 var BILLING_ACTIONS = {
   opsInspect: true,
   opsInspectLutKtoO: true,
+  opsInspectLegacySource: true,
+  opsRunLegacyMigrationDryRun: true,
+  opsCommitLegacyMigration: true,
+  opsClearMigratedArchive: true,
   opsReadSheet: true,
   opsReadMultiple: true,
   opsAppendRow: true,
@@ -260,6 +306,61 @@ function testBenchmarkSoaSync() {
   Logger.log('Completed in ' + (Date.now() - started) + ' ms: ' + JSON.stringify(out));
 }
 
+/**
+ * STAGE 1 (READ-ONLY): Inspects the legacy 2026 source workbook (1gXmy...Ysc) —
+ * visible vs. hidden columns, filler/formula columns, RFP_Request non-SOA fee candidates,
+ * CV_OR duplicate/conflict stats, and Data base monthly summary structure.
+ */
+function inspectLegacyMigrationSource() {
+  var legacySs = openSpreadsheetFast_(LEGACY_MIGRATION_SPREADSHEET_ID);
+  var report = inspectLegacySource_(legacySs);
+  Logger.log(JSON.stringify(report, null, 2));
+  return report;
+}
+
+/**
+ * STAGE 2 (DRY-RUN STAGING ONLY — ZERO WRITES TO LIVE OR ARCHIVE TABS):
+ * Extracts RFP_Request + flattened CV_OR into _Stage_Migrated_Bills and _Migration_Audit_Review.
+ * @param {string=} feeMode 'EQUAL_SPLIT' (default) or 'PRIMARY_ACCOUNT'
+ */
+function runLegacyMigrationDryRun(feeMode) {
+  var legacySs = openSpreadsheetFast_(LEGACY_MIGRATION_SPREADSHEET_ID);
+  var billingSs = openSpreadsheetFast_(BILLING_DB_SPREADSHEET_ID);
+  var result = runLegacyMigrationDryRun_(legacySs, billingSs, {
+    feeAllocationMode: feeMode || 'EQUAL_SPLIT'
+  });
+  Logger.log(JSON.stringify(result, null, 2));
+  return result;
+}
+
+/**
+ * STAGE 4 (ATOMIC COMMIT WITH AUTO-ROLLBACK):
+ * Promotes verified _Stage_Migrated_Bills into Migrated_Bills_2025. On any failure or row
+ * mismatch, automatically clears partial writes from Migrated_Bills_2025 while keeping staging intact.
+ */
+function commitLegacyMigration() {
+  var billingSs = openSpreadsheetFast_(BILLING_DB_SPREADSHEET_ID);
+  var result = commitLegacyMigration_(billingSs, { actorUsername: 'apps_script_editor', moduleSource: 'migration' });
+  Logger.log(JSON.stringify(result, null, 2));
+  return result;
+}
+
+/**
+ * SAFEGUARD (ISOLATED EMERGENCY WIPE):
+ * Clears ALL data strictly in Migrated_Bills_2025 (never deletes the tab, never touches live
+ * operational tabs or LUT_Accnts), invalidates lookup cache, and records an audit entry.
+ * @param {boolean=} includeStaging Also clears/removes _Stage_Migrated_Bills & _Migration_Audit_Review
+ */
+function clearMigratedArchiveSafe(includeStaging) {
+  var billingSs = openSpreadsheetFast_(BILLING_DB_SPREADSHEET_ID);
+  var result = clearMigratedArchiveSafe_(billingSs, Boolean(includeStaging), {
+    actorUsername: 'apps_script_editor',
+    moduleSource: 'migration_safeguard'
+  });
+  Logger.log(JSON.stringify(result, null, 2));
+  return result;
+}
+
 function doGet(e) {
   try {
     var action = (e && e.parameter && e.parameter.action) ? String(e.parameter.action) : 'status';
@@ -276,16 +377,23 @@ function doGet(e) {
       return jsonResponse_({ ok: true, data: inspectLutDropdownRange_(lutSs, 11, 15) });
     }
 
+    if (action === 'opsInspectLegacySource') {
+      var legacyGetSs = openSpreadsheetFast_(LEGACY_MIGRATION_SPREADSHEET_ID);
+      return jsonResponse_({ ok: true, data: inspectLegacySource_(legacyGetSs) });
+    }
+
     return jsonResponse_({
       ok: true,
       data: {
         service: 'Utility Bills Processing Portal Unified Sheets Bridge',
-        version: '2.5.0',
+        version: '2.6.3',
         userDbSpreadsheetId: USER_DB_SPREADSHEET_ID,
         billingDbSpreadsheetId: BILLING_DB_SPREADSHEET_ID,
         auditLogSpreadsheetId: AUDIT_LOG_SPREADSHEET_ID,
+        legacyMigrationSpreadsheetId: LEGACY_MIGRATION_SPREADSHEET_ID,
         usersSheetName: DEFAULT_USERS_SHEET,
         auditLogSheetName: AUDIT_LOG_SHEET,
+        migratedArchiveSheetName: MIGRATED_ARCHIVE_SHEET,
         billingFocusTabs: DEFAULT_BILLING_FOCUS_TABS,
         supportsSyncAll: true,
         supportsOperationalBilling: true,
@@ -299,7 +407,9 @@ function doGet(e) {
         supportsMultiWrite: true,
         supportsRowIdentityGuard: true,
         supportsAuditChangeLog: true,
-        supportsAuditRevert: true
+        supportsAuditRevert: true,
+        supportsLegacyMigration: true,
+        supportsIsolatedMigratedWipe: true
       }
     });
   } catch (err) {
@@ -1032,6 +1142,33 @@ function handleBillingAction_(ss, action, body) {
       ]);
       if (warnDel) deleted.auditWarning = warnDel;
       return jsonResponse_({ ok: true, data: deleted });
+    }
+
+    case 'opsInspectLegacySource': {
+      var legacySsRead = openSpreadsheetFast_(LEGACY_MIGRATION_SPREADSHEET_ID);
+      return jsonResponse_({ ok: true, data: inspectLegacySource_(legacySsRead) });
+    }
+
+    case 'opsRunLegacyMigrationDryRun': {
+      var legacySsDry = openSpreadsheetFast_(LEGACY_MIGRATION_SPREADSHEET_ID);
+      var dryRes = runLegacyMigrationDryRun_(legacySsDry, ss, {
+        feeAllocationMode: String(body.feeAllocationMode || 'EQUAL_SPLIT')
+      });
+      return jsonResponse_({ ok: true, data: dryRes });
+    }
+
+    case 'opsCommitLegacyMigration': {
+      var commitRes = commitLegacyMigration_(ss, auditMeta);
+      return jsonResponse_({ ok: true, data: commitRes });
+    }
+
+    case 'opsClearMigratedArchive': {
+      var confirmPhrase = String(body.confirmPhrase || '').trim().toUpperCase();
+      if (confirmPhrase !== 'CLEAR MIGRATED') {
+        throw new Error('Emergency wipe requires explicit confirmation phrase "CLEAR MIGRATED".');
+      }
+      var clearRes = clearMigratedArchiveSafe_(ss, Boolean(body.includeStaging), auditMeta);
+      return jsonResponse_({ ok: true, data: clearRes });
     }
 
     default:
@@ -3028,6 +3165,1390 @@ function sanitizeTypedCell_(value) {
     return "'" + s;
   }
   return s;
+}
+
+/* ============== LEGACY MIGRATION ENGINE & ISOLATED WIPE SAFEGUARD ============== */
+
+function normalizeMigKey_(s) {
+  return String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function findSheetFuzzy_(ss, candidates) {
+  var sheets = ss.getSheets();
+  for (var c = 0; c < candidates.length; c++) {
+    var exact = ss.getSheetByName(candidates[c]);
+    if (exact) return exact;
+  }
+  var normTargets = candidates.map(normalizeMigKey_);
+  for (var i = 0; i < sheets.length; i++) {
+    var normName = normalizeMigKey_(sheets[i].getName());
+    for (var j = 0; j < normTargets.length; j++) {
+      if (normName === normTargets[j]) return sheets[i];
+    }
+  }
+  return null;
+}
+
+function parseLegacyMoney_(raw) {
+  var s = String(raw === null || raw === undefined ? '' : raw).trim();
+  if (!s) return 0;
+  var neg = /^\(.*\)$/.test(s);
+  var cleaned = s.replace(/[₱$€,\s()]/g, '');
+  var n = Number(cleaned);
+  if (!isFinite(n)) return 0;
+  return neg ? -Math.abs(n) : n;
+}
+
+function formatLegacyMoney_(num) {
+  var n = Number(num || 0);
+  if (!isFinite(n)) return '0.00';
+  return n.toFixed(2);
+}
+
+function normalizeLegacyMonth_(raw) {
+  var s = String(raw || '').trim().toLowerCase();
+  if (!s) return '';
+  var months = [
+    'January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December'
+  ];
+  var asNum = Number(s);
+  if (isFinite(asNum) && asNum >= 1 && asNum <= 12 && /^\d{1,2}$/.test(s)) {
+    return months[asNum - 1];
+  }
+  for (var i = 0; i < months.length; i++) {
+    var mLow = months[i].toLowerCase();
+    if (s === mLow || s === mLow.slice(0, 3) || mLow.indexOf(s) === 0) {
+      return months[i];
+    }
+  }
+  return String(raw || '').trim();
+}
+
+function normalizeLegacyDateIso_(raw) {
+  var s = String(raw || '').trim();
+  if (!s || /^(unreadable|not on bill|n\/a|none|-|#n\/a|#ref!|#value!)$/i.test(s)) return '';
+  var isoMatch = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (isoMatch) {
+    return isoMatch[1] + '-' + ('0' + isoMatch[2]).slice(-2) + '-' + ('0' + isoMatch[3]).slice(-2);
+  }
+  var mdyMatch = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})$/);
+  if (mdyMatch) {
+    var yr = mdyMatch[3].length === 2 ? ('20' + mdyMatch[3]) : mdyMatch[3];
+    return yr + '-' + ('0' + mdyMatch[1]).slice(-2) + '-' + ('0' + mdyMatch[2]).slice(-2);
+  }
+  var parsed = new Date(s);
+  if (!isNaN(parsed.getTime()) && parsed.getFullYear() >= 2000 && parsed.getFullYear() <= 2100) {
+    return (
+      parsed.getFullYear() + '-' +
+      ('0' + (parsed.getMonth() + 1)).slice(-2) + '-' +
+      ('0' + parsed.getDate()).slice(-2)
+    );
+  }
+  return s;
+}
+
+function isLegacyErrorCell_(val) {
+  var s = String(val || '').trim();
+  return /^#(N\/A|REF!|VALUE!|DIV\/0!|NAME\?|ERROR!|NUM!)$/i.test(s);
+}
+
+function cleanLegacyCell_(val) {
+  var s = String(val === null || val === undefined ? '' : val).trim();
+  if (isLegacyErrorCell_(s)) return '';
+  return s;
+}
+
+function buildLegacyHeaderMap_(headers, hiddenFlags, preferVisible) {
+  var map = {};
+  for (var pass = 0; pass < 2; pass++) {
+    for (var i = 0; i < headers.length; i++) {
+      var isHidden = Boolean(hiddenFlags && hiddenFlags[i]);
+      if (preferVisible && pass === 0 && isHidden) continue;
+      if (preferVisible && pass === 1 && !isHidden) continue;
+      var norm = normalizeMigKey_(headers[i]);
+      if (!norm) continue;
+      if (map[norm] === undefined) {
+        map[norm] = i;
+      }
+    }
+  }
+  return map;
+}
+
+function pickLegacyColIdx_(headerMap, aliases) {
+  for (var i = 0; i < aliases.length; i++) {
+    var k = normalizeMigKey_(aliases[i]);
+    if (headerMap[k] !== undefined) return headerMap[k];
+  }
+  return -1;
+}
+
+function getLegacyVal_(rowVals, colIdx) {
+  if (colIdx < 0 || colIdx >= rowVals.length) return '';
+  return cleanLegacyCell_(rowVals[colIdx]);
+}
+
+function isLikelyNonSoaFeeRow_(accountNo, txType, biller, rfpNo) {
+  var acc = String(accountNo || '').trim();
+  var tx = String(txType || '').trim().toLowerCase();
+  var bil = String(biller || '').trim().toLowerCase();
+  var rfp = String(rfpNo || '').trim();
+  if (!rfp) return false;
+  var feeRegex = /(transaction\s*fee|transfer\s*fee|recon\s*fee|membership\s*fee|surcharge|penalt|lbc|bank\s*charge|service\s*fee|processing\s*fee|courier|extra\s*charge)/i;
+  var accIsBlankOrGeneric = !acc || /^(n\/a|none|-|na|fee|charge|rfp|misc|various|tbd|0+)$/i.test(acc) || feeRegex.test(acc);
+  if (accIsBlankOrGeneric) return true;
+  if (feeRegex.test(tx) && !/\d{4,}/.test(acc)) return true;
+  if (feeRegex.test(bil) && !/\d{4,}/.test(acc)) return true;
+  return false;
+}
+
+function normalizeLegacyDeveloperCode_(raw) {
+  var s = String(raw || '').trim();
+  if (!s) return '';
+  var low = s.toLowerCase();
+  if (low.indexOf('new apec') !== -1 || low === 'tnadc') return 'TNADC';
+  if (low.indexOf('amanaland') !== -1 || low === 'alc') return 'ALC';
+  if (low.indexOf('cumberland') !== -1 || low === 'cdc') return 'CDC';
+  return s;
+}
+
+function normalizeLegacyFeeType_(txType, accountNo, biller) {
+  var combined = [txType, accountNo, biller].join(' ').toLowerCase();
+  if (/transfer\s*fee/.test(combined)) return 'Transfer Fee';
+  if (/transaction\s*fee|convenience\s*fee|bank\s*charge|service\s*fee|processing\s*fee/.test(combined)) return 'Transaction Fee';
+  if (/recon\s*fee|reconnection/.test(combined)) return 'Recon Fee';
+  if (/membership\s*fee/.test(combined)) return 'Membership Fee';
+  if (/surcharge/.test(combined)) return 'Surcharge';
+  if (/penalt|late\s*fee/.test(combined)) return 'Penalties';
+  if (/lbc|courier|delivery/.test(combined)) return 'LBC';
+  if (/sd\s*update|security\s*deposit/.test(combined)) return 'SD Update';
+  return 'Transaction Fee';
+}
+
+function normalizeRegularLegacyTxType_(rawType) {
+  var t = String(rawType || '').trim();
+  if (!t) return 'Bills';
+  var low = t.toLowerCase();
+  // Legacy RFP_Request Col H stores Utility/SME Categories (e.g. Company Use Electricity, Amenity Water, Streetlights)
+  if (/(electricity|water|streetlight|amenity|company\s*use|utility|power|bill)/i.test(low)) {
+    return 'Bills';
+  }
+  if (/transfer\s*fee/.test(low)) return 'Transfer Fee';
+  if (/transaction\s*fee|convenience\s*fee|bank\s*charge/.test(low)) return 'Transaction Fee';
+  if (/recon\s*fee|reconnection/.test(low)) return 'Recon Fee';
+  if (/membership\s*fee/.test(low)) return 'Membership Fee';
+  if (/surcharge/.test(low)) return 'Surcharge';
+  if (/penalt/.test(low)) return 'Penalties';
+  if (/lbc|courier/.test(low)) return 'LBC';
+  if (/sd\s*update|security\s*deposit/.test(low)) return 'SD Update';
+  return 'Bills';
+}
+
+function extractLinkColumnUrls_(sheet, startRow, numRows, linkColIdx) {
+  var urls = {};
+  if (linkColIdx < 0 || numRows <= 0) return urls;
+  var colNum = linkColIdx + 1;
+  var range = sheet.getRange(startRow, colNum, numRows, 1);
+  var dispVals = range.getDisplayValues();
+  var needRich = false;
+  for (var i = 0; i < dispVals.length; i++) {
+    var d = String(dispVals[i][0] || '').trim();
+    if (/^https?:\/\//i.test(d)) {
+      urls[i] = d;
+    } else if (d !== '') {
+      needRich = true;
+    }
+  }
+  if (!needRich) return urls;
+  var formulas = range.getFormulas();
+  var stillNeedRich = false;
+  for (var f = 0; f < formulas.length; f++) {
+    if (urls[f]) continue;
+    var fm = String(formulas[f][0] || '');
+    var hMatch = fm.match(/HYPERLINK\(\s*"([^"]+)"/i);
+    if (hMatch && /^https?:\/\//i.test(hMatch[1])) {
+      urls[f] = hMatch[1];
+    } else if (String(dispVals[f][0] || '').trim() !== '') {
+      stillNeedRich = true;
+    }
+  }
+  if (stillNeedRich) {
+    var richVals = range.getRichTextValues();
+    for (var r = 0; r < richVals.length; r++) {
+      if (urls[r]) continue;
+      var rt = richVals[r][0];
+      if (!rt) continue;
+      var direct = rt.getLinkUrl();
+      if (direct && /^https?:\/\//i.test(direct)) {
+        urls[r] = direct;
+        continue;
+      }
+      var runs = rt.getRuns();
+      for (var k = 0; k < runs.length; k++) {
+        var runUrl = runs[k].getLinkUrl();
+        if (runUrl && /^https?:\/\//i.test(runUrl)) {
+          urls[r] = runUrl;
+          break;
+        }
+      }
+    }
+  }
+  return urls;
+}
+
+function findLegacyEffectiveLastCol_(probeGrid, rawLastCol) {
+  var maxCol = Math.min(rawLastCol, 80);
+  var eff = 0;
+  for (var r = 0; r < probeGrid.length; r++) {
+    var row = probeGrid[r] || [];
+    for (var c = Math.min(row.length, maxCol) - 1; c >= eff; c--) {
+      if (String(row[c] || '').trim() !== '') {
+        eff = c + 1;
+        break;
+      }
+    }
+  }
+  return eff > 0 ? eff : Math.min(rawLastCol, 30);
+}
+
+function isLegacyMeaningfulCell_(val) {
+  var s = String(val || '').trim();
+  if (!s) return false;
+  var low = s.toLowerCase();
+  if (low === '0' || low === '0.00' || low === 'false' || low === '-' || low === '—') return false;
+  if (isLegacyErrorCell_(s)) return false;
+  return true;
+}
+
+/**
+ * Finds the true last populated data row by reading only 1-3 lightweight key columns,
+ * trimming tens of thousands of drag-down formula rows (#N/A, 0, FALSE, blanks) in <0.5s.
+ */
+function findLegacyRealLastRow_(sheet, headerRowNumber, rawLastRow, keyColIndices) {
+  var totalDataRows = rawLastRow - headerRowNumber;
+  if (totalDataRows <= 0) return headerRowNumber;
+
+  var cols = [];
+  var seen = {};
+  for (var i = 0; i < (keyColIndices || []).length; i++) {
+    var idx = keyColIndices[i];
+    if (typeof idx === 'number' && idx >= 0 && !seen[idx]) {
+      seen[idx] = true;
+      cols.push(idx);
+      if (cols.length >= 3) break;
+    }
+  }
+  if (cols.length === 0) cols = [0, 1];
+
+  var highestOffset = -1;
+  for (var c = 0; c < cols.length; c++) {
+    var colNum = cols[c] + 1;
+    var vals = sheet.getRange(headerRowNumber + 1, colNum, totalDataRows, 1).getDisplayValues();
+    for (var r = vals.length - 1; r > highestOffset; r--) {
+      if (isLegacyMeaningfulCell_(vals[r][0])) {
+        highestOffset = r;
+        break;
+      }
+    }
+  }
+  return highestOffset >= 0 ? (headerRowNumber + 1 + highestOffset) : headerRowNumber;
+}
+
+function readHiddenColumnFlagsBounded_(sheet, colCount, shouldCheckHidden) {
+  var flags = [];
+  var maxHiddenCheck = shouldCheckHidden ? Math.min(colCount, 60) : 0;
+  for (var c = 0; c < colCount; c++) {
+    flags.push(c < maxHiddenCheck ? sheet.isColumnHiddenByUser(c + 1) : false);
+  }
+  return flags;
+}
+
+/**
+ * Stage 1 — Strictly Read-Only Legacy Source Workbook Discovery (Fast RPC Mode).
+ */
+function inspectLegacySource_(legacySs) {
+  var sheets = legacySs.getSheets();
+  var tabSummaries = [];
+  for (var i = 0; i < sheets.length; i++) {
+    var s = sheets[i];
+    tabSummaries.push({
+      name: s.getName(),
+      isHiddenSheet: s.isSheetHidden(),
+      maxRows: 0,
+      maxCols: 0,
+      lastRow: s.getLastRow(),
+      lastCol: s.getLastColumn(),
+      frozenRows: 0,
+      frozenCols: 0
+    });
+  }
+
+  var rfpSheet = findSheetFuzzy_(legacySs, ['RFP_Request', 'RFP Request', 'RFP']);
+  var cvOrSheet = findSheetFuzzy_(legacySs, ['CV_OR', 'CV OR', 'CVOR']);
+  var dbSheet = findSheetFuzzy_(legacySs, ['Data base', 'Database', 'Data_base', 'DB']);
+
+  function profileKeySheet_(sheet, label, options) {
+    var opts = options || {};
+    if (!sheet) {
+      return { found: false, label: label };
+    }
+    var rawLastRow = sheet.getLastRow();
+    var rawLastCol = sheet.getLastColumn();
+    if (rawLastRow === 0 || rawLastCol === 0) {
+      return { found: true, name: sheet.getName(), lastRow: rawLastRow, lastCol: rawLastCol, headers: [], columns: [], sampleRows: [] };
+    }
+    var probeCols = Math.min(rawLastCol, opts.maxProbeCols || 80);
+    var probeRows = Math.min(rawLastRow, 15);
+    var probeGrid = sheet.getRange(1, 1, probeRows, probeCols).getDisplayValues();
+    var headerRowIdx0 = detectHeaderRowIndex_(probeGrid);
+    var headerRowNumber = headerRowIdx0 + 1;
+    var effLastCol = findLegacyEffectiveLastCol_(probeGrid, probeCols);
+    var headers = (probeGrid[headerRowIdx0] || []).slice(0, effLastCol);
+    var dataStartRow = headerRowNumber + 1;
+
+    var hiddenFlags = readHiddenColumnFlagsBounded_(sheet, effLastCol, opts.checkHidden !== false);
+    var tempMap = buildLegacyHeaderMap_(headers, hiddenFlags, true);
+    var probeKeyCols = opts.keyHeaderCandidates
+      ? opts.keyHeaderCandidates.map(function (cands) { return pickLegacyColIdx_(tempMap, cands); })
+      : [0, 1];
+    var effectiveLastRow = findLegacyRealLastRow_(sheet, headerRowNumber, rawLastRow, probeKeyCols);
+    var populatedRowCount = Math.max(0, effectiveLastRow - headerRowNumber);
+    var sampleCount = Math.min(populatedRowCount, 60);
+    var sampleDisp = sampleCount > 0 ? sheet.getRange(dataStartRow, 1, sampleCount, effLastCol).getDisplayValues() : [];
+    var sampleFormulas = (sampleCount > 0 && opts.checkFormulas !== false)
+      ? sheet.getRange(dataStartRow, 1, Math.min(sampleCount, 20), effLastCol).getFormulas()
+      : [];
+
+    var columns = [];
+    var hiddenCount = 0;
+    var fillerCount = 0;
+    for (var c = 0; c < effLastCol; c++) {
+      var isHiddenCol = !!hiddenFlags[c];
+      if (isHiddenCol) hiddenCount += 1;
+      var headerText = String(headers[c] || '').trim();
+      var nonEmpty = 0;
+      var errorCount = 0;
+      var distinctMap = {};
+      var distinctList = [];
+      for (var r = 0; r < sampleDisp.length; r++) {
+        var cellVal = String(sampleDisp[r][c] || '').trim();
+        if (cellVal !== '') {
+          nonEmpty += 1;
+          if (isLegacyErrorCell_(cellVal)) errorCount += 1;
+          if (!distinctMap[cellVal] && distinctList.length < 5) {
+            distinctMap[cellVal] = true;
+            distinctList.push(cellVal);
+          }
+        }
+      }
+      var formulaHits = 0;
+      for (var f = 0; f < sampleFormulas.length; f++) {
+        if (String(sampleFormulas[f][c] || '').trim().charAt(0) === '=') {
+          formulaHits += 1;
+        }
+      }
+      var formulaRate = sampleFormulas.length > 0 ? Math.round((formulaHits / sampleFormulas.length) * 100) : 0;
+      var nonEmptyRate = sampleDisp.length > 0 ? Math.round((nonEmpty / sampleDisp.length) * 100) : 0;
+      var isLikelyFiller = isHiddenCol || (!headerText && nonEmptyRate < 10) || (headerText === '' && formulaRate >= 80);
+      if (isLikelyFiller) fillerCount += 1;
+
+      columns.push({
+        colIndex: c + 1,
+        colLetter: indexToColumnLetter_(c),
+        header: headerText || '(Blank Header)',
+        isHiddenColumn: isHiddenCol,
+        formulaRatePct: formulaRate,
+        nonEmptyRatePct: nonEmptyRate,
+        errorCellCountInSample: errorCount,
+        isLikelyFiller: isLikelyFiller,
+        sampleValues: distinctList
+      });
+    }
+
+    var previewRows = [];
+    for (var p = 0; p < Math.min(sampleDisp.length, 5); p++) {
+      var obj = { _row: dataStartRow + p };
+      for (var pc = 0; pc < effLastCol; pc++) {
+        if (columns[pc].isHiddenColumn) continue;
+        var hKey = String(headers[pc] || '').trim() || ('Col_' + indexToColumnLetter_(pc));
+        var pv = String(sampleDisp[p][pc] || '').trim();
+        if (pv !== '') obj[hKey] = pv;
+      }
+      previewRows.push(obj);
+    }
+
+    return {
+      found: true,
+      name: sheet.getName(),
+      headerRowNumber: headerRowNumber,
+      sheetLastRow: rawLastRow,
+      effectiveLastRow: effectiveLastRow,
+      populatedRows: populatedRowCount,
+      totalColumns: effLastCol,
+      hiddenColumnsCount: hiddenCount,
+      likelyFillerColumnsCount: fillerCount,
+      columns: columns,
+      sampleRows: previewRows
+    };
+  }
+
+  var rfpProfile = profileKeySheet_(rfpSheet, 'RFP_Request', {
+    maxProbeCols: 75,
+    checkHidden: true,
+    checkFormulas: true,
+    keyHeaderCandidates: [
+      ['Account_No', 'Account No', 'AccountNo', 'Account Number'],
+      ['RFP No', 'RFP_No', 'RFP #', 'RFP'],
+      ['Biller', 'Payee', 'Utility']
+    ]
+  });
+  var cvOrProfile = profileKeySheet_(cvOrSheet, 'CV_OR', {
+    maxProbeCols: 30,
+    checkHidden: true,
+    checkFormulas: true,
+    keyHeaderCandidates: [
+      ['RFP No', 'RFP_No', 'RFP #', 'RFP'],
+      ['CV No', 'CV Number', 'CV_No', 'CV']
+    ]
+  });
+  var dbProfile = profileKeySheet_(dbSheet, 'Data base', {
+    maxProbeCols: 45,
+    checkHidden: false,
+    checkFormulas: false,
+    keyHeaderCandidates: [
+      ['AccountNo', 'Account No', 'Account_No', 'Account Number'],
+      ['Biller', 'Payee', 'Provider']
+    ]
+  });
+
+  // Compute quick diagnostic counters on RFP_Request and CV_OR without writing anything
+  var rfpDiagnostics = null;
+  if (rfpSheet && rfpProfile.populatedRows > 0) {
+    var rStart = rfpProfile.headerRowNumber + 1;
+    var rHiddenFlags = rfpProfile.columns.map(function (c) { return c.isHiddenColumn; });
+    var rHeaders = rfpProfile.columns.map(function (c) { return c.header === '(Blank Header)' ? '' : c.header; });
+    var rMap = buildLegacyHeaderMap_(rHeaders, rHiddenFlags, true);
+    var idxAcc = pickLegacyColIdx_(rMap, ['Account_No', 'Account No', 'AccountNo', 'Account Number']);
+    var idxRfp = pickLegacyColIdx_(rMap, ['RFP No', 'RFP_No', 'RFP #', 'RFP']);
+    var idxTx = pickLegacyColIdx_(rMap, ['Transaction Type', 'SOA Type', 'Type', 'Bill Type']);
+    var idxBiller = pickLegacyColIdx_(rMap, ['Biller', 'Payee', 'Utility']);
+    var idxCancel = pickLegacyColIdx_(rMap, ['RFP Cancel', 'Cancel', 'Cancelled']);
+    var idxStatus = pickLegacyColIdx_(rMap, ['RFP Status', 'Status']);
+    var idxAmt = pickLegacyColIdx_(rMap, ['RFP Amount', 'Total Due', 'Amount', 'Total Amount']);
+
+    var maxDiagCol = Math.max(idxAcc, idxRfp, idxTx, idxBiller, idxCancel, idxStatus, idxAmt) + 1;
+    var rReadCols = maxDiagCol > 0 ? Math.min(maxDiagCol, rfpProfile.totalColumns) : rfpProfile.totalColumns;
+    var rData = rfpSheet.getRange(rStart, 1, rfpProfile.populatedRows, rReadCols).getDisplayValues();
+
+    var nonEmptyRows = 0;
+    var cancelledRows = 0;
+    var nonSoaFeeCandidates = 0;
+    var distinctRfps = {};
+    var distinctRfpCount = 0;
+    for (var ri = 0; ri < rData.length; ri++) {
+      var row = rData[ri];
+      var acc = getLegacyVal_(row, idxAcc);
+      var rfpNo = getLegacyVal_(row, idxRfp);
+      var amt = getLegacyVal_(row, idxAmt);
+      var bil = getLegacyVal_(row, idxBiller);
+      if (!acc && !rfpNo && !amt && !bil) continue;
+      nonEmptyRows += 1;
+      if (rfpNo) {
+        var rk = rfpNo.toLowerCase();
+        if (!distinctRfps[rk]) {
+          distinctRfps[rk] = true;
+          distinctRfpCount += 1;
+        }
+      }
+      var canc = getLegacyVal_(row, idxCancel);
+      var stat = getLegacyVal_(row, idxStatus);
+      if (canc || /cancel/i.test(stat)) {
+        cancelledRows += 1;
+      }
+      if (isLikelyNonSoaFeeRow_(acc, getLegacyVal_(row, idxTx), bil, rfpNo)) {
+        nonSoaFeeCandidates += 1;
+      }
+    }
+    rfpDiagnostics = {
+      nonEmptyDataRows: nonEmptyRows,
+      distinctRfpCount: distinctRfpCount,
+      cancelledRowCount: cancelledRows,
+      nonSoaFeeCandidateCount: nonSoaFeeCandidates,
+      mappedKeyColumns: {
+        accountNo: idxAcc >= 0 ? indexToColumnLetter_(idxAcc) + ' (' + rHeaders[idxAcc] + ')' : 'NOT FOUND',
+        rfpNo: idxRfp >= 0 ? indexToColumnLetter_(idxRfp) + ' (' + rHeaders[idxRfp] + ')' : 'NOT FOUND',
+        transactionType: idxTx >= 0 ? indexToColumnLetter_(idxTx) + ' (' + rHeaders[idxTx] + ')' : 'NOT FOUND',
+        biller: idxBiller >= 0 ? indexToColumnLetter_(idxBiller) + ' (' + rHeaders[idxBiller] + ')' : 'NOT FOUND',
+        amount: idxAmt >= 0 ? indexToColumnLetter_(idxAmt) + ' (' + rHeaders[idxAmt] + ')' : 'NOT FOUND',
+        rfpStatus: idxStatus >= 0 ? indexToColumnLetter_(idxStatus) + ' (' + rHeaders[idxStatus] + ')' : 'NOT FOUND',
+        rfpCancel: idxCancel >= 0 ? indexToColumnLetter_(idxCancel) + ' (' + rHeaders[idxCancel] + ')' : 'NOT FOUND'
+      }
+    };
+  }
+
+  var cvOrDiagnostics = null;
+  if (cvOrSheet && cvOrProfile.populatedRows > 0) {
+    var cStart = cvOrProfile.headerRowNumber + 1;
+    var cHiddenFlags = cvOrProfile.columns.map(function (c) { return c.isHiddenColumn; });
+    var cHeaders = cvOrProfile.columns.map(function (c) { return c.header === '(Blank Header)' ? '' : c.header; });
+    var cMap = buildLegacyHeaderMap_(cHeaders, cHiddenFlags, true);
+    var cIdxRfp = pickLegacyColIdx_(cMap, ['RFP No', 'RFP_No', 'RFP #', 'RFP']);
+    var cIdxCv = pickLegacyColIdx_(cMap, ['CV No', 'CV Number', 'CV_No', 'CV']);
+    var cIdxRecType = pickLegacyColIdx_(cMap, ['Receipt Type', 'OR No', 'OR Number', 'Receipt']);
+    var cIdxRecDate = pickLegacyColIdx_(cMap, ['Receipt Date', 'OR Date', 'Payment Date']);
+
+    var maxCvCol = Math.max(cIdxRfp, cIdxCv, cIdxRecType, cIdxRecDate) + 1;
+    var cReadCols = maxCvCol > 0 ? Math.min(maxCvCol, cvOrProfile.totalColumns) : cvOrProfile.totalColumns;
+    var cData = cvOrSheet.getRange(cStart, 1, cvOrProfile.populatedRows, cReadCols).getDisplayValues();
+
+    var cNonEmpty = 0;
+    var cBlankRfp = 0;
+    var cExactDupes = 0;
+    var seenExact = {};
+    var cvByRfp = {};
+    for (var ci = 0; ci < cData.length; ci++) {
+      var crow = cData[ci];
+      var crfp = getLegacyVal_(crow, cIdxRfp);
+      var ccv = getLegacyVal_(crow, cIdxCv);
+      var crec = getLegacyVal_(crow, cIdxRecType);
+      var cdt = getLegacyVal_(crow, cIdxRecDate);
+      if (!crfp && !ccv && !crec && !cdt) continue;
+      cNonEmpty += 1;
+      if (!crfp) {
+        cBlankRfp += 1;
+        continue;
+      }
+      var sig = [crfp.toLowerCase(), ccv.toLowerCase(), crec.toLowerCase(), normalizeLegacyDateIso_(cdt)].join('|');
+      if (seenExact[sig]) {
+        cExactDupes += 1;
+      } else {
+        seenExact[sig] = true;
+      }
+      var rKey = crfp.toLowerCase();
+      if (!cvByRfp[rKey]) cvByRfp[rKey] = {};
+      if (ccv) cvByRfp[rKey][ccv.toLowerCase()] = true;
+    }
+    var multiCvRfps = 0;
+    var rKeys = Object.keys(cvByRfp);
+    for (var rkIdx = 0; rkIdx < rKeys.length; rkIdx++) {
+      if (Object.keys(cvByRfp[rKeys[rkIdx]]).length > 1) {
+        multiCvRfps += 1;
+      }
+    }
+    cvOrDiagnostics = {
+      nonEmptyRows: cNonEmpty,
+      distinctRfpCount: rKeys.length,
+      exactDuplicateRows: cExactDupes,
+      blankRfpRows: cBlankRfp,
+      multiCvConflictRfps: multiCvRfps
+    };
+  }
+
+  return {
+    inspectedAt: new Date().toISOString(),
+    sourceSpreadsheetId: legacySs.getId(),
+    sourceSpreadsheetTitle: legacySs.getName(),
+    tabCount: tabSummaries.length,
+    tabs: tabSummaries,
+    rfpRequest: rfpProfile,
+    rfpDiagnostics: rfpDiagnostics,
+    cvOr: cvOrProfile,
+    cvOrDiagnostics: cvOrDiagnostics,
+    dataBase: dbProfile
+  };
+}
+
+/**
+ * Stage 2 — Dry-Run Extraction & Reconciliation into temporary staging tabs ONLY
+ * (_Stage_Migrated_Bills & _Migration_Audit_Review). Zero writes to Migrated_Bills_2025,
+ * LUT_Accnts, or any live operational tab.
+ */
+function runLegacyMigrationDryRun_(legacySs, billingSs, options) {
+  var feeMode = String((options && options.feeAllocationMode) || 'EQUAL_SPLIT').toUpperCase();
+  if (feeMode !== 'EQUAL_SPLIT' && feeMode !== 'PRIMARY_ACCOUNT') {
+    feeMode = 'EQUAL_SPLIT';
+  }
+
+  var rfpSheet = findSheetFuzzy_(legacySs, ['RFP_Request', 'RFP Request', 'RFP']);
+  if (!rfpSheet) {
+    throw new Error('Could not find RFP_Request tab in legacy workbook ' + legacySs.getId() + '.');
+  }
+  var cvOrSheet = findSheetFuzzy_(legacySs, ['CV_OR', 'CV OR', 'CVOR']);
+  var dbSheet = findSheetFuzzy_(legacySs, ['Data base', 'Database', 'Data_base', 'DB']);
+
+  var auditRows = [];
+  function pushAudit_(severity, category, legacyRow, rfpNo, accountNo, detail) {
+    auditRows.push([
+      severity,
+      category,
+      legacyRow || '',
+      rfpNo || '',
+      accountNo || '',
+      detail || ''
+    ]);
+  }
+
+  // 1. Read Database strictly READ-ONLY: A:K for account enrichment + dynamic 2026 monthly blocks for checksum
+  var dbAccountMeta = {};
+  var dbMonthlyTotals = {};
+  if (dbSheet && dbSheet.getLastRow() > 2 && dbSheet.getLastColumn() > 0) {
+    var dbLastRow = dbSheet.getLastRow();
+    var dbRawLastCol = dbSheet.getLastColumn();
+    var dbMetaCols = Math.min(dbRawLastCol, 15);
+    var dbProbe = dbSheet.getRange(1, 1, Math.min(dbLastRow, 10), dbMetaCols).getDisplayValues();
+    var dbHeaderRow0 = detectHeaderRowIndex_(dbProbe);
+    var dbHeaders = dbProbe[dbHeaderRow0] || [];
+    var dbHidden = readHiddenColumnFlagsBounded_(dbSheet, dbMetaCols, false);
+    var dbMap = buildLegacyHeaderMap_(dbHeaders, dbHidden, true);
+    var dIdxAcc = pickLegacyColIdx_(dbMap, ['Service ID No.', 'Service ID No', 'AccountNo', 'Account No', 'Account_No', 'Account Number']);
+    var dIdxBiller = pickLegacyColIdx_(dbMap, ['Provider', 'Biller', 'Payee', 'Utility']);
+    var dIdxSite = pickLegacyColIdx_(dbMap, ['Project', 'Site', 'SiteCode', 'Site Code']);
+    var dIdxDev = pickLegacyColIdx_(dbMap, ['Company Name', 'Developer', 'Company']);
+    var dbEffLast = findLegacyRealLastRow_(dbSheet, dbHeaderRow0 + 1, dbLastRow, [dIdxAcc, dIdxBiller]);
+    var dbCount = Math.max(0, dbEffLast - (dbHeaderRow0 + 1));
+    if (dbCount > 0) {
+      var dbVals = dbSheet.getRange(dbHeaderRow0 + 2, 1, dbCount, dbMetaCols).getDisplayValues();
+      for (var dr = 0; dr < dbVals.length; dr++) {
+        var dRow = dbVals[dr];
+        var dAcc = getLegacyVal_(dRow, dIdxAcc);
+        if (dAcc) {
+          var dKey = normalizeMigKey_(dAcc);
+          if (!dbAccountMeta[dKey]) {
+            dbAccountMeta[dKey] = {
+              biller: getLegacyVal_(dRow, dIdxBiller),
+              site: getLegacyVal_(dRow, dIdxSite),
+              developer: normalizeLegacyDeveloperCode_(getLegacyVal_(dRow, dIdxDev))
+            };
+          }
+        }
+      }
+
+      // Dynamically locate 2026 monthly "Amount Requested" columns across wide Database sheet (e.g. 700 cols)
+      if (dbRawLastCol > 16) {
+        var monthNames = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+        var wideStartCol = 17;
+        var wideCount = dbRawLastCol - wideStartCol + 1;
+        var headerAndFirstData = dbSheet.getRange(dbHeaderRow0 + 1, wideStartCol, 2, wideCount).getDisplayValues();
+        var wideHeaders = headerAndFirstData[0] || [];
+        var wideSample = headerAndFirstData[1] || [];
+        var currentBlockMonth = '';
+        var currentBlockIs2026 = false;
+        var amountCols2026 = [];
+        for (var wc = 0; wc < wideCount; wc++) {
+          var wh = String(wideHeaders[wc] || '').trim().toLowerCase();
+          var ws = String(wideSample[wc] || '').trim();
+          if (wh.indexOf('helper') !== -1 || /_[0-9]{4}_/.test(ws)) {
+            currentBlockIs2026 = ws.indexOf('_2026_') !== -1;
+            currentBlockMonth = '';
+            if (currentBlockIs2026) {
+              var mPart = ws.split('_')[0] || '';
+              currentBlockMonth = normalizeLegacyMonth_(mPart);
+            }
+          } else if (currentBlockIs2026 && currentBlockMonth && wh.indexOf('amount requested') !== -1) {
+            amountCols2026.push({ colNum: wideStartCol + wc, month: currentBlockMonth });
+            currentBlockIs2026 = false;
+          }
+        }
+        // Fallback if month names are directly in headers
+        if (amountCols2026.length === 0) {
+          for (var wc2 = 0; wc2 < wideCount; wc2++) {
+            var hLow = String(wideHeaders[wc2] || '').trim().toLowerCase();
+            for (var mn = 0; mn < monthNames.length; mn++) {
+              var ml = monthNames[mn].toLowerCase();
+              if (hLow === ml + ' 2026' || hLow === ml.slice(0, 3) + ' 2026') {
+                amountCols2026.push({ colNum: wideStartCol + wc2, month: monthNames[mn] });
+                break;
+              }
+            }
+          }
+        }
+        for (var aci = 0; aci < amountCols2026.length; aci++) {
+          var colVals = dbSheet.getRange(dbHeaderRow0 + 2, amountCols2026[aci].colNum, dbCount, 1).getDisplayValues();
+          var mSum = 0;
+          for (var cvi = 0; cvi < colVals.length; cvi++) {
+            var amt = parseLegacyMoney_(colVals[cvi][0]);
+            if (amt > 0) mSum += amt;
+          }
+          if (mSum > 0) {
+            var mNm = amountCols2026[aci].month;
+            dbMonthlyTotals[mNm] = (dbMonthlyTotals[mNm] || 0) + mSum;
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Read & deduplicate CV_OR lookup table (skipping cancelled CVs, capturing Check No & Receipt No, joining on Dev+RFP)
+  var cvOrByDevRfp = {};
+  var cvOrByRfp = {};
+  var cvOrStats = { totalRows: 0, duplicatesRemoved: 0, conflicts: 0, orphans: 0, cancelledSkipped: 0 };
+  if (cvOrSheet && cvOrSheet.getLastRow() > 1 && cvOrSheet.getLastColumn() > 0) {
+    var cvLastRow = cvOrSheet.getLastRow();
+    var cvRawLastCol = cvOrSheet.getLastColumn();
+    var cvProbeCols = Math.min(cvRawLastCol, 30);
+    var cvProbe = cvOrSheet.getRange(1, 1, Math.min(cvLastRow, 15), cvProbeCols).getDisplayValues();
+    var cvHeaderRow0 = detectHeaderRowIndex_(cvProbe);
+    var cvLastCol = findLegacyEffectiveLastCol_(cvProbe, cvProbeCols);
+    var cvHeaders = (cvProbe[cvHeaderRow0] || []).slice(0, cvLastCol);
+    var cvHidden = readHiddenColumnFlagsBounded_(cvOrSheet, cvLastCol, true);
+    var cvMap = buildLegacyHeaderMap_(cvHeaders, cvHidden, true);
+    var ciDev = pickLegacyColIdx_(cvMap, ['Developer', 'Company']);
+    var ciRfp = pickLegacyColIdx_(cvMap, ['RFP No', 'RFP_No', 'RFP #', 'RFP']);
+    var ciCvNo = pickLegacyColIdx_(cvMap, ['CV No', 'CV Number', 'CV_No', 'CV']);
+    var cvEffLast = findLegacyRealLastRow_(cvOrSheet, cvHeaderRow0 + 1, cvLastRow, [ciRfp, ciCvNo]);
+    var cvCount = Math.max(0, cvEffLast - (cvHeaderRow0 + 1));
+    if (cvCount > 0) {
+      var cvVals = cvOrSheet.getRange(cvHeaderRow0 + 2, 1, cvCount, cvLastCol).getDisplayValues();
+      var ciCvDate = pickLegacyColIdx_(cvMap, ['CV Date', 'CV_Date']);
+      var ciCheckNo = pickLegacyColIdx_(cvMap, ['Check No', 'Cheque No', 'Check Number', 'Cheque Number']);
+      var ciRecType = pickLegacyColIdx_(cvMap, ['Receipt Type', 'OR Type', 'Receipt']);
+      var ciRecNo = pickLegacyColIdx_(cvMap, ['Receipt No', 'OR No', 'OR Number', 'Receipt Number']);
+      var ciRecDate = pickLegacyColIdx_(cvMap, ['Receipt Date', 'OR Date', 'Payment Date']);
+      var ciDateRcvd = pickLegacyColIdx_(cvMap, ['Date Received', 'Received Date']);
+      var ciCvStatus = pickLegacyColIdx_(cvMap, ['CV Status', 'Status']);
+      var ciCvCancel = pickLegacyColIdx_(cvMap, ['CV Cancel', 'Cancel', 'Cancelled']);
+
+      var seenCvSignatures = {};
+      for (var cr = 0; cr < cvVals.length; cr++) {
+        var rowNum = cvHeaderRow0 + 2 + cr;
+        var row = cvVals[cr];
+        var cvDev = normalizeLegacyDeveloperCode_(getLegacyVal_(row, ciDev));
+        var rfpNo = getLegacyVal_(row, ciRfp);
+        var cvNo = getLegacyVal_(row, ciCvNo);
+        var cvDate = normalizeLegacyDateIso_(getLegacyVal_(row, ciCvDate));
+        var checkNo = getLegacyVal_(row, ciCheckNo);
+        var recType = getLegacyVal_(row, ciRecType);
+        var recNo = getLegacyVal_(row, ciRecNo);
+        var recDate = normalizeLegacyDateIso_(getLegacyVal_(row, ciRecDate));
+        var dateRcvd = normalizeLegacyDateIso_(getLegacyVal_(row, ciDateRcvd));
+        var cvStatus = getLegacyVal_(row, ciCvStatus);
+        var cvCancel = getLegacyVal_(row, ciCvCancel);
+
+        if (!rfpNo && !cvNo && !recType && !recNo && !recDate) continue;
+        cvOrStats.totalRows += 1;
+
+        if (cvCancel || /cancel/i.test(cvStatus)) {
+          cvOrStats.cancelledSkipped += 1;
+          pushAudit_('INFO', 'CV_OR_CANCELLED_SKIPPED', rowNum, rfpNo, '', 'Skipped cancelled CV_OR row (CV: ' + (cvNo || '—') + ', Cancel: ' + (cvCancel || cvStatus) + ')');
+          continue;
+        }
+
+        if (!rfpNo) {
+          cvOrStats.orphans += 1;
+          pushAudit_('WARN', 'ORPHAN_CV_OR', rowNum, '', '', 'CV_OR row has blank RFP No (CV: ' + cvNo + ', Receipt: ' + recType + ' ' + recNo + ')');
+          continue;
+        }
+
+        var rKey = rfpNo.trim().toLowerCase();
+        var devRfpKey = cvDev ? (cvDev.toLowerCase() + '|' + rKey) : rKey;
+        var sig = [devRfpKey, cvNo.toLowerCase(), cvDate, checkNo.toLowerCase(), recType.toLowerCase(), recNo.toLowerCase(), recDate].join('|');
+        if (seenCvSignatures[sig]) {
+          cvOrStats.duplicatesRemoved += 1;
+          if (cvOrByDevRfp[devRfpKey]) cvOrByDevRfp[devRfpKey].hadDuplicate = true;
+          pushAudit_('INFO', 'CV_OR_DUPLICATE_CLEANED', rowNum, rfpNo, '', 'Removed exact duplicate CV_OR entry (CV: ' + cvNo + ', Receipt: ' + recType + ' ' + recNo + ')');
+          continue;
+        }
+        seenCvSignatures[sig] = true;
+
+        if (!cvOrByDevRfp[devRfpKey]) {
+          cvOrByDevRfp[devRfpKey] = {
+            developer: cvDev,
+            rfpNo: rfpNo,
+            cvNumbers: {},
+            checkNumbers: {},
+            cvNo: '',
+            cvDate: '',
+            dateReceived: '',
+            latestReceiptDate: '',
+            receipts: [],
+            hadDuplicate: false,
+            hasConflict: false,
+            matchedToRfp: false
+          };
+        }
+        var bucket = cvOrByDevRfp[devRfpKey];
+        if (!cvOrByRfp[rKey]) cvOrByRfp[rKey] = bucket;
+        if (cvNo) {
+          bucket.cvNumbers[cvNo.toLowerCase()] = cvNo;
+          if (!bucket.cvNo) bucket.cvNo = cvNo;
+        }
+        if (checkNo) bucket.checkNumbers[checkNo.toLowerCase()] = checkNo;
+        if (cvDate && (!bucket.cvDate || cvDate > bucket.cvDate)) bucket.cvDate = cvDate;
+        if (dateRcvd && (!bucket.dateReceived || dateRcvd > bucket.dateReceived)) bucket.dateReceived = dateRcvd;
+        if (recDate && (!bucket.latestReceiptDate || recDate > bucket.latestReceiptDate)) bucket.latestReceiptDate = recDate;
+        if (recType || recNo || recDate || checkNo) {
+          bucket.receipts.push({
+            receiptType: recType || (recNo ? 'OR' : (checkNo ? 'Check' : 'Receipt')),
+            receiptNo: recNo,
+            checkNo: checkNo,
+            receiptDate: recDate
+          });
+        }
+      }
+
+      var bKeys = Object.keys(cvOrByDevRfp);
+      for (var bk = 0; bk < bKeys.length; bk++) {
+        var bObj = cvOrByDevRfp[bKeys[bk]];
+        var distinctCvs = Object.keys(bObj.cvNumbers);
+        if (distinctCvs.length > 1) {
+          bObj.hasConflict = true;
+          cvOrStats.conflicts += 1;
+          var cvList = distinctCvs.map(function (k) { return bObj.cvNumbers[k]; }).join(', ');
+          bObj.cvNo = cvList;
+          pushAudit_('ERROR', 'CV_OR_MULTI_CV_CONFLICT', '', bObj.rfpNo, '', 'Multiple distinct active CV numbers found for same Developer+RFP in CV_OR: ' + cvList);
+        }
+      }
+    }
+  }
+
+  // 3. Read RFP_Request evaluated values + Link URLs (preserving hidden Payee/CV columns, skipping helper/filler cols)
+  var rLastRow = rfpSheet.getLastRow();
+  var rRawLastCol = rfpSheet.getLastColumn();
+  var rProbeCols = Math.min(rRawLastCol, 75);
+  var rProbe = rfpSheet.getRange(1, 1, Math.min(rLastRow, 15), rProbeCols).getDisplayValues();
+  var rHeaderRow0 = detectHeaderRowIndex_(rProbe);
+  var rLastCol = findLegacyEffectiveLastCol_(rProbe, rProbeCols);
+  var rHeaders = (rProbe[rHeaderRow0] || []).slice(0, rLastCol);
+  var rHidden = readHiddenColumnFlagsBounded_(rfpSheet, rLastCol, true);
+  var rMap = buildLegacyHeaderMap_(rHeaders, rHidden, true);
+
+  var idxReqId = pickLegacyColIdx_(rMap, ['Request ID', 'SOA ID', 'SOA_ID', 'Ref ID']);
+  var idxAcc = pickLegacyColIdx_(rMap, ['Account Number', 'Account_No', 'Account No', 'AccountNo']);
+  var idxYear = pickLegacyColIdx_(rMap, ['Year', 'Bill Year', 'Billing Year']);
+  var idxMonth = pickLegacyColIdx_(rMap, ['Month', 'Bill Month', 'Billing Month']);
+  var idxTxType = pickLegacyColIdx_(rMap, ['Transaction Type', 'SOA Type', 'Bill Type', 'Type']);
+  var idxBiller = pickLegacyColIdx_(rMap, ['Payee', 'Biller', 'Utility', 'Provider']);
+  var idxSite = pickLegacyColIdx_(rMap, ['Site', 'SiteCode', 'Site Code']);
+  var idxDev = pickLegacyColIdx_(rMap, ['Developer', 'Dev_Helper', 'Company']);
+  var idxSub = pickLegacyColIdx_(rMap, ['Date Submitted', 'Submitted', 'Submitted At']);
+  var idxLink = pickLegacyColIdx_(rMap, ['Link', 'Drive Folder Link', 'SOA Link', 'Attachment']);
+  var idxFrom = pickLegacyColIdx_(rMap, ['Date From', 'Cycle From', 'From']);
+  var idxTo = pickLegacyColIdx_(rMap, ['Date To', 'Cycle To', 'To']);
+  var idxDue = pickLegacyColIdx_(rMap, ['Due Date', 'AI Due Date']);
+  var idxCons = pickLegacyColIdx_(rMap, ['Consumption', 'Usage', 'kWh']);
+  var idxPayType = pickLegacyColIdx_(rMap, ['Pay Type', 'Payment Type', 'Mode', 'RFP Type']);
+  var idxRfpNo = pickLegacyColIdx_(rMap, ['RFP No', 'RFP_No', 'RFP #', 'RFP']);
+  var idxRfpDate = pickLegacyColIdx_(rMap, ['RFP Date', 'RFP_Date']);
+  var idxRfpAmt = pickLegacyColIdx_(rMap, ['RFP Amount', 'Total Due', 'Amount', 'Total Amount']);
+  var idxRfpCancel = pickLegacyColIdx_(rMap, ['RFP Cancel', 'Cancel', 'Cancelled']);
+  var idxRfpStatus = pickLegacyColIdx_(rMap, ['RFP Status', 'Status']);
+  var idxCvNo = pickLegacyColIdx_(rMap, ['CV Number', 'CV No', 'CV_No']);
+  var idxCvDate = pickLegacyColIdx_(rMap, ['CV Date', 'CV_Date']);
+  var idxDateRcvd = pickLegacyColIdx_(rMap, ['Date Received', 'Received Date']);
+  var idxPayDate = pickLegacyColIdx_(rMap, ['Payment Date', 'Paid Date']);
+  var idxEbank = pickLegacyColIdx_(rMap, ['Expected Ebanking', 'EBanking', 'E-Banking']);
+  var idxPrfReplenish = pickLegacyColIdx_(rMap, ['Expected PRF Replenish', 'PRF Replenish']);
+
+  var rEffLast = findLegacyRealLastRow_(rfpSheet, rHeaderRow0 + 1, rLastRow, [idxAcc, idxRfpNo, idxBiller]);
+  var rCount = Math.max(0, rEffLast - (rHeaderRow0 + 1));
+
+  var rVals = rCount > 0 ? rfpSheet.getRange(rHeaderRow0 + 2, 1, rCount, rLastCol).getDisplayValues() : [];
+  var linkUrls = rCount > 0 ? extractLinkColumnUrls_(rfpSheet, rHeaderRow0 + 2, rCount, idxLink) : {};
+
+  var regularItems = [];
+  var nonSoaFeeItems = [];
+  var regularByDevRfp = {};
+  var regularByRfp = {};
+
+  for (var i = 0; i < rVals.length; i++) {
+    var rowNum = rHeaderRow0 + 2 + i;
+    var row = rVals[i];
+    var accountNo = getLegacyVal_(row, idxAcc);
+    var rfpNo = getLegacyVal_(row, idxRfpNo);
+    var biller = getLegacyVal_(row, idxBiller);
+    var rawAmt = getLegacyVal_(row, idxRfpAmt);
+    var amountNum = parseLegacyMoney_(rawAmt);
+    if (!accountNo && !rfpNo && !biller && amountNum === 0) continue;
+
+    var year = getLegacyVal_(row, idxYear) || '2026';
+    var month = normalizeLegacyMonth_(getLegacyVal_(row, idxMonth));
+    var rawLegacyType = getLegacyVal_(row, idxTxType);
+    var site = getLegacyVal_(row, idxSite);
+    var developer = normalizeLegacyDeveloperCode_(getLegacyVal_(row, idxDev));
+    var rfpCancel = getLegacyVal_(row, idxRfpCancel);
+    var rfpStatus = getLegacyVal_(row, idxRfpStatus);
+    var prfReplenish = normalizeLegacyDateIso_(getLegacyVal_(row, idxPrfReplenish));
+    var isCancelled = Boolean(rfpCancel) || /cancel/i.test(rfpStatus);
+
+    // Optional read-only enrichment from Database (A:K) if site/biller/developer is blank
+    if (accountNo) {
+      var meta = dbAccountMeta[normalizeMigKey_(accountNo)];
+      if (meta) {
+        if (!biller && meta.biller) biller = meta.biller;
+        if (!site && meta.site) site = meta.site;
+        if (!developer && meta.developer) developer = meta.developer;
+      }
+    }
+
+    var noteParts = [];
+    if (rawLegacyType && /(electricity|water|streetlight|amenity|company\s*use)/i.test(rawLegacyType)) {
+      noteParts.push('Category: ' + rawLegacyType);
+    }
+    if (prfReplenish) {
+      noteParts.push('PRF Replenish: ' + prfReplenish);
+    }
+
+    var item = {
+      legacyRow: rowNum,
+      migrationStatus: isCancelled ? 'Cancelled' : 'Proceeded',
+      feeAllocationMode: '',
+      cvMatchQuality: 'Unmatched',
+      migrationNotes: noteParts.join(' | '),
+      referenceId: getLegacyVal_(row, idxReqId) || ('MIG-ROW-' + rowNum),
+      accountNo: accountNo,
+      year: year,
+      month: month,
+      transactionType: normalizeRegularLegacyTxType_(rawLegacyType),
+      biller: biller,
+      site: site,
+      developer: developer,
+      dateSubmitted: normalizeLegacyDateIso_(getLegacyVal_(row, idxSub)),
+      dateFrom: normalizeLegacyDateIso_(getLegacyVal_(row, idxFrom)),
+      dateTo: normalizeLegacyDateIso_(getLegacyVal_(row, idxTo)),
+      dueDate: normalizeLegacyDateIso_(getLegacyVal_(row, idxDue)),
+      consumption: getLegacyVal_(row, idxCons),
+      amountNum: amountNum,
+      link: linkUrls[i] || '',
+      payType: getLegacyVal_(row, idxPayType),
+      rfpNo: rfpNo,
+      rfpDate: normalizeLegacyDateIso_(getLegacyVal_(row, idxRfpDate)),
+      rfpStatus: rfpStatus || (isCancelled ? 'Cancelled' : ''),
+      rfpCancel: rfpCancel,
+      expectedEbanking: getLegacyVal_(row, idxEbank),
+      cvNumber: getLegacyVal_(row, idxCvNo),
+      cvDate: normalizeLegacyDateIso_(getLegacyVal_(row, idxCvDate)),
+      dateReceived: normalizeLegacyDateIso_(getLegacyVal_(row, idxDateRcvd)),
+      paymentDate: normalizeLegacyDateIso_(getLegacyVal_(row, idxPayDate)),
+      orSummary: '',
+      orCount: 0,
+      receiptTypes: '',
+      isCancelled: isCancelled
+    };
+
+    if (isLikelyNonSoaFeeRow_(accountNo, rawLegacyType, biller, rfpNo)) {
+      item.transactionType = normalizeLegacyFeeType_(rawLegacyType, accountNo, biller);
+      nonSoaFeeItems.push(item);
+    } else {
+      regularItems.push(item);
+      if (rfpNo && !isCancelled) {
+        var rKey = rfpNo.toLowerCase();
+        var drKey = developer ? (developer.toLowerCase() + '|' + rKey) : rKey;
+        if (!regularByDevRfp[drKey]) regularByDevRfp[drKey] = [];
+        regularByDevRfp[drKey].push(item);
+        if (!regularByRfp[rKey]) regularByRfp[rKey] = [];
+        regularByRfp[rKey].push(item);
+      }
+    }
+  }
+
+  // 4. Allocate Non-SOA RFP-level extra charges onto real account(s) in the same Developer+RFP (fallback RFP)
+  var allocatedFeeRows = [];
+  var feeStats = { sourceFeeRows: nonSoaFeeItems.length, generatedFeeRows: 0, orphanFeeRows: 0 };
+  for (var fi = 0; fi < nonSoaFeeItems.length; fi++) {
+    var fee = nonSoaFeeItems[fi];
+    var fRfpKey = fee.rfpNo ? fee.rfpNo.toLowerCase() : '';
+    var fDevRfpKey = (fee.developer && fRfpKey) ? (fee.developer.toLowerCase() + '|' + fRfpKey) : fRfpKey;
+    var targets = fRfpKey
+      ? (regularByDevRfp[fDevRfpKey] || regularByRfp[fRfpKey] || [])
+      : [];
+    if (targets.length === 0) {
+      fee.migrationStatus = fee.isCancelled ? 'Cancelled' : 'Needs_Review';
+      fee.feeAllocationMode = feeMode;
+      var orphanNote = 'Non-SOA extra charge has no matching utility account in RFP ' + (fee.rfpNo || '(blank)') + ' — assign account manually.';
+      fee.migrationNotes = fee.migrationNotes ? (fee.migrationNotes + ' | ' + orphanNote) : orphanNote;
+      allocatedFeeRows.push(fee);
+      feeStats.orphanFeeRows += 1;
+      pushAudit_('WARN', 'FEE_NO_TARGET_ACCOUNT', fee.legacyRow, fee.rfpNo, fee.accountNo, orphanNote + ' (Amount: ₱' + formatLegacyMoney_(fee.amountNum) + ')');
+      continue;
+    }
+
+    if (feeMode === 'PRIMARY_ACCOUNT' || targets.length === 1) {
+      var primary = targets[0];
+      var cloneP = JSON.parse(JSON.stringify(fee));
+      cloneP.accountNo = primary.accountNo;
+      cloneP.site = cloneP.site || primary.site;
+      cloneP.developer = cloneP.developer || primary.developer;
+      cloneP.biller = cloneP.biller || primary.biller;
+      cloneP.year = cloneP.year || primary.year;
+      cloneP.month = cloneP.month || primary.month;
+      cloneP.feeAllocationMode = feeMode;
+      var allocPNote = 'Assigned full ₱' + formatLegacyMoney_(fee.amountNum) + ' RFP-level ' + fee.transactionType + ' to primary RFP account (Legacy Row #' + fee.legacyRow + ').';
+      cloneP.migrationNotes = cloneP.migrationNotes ? (cloneP.migrationNotes + ' | ' + allocPNote) : allocPNote;
+      allocatedFeeRows.push(cloneP);
+      feeStats.generatedFeeRows += 1;
+      pushAudit_('INFO', 'FEE_ALLOCATED_PRIMARY', fee.legacyRow, fee.rfpNo, primary.accountNo, allocPNote);
+    } else {
+      // EQUAL_SPLIT with centavo-exact remainder on the last line
+      var totalCents = Math.round(fee.amountNum * 100);
+      var baseCents = Math.floor(totalCents / targets.length);
+      var remCents = totalCents - baseCents * targets.length;
+      for (var ti = 0; ti < targets.length; ti++) {
+        var tgt = targets[ti];
+        var shareCents = baseCents + (ti === targets.length - 1 ? remCents : 0);
+        var cloneE = JSON.parse(JSON.stringify(fee));
+        cloneE.referenceId = fee.referenceId + '-S' + (ti + 1);
+        cloneE.accountNo = tgt.accountNo;
+        cloneE.site = cloneE.site || tgt.site;
+        cloneE.developer = cloneE.developer || tgt.developer;
+        cloneE.biller = cloneE.biller || tgt.biller;
+        cloneE.year = cloneE.year || tgt.year;
+        cloneE.month = cloneE.month || tgt.month;
+        cloneE.amountNum = shareCents / 100;
+        cloneE.feeAllocationMode = 'EQUAL_SPLIT';
+        var allocENote = 'Allocated ' + (ti + 1) + '/' + targets.length + ' (₱' + formatLegacyMoney_(shareCents / 100) + ' of ₱' + formatLegacyMoney_(fee.amountNum) + ') RFP-level ' + fee.transactionType + ' (Legacy Row #' + fee.legacyRow + ').';
+        cloneE.migrationNotes = cloneE.migrationNotes ? (cloneE.migrationNotes + ' | ' + allocENote) : allocENote;
+        allocatedFeeRows.push(cloneE);
+        feeStats.generatedFeeRows += 1;
+      }
+      pushAudit_('INFO', 'FEE_ALLOCATED_EQUAL_SPLIT', fee.legacyRow, fee.rfpNo, targets.length + ' accts', 'Split ₱' + formatLegacyMoney_(fee.amountNum) + ' ' + fee.transactionType + ' equally across ' + targets.length + ' SOAs.');
+    }
+  }
+
+  var allItems = regularItems.concat(allocatedFeeRows);
+
+  // 5. Flatten CV_OR directly onto every migrated item (Developer+RFP join first, RFP fallback; zero runtime lookups)
+  var cvMatchedRows = 0;
+  for (var ai = 0; ai < allItems.length; ai++) {
+    var it = allItems[ai];
+    var itRfpKey = it.rfpNo ? it.rfpNo.toLowerCase() : '';
+    var itDevRfpKey = (it.developer && itRfpKey) ? (it.developer.toLowerCase() + '|' + itRfpKey) : itRfpKey;
+    var cvBucket = itRfpKey
+      ? (cvOrByDevRfp[itDevRfpKey] || cvOrByRfp[itRfpKey] || null)
+      : null;
+    if (cvBucket && !it.isCancelled) {
+      cvBucket.matchedToRfp = true;
+      cvMatchedRows += 1;
+      if (cvBucket.cvNo) it.cvNumber = cvBucket.cvNo;
+      if (cvBucket.cvDate) it.cvDate = cvBucket.cvDate;
+      if (cvBucket.dateReceived) it.dateReceived = cvBucket.dateReceived;
+      if (cvBucket.latestReceiptDate && !it.paymentDate) it.paymentDate = cvBucket.latestReceiptDate;
+      it.orCount = cvBucket.receipts.length;
+      if (cvBucket.receipts.length > 0) {
+        it.orSummary = cvBucket.receipts.map(function (r) {
+          var parts = [];
+          parts.push(r.receiptType + (r.receiptNo ? (' #' + r.receiptNo) : ''));
+          if (r.receiptDate) parts.push('(' + r.receiptDate + ')');
+          if (r.checkNo) parts.push('Chk #' + r.checkNo);
+          return parts.join(' ');
+        }).join('; ');
+        var uniqTypes = {};
+        var typeList = [];
+        for (var rt = 0; rt < cvBucket.receipts.length; rt++) {
+          var tVal = cvBucket.receipts[rt].receiptType;
+          if (tVal && !uniqTypes[tVal]) {
+            uniqTypes[tVal] = true;
+            typeList.push(tVal);
+          }
+        }
+        it.receiptTypes = typeList.join(', ');
+      }
+      if (cvBucket.hasConflict) {
+        it.cvMatchQuality = 'Conflict_Review';
+      } else if (cvBucket.hadDuplicate) {
+        it.cvMatchQuality = 'Duplicate_Cleaned';
+      } else if (cvBucket.receipts.length > 1) {
+        it.cvMatchQuality = 'Merged_Multi_OR';
+      } else {
+        it.cvMatchQuality = 'Exact';
+      }
+      if (!it.rfpStatus) {
+        it.rfpStatus = it.orCount > 0 ? 'Paid' : (it.cvNumber ? 'CV Released' : 'Migrated');
+      }
+    } else if (it.isCancelled) {
+      it.cvMatchQuality = cvBucket ? 'Cancelled_With_CV' : 'Cancelled_No_CV';
+    } else if (it.cvNumber || it.paymentDate) {
+      it.cvMatchQuality = 'From_RFP_Row_Only';
+    } else {
+      it.cvMatchQuality = 'Unmatched';
+    }
+  }
+
+  // Flag orphan CV_OR RFPs that did not match any active row in RFP_Request
+  var allCvKeys = Object.keys(cvOrByDevRfp);
+  var orphanRfpCvCount = 0;
+  for (var ok = 0; ok < allCvKeys.length; ok++) {
+    var cvb = cvOrByDevRfp[allCvKeys[ok]];
+    if (!cvb.matchedToRfp) {
+      orphanRfpCvCount += 1;
+      pushAudit_('WARN', 'CV_OR_UNMATCHED_RFP', '', cvb.rfpNo, '', 'CV_OR entry (Dev: ' + (cvb.developer || '—') + ', CV: ' + (cvb.cvNo || '—') + ') did not match any active RFP No in RFP_Request.');
+    }
+  }
+
+  // 6. Detect Duplicate_Superseded active rows (same AccountNo + Year + Month + TransactionType)
+  var activeGroups = {};
+  for (var di = 0; di < allItems.length; di++) {
+    var dItem = allItems[di];
+    if (dItem.isCancelled || dItem.migrationStatus === 'Needs_Review' || !dItem.accountNo) continue;
+    var dupKey = [normalizeMigKey_(dItem.accountNo), dItem.year, dItem.month.toLowerCase(), dItem.transactionType.toLowerCase()].join('|');
+    if (!activeGroups[dupKey]) activeGroups[dupKey] = [];
+    activeGroups[dupKey].push(dItem);
+  }
+  var duplicateSupersededCount = 0;
+  var dupKeys = Object.keys(activeGroups);
+  for (var dk = 0; dk < dupKeys.length; dk++) {
+    var grp = activeGroups[dupKeys[dk]];
+    if (grp.length <= 1) continue;
+    // Winner: prefer row with ORs/Paid -> CV -> highest legacyRow
+    grp.sort(function (a, b) {
+      var scoreA = (a.orCount > 0 ? 4 : 0) + (a.cvNumber ? 2 : 0) + (/paid/i.test(a.rfpStatus) ? 1 : 0);
+      var scoreB = (b.orCount > 0 ? 4 : 0) + (b.cvNumber ? 2 : 0) + (/paid/i.test(b.rfpStatus) ? 1 : 0);
+      if (scoreB !== scoreA) return scoreB - scoreA;
+      return b.legacyRow - a.legacyRow;
+    });
+    var winner = grp[0];
+    for (var gi = 1; gi < grp.length; gi++) {
+      var loser = grp[gi];
+      loser.migrationStatus = 'Duplicate_Superseded';
+      loser.migrationNotes = (loser.migrationNotes ? loser.migrationNotes + ' | ' : '') +
+        'Superseded by Legacy Row #' + winner.legacyRow + ' (RFP ' + (winner.rfpNo || '—') + ').';
+      duplicateSupersededCount += 1;
+      pushAudit_('WARN', 'DUPLICATE_SUPERSEDED', loser.legacyRow, loser.rfpNo, loser.accountNo, loser.migrationNotes);
+    }
+  }
+
+  // 7. Monthly checksum reconciliation against Data base (read-only)
+  var migratedMonthlyTotals = {};
+  var activeCount = 0;
+  var cancelledCount = 0;
+  var needsReviewCount = 0;
+  for (var si = 0; si < allItems.length; si++) {
+    var sIt = allItems[si];
+    if (sIt.migrationStatus === 'Proceeded') {
+      activeCount += 1;
+      if (sIt.month) {
+        migratedMonthlyTotals[sIt.month] = (migratedMonthlyTotals[sIt.month] || 0) + sIt.amountNum;
+      }
+    } else if (sIt.migrationStatus === 'Cancelled') {
+      cancelledCount += 1;
+    } else if (sIt.migrationStatus === 'Needs_Review') {
+      needsReviewCount += 1;
+    }
+  }
+
+  var monthCheckNames = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+  var reconciliationSummary = [];
+  for (var mri = 0; mri < monthCheckNames.length; mri++) {
+    var mLbl = monthCheckNames[mri];
+    var migTot = migratedMonthlyTotals[mLbl] || 0;
+    var dbTot = dbMonthlyTotals[mLbl] || 0;
+    if (migTot > 0 || dbTot > 0) {
+      var diff = migTot - dbTot;
+      reconciliationSummary.push({
+        month: mLbl,
+        migratedActiveTotal: Number(migTot.toFixed(2)),
+        dataBaseSummaryTotal: Number(dbTot.toFixed(2)),
+        variance: Number(diff.toFixed(2))
+      });
+      if (dbTot > 0 && Math.abs(diff) > 0.05) {
+        pushAudit_('INFO', 'MONTHLY_CHECKSUM_VARIANCE', '', mLbl, '', 'Migrated Active ₱' + formatLegacyMoney_(migTot) + ' vs Data base Summary ₱' + formatLegacyMoney_(dbTot) + ' (Diff: ₱' + formatLegacyMoney_(diff) + ')');
+      }
+    }
+  }
+
+  // 8. Write temporary staging sheets ONLY (_Stage_Migrated_Bills & _Migration_Audit_Review)
+  var stageRows = [MIGRATED_ARCHIVE_HEADERS];
+  for (var wi = 0; wi < allItems.length; wi++) {
+    var w = allItems[wi];
+    stageRows.push([
+      w.legacyRow,
+      sanitizeTypedCell_(w.migrationStatus),
+      sanitizeTypedCell_(w.feeAllocationMode),
+      sanitizeTypedCell_(w.cvMatchQuality),
+      sanitizeTypedCell_(w.migrationNotes),
+      sanitizeTypedCell_(w.referenceId),
+      sanitizeTypedCell_(w.accountNo),
+      sanitizeTypedCell_(w.year),
+      sanitizeTypedCell_(w.month),
+      sanitizeTypedCell_(w.transactionType),
+      sanitizeTypedCell_(w.biller),
+      sanitizeTypedCell_(w.site),
+      sanitizeTypedCell_(w.developer),
+      sanitizeTypedCell_(w.dateSubmitted),
+      sanitizeTypedCell_(w.dateFrom),
+      sanitizeTypedCell_(w.dateTo),
+      sanitizeTypedCell_(w.dueDate),
+      sanitizeTypedCell_(w.consumption),
+      Number(w.amountNum.toFixed(2)),
+      sanitizeTypedCell_(w.link),
+      sanitizeTypedCell_(w.payType),
+      sanitizeTypedCell_(w.rfpNo),
+      sanitizeTypedCell_(w.rfpDate),
+      Number(w.amountNum.toFixed(2)),
+      sanitizeTypedCell_(w.rfpStatus),
+      sanitizeTypedCell_(w.rfpCancel),
+      sanitizeTypedCell_(w.expectedEbanking),
+      sanitizeTypedCell_(w.cvNumber),
+      sanitizeTypedCell_(w.cvDate),
+      sanitizeTypedCell_(w.dateReceived),
+      sanitizeTypedCell_(w.paymentDate),
+      sanitizeTypedCell_(w.orSummary),
+      w.orCount,
+      sanitizeTypedCell_(w.receiptTypes)
+    ]);
+  }
+
+  var stageSheet = billingSs.getSheetByName(MIGRATION_STAGE_BILLS_SHEET);
+  if (!stageSheet) {
+    stageSheet = billingSs.insertSheet(MIGRATION_STAGE_BILLS_SHEET);
+  } else {
+    stageSheet.clearContents();
+  }
+  stageSheet.getRange(1, 1, stageRows.length, MIGRATED_ARCHIVE_HEADERS.length).setValues(stageRows);
+
+  var auditHeader = ['Severity', 'Category', 'Legacy Row', 'RFP No', 'Account No', 'Details'];
+  var auditSheet = billingSs.getSheetByName(MIGRATION_AUDIT_REVIEW_SHEET);
+  if (!auditSheet) {
+    auditSheet = billingSs.insertSheet(MIGRATION_AUDIT_REVIEW_SHEET);
+  } else {
+    auditSheet.clearContents();
+  }
+  var allAuditRows = [auditHeader].concat(
+    auditRows.map(function (r) {
+      return r.map(sanitizeTypedCell_);
+    })
+  );
+  auditSheet.getRange(1, 1, allAuditRows.length, auditHeader.length).setValues(allAuditRows);
+
+  return {
+    dryRunCompletedAt: new Date().toISOString(),
+    feeAllocationMode: feeMode,
+    stageSheetName: MIGRATION_STAGE_BILLS_SHEET,
+    auditSheetName: MIGRATION_AUDIT_REVIEW_SHEET,
+    totalStagedRows: allItems.length,
+    proceededRows: activeCount,
+    cancelledRows: cancelledCount,
+    duplicateSupersededRows: duplicateSupersededCount,
+    needsReviewRows: needsReviewCount,
+    cvOrMatchedRows: cvMatchedRows,
+    cvOrStats: cvOrStats,
+    orphanCvOrRfps: orphanRfpCvCount,
+    feeStats: feeStats,
+    auditFindingCount: auditRows.length,
+    monthlyReconciliation: reconciliationSummary
+  };
+}
+
+/**
+ * Stage 4 — Atomic Commit with Automatic Rollback Safeguard.
+ * Promotes verified _Stage_Migrated_Bills into Migrated_Bills_2025 ONLY.
+ * If ANY error or row-count mismatch occurs, clears partial writes from Migrated_Bills_2025
+ * while leaving _Stage_Migrated_Bills intact.
+ */
+function commitLegacyMigration_(billingSs, auditMeta) {
+  var stageSheet = billingSs.getSheetByName(MIGRATION_STAGE_BILLS_SHEET);
+  if (!stageSheet || stageSheet.getLastRow() < 2) {
+    throw new Error('No staged rows found in ' + MIGRATION_STAGE_BILLS_SHEET + '. Run Dry-Run Staging first.');
+  }
+
+  var stageLastRow = stageSheet.getLastRow();
+  var stageLastCol = stageSheet.getLastColumn();
+  var stageValues = stageSheet.getRange(1, 1, stageLastRow, stageLastCol).getValues();
+
+  var archiveSheet = billingSs.getSheetByName(MIGRATED_ARCHIVE_SHEET);
+  if (!archiveSheet) {
+    archiveSheet = billingSs.insertSheet(MIGRATED_ARCHIVE_SHEET);
+  }
+
+  try {
+    archiveSheet.clearContents();
+    archiveSheet.getRange(1, 1, stageValues.length, stageLastCol).setValues(stageValues);
+    SpreadsheetApp.flush();
+
+    var verifiedLastRow = archiveSheet.getLastRow();
+    if (verifiedLastRow !== stageValues.length) {
+      throw new Error('Row count verification failed (expected ' + stageValues.length + ', found ' + verifiedLastRow + ').');
+    }
+  } catch (commitErr) {
+    // AUTOMATIC FAIL-SAFE ROLLBACK: never leave partial/corrupt data in Migrated_Bills_2025
+    try {
+      archiveSheet.clearContents();
+      SpreadsheetApp.flush();
+      invalidateCachedTabPayload_(billingSs.getId(), MIGRATED_ARCHIVE_SHEET);
+    } catch (_) {}
+    throw new Error('Commit failed and was automatically rolled back cleanly (Migrated_Bills_2025 cleared; staging tab preserved): ' + (commitErr && commitErr.message ? commitErr.message : String(commitErr)));
+  }
+
+  invalidateCachedTabPayload_(billingSs.getId(), MIGRATED_ARCHIVE_SHEET);
+
+  var committedDataRows = stageValues.length - 1;
+  var warnAudit = appendAuditLogsSafe_([
+    buildAuditEntry_({
+      auditMeta: auditMeta || {},
+      dbScope: 'billing_db',
+      sheetName: MIGRATED_ARCHIVE_SHEET,
+      actionType: 'BATCH_CREATE',
+      recordKey: 'MIGRATION_COMMIT',
+      targetRowIndex: 2,
+      summary: 'Committed ' + committedDataRows + ' flat historical rows into ' + MIGRATED_ARCHIVE_SHEET,
+      beforeObj: null,
+      afterObj: { committedRows: committedDataRows, sourceSpreadsheetId: LEGACY_MIGRATION_SPREADSHEET_ID }
+    })
+  ]);
+
+  var res = {
+    committed: true,
+    archiveSheetName: MIGRATED_ARCHIVE_SHEET,
+    committedRows: committedDataRows,
+    committedAt: new Date().toISOString()
+  };
+  if (warnAudit) res.auditWarning = warnAudit;
+  return res;
+}
+
+/**
+ * SAFEGUARD — Strictly Isolated Emergency Wipe for Migrated Archive ONLY.
+ * Hard-pinned to MIGRATED_ARCHIVE_SHEET (Migrated_Bills_2025) and optional staging tabs.
+ * Never deletes the tab itself (prevents #REF!), never touches any live tab or LUT_Accnts,
+ * invalidates the 300s lookup cache immediately, and logs the reset in Audit_Change_Log.
+ */
+function clearMigratedArchiveSafe_(billingSs, includeStaging, auditMeta) {
+  var archiveSheet = billingSs.getSheetByName(MIGRATED_ARCHIVE_SHEET);
+  var clearedRows = 0;
+  if (archiveSheet) {
+    var existingLastRow = archiveSheet.getLastRow();
+    clearedRows = Math.max(0, existingLastRow - 1);
+    archiveSheet.clearContents();
+  }
+
+  var removedStagingTabs = [];
+  if (includeStaging) {
+    var stageNames = [MIGRATION_STAGE_BILLS_SHEET, MIGRATION_AUDIT_REVIEW_SHEET];
+    for (var i = 0; i < stageNames.length; i++) {
+      var st = billingSs.getSheetByName(stageNames[i]);
+      if (st) {
+        billingSs.deleteSheet(st);
+        removedStagingTabs.push(stageNames[i]);
+      }
+    }
+  }
+
+  SpreadsheetApp.flush();
+  invalidateCachedTabPayload_(billingSs.getId(), MIGRATED_ARCHIVE_SHEET);
+
+  var warnAudit = appendAuditLogsSafe_([
+    buildAuditEntry_({
+      auditMeta: auditMeta || {},
+      dbScope: 'billing_db',
+      sheetName: MIGRATED_ARCHIVE_SHEET,
+      actionType: 'DELETE',
+      recordKey: 'MIGRATION_RESET',
+      targetRowIndex: 1,
+      summary: 'Emergency wiped ' + clearedRows + ' rows strictly from ' + MIGRATED_ARCHIVE_SHEET + (removedStagingTabs.length ? (' (+ removed staging: ' + removedStagingTabs.join(', ') + ')') : ''),
+      beforeObj: { previousDataRows: clearedRows },
+      afterObj: { remainingRows: 0, removedStagingTabs: removedStagingTabs }
+    })
+  ]);
+
+  var out = {
+    cleared: true,
+    archiveSheetName: MIGRATED_ARCHIVE_SHEET,
+    clearedRows: clearedRows,
+    removedStagingTabs: removedStagingTabs,
+    clearedAt: new Date().toISOString()
+  };
+  if (warnAudit) out.auditWarning = warnAudit;
+  return out;
 }
 
 function jsonResponse_(payload) {

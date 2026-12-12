@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.8.3",
+  "version": "1.8.4",
   "syncedFrom": "Google AI Studio",
   "lastUpdated": "2026-12-11",
-  "status": "phase_2c_reports_smartprint_v250_optimized",
+  "status": "phase_2c_legacy_migration_live_4941_rows",
   "branding": {
     "favicon": "public/favicon.svg",
     "logoComponent": "src/components/PortalLogo.tsx",
@@ -269,16 +269,17 @@
           ]
         }
       },
-      "appsScriptBridge": "scripts/google-apps-script/Code.gs (unified v2.5.0: 3-spreadsheet strict isolation, atomic single-lock opsMultiWrite cross-tab writes, 2x-3x faster blank-link skip on reads, batched 300s lookup ScriptCache including LUT_AccntUsage, wider LUT_*-safe last-row probing, normalized header fallback, server-side row-identity verification, dedicated LUT_Dropdown Col K:O analyzer analyzeLutDropdownColKtoO/opsInspectLutKtoO, safe additive header sync, read-only tab guards, clustered opsBatchUpdateRows, exact TextFinder revert lookup, frozen-row-safe deletion, formula-grid-safe RFP_Request inserts, SpreadsheetApp.flush under tryLock)",
+      "appsScriptBridge": "scripts/google-apps-script/Code.gs (unified v2.6.3: 3-spreadsheet strict isolation + Read-Only Legacy 2026 Source Discovery opsInspectLegacySource, Stage 2 Dry-Run Staging opsRunLegacyMigrationDryRun with EQUAL_SPLIT/PRIMARY_ACCOUNT non-SOA fee allocation & flattened CV_OR, Stage 4 Atomic Commit opsCommitLegacyMigration with auto-rollback, Hard-Pinned Isolated Emergency Wipe Safeguard opsClearMigratedArchive for Migrated_Bills_2025 only, plus all v2.5.0 optimizations)",
       "accessStatus": "private_served_by_unified_apps_script",
       "inspectorComponent": "src/components/OperationalSheetInspector.tsx",
+      "legacyMigrationComponent": "src/components/LegacyMigrationPanel.tsx",
       "workbenchComponent": "src/components/SoaProcessingWorkbench.tsx",
       "soaDirectoryComponent": "src/components/SoaDirectoryView.tsx",
       "onlinePaymentComponent": "src/components/OnlinePaymentWorkbench.tsx",
       "rfpDisbursementComponent": "src/components/RfpDisbursementWorkbench.tsx",
       "rfpPrintableComponent": "src/components/RfpPrintableModal.tsx",
       "reportsComponent": "src/components/ReportsView.tsx",
-      "status": "phase_2c_reports_smartprint_v250_optimized"
+      "status": "phase_2c_legacy_migration_live_4941_rows"
     },
     "auditLogDb": {
       "provider": "Google Sheets",
@@ -292,7 +293,19 @@
         "max": 14,
         "default": 14
       },
-      "status": "implemented_hardened_awaiting_code_gs_v2_4_2_deploy_and_trigger"
+      "status": "active_deployed_code_gs_v2_6_3"
+    },
+    "legacy2026SourceDb": {
+      "provider": "Google Sheets",
+      "scope": "strictly_read_only_historical_migration_source",
+      "spreadsheetId": "1gXmyP3pctlwR75ry9-x3bTwpGqRNZDQ5TK_pAtenYsc",
+      "sourceTabs": ["RFP_Request", "CV_OR", "Database"],
+      "targetArchiveTab": "Migrated_Bills_2025",
+      "committedRows": 4941,
+      "accountMigrationExcluded": true,
+      "feeAllocationModes": ["EQUAL_SPLIT", "PRIMARY_ACCOUNT"],
+      "emergencyWipeSafeguard": "Hard-pinned to Migrated_Bills_2025 (+ optional _Stage_* tabs); requires Administrator + typed CLEAR MIGRATED + Audit_Change_Log MIGRATION_RESET entry; zero live tabs affected",
+      "status": "committed_live_4941_rows"
     }
   },
   "security": {
@@ -390,7 +403,12 @@
     "perAccountCvOrReceiptFiltering": true,
     "reportsAccountBillingHistoryStickyUpToYear": true,
     "smartPrintSingleMultiRulesSoloAttachmentsAndNoDuplicates": true,
-    "rfpPrintModalBodyPortalStrictIsolation": true
+    "rfpPrintModalBodyPortalStrictIsolation": true,
+    "legacy2026ReadOnlySourceDiscovery": true,
+    "legacy2026DryRunStagingAndNonSoaFeeAllocation": true,
+    "legacy2026AtomicCommitWithAutoRollback": true,
+    "legacy2026IsolatedEmergencyWipeSafeguard": true,
+    "flatMigratedArchiveLedgerAndDisbursementHydration": true
   },
   "accessLevels": [
     "administrator",
@@ -443,10 +461,11 @@
     "alwaysUpdateReportsAndSyncFiles": true,
     "standingPasswordPolicyTrigger": "remove temporary and placeholder"
   },
-  "plannedFeaturesCount": 5,
+  "plannedFeaturesCount": 4,
   "completedMajorFeatures": [
     "Site-Wide User Change Log & Safe Revert (v1.8.0 / Code.gs v2.4.1 on dedicated file 1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY)",
-    "Phase 2C — RFP Creation (Regular SOA, Manual SOA, Online Liquidation, Separate Entries, E-Banking Account Names, Blank Sign-Offs), Online->Cheque Reassignment, CV Receiving (CV No, CV Date, Date Received), Multi-OR CV_OR Encoding, Cancelled RFPs Historical Popup Register, Letter Portrait Smart Print Engine, Reports Tab Account Historical Ledger, and Code.gs v2.5.0 Read/Write Optimizations (v1.8.0)"
+    "Phase 2C — RFP Creation (Regular SOA, Manual SOA, Online Liquidation, Separate Entries, E-Banking Account Names, Blank Sign-Offs), Online->Cheque Reassignment, CV Receiving (CV No, CV Date, Date Received), Multi-OR CV_OR Encoding, Cancelled RFPs Historical Popup Register, Letter Portrait Smart Print Engine, Reports Tab Account Historical Ledger, and Code.gs v2.5.0 Read/Write Optimizations (v1.8.0)",
+    "Legacy 2026 Historical Migration to Migrated_Bills_2025 — 4,941 flat rows committed live from POWER WATER BILLS (1gXmyP3pctlwR75ry9-x3bTwpGqRNZDQ5TK_pAtenYsc) with flattened CV_OR, configurable non-SOA fee allocation, and hard-pinned Isolated Emergency Wipe Safeguard (v1.8.4 / Code.gs v2.6.3)"
   ],
   "confirmedPaymentFlow": {
     "confirmedOn": "2026-12-11",
@@ -498,21 +517,8 @@
         "Streamlined TopBar with live queue count badges and compact User Profile menu"
       ]
     },
-    "2_migratedBillsHistoryIntegration": {
+    "2_accountManagementLutAccnts": {
       "id": 2,
-      "title": "Pull Migrated Bills History (Migrated_Bills_2025) into Account Historical Ledger & History Views",
-      "status": "planned",
-      "priority": "high",
-      "sheet": "Migrated_Bills_2025",
-      "purpose": "Map and pull historical utility bill records from Migrated_Bills_2025 (once populated with live columns) into the Reports Account Historical Ledger, 12-Month RFP Attachment Ledger printout, and portal history views alongside live SOA, Online_Payment, RFP_Request, and CV_OR records.",
-      "details": [
-        "Auto-map Migrated_Bills_2025 columns into unified historical billing entries",
-        "Merge migrated history into Reports Account Historical Ledger and RFP Attachment Ledger printouts",
-        "Preserve Account No + Year + Month + Type duplicate validation across migrated and live records"
-      ]
-    },
-    "3_accountManagementLutAccnts": {
-      "id": 3,
       "title": "Account Management (LUT_Accnts — Master Directory, Status, Account Number Changes & Linked History)",
       "status": "planned",
       "priority": "high",
@@ -526,8 +532,8 @@
         "Unified cross-account history linking that consolidates SOA, Online_Payment, RFP_Request, CV_OR, and Migrated_Bills_2025 history across old and new account numbers inside Reports Account Historical Ledger, RFP Attachment Ledger, and duplicate checks"
       ]
     },
-    "4_phase3MeterAndTariffModules": {
-      "id": 4,
+    "3_phase3MeterAndTariffModules": {
+      "id": 3,
       "title": "Phase 3+ Remaining Portal Modules (Meter Reading Validation & Tariff Computation)",
       "status": "planned",
       "priority": "normal",
@@ -538,8 +544,8 @@
         "Tariff & Rate Computation: compute expected charges using provider tariff tables and LUT_Accnts Modifier service rates to surface variances"
       ]
     },
-    "5_prfTaggingBackToDatabase": {
-      "id": 5,
+    "4_prfTaggingBackToDatabase": {
+      "id": 4,
       "title": "PRF Tagging Back to Database",
       "status": "planned",
       "priority": "low",
@@ -549,17 +555,12 @@
       ]
     }
   },
-  "pendingUserActions": [
-    "Paste & republish Code.gs v2.5.0 (Recommended — Deploy -> Manage deployments -> Edit -> New version -> Deploy; keeps the same /exec URL) to unlock atomic opsMultiWrite, 2x-3x faster blank-link reads, 300s batched lookup cache, and server-side row-identity overwrite guards",
-    "Verify the Google account running Code.gs has Editor access to the dedicated Change Log spreadsheet (1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY) if not yet verified",
-    "Run setupDailyChangeLogPruneTrigger() once from the Apps Script editor if not yet run"
-  ],
+  "pendingUserActions": [],
   "nextMilestones": [
     "1. Build Parked UX Proposal: Operations Overview KPI dashboard + TopBar live queue badges & Account dropdown",
-    "2. Pull Migrated_Bills_2025 history into Account Historical Ledger & History views once live columns are populated",
-    "3. Build Account Management (LUT_Accnts master list, status management, account number change tracking & unified cross-account history linking)",
-    "4. Build Phase 3+ Modules (Meter Reading Validation & Tariff Computation)",
-    "5. Implement PRF Tagging Back to Database (if approved)",
+    "2. Build Account Management (LUT_Accnts master list, status management, account number change tracking & unified cross-account history linking)",
+    "3. Build Phase 3+ Modules (Meter Reading Validation & Tariff Computation)",
+    "4. Implement PRF Tagging Back to Database (if approved)",
     "Pre-Production Gate: Restore strict password policy (PASSWORD_POLICY_MODE = 'strict')"
   ]
 }

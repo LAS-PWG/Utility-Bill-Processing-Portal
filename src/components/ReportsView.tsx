@@ -610,6 +610,7 @@ export function ReportsView({ currentUser, dbConfig }: ReportsViewProps) {
           (r.cvNo && r.cvNo !== '—') ||
           Boolean(r.paymentDate) ||
           Boolean(r.onlinePaymentStatus) ||
+          Boolean(r.orSummary) ||
           (r.orReceipts && r.orReceipts.length > 0)
       ),
     [scopedLedgerRows]
@@ -1634,6 +1635,10 @@ export function ReportsView({ currentUser, dbConfig }: ReportsViewProps) {
                                               .join(' · ')}
                                           </div>
                                         ))
+                                      ) : e.orSummary ? (
+                                        <div className="text-neutral-700 tabular-nums">
+                                          {e.orSummary}
+                                        </div>
                                       ) : e.onlinePaymentStatus ? (
                                         <div className="text-neutral-700">
                                           Online Payment: {e.onlinePaymentStatus}

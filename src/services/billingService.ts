@@ -2,6 +2,7 @@ import {
   AccountLedgerRow,
   AccountLookupEntry,
   BillingWorkspaceSnapshot,
+  ClearMigratedArchiveResult,
   CreateRfpPayload,
   CvOrRecord,
   DEFAULT_CV_OR_HEADERS,
@@ -11,6 +12,10 @@ import {
   EBankingLookupEntry,
   EncodeOrEntryInput,
   ForProcessItem,
+  LegacyFeeAllocationMode,
+  LegacyMigrationCommitResult,
+  LegacyMigrationDryRunResult,
+  LegacySourceInspectionReport,
   MigratedBillRecord,
   OPERATIONAL_BILLING_TABS,
   OnlinePaymentOverride,
@@ -555,7 +560,8 @@ export function sanitizeExternalUrl(raw: string | undefined): string {
 
 async function appsScriptPost<T>(
   appsScriptUrl: string,
-  payload: Record<string, unknown>
+  payload: Record<string, unknown>,
+  timeoutMs = 30000
 ): Promise<T> {
   const trimmed = appsScriptUrl.trim();
   if (!trimmed || !/^https:\/\/script\.google\.com\/macros\/s\/.+\/exec$/.test(trimmed)) {
@@ -565,7 +571,7 @@ async function appsScriptPost<T>(
   }
 
   const controller = new AbortController();
-  const timeoutId = window.setTimeout(() => controller.abort(), 30000);
+  const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
 
   let response: Response;
   try {
@@ -578,7 +584,7 @@ async function appsScriptPost<T>(
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
       throw new Error(
-        'Apps Script sync timed out after 30 seconds. Republish Code.gs v2.5.0 (Manage deployments -> New version) for faster reads and batched writes.'
+        `Apps Script sync timed out after ${Math.round(timeoutMs / 1000)} seconds. Republish Code.gs v2.6.3 (Manage deployments -> New version) for faster reads, batched writes, and migration support.`
       );
     }
     throw err;
@@ -1470,7 +1476,7 @@ function buildBillingSnapshotFromTabs(
     const hIdx = buildHeaderIndex(migratedTab.headers);
     for (const row of migratedTab.rows) {
       const refId =
-        getCellByAliases(row, hIdx, ['SOA ID', 'Request ID', 'RFP ID', 'RFP No', 'ID', 'Ref']) ||
+        getCellByAliases(row, hIdx, ['Reference ID', 'SOA ID', 'Request ID', 'RFP ID', 'RFP No', 'ID', 'Ref']) ||
         `Migrated Row #${row.rowIndex}`;
       const accountNo = getCellByAliases(row, hIdx, [
         'Account No',
@@ -1492,7 +1498,44 @@ function buildBillingSnapshotFromTabs(
       );
       const rfpNo = getCellByAliases(row, hIdx, ['RFP No', 'RFP ID', 'RFP']);
       const cvNo = getCellByAliases(row, hIdx, ['CV Number', 'CV No', 'CV']);
-      const status = getCellByAliases(row, hIdx, ['RFP Status', 'Status']) || 'Migrated';
+      const migrationStatus = getCellByAliases(row, hIdx, ['Migration Status']);
+      const rfpCancel = getCellByAliases(row, hIdx, ['RFP Cancel', 'Cancel']);
+      const status =
+        getCellByAliases(row, hIdx, ['RFP Status', 'Status']) ||
+        migrationStatus ||
+        'Migrated';
+      const isCancelled =
+        Boolean(rfpCancel) ||
+        /cancel/i.test(migrationStatus) ||
+        /cancel/i.test(status);
+      const isDuplicateSuperseded = /duplicate_superseded/i.test(migrationStatus);
+
+      const legacyRow = getCellByAliases(row, hIdx, ['Legacy Row']);
+      const feeAllocationMode = getCellByAliases(row, hIdx, ['Fee Allocation Mode']);
+      const cvMatchQuality = getCellByAliases(row, hIdx, ['CV Match Quality']);
+      const migrationNotes = getCellByAliases(row, hIdx, ['Migration Notes']);
+      const dateSubmitted = parseSheetDateToIso(
+        getCellByAliases(row, hIdx, ['Date Submitted', 'Submitted'])
+      );
+      const dateFrom = parseSheetDateToIso(getCellByAliases(row, hIdx, ['Date From', 'From']));
+      const dateTo = parseSheetDateToIso(getCellByAliases(row, hIdx, ['Date To', 'To']));
+      const dueDate = parseSheetDateToIso(getCellByAliases(row, hIdx, ['Due Date']));
+      const link = sanitizeExternalUrl(getCellByAliases(row, hIdx, ['Link', 'Attachment']));
+      const payType = getCellByAliases(row, hIdx, ['Pay Type', 'Payment Type']);
+      const rfpDate = parseSheetDateToIso(getCellByAliases(row, hIdx, ['RFP Date']));
+      const rfpAmount = parseMoneyString(
+        getCellByAliases(row, hIdx, ['RFP Amount', 'Amount'])
+      );
+      const expectedEbanking = getCellByAliases(row, hIdx, ['Expected Ebanking', 'EBanking']);
+      const cvDate = parseSheetDateToIso(getCellByAliases(row, hIdx, ['CV Date']));
+      const cvReceivedDate = parseSheetDateToIso(
+        getCellByAliases(row, hIdx, ['Date Received', 'CV Received'])
+      );
+      const paymentDate = parseSheetDateToIso(getCellByAliases(row, hIdx, ['Payment Date']));
+      const orSummary = getCellByAliases(row, hIdx, ['OR Summary']);
+      const orCountRaw = Number(getCellByAliases(row, hIdx, ['OR Count']) || '0');
+      const orCount = Number.isFinite(orCountRaw) ? orCountRaw : 0;
+      const receiptTypes = getCellByAliases(row, hIdx, ['Receipt Types']);
 
       if (accountNo) {
         migratedCount += 1;
@@ -1511,20 +1554,46 @@ function buildBillingSnapshotFromTabs(
           rfpNo,
           cvNo,
           status,
+          legacyRow,
+          migrationStatus,
+          feeAllocationMode,
+          cvMatchQuality,
+          migrationNotes,
+          dateSubmitted,
+          dateFrom,
+          dateTo,
+          dueDate,
+          link,
+          payType,
+          rfpDate,
+          rfpAmount,
+          rfpCancel,
+          expectedEbanking,
+          cvDate,
+          cvReceivedDate,
+          paymentDate,
+          orSummary,
+          orCount,
+          receiptTypes,
+          isCancelled,
+          isDuplicateSuperseded,
         });
       }
 
-      const key = buildDuplicateKey(accountNo, year, month, type);
-      if (key) {
-        addDuplicateToIndex(duplicateIndex, key, {
-          source: 'Migrated_Bills_2025',
-          referenceId: refId,
-          rowIndex: row.rowIndex,
-          accountNo: extractBaseAccountNo(accountNo),
-          year,
-          month,
-          type,
-        });
+      // Only active (non-cancelled, non-superseded) migrated bills block duplicate live SOAs
+      if (!isCancelled && !isDuplicateSuperseded) {
+        const key = buildDuplicateKey(accountNo, year, month, type);
+        if (key) {
+          addDuplicateToIndex(duplicateIndex, key, {
+            source: 'Migrated_Bills_2025',
+            referenceId: refId,
+            rowIndex: row.rowIndex,
+            accountNo: extractBaseAccountNo(accountNo),
+            year,
+            month,
+            type,
+          });
+        }
       }
     }
   }
@@ -4196,37 +4265,50 @@ export function buildAccountHistoricalLedger(
 
   const rowsByPeriodKey = new Map<string, AccountLedgerRow>();
 
-  // 1. Seed from Migrated_Bills_2025
+  // 1. Seed from Migrated_Bills_2025 (flat historical archive with embedded CV & OR)
   for (const mig of snapshot.migratedAll || []) {
     if (normalizeAccountKey(mig.accountNo) !== normTarget) continue;
-    const yr = Number(mig.year) || 2025;
+    if ((mig.isCancelled || mig.isDuplicateSuperseded) && !includeCancelled) continue;
+    const yr = Number(mig.year) || 2026;
     const mo = monthIndexFromName(mig.month);
-    const key = `${yr}-${String(mo).padStart(2, '0')}-${mig.type.toLowerCase()}-${mig.rfpNo || mig.referenceId}`;
+    const key = `mig-${yr}-${String(mo).padStart(2, '0')}-${mig.type.toLowerCase()}-${mig.rfpNo || mig.referenceId}-${mig.rowIndex}`;
     rowsByPeriodKey.set(key, {
       id: `mig-${mig.rowIndex}`,
       source: 'Migrated_Bills_2025',
-      year: mig.year || '2025',
+      year: mig.year || '2026',
       month: mig.month || '—',
       sortKey: yr * 100 + mo,
       periodLabel: `${mig.month || '—'} ${mig.year || ''}`.trim(),
-      cycleFrom: '',
-      cycleTo: '',
-      dueDate: '',
-      siteSubDate: '',
+      cycleFrom: mig.dateFrom || '',
+      cycleTo: mig.dateTo || '',
+      dueDate: mig.dueDate || '',
+      siteSubDate: mig.dateSubmitted || '',
       consumption: mig.consumption || '—',
       amount: mig.amount,
       rfpNo: mig.rfpNo || '—',
-      rfpDate: '',
+      rfpDate: mig.rfpDate || '',
       cvNo: mig.cvNo || '—',
-      cvDate: '',
-      paymentDate: '',
-      orSummary: '',
-      status: mig.status || 'Migrated',
+      cvDate: mig.cvDate || '',
+      cvReceivedDate: mig.cvReceivedDate || '',
+      paymentDate: mig.paymentDate || '',
+      orSummary: mig.orSummary || mig.receiptTypes || '',
+      status: mig.isCancelled
+        ? 'Cancelled'
+        : mig.isDuplicateSuperseded
+          ? 'Duplicate (Superseded)'
+          : mig.status || 'Migrated',
       soaId: mig.referenceId || '',
       transactionType: mig.type || 'Bills',
       biller: mig.biller || '',
       site: mig.site || '',
       developer: mig.developer || '',
+      payType: mig.payType || '',
+      rfpAmount: mig.rfpAmount || mig.amount,
+      rfpStatus: mig.status || '',
+      expectedEbanking: mig.expectedEbanking || '',
+      isCancelled: Boolean(mig.isCancelled),
+      cancelReason: mig.rfpCancel || mig.migrationNotes || '',
+      link: mig.link || '',
       orReceipts: [],
     });
   }
@@ -4445,4 +4527,113 @@ export function resolveDocumentPreviewUrl(rawLink: string | undefined): Resolved
   }
 
   return { kind: 'external_web', originalUrl: url, embedUrl: url };
+}
+
+/* =================== LEGACY MIGRATION & ISOLATED WIPE APIs =================== */
+
+export const LEGACY_MIGRATION_SOURCE_SPREADSHEET_ID =
+  '1gXmyP3pctlwR75ry9-x3bTwpGqRNZDQ5TK_pAtenYsc';
+
+/**
+ * Stage 1 (Read-Only): Inspects the legacy 2026 source spreadsheet (1gXmy...Ysc)
+ * via Code.gs v2.6.3 — visible vs. hidden columns, filler columns, RFP_Request & CV_OR stats.
+ */
+export async function inspectLegacyMigrationSource(
+  dbConfig: DatabaseConfig
+): Promise<LegacySourceInspectionReport> {
+  if (!dbConfig.appsScriptUrl) {
+    throw new Error('Legacy source inspection requires the deployed Apps Script URL.');
+  }
+  return appsScriptPost<LegacySourceInspectionReport>(
+    dbConfig.appsScriptUrl,
+    {
+      action: 'opsInspectLegacySource',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+    },
+    180000
+  );
+}
+
+/**
+ * Stage 2 (Dry-Run Staging Only): Extracts RFP_Request + flattened CV_OR into temporary
+ * staging sheets (_Stage_Migrated_Bills & _Migration_Audit_Review). Zero writes to live tabs.
+ */
+export async function runLegacyMigrationDryRun(
+  dbConfig: DatabaseConfig,
+  feeAllocationMode: LegacyFeeAllocationMode
+): Promise<LegacyMigrationDryRunResult> {
+  if (!dbConfig.appsScriptUrl) {
+    throw new Error('Legacy migration dry-run requires the deployed Apps Script URL.');
+  }
+  return appsScriptPost<LegacyMigrationDryRunResult>(
+    dbConfig.appsScriptUrl,
+    {
+      action: 'opsRunLegacyMigrationDryRun',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+      feeAllocationMode,
+    },
+    180000
+  );
+}
+
+/**
+ * Stage 4 (Atomic Commit with Auto-Rollback): Promotes verified _Stage_Migrated_Bills
+ * into Migrated_Bills_2025. Automatically rolls back partial writes on error.
+ */
+export async function commitLegacyMigration(
+  dbConfig: DatabaseConfig,
+  actor?: { username?: string; role?: string }
+): Promise<LegacyMigrationCommitResult> {
+  if (!dbConfig.appsScriptUrl) {
+    throw new Error('Legacy migration commit requires the deployed Apps Script URL.');
+  }
+  const res = await appsScriptPost<LegacyMigrationCommitResult>(
+    dbConfig.appsScriptUrl,
+    {
+      action: 'opsCommitLegacyMigration',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+      auditMeta: {
+        actorUsername: actor?.username || 'admin',
+        actorRole: actor?.role || 'administrator',
+        moduleSource: 'legacy_migration',
+      },
+    },
+    120000
+  );
+  invalidateBillingSnapshotCache();
+  return res;
+}
+
+/**
+ * SAFEGUARD (Isolated Emergency Wipe): Clears ALL rows strictly in Migrated_Bills_2025
+ * (+ optional temporary staging tabs) without deleting the tab or touching live data.
+ */
+export async function clearMigratedArchiveSafe(
+  dbConfig: DatabaseConfig,
+  options: {
+    confirmPhrase: string;
+    includeStaging: boolean;
+    actor?: { username?: string; role?: string };
+  }
+): Promise<ClearMigratedArchiveResult> {
+  if (!dbConfig.appsScriptUrl) {
+    throw new Error('Emergency wipe requires the deployed Apps Script URL.');
+  }
+  const res = await appsScriptPost<ClearMigratedArchiveResult>(
+    dbConfig.appsScriptUrl,
+    {
+      action: 'opsClearMigratedArchive',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+      confirmPhrase: options.confirmPhrase,
+      includeStaging: options.includeStaging,
+      auditMeta: {
+        actorUsername: options.actor?.username || 'admin',
+        actorRole: options.actor?.role || 'administrator',
+        moduleSource: 'legacy_migration_safeguard',
+      },
+    },
+    60000
+  );
+  invalidateBillingSnapshotCache();
+  return res;
 }
