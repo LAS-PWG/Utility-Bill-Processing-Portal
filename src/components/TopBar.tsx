@@ -1,13 +1,30 @@
-import { Moon, Sun } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import {
+  ArrowRightLeft,
+  ChevronDown,
+  History,
+  Home,
+  KeyRound,
+  LogOut,
+  Menu,
+  Moon,
+  ShieldCheck,
+  Sun,
+  X,
+} from 'lucide-react';
+import { ACCESS_LEVEL_BY_KEY } from '../config/modules';
 import { PortalRoute } from '../types/navigation';
+import { PortalUser } from '../types/portal';
 import { PortalLogo } from './PortalLogo';
 
 interface TopBarProps {
+  currentUser: PortalUser;
   activeRoute: PortalRoute;
   canAccessSoa: boolean;
   canAccessSoaDirectory: boolean;
   canAccessOnlinePayment: boolean;
   canAccessRfp: boolean;
+  canAccessLegacyCutover: boolean;
   canAccessReports: boolean;
   canAccessChangeLog: boolean;
   canAccessAdmin: boolean;
@@ -17,12 +34,30 @@ interface TopBarProps {
   onSignOut: () => void;
 }
 
+function getUserInitials(user: PortalUser): string {
+  const source = (user.fullName || user.username || '?').trim();
+  const parts = source.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+  }
+  return source.slice(0, 2).toUpperCase();
+}
+
+function getShortName(user: PortalUser): string {
+  const full = (user.fullName || '').trim();
+  if (!full) return user.username;
+  const first = full.split(/\s+/)[0];
+  return first || user.username;
+}
+
 export function TopBar({
+  currentUser,
   activeRoute,
   canAccessSoa,
   canAccessSoaDirectory,
   canAccessOnlinePayment,
   canAccessRfp,
+  canAccessLegacyCutover,
   canAccessReports,
   canAccessChangeLog,
   canAccessAdmin,
@@ -31,92 +66,366 @@ export function TopBar({
   onNavigate,
   onSignOut,
 }: TopBarProps) {
-  const navItems: Array<{ route: PortalRoute; label: string; visible: boolean }> = [
-    { route: 'welcome', label: 'Welcome', visible: true },
-    { route: 'soa_processing', label: 'SOA Processing', visible: canAccessSoa },
+  const [openMenu, setOpenMenu] = useState<'tools' | 'account' | 'mobile' | null>(null);
+  const headerRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!openMenu) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (headerRef.current && !headerRef.current.contains(event.target as Node)) {
+        setOpenMenu(null);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setOpenMenu(null);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [openMenu]);
+
+  const allPrimaryItems: Array<{ route: PortalRoute; label: string; visible: boolean }> = [
+    { route: 'soa_processing', label: 'SOA Intake', visible: canAccessSoa },
     { route: 'soa_directory', label: 'SOA', visible: canAccessSoaDirectory },
-    { route: 'online_payment', label: 'Online Payment', visible: canAccessOnlinePayment },
+    { route: 'online_payment', label: 'Online', visible: canAccessOnlinePayment },
     { route: 'rfp_disbursement', label: 'RFP & CV', visible: canAccessRfp },
     { route: 'reports', label: 'Reports', visible: canAccessReports },
-    { route: 'change_log', label: 'Change Log', visible: canAccessChangeLog },
-    { route: 'admin', label: 'Admin Dashboard', visible: canAccessAdmin },
-    { route: 'password', label: 'Change Password', visible: true },
   ];
+  const primaryItems = allPrimaryItems.filter((item) => item.visible);
+
+  const allToolItems: Array<{
+    route: PortalRoute;
+    label: string;
+    description: string;
+    icon: typeof ArrowRightLeft;
+    visible: boolean;
+  }> = [
+    {
+      route: 'legacy_cutover',
+      label: 'Legacy Cutover',
+      description: 'Temporary · Transitory 2026 staging',
+      icon: ArrowRightLeft,
+      visible: canAccessLegacyCutover,
+    },
+    {
+      route: 'change_log',
+      label: 'Change Log',
+      description: '7–14 day audit trail & safe revert',
+      icon: History,
+      visible: canAccessChangeLog,
+    },
+    {
+      route: 'admin',
+      label: 'Admin',
+      description: 'Users, roles, migration & scripts',
+      icon: ShieldCheck,
+      visible: canAccessAdmin,
+    },
+  ];
+  const toolItems = allToolItems.filter((item) => item.visible);
+
+  const activeToolItem = toolItems.find((item) => item.route === activeRoute) || null;
+  const isAccountRouteActive = activeRoute === 'password' || activeRoute === 'welcome';
+
+  const handleSelectRoute = (route: PortalRoute) => {
+    setOpenMenu(null);
+    onNavigate(route);
+  };
+
+  const roleLabel = ACCESS_LEVEL_BY_KEY[currentUser.accessLevel]?.label || currentUser.accessLevel;
 
   return (
-    <header className="sticky top-0 z-30 border-b border-slate-200 bg-white">
-      <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-8 px-6 lg:px-8">
-        {/* Zone 1: Single-line brand lockup */}
+    <header ref={headerRef} className="sticky top-0 z-30 border-b border-slate-200 bg-white">
+      <div className="mx-auto flex h-15 max-w-[1440px] items-center justify-between gap-6 px-4 sm:px-6 lg:px-8">
+        {/* Zone 1: Compact brand lockup (clicks home) */}
         <button
           type="button"
-          onClick={() => onNavigate('welcome')}
-          className="inline-flex items-center gap-2.5 font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-700"
+          onClick={() => handleSelectRoute('welcome')}
+          title="Home / Overview"
+          className="inline-flex items-center gap-2.5 font-display text-sm font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-700 sm:text-base"
         >
           <PortalLogo className="h-7 w-7 shrink-0" />
-          <span>Utility Bills Portal</span>
+          <span>Utility Bills</span>
         </button>
 
-        {/* Zone 2: Clean single-line text navigation links */}
-        <nav aria-label="Primary navigation" className="flex items-center gap-6 overflow-x-auto">
-          {navItems
-            .filter((item) => item.visible)
-            .map((item) => {
+        {/* Zone 2: Clean single-line pipeline links + consolidated Tools menu */}
+        <nav
+          aria-label="Primary navigation"
+          className="hidden md:flex items-center gap-5 lg:gap-7"
+        >
+          {primaryItems.map((item) => {
+            const isActive = activeRoute === item.route;
+            return (
+              <button
+                key={item.route}
+                type="button"
+                onClick={() => handleSelectRoute(item.route)}
+                className={`relative py-4.5 text-sm font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-700 ${
+                  isActive
+                    ? 'text-slate-950'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {item.label}
+                {isActive && (
+                  <span
+                    className="absolute right-0 bottom-0 left-0 h-0.5 bg-blue-700"
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
+            );
+          })}
+
+          {toolItems.length > 0 && (
+            <div className="relative">
+              <button
+                type="button"
+                aria-haspopup="menu"
+                aria-expanded={openMenu === 'tools'}
+                onClick={() => setOpenMenu((prev) => (prev === 'tools' ? null : 'tools'))}
+                className={`relative inline-flex items-center gap-1 py-4.5 text-sm font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-700 ${
+                  activeToolItem || openMenu === 'tools'
+                    ? 'text-slate-950'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <span>{activeToolItem ? activeToolItem.label : 'Manage'}</span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 text-slate-400 transition-transform ${
+                    openMenu === 'tools' ? 'rotate-180' : ''
+                  }`}
+                />
+                {activeToolItem && (
+                  <span
+                    className="absolute right-0 bottom-0 left-0 h-0.5 bg-blue-700"
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
+
+              {openMenu === 'tools' && (
+                <div
+                  role="menu"
+                  className="absolute left-0 top-full mt-1 w-64 rounded-lg border border-slate-200 bg-white p-1.5 shadow-lg"
+                >
+                  {toolItems.map((item) => {
+                    const Icon = item.icon;
+                    const isActive = activeRoute === item.route;
+                    return (
+                      <button
+                        key={item.route}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => handleSelectRoute(item.route)}
+                        className={`flex w-full items-start gap-2.5 rounded-md px-3 py-2 text-left transition-colors ${
+                          isActive
+                            ? 'bg-blue-50/70 text-blue-700'
+                            : 'text-slate-700 hover:bg-slate-50 hover:text-slate-950'
+                        }`}
+                      >
+                        <Icon
+                          className={`mt-0.5 h-4 w-4 shrink-0 ${
+                            isActive ? 'text-blue-700' : 'text-slate-400'
+                          }`}
+                        />
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold leading-snug">{item.label}</div>
+                          <div className="mt-0.5 text-[11px] text-slate-500">
+                            {item.description}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </nav>
+
+        {/* Zone 3: Compact Account Menu + Mobile Hamburger */}
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="relative">
+            <button
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={openMenu === 'account'}
+              onClick={() => setOpenMenu((prev) => (prev === 'account' ? null : 'account'))}
+              className={`inline-flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-700 ${
+                openMenu === 'account' || isAccountRouteActive
+                  ? 'border-slate-300 bg-slate-50 text-slate-950'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 hover:text-slate-950'
+              }`}
+            >
+              <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-900 text-[10px] font-semibold text-white">
+                {getUserInitials(currentUser)}
+              </span>
+              <span className="hidden sm:inline max-w-[110px] truncate">
+                {getShortName(currentUser)}
+              </span>
+              <ChevronDown
+                className={`h-3.5 w-3.5 text-slate-400 transition-transform ${
+                  openMenu === 'account' ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {openMenu === 'account' && (
+              <div
+                role="menu"
+                className="absolute right-0 top-full mt-1.5 w-60 rounded-lg border border-slate-200 bg-white py-1.5 shadow-lg"
+              >
+                <div className="border-b border-slate-100 px-3.5 py-2.5">
+                  <p className="truncate text-xs font-semibold text-slate-900">
+                    {currentUser.fullName || currentUser.username}
+                  </p>
+                  <p className="mt-0.5 truncate text-[11px] text-slate-500">
+                    <span className="font-mono">{currentUser.username}</span>
+                    <span className="mx-1.5" aria-hidden="true">·</span>
+                    <span>{roleLabel}</span>
+                  </p>
+                </div>
+
+                <div className="p-1">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => handleSelectRoute('welcome')}
+                    className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-xs font-medium transition-colors ${
+                      activeRoute === 'welcome'
+                        ? 'bg-blue-50/70 text-blue-700'
+                        : 'text-slate-700 hover:bg-slate-50 hover:text-slate-950'
+                    }`}
+                  >
+                    <Home className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                    <span>Home Overview</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => handleSelectRoute('password')}
+                    className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-xs font-medium transition-colors ${
+                      activeRoute === 'password'
+                        ? 'bg-blue-50/70 text-blue-700'
+                        : 'text-slate-700 hover:bg-slate-50 hover:text-slate-950'
+                    }`}
+                  >
+                    <KeyRound className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                    <span>Change Password</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={onToggleTheme}
+                    className="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-950"
+                  >
+                    <span className="inline-flex items-center gap-2.5">
+                      {theme === 'dark' ? (
+                        <Sun className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                      ) : (
+                        <Moon className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                      )}
+                      <span>Appearance</span>
+                    </span>
+                    <span className="text-[11px] font-normal text-slate-500">
+                      {theme === 'dark' ? 'Dark' : 'Light'}
+                    </span>
+                  </button>
+                </div>
+
+                <div className="border-t border-slate-100 p-1">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onSignOut();
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-xs font-medium text-red-700 transition-colors hover:bg-red-50"
+                  >
+                    <LogOut className="h-3.5 w-3.5 shrink-0" />
+                    <span>Sign Out</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Mobile navigation menu trigger */}
+          <button
+            type="button"
+            aria-label={openMenu === 'mobile' ? 'Close navigation menu' : 'Open navigation menu'}
+            aria-expanded={openMenu === 'mobile'}
+            onClick={() => setOpenMenu((prev) => (prev === 'mobile' ? null : 'mobile'))}
+            className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 md:hidden"
+          >
+            {openMenu === 'mobile' ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+          </button>
+        </div>
+      </div>
+
+      {/* Mobile collapsible navigation drawer */}
+      {openMenu === 'mobile' && (
+        <nav
+          aria-label="Mobile navigation"
+          className="border-t border-slate-200 bg-white px-4 py-3 md:hidden"
+        >
+          <div className="space-y-1">
+            <p className="px-2.5 pb-1 text-[11px] font-medium text-slate-500">Billing Pipeline</p>
+            {primaryItems.map((item) => {
               const isActive = activeRoute === item.route;
               return (
                 <button
                   key={item.route}
                   type="button"
-                  onClick={() => onNavigate(item.route)}
-                  className={`relative py-5 text-sm font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-700 ${
+                  onClick={() => handleSelectRoute(item.route)}
+                  className={`flex w-full items-center rounded-md px-2.5 py-2 text-left text-sm font-medium ${
                     isActive
-                      ? 'text-slate-950'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-blue-50/70 text-blue-700'
+                      : 'text-slate-700 hover:bg-slate-50'
                   }`}
                 >
                   {item.label}
-                  {isActive && (
-                    <span
-                      className="absolute right-0 bottom-0 left-0 h-0.5 bg-blue-700"
-                      aria-hidden="true"
-                    />
-                  )}
                 </button>
               );
             })}
+          </div>
+
+          {toolItems.length > 0 && (
+            <div className="mt-3 space-y-1 border-t border-slate-100 pt-3">
+              <p className="px-2.5 pb-1 text-[11px] font-medium text-slate-500">Manage &amp; Tools</p>
+              {toolItems.map((item) => {
+                const isActive = activeRoute === item.route;
+                return (
+                  <button
+                    key={item.route}
+                    type="button"
+                    onClick={() => handleSelectRoute(item.route)}
+                    className={`flex w-full items-center justify-between rounded-md px-2.5 py-2 text-left text-sm font-medium ${
+                      isActive
+                        ? 'bg-blue-50/70 text-blue-700'
+                        : 'text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <span>{item.label}</span>
+                    <span className="text-[11px] font-normal text-slate-400">
+                      {item.description.split('·')[0].trim()}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </nav>
-
-        {/* Zone 3: Theme toggle + primary action */}
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={onToggleTheme}
-            aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-            aria-pressed={theme === 'dark'}
-            title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-blue-700 whitespace-nowrap shrink-0"
-          >
-            {theme === 'dark' ? (
-              <>
-                <Sun className="h-3.5 w-3.5 text-amber-500" />
-                <span>Light</span>
-              </>
-            ) : (
-              <>
-                <Moon className="h-3.5 w-3.5 text-slate-600" />
-                <span>Dark</span>
-              </>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={onSignOut}
-            className="rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-blue-700 whitespace-nowrap shrink-0"
-          >
-            Sign Out
-          </button>
-        </div>
-      </div>
+      )}
     </header>
   );
 }

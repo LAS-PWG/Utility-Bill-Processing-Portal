@@ -63,6 +63,11 @@ const SoaProcessingWorkbench = lazy(() =>
     default: m.SoaProcessingWorkbench,
   }))
 );
+const TransitoryCutoverWorkbench = lazy(() =>
+  import('./components/TransitoryCutoverWorkbench').then((m) => ({
+    default: m.TransitoryCutoverWorkbench,
+  }))
+);
 
 function RouteLoadingFallback() {
   return (
@@ -176,6 +181,7 @@ const PERSISTABLE_ROUTES = new Set<PortalRoute>([
   'soa_directory',
   'online_payment',
   'rfp_disbursement',
+  'legacy_cutover',
   'reports',
   'change_log',
   'admin',
@@ -187,6 +193,7 @@ const ROUTE_AUDIT_LABELS: Record<PortalRoute, string> = {
   soa_directory: 'SOA Directory',
   online_payment: 'Online Payment',
   rfp_disbursement: 'RFP & CV Disbursement',
+  legacy_cutover: 'Legacy Cutover (Transitory)',
   reports: 'Reports',
   change_log: 'Site-Wide Change Log',
   admin: 'Admin Dashboard',
@@ -544,6 +551,7 @@ export default function App() {
     canAccessSoaDirectory ||
     canAccessChangeLog ||
     userHasModule(activeUser, defaultsMap, ModuleKey.AccountLedger);
+  const canAccessLegacyCutover = canAccessAdmin || canAccessRfp || canAccessSoa;
   const canEditSoa = canAccessSoa && activeUser.accessLevel !== AccessLevel.Viewer;
 
   // Guard module routes strictly by effective module access
@@ -553,6 +561,7 @@ export default function App() {
     (activeRoute === 'soa_directory' && !canAccessSoaDirectory) ||
     (activeRoute === 'online_payment' && !canAccessOnlinePayment) ||
     (activeRoute === 'rfp_disbursement' && !canAccessRfp) ||
+    (activeRoute === 'legacy_cutover' && !canAccessLegacyCutover) ||
     (activeRoute === 'reports' && !canAccessReports) ||
     (activeRoute === 'change_log' && !canAccessChangeLog)
       ? 'welcome'
@@ -561,11 +570,13 @@ export default function App() {
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <TopBar
+        currentUser={activeUser}
         activeRoute={resolvedRoute}
         canAccessSoa={canAccessSoa}
         canAccessSoaDirectory={canAccessSoaDirectory}
         canAccessOnlinePayment={canAccessOnlinePayment}
         canAccessRfp={canAccessRfp}
+        canAccessLegacyCutover={canAccessLegacyCutover}
         canAccessReports={canAccessReports}
         canAccessChangeLog={canAccessChangeLog}
         canAccessAdmin={canAccessAdmin}
@@ -617,6 +628,14 @@ export default function App() {
         />
       )}
 
+      {resolvedRoute === 'legacy_cutover' && canAccessLegacyCutover && (
+        <TransitoryCutoverWorkbench
+          currentUser={activeUser}
+          dbConfig={dbConfig}
+          onRequestConfirm={setConfirmDialog}
+        />
+      )}
+
       {resolvedRoute === 'reports' && canAccessReports && (
         <ReportsView currentUser={activeUser} dbConfig={dbConfig} />
       )}
@@ -643,6 +662,7 @@ export default function App() {
           isConnectingGoogle={isConnecting}
           onConnectGoogleReadOnly={handleConnectGoogleReadOnly}
           onRefresh={() => loadDirectoryData(dbConfig)}
+          onNavigate={setActiveRoute}
           onRequestConfirm={setConfirmDialog}
           onCreateUser={handleCreateUser}
           onUpdateUser={handleUpdateUser}

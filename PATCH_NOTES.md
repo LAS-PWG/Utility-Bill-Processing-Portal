@@ -24,6 +24,65 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 
 ---
 
+## v1.8.7 — 2026-12-11
+
+### Added — End-to-End Advance Payment, Credit Carryover, Zero-Bill & Universal Ledger Advance Tracking
+- **Full 5-Case Billing Treatment Engine (`src/types/billing.ts`, `src/services/billingService.ts`):**
+  - Added `'Advance Payment'` to active SOA Transaction Types (automatically appended alongside `LUT_Dropdown!A`) and implemented `classifySoaBillingTreatment()` + `computeAccountAdvanceSummary()` with accounting-parenthesis parsing (`(2,000.00)` → `-2000.00`) and clean negative peso formatting (`-₱2,000.00`).
+  - Supports all 4 SOA scenarios plus upfront **Advance Payment** deposits with zero `Code.gs` schema changes:
+    - **Upfront Advance Payment (`Type = "Advance Payment"`):** Proceeds normally through Online Payment / RFP and credits `+₱X` to the account's running advance balance.
+    - **a. Partial Advance (`Current > 0`, negative `Arrear`/credit, net `Total Due > 0`):** Proceeds normally into Online Payment / RFP at the net `Total Due` with inline `Partial Adv. (-₱X)` cues.
+    - **b. Full Advance (`Current > 0`, negative `Arrear`/credit, net `Total Due = 0`):** Auto-closes at `SOA` as **`Settled via Advance`** (`requiresDisbursement = false`), bypassing Online Payment and RFP creation queues.
+    - **c. Overpayment / Credit Carryover (`Total Due < 0`):** Auto-closes at `SOA` as **`Credit Carryover`**, preserving the remaining credit in the account pool and surfacing a one-click **`Apply -₱X as Arrear`** banner on the next SOA for that account.
+    - **d. Complete Zero Bill (`Current = 0`, `Arrear = 0`, `Total Due = 0`):** Auto-closes at `SOA` as **`Zero Bill`** with a one-click **`Set Zero Bill (₱0)`** button in SOA Intake, bypassing Online Payment / RFP queues while keeping duplicate protection and ledger month continuity intact.
+- **SOA Intake, SOA Directory, Online Payment & RFP Queue Guards (`SoaProcessingWorkbench.tsx`, `SoaDirectoryView.tsx`, `OnlinePaymentWorkbench.tsx`, `RfpDisbursementWorkbench.tsx`):**
+  - `SoaProcessingWorkbench` displays a live **Available Advance / Credit Balance** banner with one-click credit application, **`Set Zero Bill (₱0)`** shortcut, live **Billing Treatment Preview** callout, and treatment summary lines in `ConfirmModal`.
+  - `SoaDirectoryView` adds **`Advance / Credit`** and **`Zero Bill`** filter pills, badges for `Settled via Advance`, `Credit Carryover`, and `Zero Bill`, and suppresses overdue urgency pills on auto-closed SOAs.
+  - `OnlinePaymentWorkbench` and `RfpDisbursementWorkbench` automatically exclude `!requiresDisbursement` (`Settled via Advance`, `Credit Carryover`, `Zero Bill`) SOAs and annotate `Partial Adv.` / `Advance Deposit` rows.
+- **Universal Advance Tracking Across ALL Ledgers (`ReportsView.tsx`, `RfpPrintableModal.tsx`):**
+  - **Reports → Account Historical Ledger (`ReportsView.tsx`):** Added **`Adv. / Credit`** (`+₱X` deposit, `-₱X` applied, `Cr. ₱X`, `Zero`) and chronological **`Adv. Bal.`** columns, **`Total Advances`**, **`Adv. Applied`**, and **`Remaining Credit`** in the charcoal footer bar, an `Adv` indicator on accounts with advance activity in the left directory, and full advance/arrear/treatment columns in **Export CSV**.
+  - **Printable RFP Attachment 12-Month Account Historical Ledger (`RfpPrintableModal.tsx`):** Preserves same-month `Advance Payment` deposits alongside regular bills, adds a compact **`Adv / Bal`** column (`text-[8px]`) preserving Smart Print 2-up half-page fit, maps `ADV. SETTLED` / `CREDIT BAL.` / `ZERO BILL` status labels, and prints **`Advances`** & **`Adv. Bal.`** in the ledger footer bar.
+- **Hotfix (`scripts/google-apps-script/Code.gs` v2.7.1):** Fixed `Range.clearContents` → `Range.clearContent()` in `opsWipeOperationalTestData` and `clearTransitorySandbox_` so wiping non-formula sheets and `_Transitory_*` sandbox rows runs cleanly in Apps Script.
+- **Verified Live Pre-Cutover Cleanup (`2026-12-11`):** Deployed `Code.gs v2.7.1` and executed **Wipe Operational Test Data (Formula-Safe)** cleanly — **42 test rows cleared** (`SOA: 11`, `Online_Payment: 6`, `RFP_Request: 19 [formulas preserved]`, `CV_OR: 6`), leaving all 4 operational tabs ready at Row 2 while `Migrated_Bills_2025` (4,941 historical rows), `For_Process`, `LUT_*`, `IR_SiteSub`, and `Users` remain intact.
+
+---
+
+## v1.8.6 — 2026-12-11
+
+### Improved — Streamlined Top Bar Navigation & Reorganized Admin Console (`TopBar.tsx`, `AdminDashboard.tsx`, `App.tsx`)
+- **Decluttered Top Bar (`src/components/TopBar.tsx`):**
+  - Replaced 10 crowded top-level navigation links + separate `Dark/Light` and `Sign Out` buttons with a clean 3-zone header:
+    - **Left:** Compact `Utility Bills` brand lockup (clicks back to Home Overview).
+    - **Center:** 5 focused daily billing pipeline links (`SOA Intake`, `SOA`, `Online`, `RFP & CV`, `Reports`) plus a single **`Manage ▾`** dropdown for secondary & admin tools (`Legacy Cutover`, `Change Log`, `Admin`) that reflects the active route name when selected.
+    - **Right:** Single compact **User Profile dropdown** (initials + first name) housing **Home Overview**, **Change Password**, **Appearance (Light / Dark)**, and **Sign Out**, plus a responsive mobile navigation drawer on small screens.
+- **Reorganized Admin Console (`src/components/AdminDashboard.tsx`):**
+  - Replaced the 3-tab layout (where `Database & Scripts` stacked 5 unrelated panels vertically) with a structured **left-sidebar Admin Console** (with horizontal pill tabs on smaller screens) split into **5 focused sections** across 3 groups:
+    - **Access & People:** `User Directory` (with user summary KPIs and contextual `Sync Sheet` / `Add User` actions) & `Role Defaults` (`AccessLevelDefaults` matrix).
+    - **Data & Migration:** `Migration & Cleanup` (Legacy 2026 migration, isolated archive wipe, formula-safe operational test data wipe + direct `Go to Legacy Cutover` jump) & `Workbooks & Health` (User DB target/schema init + Operational Billing Workbook Inspector).
+    - **System & Developer:** `Scripts & Tools` (`Code.gs v2.7.0` / CLI scripts viewer with Copy/Download in the header, PBKDF2-SHA256 hash generator, and sync manifest reference).
+
+---
+
+## v1.8.5 — 2026-12-11
+
+### Added — Temporary Legacy Cutover Workbench, Isolated `_Transitory_*` Sandbox & Formula-Safe Operational Test Wipe (`Code.gs v2.7.0`)
+- **Formula-Safe Operational Test Data Wipe (`scripts/google-apps-script/Code.gs`, `src/services/billingService.ts`, `src/components/LegacyMigrationPanel.tsx`):**
+  - Added `opsWipeOperationalTestData` / `wipeOperationalTestDataSafe()` under **Admin Dashboard → Database & Scripts** (Administrator-only, requires typed `"WIPE TEST DATA"` phrase + `ConfirmModal`).
+  - Selectively wipes test entries in live **`SOA`**, **`Online_Payment`**, **`RFP_Request`**, and **`CV_OR`** while preserving Row 1 headers, sheet tabs, and **every formula cell** (protecting `RFP_Request`'s 1,000-row formula grid). Never touches `For_Process`, `Migrated_Bills_2025` data rows, `LUT_*`, `IR_SiteSub`, or `Users`.
+  - Includes optional checkboxes to clear `_Transitory_*` sandbox rows and/or revert any `Migrated_To_Live` test tags back to `Proceeded` in `Migrated_Bills_2025`.
+- **Temporary `Legacy Cutover` Portal Tab (`src/components/TransitoryCutoverWorkbench.tsx`, `src/components/TopBar.tsx`, `src/App.tsx`, `src/components/BlankWelcomeView.tsx`):**
+  - Added a dedicated temporary top-level **`Legacy Cutover`** workspace (`route: 'legacy_cutover'`) scanning all active `Migrated_Bills_2025` rows (excluding `Cancelled` and `Duplicate_Superseded`) into the 3 open transitory queues:
+    - **a. No RFP (`no_rfp`):** Regular migrated SOAs without an RFP → maps cleanly to `SOA`.
+    - **b. PRF without RFP (`prf_no_rfp`):** Legacy PRF / Online items without an RFP → maps cleanly to `SOA` + `Online_Payment` (with selectable `Paid` vs `Pending` online status).
+    - **c. RFP without CV / OR (`rfp_no_cv_or`):** Open legacy RFPs missing CV and/or OR → supports sub-filters (`Missing Both`, `Has CV · Missing OR`, `Has OR · Missing CV`) plus **Grouped by RFP** batch selection so multi-account RFPs migrate intact into `SOA` + `RFP_Request`.
+  - Includes live filters (Search, Developer, Biller, Month), slow-rollout batch helpers (`Select First 10`, `Select First 25`, `Select Page`), and per-bucket CSV export.
+- **Two-Stage Cutover Engine — Separate Test Sandbox vs. Permanent Live Promotion (`Code.gs v2.7.0`):**
+  - **Separate Test Data (`_Transitory_SOA`, `_Transitory_Online_Payment`, `_Transitory_RFP_Request`):** Stage selected batches into isolated `_Transitory_*` sheets first (`opsStageTransitorySandbox` / `opsReadTransitorySandbox` / `opsClearTransitorySandbox`) with zero impact on live operational tabs or `Migrated_Bills_2025`.
+  - **Permanent Live Promotion + Source Tagging (`opsPromoteTransitoryToLive`):** Atomically appends verified sandbox or selected batches into live `SOA`, `Online_Payment`, and/or `RFP_Request` (formula-preserving), permanently tags source rows in `Migrated_Bills_2025` as **`Migration Status = "Migrated_To_Live"`** with an audit stamp in `Migration Notes`, and cleans promoted rows out of `_Transitory_*`.
+  - **Zero Double-Counting Guard (`src/services/billingService.ts`):** Hydrates `isPromotedToLive` on `MigratedBillRecord` and automatically excludes `Migrated_To_Live` rows from `Migrated_Bills_2025` duplicate checks and `buildAccountHistoricalLedger` so live `SOA`/`RFP_Request` records become the sole source of truth immediately upon promotion.
+
+---
+
 ## v1.8.4 — 2026-12-11
 
 ### Added — Legacy 2026 Historical Migration Pipeline & Isolated Emergency Wipe Safeguard (`Code.gs v2.6.3`)

@@ -321,9 +321,12 @@ export function OnlinePaymentWorkbench({
     [editingOnlineRow, findOriginalSoaForOnlineRow]
   );
 
-  // All active (non-cancelled) SOAs without an RFP tag, sorted by Suggested Pay Type -> Payee -> Developer
+  // All active (non-cancelled, payable) SOAs without an RFP tag, sorted by Suggested Pay Type -> Payee -> Developer
+  // Auto-closed zero-bill, full-advance, and overpayment-credit SOAs do not require disbursement.
   const unRfpActiveSoas = useMemo(() => {
-    const active = (snapshot?.soaWithoutRfp || []).filter((r) => !r.isCancelled);
+    const active = (snapshot?.soaWithoutRfp || []).filter(
+      (r) => !r.isCancelled && r.requiresDisbursement
+    );
     return [...active].sort((a, b) => {
       const rankDiff =
         payTypeSortRank(a.recommendedPayType) - payTypeSortRank(b.recommendedPayType);
@@ -1181,6 +1184,22 @@ export function OnlinePaymentWorkbench({
                           </span>
                           <span className="text-slate-300" aria-hidden="true">·</span>
                           <span className="truncate text-slate-500">{record.type}</span>
+                          {record.billingTreatment === 'partial_advance' && (
+                            <>
+                              <span className="text-slate-300" aria-hidden="true">·</span>
+                              <span className="font-medium text-blue-700 whitespace-nowrap">
+                                Partial Adv. (-{formatPesoDisplay(record.advanceApplied)})
+                              </span>
+                            </>
+                          )}
+                          {record.billingTreatment === 'advance_deposit' && (
+                            <>
+                              <span className="text-slate-300" aria-hidden="true">·</span>
+                              <span className="font-medium text-emerald-700 whitespace-nowrap">
+                                Advance Deposit
+                              </span>
+                            </>
+                          )}
                           {record.dueDate && (() => {
                             const urgency = getDueDateUrgency(record.dueDate);
                             return (

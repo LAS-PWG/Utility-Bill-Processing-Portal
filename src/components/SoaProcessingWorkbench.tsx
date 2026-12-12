@@ -18,12 +18,16 @@ import {
   SOA_MONTH_OPTIONS,
   SoaFormValues,
   SoaRecord,
+  isAutoClosedSoaStatus,
   isCancelledSoaType,
 } from '../types/billing';
 import { ConfirmDialogState, PortalUser } from '../types/portal';
 import {
   appendSoaRecord,
+  buildAccountHistoricalLedger,
   cancelSoaRecord,
+  classifySoaBillingTreatment,
+  computeAccountAdvanceSummary,
   fetchBillingWorkspaceSnapshot,
   findDuplicatesForForm,
   formatPesoDisplay,
@@ -404,6 +408,44 @@ export function SoaProcessingWorkbench({
     return { expected, diff };
   }, [form.arrear, form.currentDue, form.totalDue]);
 
+  // Live billing treatment classification (Standard, Advance Deposit, Partial/Full Advance, Overpayment Credit, Zero Bill)
+  const liveTreatmentInfo = useMemo(
+    () =>
+      classifySoaBillingTreatment({
+        type: form.type,
+        arrear: form.arrear,
+        currentDue: form.currentDue,
+        totalDue: form.totalDue,
+        isCancelled: isCancelledSoaType(form.type),
+      }),
+    [form.type, form.arrear, form.currentDue, form.totalDue]
+  );
+
+  const liveTreatmentSummary = useMemo(() => {
+    switch (liveTreatmentInfo.treatment) {
+      case 'advance_deposit':
+        return `Advance payment deposit of ${formatPesoDisplay(liveTreatmentInfo.advanceDepositAmount)} flows through Online/RFP and adds to this account's running advance credit pool.`;
+      case 'partial_advance':
+        return `Prior credit of ${formatPesoDisplay(liveTreatmentInfo.advanceApplied)} offsets Current Due; remaining net payable of ${formatPesoDisplay(liveTreatmentInfo.netPayable)} proceeds normally to Online Payment / RFP.`;
+      case 'full_advance':
+        return `Current bill of ${formatPesoDisplay(liveTreatmentInfo.currentCharge)} is fully covered by advance credit (${formatPesoDisplay(liveTreatmentInfo.advanceApplied)}). Auto-closes at SOA as Settled via Advance (skips Online Payment / RFP).`;
+      case 'overpayment_credit':
+        return `Advance credit exceeds current bill, leaving ${formatPesoDisplay(liveTreatmentInfo.creditRemaining)} credit carryover for future SOAs. Auto-closes at SOA as Credit Carryover (skips Online Payment / RFP).`;
+      case 'zero_bill':
+        return 'Zero current charge and zero net balance. Auto-closes at SOA as Zero Bill (skips Online Payment / RFP) while preserving duplicate checks and ledger month history.';
+      default:
+        return '';
+    }
+  }, [liveTreatmentInfo]);
+
+  // Live account advance/credit pool summary from historical + live ledger
+  const accountAdvanceSummary = useMemo(() => {
+    if (!snapshot || !form.accountNo.trim()) return null;
+    const ledger = buildAccountHistoricalLedger(form.accountNo, snapshot);
+    if (ledger.length === 0) return null;
+    return computeAccountAdvanceSummary(ledger);
+  }, [snapshot, form.accountNo]);
+
   const unreadableFieldSet = useMemo(() => {
     if (selection.mode !== 'for_process') return new Set<string>();
     return new Set(selection.item.unreadableFields);
@@ -504,6 +546,11 @@ export function SoaProcessingWorkbench({
         `SOA ID: ${form.soaId} · Type: ${form.type}`,
         `Payee: ${form.payee} · Account: ${form.accountNo} (${form.developer})`,
         `Period: ${form.month} ${form.year} · Current Due: ${formatPesoDisplay(form.currentDue)} · Total Due: ${formatPesoDisplay(form.totalDue)}`,
+        ...(liveTreatmentInfo.treatment !== 'standard'
+          ? [
+              `Billing Treatment: ${liveTreatmentInfo.label} — ${liveTreatmentSummary}`,
+            ]
+          : []),
         dupSummary,
       ],
       confirmLabel: isForProcess ? 'Transfer to SOA' : 'Add to SOA',
@@ -564,6 +611,11 @@ export function SoaProcessingWorkbench({
         `Type: ${form.type} · Period: ${form.month} ${form.year}`,
         `Payee: ${form.payee} · Account: ${form.accountNo} (${form.developer})`,
         `Total Due: ${formatPesoDisplay(form.totalDue)}`,
+        ...(liveTreatmentInfo.treatment !== 'standard'
+          ? [
+              `Billing Treatment: ${liveTreatmentInfo.label} — ${liveTreatmentSummary}`,
+            ]
+          : []),
       ],
       confirmLabel: 'Save SOA Update',
       tone: 'primary',
@@ -1106,7 +1158,39 @@ export function SoaProcessingWorkbench({
                             >
                               {record.type}
                             </span>
-                            {record.recommendedPayType && (
+                            {record.billingTreatment === 'full_advance' && (
+                              <>
+                                <span className="text-slate-300" aria-hidden="true">·</span>
+                                <span className="font-semibold text-emerald-700">Settled via Adv.</span>
+                              </>
+                            )}
+                            {record.billingTreatment === 'overpayment_credit' && (
+                              <>
+                                <span className="text-slate-300" aria-hidden="true">·</span>
+                                <span className="font-semibold text-blue-700">
+                                  Credit Carryover ({formatPesoDisplay(record.creditRemaining)})
+                                </span>
+                              </>
+                            )}
+                            {record.billingTreatment === 'zero_bill' && (
+                              <>
+                                <span className="text-slate-300" aria-hidden="true">·</span>
+                                <span className="font-semibold text-slate-600">Zero Bill</span>
+                              </>
+                            )}
+                            {record.billingTreatment === 'partial_advance' && (
+                              <>
+                                <span className="text-slate-300" aria-hidden="true">·</span>
+                                <span className="font-medium text-blue-700">Partial Adv.</span>
+                              </>
+                            )}
+                            {record.billingTreatment === 'advance_deposit' && (
+                              <>
+                                <span className="text-slate-300" aria-hidden="true">·</span>
+                                <span className="font-medium text-emerald-700">Advance Pay</span>
+                              </>
+                            )}
+                            {record.recommendedPayType && record.requiresDisbursement && (
                               <>
                                 <span className="text-slate-300" aria-hidden="true">·</span>
                                 <span
@@ -1122,7 +1206,10 @@ export function SoaProcessingWorkbench({
                             )}
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0 font-mono tabular-nums whitespace-nowrap">
-                            {!record.isCancelled && <UrgencyPill dueDate={record.dueDate} />}
+                            {!record.isCancelled &&
+                              !isAutoClosedSoaStatus(record.lifecycleStatus) && (
+                                <UrgencyPill dueDate={record.dueDate} />
+                              )}
                             {record.dateSubmitted && <span>Sub {formatDisplayDate(record.dateSubmitted)}</span>}
                             {record.dateSubmitted && record.dueDate && (
                               <span className="text-slate-300" aria-hidden="true">·</span>
@@ -1801,9 +1888,53 @@ export function SoaProcessingWorkbench({
                       </div>
 
                       <div>
-                        <h3 className="mb-3 border-b border-slate-100 pb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                          Amounts (₱)
-                        </h3>
+                        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-1.5">
+                          <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                            Amounts (₱)
+                          </h3>
+                          <span className="text-[11px] text-slate-400">
+                            Use negative Arrear (e.g. -2000) for advance credits
+                          </span>
+                        </div>
+
+                        {accountAdvanceSummary &&
+                          accountAdvanceSummary.currentAdvanceBalance > 0 &&
+                          !isCancelledSoaType(form.type) &&
+                          liveTreatmentInfo.treatment !== 'advance_deposit' && (
+                            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-blue-200 bg-blue-50/70 px-3 py-2 text-xs text-blue-900">
+                              <div className="min-w-0">
+                                <span className="font-semibold">
+                                  Available Advance / Credit Balance:{' '}
+                                </span>
+                                <span className="font-mono font-semibold tabular-nums">
+                                  {formatPesoDisplay(
+                                    accountAdvanceSummary.currentAdvanceBalance
+                                  )}
+                                </span>
+                                <span className="ml-1.5 text-[11px] text-blue-700">
+                                  (Deposits {formatPesoDisplay(accountAdvanceSummary.totalAdvanceDeposited)} · Applied {formatPesoDisplay(accountAdvanceSummary.totalAdvanceApplied)})
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const credit = accountAdvanceSummary.currentAdvanceBalance;
+                                  const current = parseMoneyNumber(form.currentDue) ?? 0;
+                                  const netTotal = Number((current - credit).toFixed(2));
+                                  setForm((prev) => ({
+                                    ...prev,
+                                    arrear: (-credit).toFixed(2),
+                                    totalDue: netTotal.toFixed(2),
+                                  }));
+                                  setFormError(null);
+                                }}
+                                className="rounded border border-blue-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap"
+                              >
+                                Apply -{formatPesoDisplay(accountAdvanceSummary.currentAdvanceBalance)} as Arrear
+                              </button>
+                            </div>
+                          )}
+
                         <div className="grid grid-cols-1 gap-x-4 gap-y-3.5 sm:grid-cols-2">
 
                       {/* Arrear (Optional) */}
@@ -1812,7 +1943,7 @@ export function SoaProcessingWorkbench({
                           htmlFor="soa-arrear"
                           className="block text-xs font-medium text-slate-700"
                         >
-                          Arrear (₱){' '}
+                          Arrear / Prior Credit (₱){' '}
                           <span className="font-normal text-slate-400">(Optional)</span>
                         </label>
                         <input
@@ -1821,7 +1952,7 @@ export function SoaProcessingWorkbench({
                           inputMode="decimal"
                           value={form.arrear}
                           onChange={(e) => updateField('arrear', e.target.value)}
-                          placeholder="0.00"
+                          placeholder="0.00 or -2000.00"
                           className={`mt-1 w-full rounded-md border bg-white px-3 py-1.5 text-right font-mono text-xs text-slate-900 tabular-nums placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700 ${
                             unreadableFieldSet.has('Arrear') && !form.arrear
                               ? 'border-amber-400 bg-amber-50/40'
@@ -1885,25 +2016,43 @@ export function SoaProcessingWorkbench({
 
                       {/* Total Due */}
                       <div className="sm:col-span-2">
-                        <div className="flex items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                           <label
                             htmlFor="soa-total"
                             className="block text-xs font-medium text-slate-700"
                           >
                             Total Due (₱) <span className="text-red-600">*</span>
                           </label>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const sum =
-                                (parseMoneyNumber(form.arrear) ?? 0) +
-                                (parseMoneyNumber(form.currentDue) ?? 0);
-                              updateField('totalDue', sum.toFixed(2));
-                            }}
-                            className="text-[11px] font-medium text-blue-700 hover:underline"
-                          >
-                            Auto-sum (Arrear + Current)
-                          </button>
+                          <div className="flex items-center gap-3">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setForm((prev) => ({
+                                  ...prev,
+                                  arrear: '0.00',
+                                  currentDue: '0.00',
+                                  totalDue: '0.00',
+                                }));
+                                setFormError(null);
+                              }}
+                              className="text-[11px] font-medium text-slate-600 hover:text-slate-900 hover:underline"
+                            >
+                              Set Zero Bill (₱0)
+                            </button>
+                            <span className="text-slate-300" aria-hidden="true">·</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const sum =
+                                  (parseMoneyNumber(form.arrear) ?? 0) +
+                                  (parseMoneyNumber(form.currentDue) ?? 0);
+                                updateField('totalDue', sum.toFixed(2));
+                              }}
+                              className="text-[11px] font-medium text-blue-700 hover:underline"
+                            >
+                              Auto-sum (Arrear + Current)
+                            </button>
+                          </div>
                         </div>
                         <input
                           id="soa-total"
@@ -1923,6 +2072,32 @@ export function SoaProcessingWorkbench({
                             Left blank — AI read was UNREADABLE
                           </p>
                         )}
+                        {!isCancelledSoaType(form.type) &&
+                          liveTreatmentInfo.treatment !== 'standard' && (
+                            <div
+                              className={`mt-2 rounded-md border px-3 py-2 text-[11px] leading-relaxed ${
+                                liveTreatmentInfo.treatment === 'advance_deposit' ||
+                                liveTreatmentInfo.treatment === 'full_advance'
+                                  ? 'border-emerald-200 bg-emerald-50/80 text-emerald-900'
+                                  : liveTreatmentInfo.treatment === 'overpayment_credit' ||
+                                    liveTreatmentInfo.treatment === 'partial_advance'
+                                  ? 'border-blue-200 bg-blue-50/80 text-blue-900'
+                                  : 'border-slate-200 bg-slate-50 text-slate-700'
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-semibold">
+                                  Billing Treatment: {liveTreatmentInfo.label}
+                                </span>
+                                <span className="font-mono text-[10px] font-semibold uppercase tracking-wide">
+                                  {liveTreatmentInfo.requiresDisbursement
+                                    ? 'Proceeds to Online / RFP'
+                                    : 'Auto-Closes at SOA (Skips Online / RFP)'}
+                                </span>
+                              </div>
+                              <p className="mt-0.5 opacity-90">{liveTreatmentSummary}</p>
+                            </div>
+                          )}
                       </div>
                         </div>
                       </div>

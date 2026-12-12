@@ -24,6 +24,7 @@ import {
   commitLegacyMigration,
   inspectLegacyMigrationSource,
   runLegacyMigrationDryRun,
+  wipeOperationalTestDataSafe,
 } from '../services/billingService';
 import { DatabaseConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID } from '../services/sheetsDatabase';
 import {
@@ -33,6 +34,8 @@ import {
   LegacyMigrationDryRunResult,
   LegacySheetProfile,
   LegacySourceInspectionReport,
+  WipeOperationalTestDataResult,
+  WipeableTestTab,
 } from '../types/billing';
 import { ConfirmDialogState, PortalUser } from '../types/portal';
 
@@ -55,6 +58,13 @@ interface LegacyMigrationPanelProps {
 type ColumnPreviewTab = 'rfpRequest' | 'cvOr' | 'dataBase';
 
 const CONFIRM_WIPE_PHRASE = 'CLEAR MIGRATED';
+const CONFIRM_TEST_WIPE_PHRASE = 'WIPE TEST DATA';
+const ALL_WIPEABLE_TEST_TABS: WipeableTestTab[] = [
+  'SOA',
+  'Online_Payment',
+  'RFP_Request',
+  'CV_OR',
+];
 
 export function LegacyMigrationPanel({
   currentUser,
@@ -80,6 +90,18 @@ export function LegacyMigrationPanel({
   const [wipeIncludeStaging, setWipeIncludeStaging] = useState(false);
   const [wiping, setWiping] = useState(false);
   const [wipeResult, setWipeResult] = useState<ClearMigratedArchiveResult | null>(null);
+
+  const [testWipeTabs, setTestWipeTabs] = useState<WipeableTestTab[]>([
+    'SOA',
+    'Online_Payment',
+    'RFP_Request',
+    'CV_OR',
+  ]);
+  const [testWipePhrase, setTestWipePhrase] = useState('');
+  const [testWipeSandbox, setTestWipeSandbox] = useState(true);
+  const [testWipeResetPromoted, setTestWipeResetPromoted] = useState(false);
+  const [testWiping, setTestWiping] = useState(false);
+  const [testWipeResult, setTestWipeResult] = useState<WipeOperationalTestDataResult | null>(null);
 
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -252,12 +274,68 @@ export function LegacyMigrationPanel({
     });
   };
 
+  const toggleTestWipeTab = (tab: WipeableTestTab) => {
+    setTestWipeTabs((prev) =>
+      prev.includes(tab) ? prev.filter((t) => t !== tab) : [...prev, tab]
+    );
+  };
+
+  const handleWipeOperationalTestData = () => {
+    if (!isFullAdmin) return;
+    if (testWipePhrase.trim().toUpperCase() !== CONFIRM_TEST_WIPE_PHRASE) return;
+    if (testWipeTabs.length === 0 && !testWipeSandbox && !testWipeResetPromoted) return;
+
+    setErrorMessage(null);
+    onRequestConfirm({
+      title: 'Formula-Safe Wipe: Clear Operational Test Data',
+      description:
+        'Clears user-entered test rows from the selected live operational tabs while preserving Row 1 headers, sheet tabs, and ALL formula cells (including the RFP_Request formula grid). NEVER touches For_Process, LUT_Accnts, Users, or Migrated_Bills_2025 data rows.',
+      details: [
+        `Selected Operational Tabs: ${testWipeTabs.length > 0 ? testWipeTabs.join(', ') : 'None'}`,
+        `Clear _Transitory_* Test Sandbox: ${testWipeSandbox ? 'Yes' : 'No'}`,
+        `Reset Migrated_To_Live Tags -> Proceeded: ${testWipeResetPromoted ? 'Yes' : 'No (Keep promoted tags)'}`,
+        'Protected Tabs (Untouched): For_Process, Migrated_Bills_2025 rows, LUT_*, IR_SiteSub, Users',
+      ],
+      confirmLabel: 'Wipe Test Data Safely',
+      tone: 'danger',
+      onConfirm: async () => {
+        setTestWiping(true);
+        setErrorMessage(null);
+        try {
+          const result = await wipeOperationalTestDataSafe(dbConfig, {
+            confirmPhrase: CONFIRM_TEST_WIPE_PHRASE,
+            tabs: testWipeTabs,
+            includeTransitorySandbox: testWipeSandbox,
+            resetPromotedTags: testWipeResetPromoted,
+            actor: {
+              username: currentUser.username,
+              role: currentUser.accessLevel,
+            },
+          });
+          setTestWipeResult(result);
+          setTestWipePhrase('');
+        } catch (err) {
+          setErrorMessage(
+            err instanceof Error ? err.message : 'Failed to wipe operational test data.'
+          );
+          throw err;
+        } finally {
+          setTestWiping(false);
+        }
+      },
+    });
+  };
+
   const activeProfile: LegacySheetProfile | null = inspection
     ? inspection[previewTab]
     : null;
 
   const isWipeUnlocked =
     isFullAdmin && wipePhrase.trim().toUpperCase() === CONFIRM_WIPE_PHRASE;
+  const isTestWipeUnlocked =
+    isFullAdmin &&
+    testWipePhrase.trim().toUpperCase() === CONFIRM_TEST_WIPE_PHRASE &&
+    (testWipeTabs.length > 0 || testWipeSandbox || testWipeResetPromoted);
 
   return (
     <div className="rounded-lg border border-slate-200 bg-white">
@@ -278,7 +356,7 @@ export function LegacyMigrationPanel({
               Extracts legacy 2026 <span className="font-mono">RFP_Request</span> + flattened{' '}
               <span className="font-mono">CV_OR</span> from the read-only source workbook into{' '}
               <span className="font-mono">Migrated_Bills_2025</span> without formulas or live tab
-              side effects. Requires <span className="font-mono">Code.gs v2.6.3</span> and Viewer
+              side effects. Requires <span className="font-mono">Code.gs v2.7.0</span> and Viewer
               access on the legacy file for the Apps Script deployer account.
             </p>
           </div>
@@ -890,6 +968,133 @@ export function LegacyMigrationPanel({
                       Live operational tabs &amp; User DB untouched.
                       {wipeResult.removedStagingTabs.length > 0
                         ? ` Removed staging tabs: ${wipeResult.removedStagingTabs.join(', ')}.`
+                        : ''}
+                    </p>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* FORMULA-SAFE OPERATIONAL TEST DATA WIPE */}
+        <div className="bg-amber-50/40 px-6 py-5">
+          <div className="flex items-start gap-3">
+            <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
+            <div className="min-w-0 flex-1 space-y-3">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    Pre-Cutover Cleanup · Wipe Operational Test Data (Formula-Safe)
+                  </h3>
+                  <span className="text-[11px] font-medium text-amber-800">
+                    Preserves RFP_Request Formulas · Migrated_Bills_2025 &amp; LUT_Accnts Protected
+                  </span>
+                </div>
+                <p className="mt-1 text-xs text-slate-700">
+                  Safely wipes test records from live{' '}
+                  <span className="font-mono">SOA</span>,{' '}
+                  <span className="font-mono">Online_Payment</span>,{' '}
+                  <span className="font-mono">RFP_Request</span>, and{' '}
+                  <span className="font-mono">CV_OR</span> before starting live cutover. Keeps Row 1
+                  headers and preserves every formula cell in{' '}
+                  <span className="font-mono">RFP_Request</span>. Never alters{' '}
+                  <span className="font-mono">For_Process</span>,{' '}
+                  <span className="font-mono">Migrated_Bills_2025</span> data rows,{' '}
+                  <span className="font-mono">LUT_*</span>, or <span className="font-mono">Users</span>.
+                </p>
+              </div>
+
+              {/* Tab checkboxes */}
+              <div className="flex flex-wrap items-center gap-4 text-xs text-slate-800">
+                {ALL_WIPEABLE_TEST_TABS.map((tab) => (
+                  <label key={tab} className="inline-flex items-center gap-1.5 select-none">
+                    <input
+                      type="checkbox"
+                      checked={testWipeTabs.includes(tab)}
+                      disabled={!isFullAdmin || testWiping}
+                      onChange={() => toggleTestWipeTab(tab)}
+                      className="h-3.5 w-3.5 rounded border-slate-300 text-amber-700 focus:ring-amber-600"
+                    />
+                    <span className="font-mono font-medium">{tab}</span>
+                  </label>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-5 text-xs text-slate-700">
+                <label className="inline-flex items-center gap-1.5 select-none">
+                  <input
+                    type="checkbox"
+                    checked={testWipeSandbox}
+                    disabled={!isFullAdmin || testWiping}
+                    onChange={(e) => setTestWipeSandbox(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-slate-300 text-amber-700 focus:ring-amber-600"
+                  />
+                  Also clear <span className="font-mono">_Transitory_*</span> sandbox rows
+                </label>
+
+                <label className="inline-flex items-center gap-1.5 select-none">
+                  <input
+                    type="checkbox"
+                    checked={testWipeResetPromoted}
+                    disabled={!isFullAdmin || testWiping}
+                    onChange={(e) => setTestWipeResetPromoted(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-slate-300 text-amber-700 focus:ring-amber-600"
+                  />
+                  Also revert <span className="font-mono">Migrated_To_Live</span> tags back to{' '}
+                  <span className="font-mono">Proceeded</span>
+                </label>
+              </div>
+
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+                <div className="flex-1 max-w-xs">
+                  <label className="block text-[11px] font-semibold text-slate-800">
+                    Type <span className="font-mono">{CONFIRM_TEST_WIPE_PHRASE}</span> to unlock
+                  </label>
+                  <input
+                    type="text"
+                    value={testWipePhrase}
+                    disabled={!isFullAdmin || testWiping}
+                    onChange={(e) => setTestWipePhrase(e.target.value)}
+                    placeholder={CONFIRM_TEST_WIPE_PHRASE}
+                    className="mt-1 w-full rounded-md border border-amber-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-amber-600 focus:outline-none disabled:bg-slate-100"
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  disabled={!isTestWipeUnlocked || testWiping}
+                  onClick={handleWipeOperationalTestData}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-amber-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-amber-800 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  {testWiping ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Trash2 className="h-3.5 w-3.5" />
+                  )}
+                  {testWiping ? 'Wiping Test Data…' : 'Wipe Operational Test Data'}
+                </button>
+              </div>
+
+              {testWipeResult && (
+                <div className="flex items-start gap-2 rounded-md border border-emerald-200 bg-white px-3.5 py-2.5 text-xs text-emerald-900">
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
+                  <div>
+                    <p className="font-semibold">
+                      Test Data Wipe Complete · {testWipeResult.totalClearedRows.toLocaleString()}{' '}
+                      row(s) cleared cleanly
+                    </p>
+                    <p className="mt-0.5 text-slate-600">
+                      {testWipeResult.tabResults
+                        .map(
+                          (t) =>
+                            `${t.sheetName}: ${t.clearedRows}${
+                              t.preservedFormulas ? ' (formulas preserved)' : ''
+                            }`
+                        )
+                        .join(' · ')}
+                      {testWipeResult.revertedPromotedRows > 0
+                        ? ` · Reset ${testWipeResult.revertedPromotedRows} Migrated_To_Live tag(s)`
                         : ''}
                     </p>
                   </div>

@@ -35,6 +35,7 @@ export function BlankWelcomeView({ user, defaultsMap, onNavigate }: BlankWelcome
     canAccessSoaDirectory ||
     canAccessChangeLog ||
     effectiveModules.some((m) => m.key === ModuleKey.AccountLedger);
+  const canAccessLegacyCutover = canAccessAdmin || canAccessRfp || canAccessSoa;
 
   return (
     <main className="mx-auto max-w-[1200px] px-6 py-12 lg:px-8 lg:py-16">
@@ -97,6 +98,16 @@ export function BlankWelcomeView({ user, defaultsMap, onNavigate }: BlankWelcome
                 className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 whitespace-nowrap shrink-0"
               >
                 RFP &amp; CV
+                <ArrowRight className="h-4 w-4" />
+              </button>
+            )}
+            {canAccessLegacyCutover && (
+              <button
+                type="button"
+                onClick={() => onNavigate('legacy_cutover')}
+                className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 whitespace-nowrap shrink-0"
+              >
+                Legacy Cutover
                 <ArrowRight className="h-4 w-4" />
               </button>
             )}

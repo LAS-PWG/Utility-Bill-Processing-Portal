@@ -14,6 +14,7 @@ export const OPERATIONAL_BILLING_TABS = {
 
 export const SOA_ACTIVE_TRANSACTION_TYPES = [
   'Bills',
+  'Advance Payment',
   'Transfer Fee',
   'Transaction Fee',
   'Recon Fee',
@@ -29,6 +30,11 @@ export const SOA_CANCELLED_TYPE = 'Cancel';
 export function isCancelledSoaType(type: string | undefined): boolean {
   const norm = (type || '').trim().toLowerCase();
   return norm === 'cancel' || norm === 'cancelled' || norm === 'canceled';
+}
+
+export function isAdvancePaymentType(type: string | undefined): boolean {
+  const norm = (type || '').trim().toLowerCase();
+  return /\badvance\b|adv\s*pay|pre-?pay/i.test(norm);
 }
 
 export const SOA_ALL_TRANSACTION_TYPES = [
@@ -147,6 +153,27 @@ export interface ForProcessItem {
   duplicateMatches: DuplicateMatch[];
 }
 
+export type SoaBillingTreatment =
+  | 'standard'
+  | 'advance_deposit'
+  | 'partial_advance'
+  | 'full_advance'
+  | 'overpayment_credit'
+  | 'zero_bill';
+
+export interface SoaBillingTreatmentInfo {
+  treatment: SoaBillingTreatment;
+  label: string;
+  shortLabel: string;
+  requiresDisbursement: boolean;
+  currentCharge: number;
+  arrearAmount: number;
+  netPayable: number;
+  advanceDepositAmount: number;
+  advanceApplied: number;
+  creditRemaining: number;
+}
+
 export type SoaLifecycleStatus =
   | 'Cancelled'
   | 'Paid & Liquidated'
@@ -155,7 +182,18 @@ export type SoaLifecycleStatus =
   | 'RFP Processing'
   | 'Paid Online (For Liquidation)'
   | 'Queued Online'
+  | 'Settled via Advance'
+  | 'Credit Carryover'
+  | 'Zero Bill'
   | 'No RFP';
+
+export function isAutoClosedSoaStatus(status: string | undefined): boolean {
+  return (
+    status === 'Settled via Advance' ||
+    status === 'Credit Carryover' ||
+    status === 'Zero Bill'
+  );
+}
 
 export type RfpStage =
   | 'Cancelled'
@@ -193,6 +231,11 @@ export interface SoaRecord {
   isInOnlinePayment: boolean;
   onlinePaymentStatus: string;
   lifecycleStatus: SoaLifecycleStatus;
+  billingTreatment: SoaBillingTreatment;
+  requiresDisbursement: boolean;
+  advanceDepositAmount: number;
+  advanceApplied: number;
+  creditRemaining: number;
 }
 
 export interface OnlinePaymentRecord {
@@ -308,6 +351,7 @@ export interface MigratedBillRecord {
   receiptTypes?: string;
   isCancelled?: boolean;
   isDuplicateSuperseded?: boolean;
+  isPromotedToLive?: boolean;
 }
 
 export interface RfpBatchGroup {
@@ -374,6 +418,27 @@ export interface AccountLedgerRow {
   isCancelled?: boolean;
   cancelReason?: string;
   link?: string;
+  // Advance payment, credit carryover & zero-bill tracking
+  currentCharge?: string;
+  arrearAmount?: string;
+  billingTreatment?: SoaBillingTreatment;
+  advanceDeposit?: number;
+  advanceApplied?: number;
+  creditRemaining?: number;
+  runningAdvanceBalance?: number;
+}
+
+export interface AccountAdvanceSummary {
+  totalAdvanceDeposited: number;
+  totalAdvanceApplied: number;
+  currentAdvanceBalance: number;
+  hasAdvanceActivity: boolean;
+  advanceDepositCount: number;
+  partialAdvanceCount: number;
+  fullAdvanceCount: number;
+  overpaymentCount: number;
+  zeroBillCount: number;
+  latestCreditSource: string;
 }
 
 export interface CreateRfpLineInput {
@@ -651,5 +716,110 @@ export interface ClearMigratedArchiveResult {
   clearedRows: number;
   removedStagingTabs: string[];
   clearedAt: string;
+  auditWarning?: string;
+}
+
+export type WipeableTestTab = 'SOA' | 'Online_Payment' | 'RFP_Request' | 'CV_OR';
+
+export interface WipeOperationalTestDataResult {
+  wiped: boolean;
+  tabResults: Array<{
+    sheetName: string;
+    found: boolean;
+    clearedRows: number;
+    preservedFormulas: boolean;
+  }>;
+  totalClearedRows: number;
+  clearedSandboxTabs: string[];
+  revertedPromotedRows: number;
+  wipedAt: string;
+  auditWarning?: string;
+}
+
+export type TransitoryCutoverBucket =
+  | 'no_rfp'
+  | 'prf_no_rfp'
+  | 'rfp_no_cv_or'
+  | 'promoted';
+
+export interface TransitoryCutoverItem {
+  record: MigratedBillRecord;
+  bucket: TransitoryCutoverBucket;
+  isPrf: boolean;
+  hasRfp: boolean;
+  hasCv: boolean;
+  hasOr: boolean;
+  missingCv: boolean;
+  missingOr: boolean;
+  suggestedSoaId: string;
+  targetTabs: Array<'SOA' | 'Online_Payment' | 'RFP_Request'>;
+  targetLabel: string;
+}
+
+export interface TransitorySandboxRow {
+  rowIndex: number;
+  migratedRow: number;
+  bucket: string;
+  cutoverBatchId: string;
+  stagedAt: string;
+  stagedBy: string;
+  record: Record<string, string>;
+}
+
+export interface TransitorySandboxSnapshot {
+  soaRows: TransitorySandboxRow[];
+  onlinePaymentRows: TransitorySandboxRow[];
+  rfpRows: TransitorySandboxRow[];
+  stagedMigratedRows: number[];
+  counts: {
+    soa: number;
+    onlinePayment: number;
+    rfp: number;
+    uniqueMigratedRows: number;
+  };
+  loadedAt: string;
+}
+
+export interface TransitoryCutoverWriteItem {
+  migratedRow: number;
+  bucket: TransitoryCutoverBucket;
+  soaId: string;
+  soaRecord?: Record<string, string | number>;
+  onlinePaymentRecord?: Record<string, string | number>;
+  rfpRecord?: Record<string, string | number>;
+}
+
+export interface TransitoryStageResult {
+  batchId: string;
+  stagedCount: number;
+  skippedAlreadyStagedCount: number;
+  countsByTab: {
+    soa: number;
+    onlinePayment: number;
+    rfp: number;
+  };
+  stagedAt: string;
+}
+
+export interface TransitoryClearSandboxResult {
+  cleared: boolean;
+  removedRowsTotal: number;
+  affectedTabs: string[];
+  deletedTabs: boolean;
+  clearedAt: string;
+}
+
+export interface TransitoryPromoteResult {
+  promoted: boolean;
+  batchId: string;
+  promotedCount: number;
+  skippedAlreadyPromotedCount: number;
+  countsByTab: {
+    soa: number;
+    onlinePayment: number;
+    rfp: number;
+  };
+  taggedMigratedRows: number[];
+  promotedAt: string;
   auditWarning?: string;
 }

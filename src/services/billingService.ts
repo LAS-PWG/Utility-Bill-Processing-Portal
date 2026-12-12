@@ -1,4 +1,5 @@
 import {
+  AccountAdvanceSummary,
   AccountLedgerRow,
   AccountLookupEntry,
   BillingWorkspaceSnapshot,
@@ -29,9 +30,21 @@ import {
   SOA_CANCELLED_TYPE,
   SOA_MONTH_OPTIONS,
   SOA_SHEET_HEADERS,
+  SoaBillingTreatment,
+  SoaBillingTreatmentInfo,
   SoaFormValues,
   SoaLifecycleStatus,
   SoaRecord,
+  TransitoryClearSandboxResult,
+  TransitoryCutoverBucket,
+  TransitoryCutoverItem,
+  TransitoryCutoverWriteItem,
+  TransitoryPromoteResult,
+  TransitorySandboxSnapshot,
+  TransitoryStageResult,
+  WipeOperationalTestDataResult,
+  WipeableTestTab,
+  isAdvancePaymentType,
   isCancelledSoaType,
 } from '../types/billing';
 import { buildAuditMeta } from './auditLogService';
@@ -415,11 +428,16 @@ export function buildDuplicateKey(
 
 export function parseMoneyString(raw: string | undefined): string {
   if (isNotOnBillOrBlank(raw)) return '';
-  const cleaned = (raw || '').replace(/[₱$€,PHP\s]/gi, '').trim();
+  let cleaned = (raw || '').replace(/[₱$€,PHP\s]/gi, '').trim();
   if (!cleaned) return '';
+  // Support accounting parentheses for negative credits/advances: (2,000.00) -> -2000.00
+  const parenMatch = /^\((.+)\)$/.exec(cleaned);
+  if (parenMatch) {
+    cleaned = `-${parenMatch[1].replace(/^-/, '')}`;
+  }
   const num = Number(cleaned);
   if (!Number.isFinite(num)) return '';
-  return num.toFixed(2);
+  return (Math.abs(num) < 0.0005 ? 0 : num).toFixed(2);
 }
 
 export function parseMoneyNumber(raw: string | undefined): number | null {
@@ -429,13 +447,151 @@ export function parseMoneyNumber(raw: string | undefined): number | null {
   return Number.isFinite(num) ? num : null;
 }
 
-export function formatPesoDisplay(raw: string | undefined): string {
-  const num = parseMoneyNumber(raw);
+export function formatPesoDisplay(raw: string | number | undefined): string {
+  const num =
+    typeof raw === 'number' ? (Number.isFinite(raw) ? raw : null) : parseMoneyNumber(raw);
   if (num === null) return '—';
-  return `₱${num.toLocaleString('en-PH', {
+  const sign = num < -0.0005 ? '-' : '';
+  return `${sign}₱${Math.abs(num).toLocaleString('en-PH', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
+}
+
+/**
+ * Classifies an SOA or billing entry into one of 6 billing treatments covering
+ * standard bills, upfront Advance Payment deposits, partial advances, full advances,
+ * overpayments (negative credit carryover), and complete zero bills.
+ */
+export function classifySoaBillingTreatment(params: {
+  type?: string;
+  arrear?: string;
+  currentDue?: string;
+  totalDue?: string;
+  isCancelled?: boolean;
+}): SoaBillingTreatmentInfo {
+  const EPS = 0.005;
+  const arrearNum = parseMoneyNumber(params.arrear) ?? 0;
+  const currentParsed = parseMoneyNumber(params.currentDue);
+  const totalParsed = parseMoneyNumber(params.totalDue);
+  const currentNum = currentParsed ?? 0;
+  const totalNum = totalParsed ?? currentNum;
+
+  if (isAdvancePaymentType(params.type)) {
+    const deposit = Math.max(0, totalNum);
+    return {
+      treatment: 'advance_deposit',
+      label: 'Advance Payment Deposit',
+      shortLabel: 'Advance Pay',
+      requiresDisbursement: !params.isCancelled && deposit > EPS,
+      currentCharge: currentNum,
+      arrearAmount: arrearNum,
+      netPayable: deposit,
+      advanceDepositAmount: deposit,
+      advanceApplied: 0,
+      creditRemaining: 0,
+    };
+  }
+
+  // Case C: Overpayment (bill < advance -> negative Total Due remaining credit)
+  if (totalNum < -EPS) {
+    const applied =
+      currentNum > EPS
+        ? currentNum
+        : arrearNum < -EPS
+        ? Math.max(0, Math.abs(arrearNum) - Math.abs(totalNum))
+        : 0;
+    return {
+      treatment: 'overpayment_credit',
+      label: 'Overpayment · Credit Carryover',
+      shortLabel: 'Credit Carryover',
+      requiresDisbursement: false,
+      currentCharge: currentNum,
+      arrearAmount: arrearNum,
+      netPayable: totalNum,
+      advanceDepositAmount: 0,
+      advanceApplied: applied,
+      creditRemaining: Math.abs(totalNum),
+    };
+  }
+
+  // Cases B & D: Net Total Due is zero (either covered by advance or complete zero bill)
+  if (Math.abs(totalNum) <= EPS && (totalParsed !== null || currentParsed !== null)) {
+    if (currentNum > EPS || arrearNum < -EPS) {
+      const applied = currentNum > EPS ? currentNum : Math.abs(arrearNum);
+      return {
+        treatment: 'full_advance',
+        label: 'Full Advance · Settled (₱0 Net)',
+        shortLabel: 'Settled via Advance',
+        requiresDisbursement: false,
+        currentCharge: currentNum,
+        arrearAmount: arrearNum,
+        netPayable: 0,
+        advanceDepositAmount: 0,
+        advanceApplied: applied,
+        creditRemaining: 0,
+      };
+    }
+    return {
+      treatment: 'zero_bill',
+      label: 'Complete Zero Bill (₱0)',
+      shortLabel: 'Zero Bill',
+      requiresDisbursement: false,
+      currentCharge: 0,
+      arrearAmount: 0,
+      netPayable: 0,
+      advanceDepositAmount: 0,
+      advanceApplied: 0,
+      creditRemaining: 0,
+    };
+  }
+
+  // Case A: Partial Advance (bill > advance -> net Total Due > 0)
+  if (
+    totalNum > EPS &&
+    (arrearNum < -EPS || (currentParsed !== null && currentNum > EPS && totalNum < currentNum - EPS))
+  ) {
+    const applied =
+      arrearNum < -EPS ? Math.abs(arrearNum) : Math.max(0, currentNum - totalNum);
+    return {
+      treatment: 'partial_advance',
+      label: 'Partial Advance Applied',
+      shortLabel: 'Partial Adv.',
+      requiresDisbursement: !params.isCancelled,
+      currentCharge: currentNum,
+      arrearAmount: arrearNum,
+      netPayable: totalNum,
+      advanceDepositAmount: 0,
+      advanceApplied: applied,
+      creditRemaining: 0,
+    };
+  }
+
+  return {
+    treatment: 'standard',
+    label: 'Standard Bill',
+    shortLabel: 'Standard',
+    requiresDisbursement: !params.isCancelled && totalNum > EPS,
+    currentCharge: currentNum,
+    arrearAmount: arrearNum,
+    netPayable: totalNum,
+    advanceDepositAmount: 0,
+    advanceApplied: 0,
+    creditRemaining: 0,
+  };
+}
+
+function resolveUnlinkedSoaLifecycleStatus(
+  isCancelled: boolean,
+  treatmentInfo: SoaBillingTreatmentInfo
+): SoaLifecycleStatus {
+  if (isCancelled) return 'Cancelled';
+  if (!treatmentInfo.requiresDisbursement) {
+    if (treatmentInfo.treatment === 'full_advance') return 'Settled via Advance';
+    if (treatmentInfo.treatment === 'overpayment_credit') return 'Credit Carryover';
+    if (treatmentInfo.treatment === 'zero_bill') return 'Zero Bill';
+  }
+  return 'No RFP';
 }
 
 /**
@@ -1028,6 +1184,8 @@ function buildBillingSnapshotFromTabs(
       pushPayMethodPair(row.values[7] || '', row.values[8] || '');
     }
   }
+  // Always ensure 'Advance Payment' is selectable even if LUT_Dropdown Col A hasn't added it yet
+  pushType('Advance Payment');
 
   //    - Columns K:O (dynamic header match with positional fallback):
   //      RFP Format templates + EBanking Remark / Name / Account lookup
@@ -1509,6 +1667,7 @@ function buildBillingSnapshotFromTabs(
         /cancel/i.test(migrationStatus) ||
         /cancel/i.test(status);
       const isDuplicateSuperseded = /duplicate_superseded/i.test(migrationStatus);
+      const isPromotedToLive = /migrated_to_live|promoted_to_live/i.test(migrationStatus);
 
       const legacyRow = getCellByAliases(row, hIdx, ['Legacy Row']);
       const feeAllocationMode = getCellByAliases(row, hIdx, ['Fee Allocation Mode']);
@@ -1577,11 +1736,12 @@ function buildBillingSnapshotFromTabs(
           receiptTypes,
           isCancelled,
           isDuplicateSuperseded,
+          isPromotedToLive,
         });
       }
 
-      // Only active (non-cancelled, non-superseded) migrated bills block duplicate live SOAs
-      if (!isCancelled && !isDuplicateSuperseded) {
+      // Only active (non-cancelled, non-superseded, non-promoted) migrated bills block duplicate live SOAs
+      if (!isCancelled && !isDuplicateSuperseded && !isPromotedToLive) {
         const key = buildDuplicateKey(accountNo, year, month, type);
         if (key) {
           addDuplicateToIndex(duplicateIndex, key, {
@@ -1897,6 +2057,13 @@ function buildBillingSnapshotFromTabs(
       if (!soaId && !accountNo && !totalDue) continue;
 
       const isCancelled = isCancelledSoaType(type);
+      const treatmentInfo = classifySoaBillingTreatment({
+        type,
+        arrear,
+        currentDue,
+        totalDue,
+        isCancelled,
+      });
       const comboKey = buildDuplicateKey(accountNo, year, month, type);
 
       const matchedRfpRec =
@@ -1916,8 +2083,11 @@ function buildBillingSnapshotFromTabs(
       const isInOnlinePayment = Boolean(matchedOnlineRec);
       const onlinePaymentStatus = matchedOnlineRec?.status || '';
 
-      // Compute full end-to-end SOA Lifecycle Status
-      let lifecycleStatus: SoaLifecycleStatus = 'No RFP';
+      // Compute full end-to-end SOA Lifecycle Status (including auto-closed Advance / Credit / Zero Bill)
+      let lifecycleStatus: SoaLifecycleStatus = resolveUnlinkedSoaLifecycleStatus(
+        isCancelled,
+        treatmentInfo
+      );
       if (isCancelled) {
         lifecycleStatus = 'Cancelled';
       } else if (matchedRfpRec) {
@@ -2001,6 +2171,11 @@ function buildBillingSnapshotFromTabs(
         isInOnlinePayment,
         onlinePaymentStatus,
         lifecycleStatus,
+        billingTreatment: treatmentInfo.treatment,
+        requiresDisbursement: treatmentInfo.requiresDisbursement,
+        advanceDepositAmount: treatmentInfo.advanceDepositAmount,
+        advanceApplied: treatmentInfo.advanceApplied,
+        creditRemaining: treatmentInfo.creditRemaining,
       };
 
       soaAll.push(record);
@@ -2841,6 +3016,17 @@ export function patchSnapshotAfterAppendSoa(
   const isCancelled = isCancelledSoaType(form.type);
   const normalizedMonth = normalizeMonthName(form.month);
   const normalizedYear = normalizeYearValue(form.year);
+  const parsedArrear = parseMoneyString(form.arrear);
+  const parsedCurrentDue = parseMoneyString(form.currentDue);
+  const parsedAmountBeforeDue = parseMoneyString(form.amountBeforeDue);
+  const parsedTotalDue = parseMoneyString(form.totalDue);
+  const treatmentInfo = classifySoaBillingTreatment({
+    type: form.type.trim(),
+    arrear: parsedArrear,
+    currentDue: parsedCurrentDue,
+    totalDue: parsedTotalDue,
+    isCancelled,
+  });
   const newRecord: SoaRecord = {
     rowIndex,
     soaId: form.soaId.trim(),
@@ -2858,10 +3044,10 @@ export function patchSnapshotAfterAppendSoa(
     dueDate: form.dueDate.trim(),
     gracePeriod: form.gracePeriod.trim(),
     consumption: form.consumption.trim(),
-    arrear: parseMoneyString(form.arrear),
-    currentDue: parseMoneyString(form.currentDue),
-    amountBeforeDue: parseMoneyString(form.amountBeforeDue),
-    totalDue: parseMoneyString(form.totalDue),
+    arrear: parsedArrear,
+    currentDue: parsedCurrentDue,
+    amountBeforeDue: parsedAmountBeforeDue,
+    totalDue: parsedTotalDue,
     recommendedPayType: lookupRecommendedPayMethod(
       form.payee.trim(),
       snapshot.recommendedPayMethodMap
@@ -2872,7 +3058,12 @@ export function patchSnapshotAfterAppendSoa(
     matchedCvNo: null,
     isInOnlinePayment: false,
     onlinePaymentStatus: '',
-    lifecycleStatus: isCancelled ? 'Cancelled' : 'No RFP',
+    lifecycleStatus: resolveUnlinkedSoaLifecycleStatus(isCancelled, treatmentInfo),
+    billingTreatment: treatmentInfo.treatment,
+    requiresDisbursement: treatmentInfo.requiresDisbursement,
+    advanceDepositAmount: treatmentInfo.advanceDepositAmount,
+    advanceApplied: treatmentInfo.advanceApplied,
+    creditRemaining: treatmentInfo.creditRemaining,
   };
 
   const soaAll = [...snapshot.soaAll, newRecord];
@@ -2938,6 +3129,22 @@ export function patchSnapshotAfterUpdateSoa(
   const soaAll = snapshot.soaAll.map((rec) => {
     if (rec.rowIndex !== rowIndex) return rec;
     const payee = form.payee.trim();
+    const parsedArrear = parseMoneyString(form.arrear);
+    const parsedCurrentDue = parseMoneyString(form.currentDue);
+    const parsedAmountBeforeDue = parseMoneyString(form.amountBeforeDue);
+    const parsedTotalDue = parseMoneyString(form.totalDue);
+    const treatmentInfo = classifySoaBillingTreatment({
+      type: form.type.trim(),
+      arrear: parsedArrear,
+      currentDue: parsedCurrentDue,
+      totalDue: parsedTotalDue,
+      isCancelled,
+    });
+    const nextLifecycle: SoaLifecycleStatus = isCancelled
+      ? 'Cancelled'
+      : rec.hasRfp || rec.isInOnlinePayment
+      ? rec.lifecycleStatus
+      : resolveUnlinkedSoaLifecycleStatus(false, treatmentInfo);
     return {
       ...rec,
       soaId: form.soaId.trim(),
@@ -2955,13 +3162,18 @@ export function patchSnapshotAfterUpdateSoa(
       dueDate: form.dueDate.trim(),
       gracePeriod: form.gracePeriod.trim(),
       consumption: form.consumption.trim(),
-      arrear: parseMoneyString(form.arrear),
-      currentDue: parseMoneyString(form.currentDue),
-      amountBeforeDue: parseMoneyString(form.amountBeforeDue),
-      totalDue: parseMoneyString(form.totalDue),
+      arrear: parsedArrear,
+      currentDue: parsedCurrentDue,
+      amountBeforeDue: parsedAmountBeforeDue,
+      totalDue: parsedTotalDue,
       recommendedPayType: lookupRecommendedPayMethod(payee, snapshot.recommendedPayMethodMap),
       isCancelled,
-      lifecycleStatus: isCancelled ? 'Cancelled' : rec.lifecycleStatus,
+      lifecycleStatus: nextLifecycle,
+      billingTreatment: treatmentInfo.treatment,
+      requiresDisbursement: treatmentInfo.requiresDisbursement,
+      advanceDepositAmount: treatmentInfo.advanceDepositAmount,
+      advanceApplied: treatmentInfo.advanceApplied,
+      creditRemaining: treatmentInfo.creditRemaining,
     };
   });
   const soaWithoutRfp = soaAll.filter((r) => !r.hasRfp).sort(sortByPayeeThenDeveloper);
@@ -3201,15 +3413,20 @@ export function patchSnapshotAfterUpdateOnlinePayment(
           rec.month.toLowerCase() === updatedRow.month.toLowerCase());
       if (!matched) return rec;
       if (movedToCheque) {
+        const treatmentInfo = classifySoaBillingTreatment({
+          type: rec.type,
+          arrear: rec.arrear,
+          currentDue: rec.currentDue,
+          totalDue: rec.totalDue,
+          isCancelled: rec.isCancelled,
+        });
         return {
           ...rec,
           isInOnlinePayment: false,
           onlinePaymentStatus: '',
           lifecycleStatus: rec.hasRfp
             ? rec.lifecycleStatus
-            : rec.isCancelled
-            ? 'Cancelled'
-            : 'No RFP',
+            : resolveUnlinkedSoaLifecycleStatus(rec.isCancelled, treatmentInfo),
         };
       }
       return {
@@ -4266,11 +4483,19 @@ export function buildAccountHistoricalLedger(
   const rowsByPeriodKey = new Map<string, AccountLedgerRow>();
 
   // 1. Seed from Migrated_Bills_2025 (flat historical archive with embedded CV & OR)
+  //    Skip rows already promoted to live tables so live SOA/RFP rows are the sole source of truth without double-counting.
   for (const mig of snapshot.migratedAll || []) {
     if (normalizeAccountKey(mig.accountNo) !== normTarget) continue;
+    if (mig.isPromotedToLive) continue;
     if ((mig.isCancelled || mig.isDuplicateSuperseded) && !includeCancelled) continue;
     const yr = Number(mig.year) || 2026;
     const mo = monthIndexFromName(mig.month);
+    const migAmount = mig.amount || mig.rfpAmount || '';
+    const migTreatment = classifySoaBillingTreatment({
+      type: mig.type || 'Bills',
+      totalDue: migAmount,
+      isCancelled: Boolean(mig.isCancelled),
+    });
     const key = `mig-${yr}-${String(mo).padStart(2, '0')}-${mig.type.toLowerCase()}-${mig.rfpNo || mig.referenceId}-${mig.rowIndex}`;
     rowsByPeriodKey.set(key, {
       id: `mig-${mig.rowIndex}`,
@@ -4284,7 +4509,13 @@ export function buildAccountHistoricalLedger(
       dueDate: mig.dueDate || '',
       siteSubDate: mig.dateSubmitted || '',
       consumption: mig.consumption || '—',
-      amount: mig.amount,
+      amount: migAmount,
+      currentCharge: migAmount,
+      arrearAmount: '',
+      billingTreatment: migTreatment.treatment,
+      advanceDeposit: migTreatment.advanceDepositAmount,
+      advanceApplied: migTreatment.advanceApplied,
+      creditRemaining: migTreatment.creditRemaining,
       rfpNo: mig.rfpNo || '—',
       rfpDate: mig.rfpDate || '',
       cvNo: mig.cvNo || '—',
@@ -4296,7 +4527,9 @@ export function buildAccountHistoricalLedger(
         ? 'Cancelled'
         : mig.isDuplicateSuperseded
           ? 'Duplicate (Superseded)'
-          : mig.status || 'Migrated',
+          : !migTreatment.requiresDisbursement && !mig.rfpNo
+            ? resolveUnlinkedSoaLifecycleStatus(false, migTreatment)
+            : mig.status || 'Migrated',
       soaId: mig.referenceId || '',
       transactionType: mig.type || 'Bills',
       biller: mig.biller || '',
@@ -4335,7 +4568,13 @@ export function buildAccountHistoricalLedger(
       dueDate: soa.dueDate || '',
       siteSubDate: soa.dateSubmitted || '',
       consumption: soa.consumption || '—',
-      amount: soa.totalDue || soa.currentDue,
+      amount: soa.totalDue !== '' ? soa.totalDue : soa.currentDue,
+      currentCharge: soa.currentDue,
+      arrearAmount: soa.arrear,
+      billingTreatment: soa.billingTreatment,
+      advanceDeposit: soa.advanceDepositAmount,
+      advanceApplied: soa.advanceApplied,
+      creditRemaining: soa.creditRemaining,
       rfpNo: soa.matchedRfpRef || '—',
       rfpDate: '',
       cvNo: soa.matchedCvNo || '—',
@@ -4366,7 +4605,7 @@ export function buildAccountHistoricalLedger(
     rfpAccountCountByRfpNo.set(k, (rfpAccountCountByRfpNo.get(k) || 0) + 1);
   }
 
-  // 3. Merge/overlay RFP_Request rows (richer RFP/CV/OR/Payment data)
+  // 3. Merge/overlay RFP_Request rows (richer RFP/CV/OR/Payment data + matched SOA advance fields)
   for (const rfp of snapshot.rfpAll || []) {
     if (rfp.isCancelled && !includeCancelled) continue;
     if (normalizeAccountKey(rfp.accountNo) !== normTarget) continue;
@@ -4410,6 +4649,15 @@ export function buildAccountHistoricalLedger(
       rowsByPeriodKey.delete(soaKey);
     }
 
+    const effectiveAmount = rfp.rfpAmount || matchedSoa?.totalDue || '';
+    const rfpTreatment = classifySoaBillingTreatment({
+      type: rfp.transactionType || matchedSoa?.type || 'Bills',
+      arrear: matchedSoa?.arrear,
+      currentDue: matchedSoa?.currentDue,
+      totalDue: effectiveAmount,
+      isCancelled: rfp.isCancelled,
+    });
+
     const rfpKey = `rfp-${rfp.isCancelled ? 'cancelled-' : ''}${yr}-${String(mo).padStart(2, '0')}-${rfp.rfpNo || rfp.rowIndex}-${rfp.rowIndex}`;
     rowsByPeriodKey.set(rfpKey, {
       id: `rfp-${rfp.rowIndex}`,
@@ -4423,7 +4671,13 @@ export function buildAccountHistoricalLedger(
       dueDate: rfp.dueDate || matchedSoa?.dueDate || '',
       siteSubDate: rfp.submitted || matchedSoa?.dateSubmitted || '',
       consumption: rfp.consumption || matchedSoa?.consumption || '—',
-      amount: rfp.rfpAmount || matchedSoa?.totalDue || '',
+      amount: effectiveAmount,
+      currentCharge: matchedSoa?.currentDue || effectiveAmount,
+      arrearAmount: matchedSoa?.arrear || '',
+      billingTreatment: rfpTreatment.treatment,
+      advanceDeposit: rfpTreatment.advanceDepositAmount,
+      advanceApplied: rfpTreatment.advanceApplied,
+      creditRemaining: rfpTreatment.creditRemaining,
       rfpNo: rfp.rfpNo || '—',
       rfpDate: rfp.rfpDate || '',
       cvNo: rfp.cvNumber || '—',
@@ -4467,7 +4721,102 @@ export function buildAccountHistoricalLedger(
     });
   }
 
-  return Array.from(rowsByPeriodKey.values()).sort((a, b) => a.sortKey - b.sortKey);
+  // 4. Sort chronologically (Advance Deposits before same-month Bills) and compute running Advance Balance
+  const sorted = Array.from(rowsByPeriodKey.values()).sort((a, b) => {
+    if (a.sortKey !== b.sortKey) return a.sortKey - b.sortKey;
+    const rankA = a.billingTreatment === 'advance_deposit' ? 0 : 1;
+    const rankB = b.billingTreatment === 'advance_deposit' ? 0 : 1;
+    if (rankA !== rankB) return rankA - rankB;
+    return a.id.localeCompare(b.id);
+  });
+
+  let runningBalance = 0;
+  for (const row of sorted) {
+    if (row.isCancelled) {
+      row.runningAdvanceBalance = runningBalance;
+      continue;
+    }
+    const treatment = row.billingTreatment || 'standard';
+    if (treatment === 'advance_deposit') {
+      runningBalance = Math.max(0, runningBalance + (row.advanceDeposit || 0));
+    } else if (treatment === 'overpayment_credit') {
+      // Negative Total Due explicitly reports the remaining biller credit balance
+      runningBalance = Math.max(0, row.creditRemaining || 0);
+    } else if (treatment === 'full_advance' || treatment === 'partial_advance') {
+      runningBalance = Math.max(0, runningBalance - (row.advanceApplied || 0));
+    }
+    row.runningAdvanceBalance = Number(runningBalance.toFixed(2));
+  }
+
+  return sorted;
+}
+
+/**
+ * Summarizes advance deposits, advance credits applied, zero bills, and current remaining
+ * advance/credit balance across an account's historical ledger rows.
+ */
+export function computeAccountAdvanceSummary(
+  ledgerRows: AccountLedgerRow[]
+): AccountAdvanceSummary {
+  let totalAdvanceDeposited = 0;
+  let totalAdvanceApplied = 0;
+  let currentAdvanceBalance = 0;
+  let advanceDepositCount = 0;
+  let partialAdvanceCount = 0;
+  let fullAdvanceCount = 0;
+  let overpaymentCount = 0;
+  let zeroBillCount = 0;
+  let latestCreditSource = '';
+
+  for (const row of ledgerRows) {
+    if (row.isCancelled) continue;
+    const tr = row.billingTreatment || 'standard';
+    if (tr === 'advance_deposit') {
+      advanceDepositCount += 1;
+      totalAdvanceDeposited += row.advanceDeposit || 0;
+      if ((row.runningAdvanceBalance || 0) > 0.005) {
+        latestCreditSource = `${row.periodLabel || 'Prior'} Advance Payment`;
+      }
+    } else if (tr === 'partial_advance') {
+      partialAdvanceCount += 1;
+      totalAdvanceApplied += row.advanceApplied || 0;
+    } else if (tr === 'full_advance') {
+      fullAdvanceCount += 1;
+      totalAdvanceApplied += row.advanceApplied || 0;
+    } else if (tr === 'overpayment_credit') {
+      overpaymentCount += 1;
+      totalAdvanceApplied += row.advanceApplied || 0;
+      if ((row.creditRemaining || 0) > 0.005) {
+        latestCreditSource = `${row.periodLabel || 'Prior'} Overpayment Credit`;
+      }
+    } else if (tr === 'zero_bill') {
+      zeroBillCount += 1;
+    }
+    if (typeof row.runningAdvanceBalance === 'number') {
+      currentAdvanceBalance = row.runningAdvanceBalance;
+    }
+  }
+
+  const hasAdvanceActivity =
+    advanceDepositCount > 0 ||
+    partialAdvanceCount > 0 ||
+    fullAdvanceCount > 0 ||
+    overpaymentCount > 0 ||
+    zeroBillCount > 0 ||
+    currentAdvanceBalance > 0.005;
+
+  return {
+    totalAdvanceDeposited: Number(totalAdvanceDeposited.toFixed(2)),
+    totalAdvanceApplied: Number(totalAdvanceApplied.toFixed(2)),
+    currentAdvanceBalance: Number(currentAdvanceBalance.toFixed(2)),
+    hasAdvanceActivity,
+    advanceDepositCount,
+    partialAdvanceCount,
+    fullAdvanceCount,
+    overpaymentCount,
+    zeroBillCount,
+    latestCreditSource,
+  };
 }
 
 /* ======================= DRIVE / SCAN LINK PARSER ======================= */
@@ -4633,6 +4982,460 @@ export async function clearMigratedArchiveSafe(
       },
     },
     60000
+  );
+  invalidateBillingSnapshotCache();
+  return res;
+}
+
+/* ============= TRANSITORY CUTOVER & FORMULA-SAFE TEST DATA WIPE APIs ============= */
+
+const NON_RFP_PLACEHOLDERS = new Set([
+  '',
+  '-',
+  '—',
+  'n/a',
+  'na',
+  'none',
+  'null',
+  'no rfp',
+  'for rfp',
+  'pending',
+  'prf',
+  'for prf',
+  'tbd',
+]);
+
+const NON_CV_PLACEHOLDERS = new Set([
+  '',
+  '-',
+  '—',
+  'n/a',
+  'na',
+  'none',
+  'null',
+  'no cv',
+  'for cv',
+  'pending',
+  'tbd',
+]);
+
+export function hasRealRfpNo(rfpNo: string | undefined): boolean {
+  const norm = (rfpNo || '').trim().toLowerCase();
+  return norm.length > 0 && !NON_RFP_PLACEHOLDERS.has(norm);
+}
+
+export function hasRealCvNo(cvNo: string | undefined): boolean {
+  const norm = (cvNo || '').trim().toLowerCase();
+  return norm.length > 0 && !NON_CV_PLACEHOLDERS.has(norm);
+}
+
+export function hasRealOrInfo(rec: MigratedBillRecord): boolean {
+  if ((rec.orCount || 0) > 0) return true;
+  const summary = (rec.orSummary || '').trim().toLowerCase();
+  if (summary && summary !== '—' && summary !== '-' && summary !== 'none' && summary !== 'n/a') {
+    return true;
+  }
+  const rTypes = (rec.receiptTypes || '').trim().toLowerCase();
+  return Boolean(rTypes && rTypes !== '—' && rTypes !== '-');
+}
+
+export function isMigratedPrfRecord(rec: MigratedBillRecord): boolean {
+  const haystack = [
+    rec.payType,
+    rec.status,
+    rec.migrationNotes,
+    rec.expectedEbanking,
+    rec.rfpNo,
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+  return /\bprf\b/.test(haystack) || haystack.includes('prf replenish');
+}
+
+function buildSuggestedCutoverSoaId(rec: MigratedBillRecord): string {
+  const raw = (rec.referenceId || '').trim();
+  if (raw && !/^migrated row #/i.test(raw)) {
+    return raw;
+  }
+  const rowNum = (rec.legacyRow || '').trim() || String(rec.rowIndex);
+  return `MIG-L${rowNum}`;
+}
+
+/**
+ * Classifies Migrated_Bills_2025 records into the 3 open transitory cutover buckets
+ * (plus already-promoted rows) while skipping Cancelled and Duplicate_Superseded records.
+ */
+export function classifyMigratedForCutover(
+  migratedAll: MigratedBillRecord[]
+): TransitoryCutoverItem[] {
+  const items: TransitoryCutoverItem[] = [];
+
+  for (const rec of migratedAll || []) {
+    if (rec.isCancelled || rec.isDuplicateSuperseded) continue;
+
+    const isPrf = isMigratedPrfRecord(rec);
+    const hasRfp = hasRealRfpNo(rec.rfpNo);
+    const hasCv = hasRealCvNo(rec.cvNo);
+    const hasOr = hasRealOrInfo(rec);
+    const missingCv = !hasCv;
+    const missingOr = !hasOr;
+    const suggestedSoaId = buildSuggestedCutoverSoaId(rec);
+
+    if (rec.isPromotedToLive) {
+      const targetTabs: Array<'SOA' | 'Online_Payment' | 'RFP_Request'> = hasRfp
+        ? ['SOA', 'RFP_Request']
+        : isPrf
+        ? ['SOA', 'Online_Payment']
+        : ['SOA'];
+      items.push({
+        record: rec,
+        bucket: 'promoted',
+        isPrf,
+        hasRfp,
+        hasCv,
+        hasOr,
+        missingCv,
+        missingOr,
+        suggestedSoaId,
+        targetTabs,
+        targetLabel: targetTabs.join(' + '),
+      });
+      continue;
+    }
+
+    let bucket: TransitoryCutoverBucket | null = null;
+    let targetTabs: Array<'SOA' | 'Online_Payment' | 'RFP_Request'> = ['SOA'];
+
+    if (!hasRfp && isPrf) {
+      bucket = 'prf_no_rfp';
+      targetTabs = ['SOA', 'Online_Payment'];
+    } else if (!hasRfp) {
+      bucket = 'no_rfp';
+      targetTabs = ['SOA'];
+    } else if (missingCv || missingOr) {
+      bucket = 'rfp_no_cv_or';
+      targetTabs = ['SOA', 'RFP_Request'];
+    }
+
+    if (!bucket) continue;
+
+    items.push({
+      record: rec,
+      bucket,
+      isPrf,
+      hasRfp,
+      hasCv,
+      hasOr,
+      missingCv,
+      missingOr,
+      suggestedSoaId,
+      targetTabs,
+      targetLabel: targetTabs.join(' + '),
+    });
+  }
+
+  return items;
+}
+
+/**
+ * Builds exact header-mapped SOA, Online_Payment, and RFP_Request records for a batch
+ * of transitory cutover items (used identically by Sandbox Staging AND Permanent Promotion).
+ */
+export function buildTransitoryCutoverPayloads(
+  items: TransitoryCutoverItem[],
+  snapshot: BillingWorkspaceSnapshot,
+  options: {
+    actorUsername: string;
+    prfOnlineStatus?: 'Paid' | 'Pending';
+  }
+): TransitoryCutoverWriteItem[] {
+  const soaHeaders =
+    snapshot.soaHeaders && snapshot.soaHeaders.length > 0
+      ? snapshot.soaHeaders
+      : Array.from(SOA_SHEET_HEADERS);
+  const onlineHeaders =
+    snapshot.onlinePaymentHeaders && snapshot.onlinePaymentHeaders.length > 0
+      ? snapshot.onlinePaymentHeaders
+      : Array.from(DEFAULT_ONLINE_PAYMENT_HEADERS);
+  const rfpHeaders =
+    snapshot.rfpHeaders && snapshot.rfpHeaders.length > 0
+      ? snapshot.rfpHeaders
+      : Array.from(DEFAULT_RFP_HEADERS);
+
+  const prfStatus = options.prfOnlineStatus || 'Paid';
+  const todayFormatted = todaySheetDate();
+
+  return items.map((item) => {
+    const rec = item.record;
+    const soaId = item.suggestedSoaId;
+    const yearNum = Number(normalizeYearValue(rec.year));
+    const amtNum = formatOptionalNumericForSheet(rec.rfpAmount || rec.amount);
+
+    const soaRecord = mapCanonicalFieldsToLiveHeaders(soaHeaders, [
+      { aliases: ['SOA ID', 'SOA_ID'], value: soaId },
+      { aliases: ['Type', 'Transaction Type'], value: rec.type || 'Bills' },
+      {
+        aliases: ['Year', 'Billing Year'],
+        value: Number.isFinite(yearNum) && yearNum >= 2000 ? yearNum : rec.year || '2026',
+      },
+      { aliases: ['Month', 'Billing Month'], value: normalizeMonthName(rec.month) },
+      { aliases: ['Account No', 'Account_No', 'AccountNo', 'Account Number'], value: rec.accountNo },
+      { aliases: ['Payee', 'Biller', 'Utility', 'Provider'], value: rec.biller },
+      { aliases: ['Site', 'Site Code', 'SiteCode'], value: rec.site },
+      {
+        aliases: ['Date Submitted', 'Submitted At', 'Submitted Date', 'Submitted'],
+        value: formatIsoDateForSheet(rec.dateSubmitted || ''),
+      },
+      { aliases: ['Link', 'Drive Folder Link', 'Drive Link'], value: rec.link || '' },
+      { aliases: ['Developer', 'Company'], value: rec.developer },
+      { aliases: ['From', 'Cycle From'], value: formatIsoDateForSheet(rec.dateFrom || '') },
+      { aliases: ['To', 'Cycle To'], value: formatIsoDateForSheet(rec.dateTo || '') },
+      { aliases: ['Due Date'], value: formatIsoDateForSheet(rec.dueDate || '') },
+      { aliases: ['Grace Period'], value: '' },
+      { aliases: ['Consumption'], value: rec.consumption || '' },
+      { aliases: ['Arrear', 'Arrears'], value: '' },
+      { aliases: ['Current Due', 'Current Amount'], value: amtNum },
+      { aliases: ['Amount Before Due'], value: amtNum },
+      { aliases: ['Total Due', 'Total Amount'], value: amtNum },
+    ]);
+
+    let onlinePaymentRecord: Record<string, string | number> | undefined;
+    if (item.bucket === 'prf_no_rfp') {
+      onlinePaymentRecord = mapCanonicalFieldsToLiveHeaders(onlineHeaders, [
+        { aliases: ['SOA ID', 'SOA_ID', 'SOA Ref', 'Request ID'], value: soaId },
+        { aliases: ['Type', 'Transaction Type'], value: rec.type || 'Bills' },
+        {
+          aliases: ['Year', 'Billing Year'],
+          value: Number.isFinite(yearNum) && yearNum >= 2000 ? yearNum : rec.year || '2026',
+        },
+        { aliases: ['Month', 'Billing Month'], value: normalizeMonthName(rec.month) },
+        { aliases: ['Account No', 'Account_No', 'AccountNo'], value: rec.accountNo },
+        { aliases: ['Payee', 'Biller', 'Utility'], value: rec.biller },
+        { aliases: ['Developer', 'Company'], value: rec.developer },
+        { aliases: ['Due Date'], value: formatIsoDateForSheet(rec.dueDate || '') },
+        { aliases: ['Amount Before Due'], value: amtNum },
+        { aliases: ['Total Due', 'Amount', 'Total Amount'], value: amtNum },
+        {
+          aliases: ['Pay Type', 'Payment Type', 'Pay Method'],
+          value: rec.payType || 'PRF (Online)',
+        },
+        { aliases: ['Link', 'Drive Folder Link'], value: rec.link || '' },
+        { aliases: ['Status', 'Payment Status'], value: prfStatus },
+        { aliases: ['Date Added', 'Added Date', 'Date'], value: todayFormatted },
+        { aliases: ['Added By', 'Encoded By'], value: options.actorUsername },
+      ]);
+    }
+
+    let rfpRecord: Record<string, string | number> | undefined;
+    if (item.bucket === 'rfp_no_cv_or') {
+      const rfpCategory = item.isPrf ? 'Online Liquidation' : 'Regular';
+      const resolvedRfpStatus = item.hasCv
+        ? 'Cheque Released'
+        : item.isPrf
+        ? 'For Liquidation (CV Pending)'
+        : 'RFP Processing';
+      rfpRecord = mapCanonicalFieldsToLiveHeaders(rfpHeaders, [
+        { aliases: ['Request ID', 'SOA ID', 'SOA_ID'], value: soaId },
+        { aliases: ['Account_No', 'Account No', 'AccountNo'], value: rec.accountNo },
+        {
+          aliases: ['Year', 'Billing Year'],
+          value: Number.isFinite(yearNum) && yearNum >= 2000 ? yearNum : rec.year || '2026',
+        },
+        { aliases: ['Month', 'Billing Month'], value: normalizeMonthName(rec.month) },
+        { aliases: ['Transaction Type'], value: rec.type || 'Bills' },
+        { aliases: ['Account Status'], value: 'Active' },
+        { aliases: ['Biller', 'Payee'], value: rec.biller },
+        { aliases: ['Site', 'Site Code'], value: rec.site },
+        { aliases: ['Developer', 'Company'], value: rec.developer },
+        { aliases: ['Type'], value: rfpCategory },
+        {
+          aliases: ['Submitted', 'Date Submitted'],
+          value: formatIsoDateForSheet(rec.dateSubmitted || ''),
+        },
+        { aliases: ['Link', 'Drive Folder Link'], value: rec.link || '' },
+        { aliases: ['Date From', 'From'], value: formatIsoDateForSheet(rec.dateFrom || '') },
+        { aliases: ['Date To', 'To'], value: formatIsoDateForSheet(rec.dateTo || '') },
+        { aliases: ['Due Date'], value: formatIsoDateForSheet(rec.dueDate || '') },
+        { aliases: ['Consumption'], value: rec.consumption || '' },
+        {
+          aliases: ['Pay Type', 'Payment Type'],
+          value: rec.payType || (item.isPrf ? 'PRF (Online)' : 'Cheque'),
+        },
+        { aliases: ['RFP No', 'RFP ID'], value: rec.rfpNo },
+        { aliases: ['RFP Date'], value: formatIsoDateForSheet(rec.rfpDate || '') },
+        { aliases: ['RFP Amount', 'Amount'], value: amtNum },
+        { aliases: ['RFP Cancel'], value: '' },
+        { aliases: ['RFP Status', 'Status'], value: resolvedRfpStatus },
+        { aliases: ['CV Number', 'CV No'], value: item.hasCv ? rec.cvNo : '' },
+        { aliases: ['CV Date'], value: formatIsoDateForSheet(rec.cvDate || '') },
+        { aliases: ['Date Received', 'CV Received'], value: formatIsoDateForSheet(rec.cvReceivedDate || '') },
+        { aliases: ['Payment Date'], value: formatIsoDateForSheet(rec.paymentDate || '') },
+        { aliases: ['Expected Ebanking', 'Expected E-Banking'], value: rec.expectedEbanking || '' },
+      ]);
+    }
+
+    return {
+      migratedRow: rec.rowIndex,
+      bucket: item.bucket,
+      soaId,
+      soaRecord,
+      onlinePaymentRecord,
+      rfpRecord,
+    };
+  });
+}
+
+/**
+ * Formula-Safe Operational Test Data Wipe (Code.gs v2.7.0).
+ * Clears selected live test tabs (SOA, Online_Payment, RFP_Request, CV_OR) while preserving
+ * headers and all formula cells (e.g. RFP_Request 1,000-row formula grid).
+ */
+export async function wipeOperationalTestDataSafe(
+  dbConfig: DatabaseConfig,
+  options: {
+    confirmPhrase: string;
+    tabs: WipeableTestTab[];
+    includeTransitorySandbox: boolean;
+    resetPromotedTags: boolean;
+    actor?: { username?: string; role?: string };
+  }
+): Promise<WipeOperationalTestDataResult> {
+  if (!dbConfig.appsScriptUrl) {
+    throw new Error('Wiping operational test data requires the deployed Apps Script URL.');
+  }
+  const res = await appsScriptPost<WipeOperationalTestDataResult>(
+    dbConfig.appsScriptUrl,
+    {
+      action: 'opsWipeOperationalTestData',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+      confirmPhrase: options.confirmPhrase,
+      tabs: options.tabs,
+      includeTransitorySandbox: options.includeTransitorySandbox,
+      resetPromotedTags: options.resetPromotedTags,
+      auditMeta: {
+        actorUsername: options.actor?.username || 'admin',
+        actorRole: options.actor?.role || 'administrator',
+        moduleSource: 'operational_test_wipe',
+      },
+    },
+    90000
+  );
+  invalidateBillingSnapshotCache();
+  return res;
+}
+
+export async function fetchTransitorySandbox(
+  dbConfig: DatabaseConfig
+): Promise<TransitorySandboxSnapshot> {
+  if (!dbConfig.appsScriptUrl) {
+    throw new Error('Transitory sandbox requires the deployed Apps Script URL.');
+  }
+  return appsScriptPost<TransitorySandboxSnapshot>(
+    dbConfig.appsScriptUrl,
+    {
+      action: 'opsReadTransitorySandbox',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+    },
+    60000
+  );
+}
+
+export async function stageTransitorySandbox(
+  dbConfig: DatabaseConfig,
+  payload: {
+    items: TransitoryCutoverWriteItem[];
+    soaHeaders: string[];
+    onlinePaymentHeaders: string[];
+    rfpHeaders: string[];
+    batchId?: string;
+    actor?: { username?: string; role?: string };
+  }
+): Promise<TransitoryStageResult> {
+  if (!dbConfig.appsScriptUrl) {
+    throw new Error('Staging transitory sandbox requires the deployed Apps Script URL.');
+  }
+  return appsScriptPost<TransitoryStageResult>(
+    dbConfig.appsScriptUrl,
+    {
+      action: 'opsStageTransitorySandbox',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+      items: payload.items,
+      soaHeaders: payload.soaHeaders,
+      onlinePaymentHeaders: payload.onlinePaymentHeaders,
+      rfpHeaders: payload.rfpHeaders,
+      batchId: payload.batchId,
+      auditMeta: {
+        actorUsername: payload.actor?.username || 'user',
+        actorRole: payload.actor?.role || '',
+        moduleSource: 'Legacy Cutover (Sandbox)',
+      },
+    },
+    120000
+  );
+}
+
+export async function clearTransitorySandbox(
+  dbConfig: DatabaseConfig,
+  options: {
+    migratedRows?: number[];
+    deleteTabs?: boolean;
+    actor?: { username?: string; role?: string };
+  }
+): Promise<TransitoryClearSandboxResult> {
+  if (!dbConfig.appsScriptUrl) {
+    throw new Error('Clearing transitory sandbox requires the deployed Apps Script URL.');
+  }
+  return appsScriptPost<TransitoryClearSandboxResult>(
+    dbConfig.appsScriptUrl,
+    {
+      action: 'opsClearTransitorySandbox',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+      migratedRows: options.migratedRows,
+      deleteTabs: Boolean(options.deleteTabs),
+      auditMeta: {
+        actorUsername: options.actor?.username || 'user',
+        actorRole: options.actor?.role || '',
+        moduleSource: 'Legacy Cutover (Sandbox)',
+      },
+    },
+    60000
+  );
+}
+
+export async function promoteTransitoryToLive(
+  dbConfig: DatabaseConfig,
+  payload: {
+    items: TransitoryCutoverWriteItem[];
+    soaHeaders: string[];
+    onlinePaymentHeaders: string[];
+    rfpHeaders: string[];
+    removeFromSandbox?: boolean;
+    batchId?: string;
+    actor?: { username?: string; role?: string };
+  }
+): Promise<TransitoryPromoteResult> {
+  if (!dbConfig.appsScriptUrl) {
+    throw new Error('Promoting transitory cutover to live requires the deployed Apps Script URL.');
+  }
+  const res = await appsScriptPost<TransitoryPromoteResult>(
+    dbConfig.appsScriptUrl,
+    {
+      action: 'opsPromoteTransitoryToLive',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+      items: payload.items,
+      soaHeaders: payload.soaHeaders,
+      onlinePaymentHeaders: payload.onlinePaymentHeaders,
+      rfpHeaders: payload.rfpHeaders,
+      removeFromSandbox: payload.removeFromSandbox !== false,
+      batchId: payload.batchId,
+      auditMeta: {
+        actorUsername: payload.actor?.username || 'user',
+        actorRole: payload.actor?.role || '',
+        moduleSource: 'Legacy Cutover (Permanent Live)',
+      },
+    },
+    120000
   );
   invalidateBillingSnapshotCache();
   return res;

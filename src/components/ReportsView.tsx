@@ -18,6 +18,7 @@ import {
 import { PortalUser } from '../types/portal';
 import {
   buildAccountHistoricalLedger,
+  computeAccountAdvanceSummary,
   extractBaseAccountNo,
   fetchBillingWorkspaceSnapshot,
   normalizeAccountKey,
@@ -50,6 +51,7 @@ interface AccountDirectoryItem {
   };
   historyCount: number;
   activeRfpCount: number;
+  hasAdvanceOrCredit: boolean;
   yearsAvailable: string[];
   lastSubmission: string;
   searchHaystack: string;
@@ -96,11 +98,14 @@ function formatPeso(value: number | string | undefined, withSymbol = true): stri
     typeof value === 'number'
       ? value
       : parseMoneyNumber(typeof value === 'string' ? value : '') ?? 0;
-  const formatted = num.toLocaleString('en-PH', {
+  const safeNum = Object.is(num, -0) || Math.abs(num) < 0.0005 ? 0 : num;
+  const isNeg = safeNum < 0;
+  const formatted = Math.abs(safeNum).toLocaleString('en-PH', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
-  return withSymbol ? `₱${formatted}` : formatted;
+  if (!withSymbol) return isNeg ? `-${formatted}` : formatted;
+  return isNeg ? `-₱${formatted}` : `₱${formatted}`;
 }
 
 function parseNumericConsumption(raw: string | undefined): number {
@@ -156,6 +161,13 @@ function normalizeLedgerStatusLabel(status: string): string {
   const low = (status || '').trim().toLowerCase();
   if (!low) return '';
   if (low.includes('cancel')) return 'CANCELLED';
+  if (low.includes('settled via advance') || low.includes('adv. settled')) {
+    return 'ADV. SETTLED';
+  }
+  if (low.includes('credit carryover') || low.includes('credit bal')) {
+    return 'CREDIT BAL.';
+  }
+  if (low.includes('zero bill')) return 'ZERO BILL';
   if (low.includes('liquidat')) return 'PAID & LIQUIDATED';
   if (low === 'paid' || low.includes('paid')) return 'PAID';
   if (low.includes('cheque') || low.includes('check') || low.includes('released')) {
@@ -319,6 +331,15 @@ export function ReportsView({ currentUser, dbConfig }: ReportsViewProps) {
       if (!soa.isCancelled) {
         acc.historyIds.add(`soa-${soa.soaId || soa.rowIndex}`);
         if (soa.year) acc.years.add(soa.year);
+        if (
+          soa.billingTreatment === 'advance_deposit' ||
+          soa.billingTreatment === 'partial_advance' ||
+          soa.billingTreatment === 'full_advance' ||
+          soa.billingTreatment === 'overpayment_credit'
+        ) {
+          acc.searchTokens.add('advance');
+          acc.searchTokens.add('__HAS_ADVANCE__');
+        }
       }
       noteSubmission(acc, soa.dateSubmitted);
       if (soa.soaId) acc.searchTokens.add(soa.soaId);
@@ -338,6 +359,10 @@ export function ReportsView({ currentUser, dbConfig }: ReportsViewProps) {
         acc.historyIds.add(`rfp-${rfp.requestId || rfp.rfpNo || rfp.rowIndex}`);
         if (rfp.rfpNo) acc.activeRfpNos.add(rfp.rfpNo);
         if (rfp.year) acc.years.add(rfp.year);
+        if ((rfp.transactionType || '').toLowerCase().includes('advance')) {
+          acc.searchTokens.add('advance');
+          acc.searchTokens.add('__HAS_ADVANCE__');
+        }
       }
       noteSubmission(acc, rfp.submitted || rfp.rfpDate);
       if (rfp.rfpNo) acc.searchTokens.add(rfp.rfpNo);
@@ -389,6 +414,7 @@ export function ReportsView({ currentUser, dbConfig }: ReportsViewProps) {
         categoryInfo.usedFor,
         ...Array.from(acc.searchTokens),
       ];
+      const hasAdvanceOrCredit = acc.searchTokens.has('__HAS_ADVANCE__');
       list.push({
         accountKey: acc.accountKey,
         accountNo: acc.accountNo,
@@ -399,6 +425,7 @@ export function ReportsView({ currentUser, dbConfig }: ReportsViewProps) {
         categoryInfo,
         historyCount: acc.historyIds.size,
         activeRfpCount: acc.activeRfpNos.size,
+        hasAdvanceOrCredit,
         yearsAvailable,
         lastSubmission: acc.lastSubmission,
         searchHaystack: haystackParts.join(' ').toLowerCase(),
@@ -566,6 +593,17 @@ export function ReportsView({ currentUser, dbConfig }: ReportsViewProps) {
     return rows;
   }, [scopedLedgerRows, selectedYear]);
 
+  // Account-wide and period-scoped advance / credit summary
+  const accountAdvanceSummary = useMemo(
+    () => computeAccountAdvanceSummary(fullAccountLedger),
+    [fullAccountLedger]
+  );
+
+  const scopedAdvanceSummary = useMemo(
+    () => computeAccountAdvanceSummary(scopedLedgerRows),
+    [scopedLedgerRows]
+  );
+
   // Compute summary totals matching the RFP attachment ledger footer
   const ledgerTotals = useMemo(() => {
     let totalRequested = 0;
@@ -598,8 +636,11 @@ export function ReportsView({ currentUser, dbConfig }: ReportsViewProps) {
       totalBillAmount,
       totalConsumption,
       lastSubmission: lastSub,
+      totalAdvanceDeposited: scopedAdvanceSummary.totalAdvanceDeposited,
+      totalAdvanceApplied: scopedAdvanceSummary.totalAdvanceApplied,
+      currentAdvanceBalance: accountAdvanceSummary.currentAdvanceBalance,
     };
-  }, [scopedLedgerRows, selectedAccount]);
+  }, [scopedLedgerRows, selectedAccount, scopedAdvanceSummary, accountAdvanceSummary]);
 
   // Actual disbursement records with RFP / CV / Payment details for the breakdown section
   const disbursementTrailRows = useMemo(
@@ -685,7 +726,13 @@ export function ReportsView({ currentUser, dbConfig }: ReportsViewProps) {
       'Due Date',
       'Site Sub Date',
       'Consumption',
-      'Amount',
+      'Current Charge',
+      'Arrear / Prior Credit',
+      'Amount (Net Due)',
+      'Billing Treatment',
+      'Advance Deposit',
+      'Advance Applied',
+      'Running Adv. Balance',
       'RFP No',
       'RFP Date',
       'RFP Category',
@@ -739,7 +786,13 @@ export function ReportsView({ currentUser, dbConfig }: ReportsViewProps) {
           e?.dueDate || '',
           e?.siteSubDate || '',
           e && e.consumption !== '—' ? e.consumption : '',
+          e?.currentCharge || '',
+          e?.arrearAmount || '',
           e?.amount || '',
+          e?.billingTreatment || '',
+          e && (e.advanceDeposit ?? 0) > 0 ? (e.advanceDeposit ?? 0).toFixed(2) : '',
+          e && (e.advanceApplied ?? 0) > 0 ? (e.advanceApplied ?? 0).toFixed(2) : '',
+          e ? (e.runningAdvanceBalance ?? 0).toFixed(2) : '',
           e && e.rfpNo !== '—' ? e.rfpNo : '',
           e?.rfpDate || '',
           e?.rfpCategory || '',
@@ -985,8 +1038,11 @@ export function ReportsView({ currentUser, dbConfig }: ReportsViewProps) {
                       >
                         {acc.accountNo}
                       </span>
-                      <span className="text-[10.5px] text-slate-500 tabular-nums shrink-0">
-                        {acc.historyCount > 0 ? `${acc.historyCount} rec` : 'No bills'}
+                      <span className="flex items-center gap-1.5 text-[10.5px] text-slate-500 tabular-nums shrink-0">
+                        {acc.hasAdvanceOrCredit && (
+                          <span className="font-semibold text-blue-700">Adv</span>
+                        )}
+                        <span>{acc.historyCount > 0 ? `${acc.historyCount} rec` : 'No bills'}</span>
                       </span>
                     </div>
                     <div className="mt-0.5 truncate text-[11px] text-slate-600">
@@ -1170,10 +1226,10 @@ export function ReportsView({ currentUser, dbConfig }: ReportsViewProps) {
                             Account Billing History
                           </th>
                           <th
-                            colSpan={6}
+                            colSpan={8}
                             className="border border-neutral-700 py-1 px-2 text-left"
                           >
-                            Billing Cycle &amp; Amounts
+                            Billing Cycle, Amounts &amp; Advances
                           </th>
                           <th
                             colSpan={2}
@@ -1216,6 +1272,12 @@ export function ReportsView({ currentUser, dbConfig }: ReportsViewProps) {
                           <th className="border border-neutral-700 py-1 px-1.5 text-right">
                             Amount
                           </th>
+                          <th className="border border-neutral-700 py-1 px-1.5 text-right">
+                            Adv. / Credit
+                          </th>
+                          <th className="border border-neutral-700 py-1 px-1.5 text-right">
+                            Adv. Bal.
+                          </th>
                           <th className="border border-neutral-700 py-1 px-1.5 text-left">
                             RFP No &amp; Date
                           </th>
@@ -1243,7 +1305,7 @@ export function ReportsView({ currentUser, dbConfig }: ReportsViewProps) {
                         {displayRows.length === 0 ? (
                           <tr>
                             <td
-                              colSpan={15}
+                              colSpan={17}
                               className="border border-neutral-200 py-6 text-center text-xs text-neutral-500"
                             >
                               No billing history recorded for this account in the selected period.
@@ -1259,12 +1321,14 @@ export function ReportsView({ currentUser, dbConfig }: ReportsViewProps) {
                             const statusText = e ? normalizeLedgerStatusLabel(e.status) : '';
                             const statusColor = isCancelled
                               ? 'text-red-700'
-                              : statusText.includes('PAID')
+                              : statusText.includes('PAID') || statusText === 'ADV. SETTLED'
                               ? 'text-emerald-700'
-                              : statusText.includes('CHEQUE')
+                              : statusText.includes('CHEQUE') || statusText === 'CREDIT BAL.'
                               ? 'text-blue-700'
                               : statusText.includes('REQUESTED')
                               ? 'text-amber-700'
+                              : statusText === 'ZERO BILL'
+                              ? 'text-neutral-500'
                               : 'text-neutral-700';
 
                             return (
@@ -1345,10 +1409,61 @@ export function ReportsView({ currentUser, dbConfig }: ReportsViewProps) {
                                 {/* Amount */}
                                 <td
                                   className={`py-1.5 px-1.5 text-right tabular-nums whitespace-nowrap font-medium ${
-                                    isCancelled ? 'line-through' : ''
+                                    isCancelled
+                                      ? 'line-through'
+                                      : e?.billingTreatment === 'overpayment_credit'
+                                      ? 'text-blue-700'
+                                      : ''
                                   }`}
                                 >
                                   {e && e.amount ? formatPeso(e.amount, true) : ''}
+                                </td>
+
+                                {/* Advance / Credit Activity */}
+                                <td className="py-1.5 px-1.5 text-right tabular-nums whitespace-nowrap">
+                                  {e && !isCancelled ? (
+                                    e.billingTreatment === 'advance_deposit' &&
+                                    (e.advanceDeposit ?? 0) > 0 ? (
+                                      <span className="font-semibold text-emerald-700">
+                                        +{formatPeso(e.advanceDeposit ?? 0, true)}
+                                      </span>
+                                    ) : (e.advanceApplied ?? 0) > 0 ? (
+                                      <span className="font-medium text-blue-700">
+                                        -{formatPeso(e.advanceApplied ?? 0, true)}
+                                      </span>
+                                    ) : e.billingTreatment === 'overpayment_credit' &&
+                                      (e.creditRemaining ?? 0) > 0 ? (
+                                      <span className="font-medium text-blue-700">
+                                        Cr. {formatPeso(e.creditRemaining ?? 0, true)}
+                                      </span>
+                                    ) : e.billingTreatment === 'zero_bill' ? (
+                                      <span className="text-[9.5px] text-neutral-500">Zero</span>
+                                    ) : (
+                                      ''
+                                    )
+                                  ) : (
+                                    ''
+                                  )}
+                                </td>
+
+                                {/* Running Advance / Credit Balance */}
+                                <td className="py-1.5 px-1.5 text-right tabular-nums whitespace-nowrap font-mono">
+                                  {e && !isCancelled &&
+                                  ((e.runningAdvanceBalance ?? 0) > 0 ||
+                                    (e.advanceDeposit ?? 0) > 0 ||
+                                    (e.advanceApplied ?? 0) > 0) ? (
+                                    <span
+                                      className={
+                                        (e.runningAdvanceBalance ?? 0) > 0
+                                          ? 'font-semibold text-blue-800'
+                                          : 'text-neutral-500'
+                                      }
+                                    >
+                                      {formatPeso(e.runningAdvanceBalance ?? 0, true)}
+                                    </span>
+                                  ) : (
+                                    ''
+                                  )}
                                 </td>
 
                                 {/* RFP No & Date */}
@@ -1474,26 +1589,44 @@ export function ReportsView({ currentUser, dbConfig }: ReportsViewProps) {
                   </div>
 
                   {/* EXACT RFP ATTACHMENT LEDGER FOOTER TOTALS BAR */}
-                  <div className="bg-neutral-800 text-white px-3 py-1.5 flex flex-wrap items-center justify-between gap-4 text-[11px] font-bold">
-                    <div className="flex items-center gap-2.5">
+                  <div className="bg-neutral-800 text-white px-3 py-1.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[11px] font-bold">
+                    <div className="flex items-center gap-2">
                       <span>Total Requested</span>
                       <span className="tabular-nums font-mono">
                         {formatPeso(ledgerTotals.totalRequested, true)}
                       </span>
                     </div>
-                    <div className="flex items-center gap-2.5">
+                    <div className="flex items-center gap-2">
                       <span>Total Paid</span>
                       <span className="tabular-nums font-mono">
                         {formatPeso(ledgerTotals.totalPaid, true)}
                       </span>
                     </div>
-                    <div className="flex items-center gap-2.5">
+                    <div className="flex items-center gap-2">
                       <span>Total Bill Amount</span>
                       <span className="tabular-nums font-mono">
                         {formatPeso(ledgerTotals.totalBillAmount, true)}
                       </span>
                     </div>
-                    <div className="flex items-center gap-2.5">
+                    <div className="flex items-center gap-2">
+                      <span>Total Advances</span>
+                      <span className="tabular-nums font-mono text-emerald-300">
+                        {formatPeso(ledgerTotals.totalAdvanceDeposited, true)}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span>Adv. Applied</span>
+                      <span className="tabular-nums font-mono text-sky-300">
+                        {formatPeso(ledgerTotals.totalAdvanceApplied, true)}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span>Remaining Credit</span>
+                      <span className="tabular-nums font-mono text-amber-300">
+                        {formatPeso(ledgerTotals.currentAdvanceBalance, true)}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
                       <span>Total Consumption</span>
                       <span className="tabular-nums font-mono">
                         {ledgerTotals.totalConsumption.toLocaleString('en-PH', {

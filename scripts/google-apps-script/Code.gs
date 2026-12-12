@@ -1,5 +1,5 @@
 /**
- * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.6.3)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.7.1)
  *
  * Single Web App deployment serving THREE strictly isolated Google Spreadsheets:
  *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
@@ -47,6 +47,15 @@ var AUDIT_LOG_SHEET = 'Audit_Change_Log';
 var MIGRATED_ARCHIVE_SHEET = 'Migrated_Bills_2025';
 var MIGRATION_STAGE_BILLS_SHEET = '_Stage_Migrated_Bills';
 var MIGRATION_AUDIT_REVIEW_SHEET = '_Migration_Audit_Review';
+var TRANSITORY_SOA_SHEET = '_Transitory_SOA';
+var TRANSITORY_ONLINE_SHEET = '_Transitory_Online_Payment';
+var TRANSITORY_RFP_SHEET = '_Transitory_RFP_Request';
+var WIPEABLE_TEST_TABS = {
+  soa: 'SOA',
+  online_payment: 'Online_Payment',
+  rfp_request: 'RFP_Request',
+  cv_or: 'CV_OR'
+};
 var DEFAULT_BILLING_FOCUS_TABS = ['For_Process', 'SOA'];
 
 var MIGRATED_ARCHIVE_HEADERS = [
@@ -176,6 +185,7 @@ var READ_ONLY_ACTIONS = {
   opsInspect: true,
   opsInspectLutKtoO: true,
   opsInspectLegacySource: true,
+  opsReadTransitorySandbox: true,
   opsReadSheet: true,
   opsReadMultiple: true,
   auditReadLogs: true
@@ -188,6 +198,11 @@ var BILLING_ACTIONS = {
   opsRunLegacyMigrationDryRun: true,
   opsCommitLegacyMigration: true,
   opsClearMigratedArchive: true,
+  opsWipeOperationalTestData: true,
+  opsReadTransitorySandbox: true,
+  opsStageTransitorySandbox: true,
+  opsClearTransitorySandbox: true,
+  opsPromoteTransitoryToLive: true,
   opsReadSheet: true,
   opsReadMultiple: true,
   opsAppendRow: true,
@@ -386,7 +401,7 @@ function doGet(e) {
       ok: true,
       data: {
         service: 'Utility Bills Processing Portal Unified Sheets Bridge',
-        version: '2.6.3',
+        version: '2.7.1',
         userDbSpreadsheetId: USER_DB_SPREADSHEET_ID,
         billingDbSpreadsheetId: BILLING_DB_SPREADSHEET_ID,
         auditLogSpreadsheetId: AUDIT_LOG_SPREADSHEET_ID,
@@ -408,6 +423,8 @@ function doGet(e) {
         supportsRowIdentityGuard: true,
         supportsAuditChangeLog: true,
         supportsAuditRevert: true,
+        supportsTransitoryCutover: true,
+        supportsTestDataWipe: true,
         supportsLegacyMigration: true,
         supportsIsolatedMigratedWipe: true
       }
@@ -1169,6 +1186,38 @@ function handleBillingAction_(ss, action, body) {
       }
       var clearRes = clearMigratedArchiveSafe_(ss, Boolean(body.includeStaging), auditMeta);
       return jsonResponse_({ ok: true, data: clearRes });
+    }
+
+    case 'opsWipeOperationalTestData': {
+      var wipePhrase = String(body.confirmPhrase || '').trim().toUpperCase();
+      if (wipePhrase !== 'WIPE TEST DATA') {
+        throw new Error('Wiping operational test data requires explicit confirmation phrase "WIPE TEST DATA".');
+      }
+      var wipeRes = wipeOperationalTestDataSafe_(ss, {
+        tabs: Array.isArray(body.tabs) ? body.tabs : [],
+        includeTransitorySandbox: Boolean(body.includeTransitorySandbox),
+        resetPromotedTags: Boolean(body.resetPromotedTags)
+      }, auditMeta);
+      return jsonResponse_({ ok: true, data: wipeRes });
+    }
+
+    case 'opsReadTransitorySandbox': {
+      return jsonResponse_({ ok: true, data: readTransitorySandbox_(ss) });
+    }
+
+    case 'opsStageTransitorySandbox': {
+      var stageRes = stageTransitorySandbox_(ss, body, auditMeta);
+      return jsonResponse_({ ok: true, data: stageRes });
+    }
+
+    case 'opsClearTransitorySandbox': {
+      var clearSbRes = clearTransitorySandbox_(ss, body, auditMeta);
+      return jsonResponse_({ ok: true, data: clearSbRes });
+    }
+
+    case 'opsPromoteTransitoryToLive': {
+      var promoteRes = promoteTransitoryToLive_(ss, body, auditMeta);
+      return jsonResponse_({ ok: true, data: promoteRes });
     }
 
     default:
@@ -4549,6 +4598,661 @@ function clearMigratedArchiveSafe_(billingSs, includeStaging, auditMeta) {
   };
   if (warnAudit) out.auditWarning = warnAudit;
   return out;
+}
+
+/* ============= TRANSITORY CUTOVER & FORMULA-SAFE TEST WIPE (v2.7.0) ============= */
+
+var TRANSITORY_META_HEADERS = [
+  'Migrated Row',
+  'Cutover Bucket',
+  'Cutover Batch ID',
+  'Staged At',
+  'Staged By'
+];
+
+/**
+ * Formula-Safe Operational Test Data Wipe.
+ * Whitelisted strictly to SOA, Online_Payment, RFP_Request, and CV_OR.
+ * Preserves row 1 headers, sheet tabs, and ALL formula cells (e.g., RFP_Request 1,000-row formula grid).
+ * NEVER touches For_Process, Migrated_Bills_2025 (except optional reset of Migrated_To_Live tags),
+ * IR_SiteSub, LUT_*, or User DB.
+ */
+function wipeOperationalTestDataSafe_(billingSs, options, auditMeta) {
+  var requestedTabs = Array.isArray(options && options.tabs) ? options.tabs : [];
+  var includeSandbox = Boolean(options && options.includeTransitorySandbox);
+  var resetPromotedTags = Boolean(options && options.resetPromotedTags);
+
+  var tabResults = [];
+  var totalClearedRows = 0;
+
+  for (var i = 0; i < requestedTabs.length; i++) {
+    var rawName = String(requestedTabs[i] || '').trim();
+    var normKey = rawName.toLowerCase();
+    var canonicalName = WIPEABLE_TEST_TABS[normKey];
+    if (!canonicalName) {
+      throw new Error('Tab "' + rawName + '" is protected and cannot be wiped by test data cleanup.');
+    }
+
+    var sheet = findSheetCaseInsensitive_(billingSs, canonicalName);
+    if (!sheet) {
+      tabResults.push({
+        sheetName: canonicalName,
+        found: false,
+        clearedRows: 0,
+        preservedFormulas: false
+      });
+      continue;
+    }
+
+    var lastRow = sheet.getLastRow();
+    var lastCol = sheet.getLastColumn();
+    if (lastRow <= 1 || lastCol === 0) {
+      invalidateCachedTabPayload_(billingSs.getId(), canonicalName);
+      tabResults.push({
+        sheetName: sheet.getName(),
+        found: true,
+        clearedRows: 0,
+        preservedFormulas: false
+      });
+      continue;
+    }
+
+    var meta = resolveHeaders_(sheet, 0);
+    var startDataRow = meta.headerRowIndex + 1;
+    if (lastRow < startDataRow) {
+      invalidateCachedTabPayload_(billingSs.getId(), canonicalName);
+      tabResults.push({
+        sheetName: sheet.getName(),
+        found: true,
+        clearedRows: 0,
+        preservedFormulas: false
+      });
+      continue;
+    }
+
+    var dataRowCount = lastRow - startDataRow + 1;
+    var dataRange = sheet.getRange(startDataRow, 1, dataRowCount, lastCol);
+    var dispValues = dataRange.getDisplayValues();
+    var formulas = dataRange.getFormulas();
+
+    var hasAnyFormula = false;
+    var populatedRowCount = 0;
+    for (var r = 0; r < dataRowCount; r++) {
+      var rowHasManualData = false;
+      for (var c = 0; c < lastCol; c++) {
+        var f = String((formulas[r] && formulas[r][c]) || '').trim();
+        if (f.indexOf('=') === 0) {
+          hasAnyFormula = true;
+        } else {
+          var v = String((dispValues[r] && dispValues[r][c]) || '').trim();
+          if (v !== '') rowHasManualData = true;
+        }
+      }
+      if (rowHasManualData) populatedRowCount += 1;
+    }
+
+    if (hasAnyFormula) {
+      var preservedMatrix = [];
+      for (var r2 = 0; r2 < dataRowCount; r2++) {
+        var nextRow = [];
+        for (var c2 = 0; c2 < lastCol; c2++) {
+          var f2 = String((formulas[r2] && formulas[r2][c2]) || '').trim();
+          nextRow.push(f2.indexOf('=') === 0 ? f2 : '');
+        }
+        preservedMatrix.push(nextRow);
+      }
+      dataRange.setValues(preservedMatrix);
+    } else {
+      dataRange.clearContent();
+    }
+
+    invalidateCachedTabPayload_(billingSs.getId(), canonicalName);
+    totalClearedRows += populatedRowCount;
+    tabResults.push({
+      sheetName: sheet.getName(),
+      found: true,
+      clearedRows: populatedRowCount,
+      preservedFormulas: hasAnyFormula
+    });
+  }
+
+  var clearedSandboxTabs = [];
+  if (includeSandbox) {
+    var sbClear = clearTransitorySandbox_(billingSs, { deleteTabs: false }, auditMeta);
+    clearedSandboxTabs = sbClear.affectedTabs || [];
+  }
+
+  var revertedPromotedRows = 0;
+  if (resetPromotedTags) {
+    var archiveSheet = billingSs.getSheetByName(MIGRATED_ARCHIVE_SHEET);
+    if (archiveSheet && archiveSheet.getLastRow() > 1) {
+      var aMeta = resolveHeaders_(archiveSheet, 1);
+      var statusIdx = findHeaderColumnIndex_(aMeta.headers, 'Migration Status');
+      var notesIdx = findHeaderColumnIndex_(aMeta.headers, 'Migration Notes');
+      if (statusIdx !== -1) {
+        var aRowCount = archiveSheet.getLastRow() - aMeta.headerRowIndex;
+        var statusRange = archiveSheet.getRange(aMeta.headerRowIndex + 1, statusIdx + 1, aRowCount, 1);
+        var statusVals = statusRange.getValues();
+        var notesRange = notesIdx !== -1
+          ? archiveSheet.getRange(aMeta.headerRowIndex + 1, notesIdx + 1, aRowCount, 1)
+          : null;
+        var notesVals = notesRange ? notesRange.getValues() : null;
+
+        for (var ar = 0; ar < aRowCount; ar++) {
+          var st = String(statusVals[ar][0] || '').trim();
+          if (/^migrated_to_live$/i.test(st) || /^promoted_to_live$/i.test(st)) {
+            statusVals[ar][0] = 'Proceeded';
+            if (notesVals) {
+              var curNote = String(notesVals[ar][0] || '');
+              notesVals[ar][0] = curNote.replace(/\s*\|\s*Promoted to Live[^\n|]*/gi, '').replace(/^Promoted to Live[^\n|]*(\s*\|\s*)?/gi, '').trim();
+            }
+            revertedPromotedRows += 1;
+          }
+        }
+        if (revertedPromotedRows > 0) {
+          statusRange.setValues(statusVals);
+          if (notesRange && notesVals) {
+            notesRange.setValues(notesVals);
+          }
+          invalidateCachedTabPayload_(billingSs.getId(), MIGRATED_ARCHIVE_SHEET);
+        }
+      }
+    }
+  }
+
+  SpreadsheetApp.flush();
+
+  var summaryParts = tabResults.map(function (t) {
+    return t.sheetName + ' (' + t.clearedRows + ' rows' + (t.preservedFormulas ? ', formulas preserved' : '') + ')';
+  });
+  var warnAudit = appendAuditLogsSafe_([
+    buildAuditEntry_({
+      auditMeta: auditMeta || {},
+      dbScope: 'billing_db',
+      sheetName: requestedTabs.join(', ') || 'Operational_Test_Data',
+      actionType: 'DELETE',
+      recordKey: 'TEST_DATA_WIPE',
+      targetRowIndex: 2,
+      summary: 'Wiped operational test data: ' + (summaryParts.join('; ') || 'none') +
+        (clearedSandboxTabs.length ? (' | Cleared sandbox: ' + clearedSandboxTabs.join(', ')) : '') +
+        (revertedPromotedRows > 0 ? (' | Reset ' + revertedPromotedRows + ' Migrated_To_Live tags') : ''),
+      beforeObj: { tabs: tabResults },
+      afterObj: { totalClearedRows: totalClearedRows, clearedSandboxTabs: clearedSandboxTabs, revertedPromotedRows: revertedPromotedRows }
+    })
+  ]);
+
+  var out = {
+    wiped: true,
+    tabResults: tabResults,
+    totalClearedRows: totalClearedRows,
+    clearedSandboxTabs: clearedSandboxTabs,
+    revertedPromotedRows: revertedPromotedRows,
+    wipedAt: new Date().toISOString()
+  };
+  if (warnAudit) out.auditWarning = warnAudit;
+  return out;
+}
+
+/**
+ * Reads all separate transitory sandbox staging tabs (_Transitory_SOA, _Transitory_Online_Payment, _Transitory_RFP_Request).
+ */
+function readTransitorySandbox_(billingSs) {
+  function readSingleSandboxTab_(tabName) {
+    var sheet = billingSs.getSheetByName(tabName);
+    if (!sheet || sheet.getLastRow() < 2 || sheet.getLastColumn() === 0) {
+      return { exists: Boolean(sheet), headers: [], rows: [] };
+    }
+    var lastRow = sheet.getLastRow();
+    var lastCol = sheet.getLastColumn();
+    var values = sheet.getRange(1, 1, lastRow, lastCol).getDisplayValues();
+    var headers = (values[0] || []).map(function (h, idx) {
+      var t = String(h || '').trim();
+      return t || ('Column_' + indexToColumnLetter_(idx));
+    });
+    var migIdx = findHeaderColumnIndex_(headers, 'Migrated Row');
+    var bucketIdx = findHeaderColumnIndex_(headers, 'Cutover Bucket');
+    var batchIdx = findHeaderColumnIndex_(headers, 'Cutover Batch ID');
+    var stagedAtIdx = findHeaderColumnIndex_(headers, 'Staged At');
+    var stagedByIdx = findHeaderColumnIndex_(headers, 'Staged By');
+
+    var rows = [];
+    for (var r = 1; r < values.length; r++) {
+      var rowArr = values[r];
+      var hasVal = false;
+      for (var c = 0; c < rowArr.length; c++) {
+        if (String(rowArr[c] || '').trim() !== '') {
+          hasVal = true;
+          break;
+        }
+      }
+      if (!hasVal) continue;
+      var recordObj = {};
+      for (var c2 = 0; c2 < headers.length; c2++) {
+        recordObj[headers[c2]] = String(rowArr[c2] || '').trim();
+      }
+      rows.push({
+        rowIndex: r + 1,
+        migratedRow: migIdx !== -1 ? Number(String(rowArr[migIdx] || '').trim()) || 0 : 0,
+        bucket: bucketIdx !== -1 ? String(rowArr[bucketIdx] || '').trim() : '',
+        cutoverBatchId: batchIdx !== -1 ? String(rowArr[batchIdx] || '').trim() : '',
+        stagedAt: stagedAtIdx !== -1 ? String(rowArr[stagedAtIdx] || '').trim() : '',
+        stagedBy: stagedByIdx !== -1 ? String(rowArr[stagedByIdx] || '').trim() : '',
+        record: recordObj
+      });
+    }
+    return { exists: true, headers: headers, rows: rows };
+  }
+
+  var soaData = readSingleSandboxTab_(TRANSITORY_SOA_SHEET);
+  var onlineData = readSingleSandboxTab_(TRANSITORY_ONLINE_SHEET);
+  var rfpData = readSingleSandboxTab_(TRANSITORY_RFP_SHEET);
+
+  var stagedMigSet = {};
+  var stagedMigratedRows = [];
+  function collectMigRows_(list) {
+    for (var i = 0; i < list.length; i++) {
+      var mr = list[i].migratedRow;
+      if (mr > 0 && !stagedMigSet[mr]) {
+        stagedMigSet[mr] = true;
+        stagedMigratedRows.push(mr);
+      }
+    }
+  }
+  collectMigRows_(soaData.rows);
+  collectMigRows_(onlineData.rows);
+  collectMigRows_(rfpData.rows);
+
+  return {
+    soaRows: soaData.rows,
+    onlinePaymentRows: onlineData.rows,
+    rfpRows: rfpData.rows,
+    stagedMigratedRows: stagedMigratedRows,
+    counts: {
+      soa: soaData.rows.length,
+      onlinePayment: onlineData.rows.length,
+      rfp: rfpData.rows.length,
+      uniqueMigratedRows: stagedMigratedRows.length
+    },
+    loadedAt: new Date().toISOString()
+  };
+}
+
+/**
+ * Stages selected migrated records into separate _Transitory_* test sheets ONLY.
+ * Zero writes to live SOA, Online_Payment, RFP_Request, CV_OR, or Migrated_Bills_2025.
+ */
+function stageTransitorySandbox_(billingSs, body, auditMeta) {
+  var items = Array.isArray(body.items) ? body.items : [];
+  if (items.length === 0) {
+    throw new Error('Select at least one migrated record to stage into the transitory sandbox.');
+  }
+
+  var batchId = String(body.batchId || ('CUTOVER-SB-' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyyMMdd-HHmmss')));
+  var stagedAt = new Date().toISOString();
+  var stagedBy = String((auditMeta && auditMeta.actorUsername) || 'user');
+
+  // Read currently staged Migrated Row IDs per sandbox tab so we never double-stage the same row
+  var existingSandbox = readTransitorySandbox_(billingSs);
+  var existingSoaMig = {};
+  var existingOnlineMig = {};
+  var existingRfpMig = {};
+  existingSandbox.soaRows.forEach(function (r) { if (r.migratedRow) existingSoaMig[r.migratedRow] = true; });
+  existingSandbox.onlinePaymentRows.forEach(function (r) { if (r.migratedRow) existingOnlineMig[r.migratedRow] = true; });
+  existingSandbox.rfpRows.forEach(function (r) { if (r.migratedRow) existingRfpMig[r.migratedRow] = true; });
+
+  var soaToAppend = [];
+  var onlineToAppend = [];
+  var rfpToAppend = [];
+  var skippedAlreadyStagedCount = 0;
+
+  function withMeta_(rec, migRow, bucket) {
+    var out = {};
+    out['Migrated Row'] = migRow;
+    out['Cutover Bucket'] = bucket;
+    out['Cutover Batch ID'] = batchId;
+    out['Staged At'] = stagedAt;
+    out['Staged By'] = stagedBy;
+    if (rec && typeof rec === 'object') {
+      Object.keys(rec).forEach(function (k) {
+        out[k] = rec[k];
+      });
+    }
+    return out;
+  }
+
+  for (var i = 0; i < items.length; i++) {
+    var it = items[i] || {};
+    var migRow = Number(it.migratedRow || 0);
+    var bucket = String(it.bucket || '');
+    var addedAny = false;
+
+    if (it.soaRecord && (!migRow || !existingSoaMig[migRow])) {
+      soaToAppend.push(withMeta_(it.soaRecord, migRow, bucket));
+      if (migRow) existingSoaMig[migRow] = true;
+      addedAny = true;
+    }
+    if (it.onlinePaymentRecord && (!migRow || !existingOnlineMig[migRow])) {
+      onlineToAppend.push(withMeta_(it.onlinePaymentRecord, migRow, bucket));
+      if (migRow) existingOnlineMig[migRow] = true;
+      addedAny = true;
+    }
+    if (it.rfpRecord && (!migRow || !existingRfpMig[migRow])) {
+      rfpToAppend.push(withMeta_(it.rfpRecord, migRow, bucket));
+      if (migRow) existingRfpMig[migRow] = true;
+      addedAny = true;
+    }
+    if (!addedAny) {
+      skippedAlreadyStagedCount += 1;
+    }
+  }
+
+  function mergeHeaders_(baseHeaders) {
+    var out = TRANSITORY_META_HEADERS.slice();
+    var seen = {};
+    out.forEach(function (h) { seen[normalizeMigKey_(h)] = true; });
+    (baseHeaders || []).forEach(function (h) {
+      var t = String(h || '').trim();
+      if (t && !seen[normalizeMigKey_(t)]) {
+        seen[normalizeMigKey_(t)] = true;
+        out.push(t);
+      }
+    });
+    return out;
+  }
+
+  if (soaToAppend.length > 0) {
+    batchAppendOperationalRows_(
+      billingSs,
+      TRANSITORY_SOA_SHEET,
+      null,
+      soaToAppend,
+      1,
+      mergeHeaders_(body.soaHeaders),
+      true
+    );
+  }
+  if (onlineToAppend.length > 0) {
+    batchAppendOperationalRows_(
+      billingSs,
+      TRANSITORY_ONLINE_SHEET,
+      null,
+      onlineToAppend,
+      1,
+      mergeHeaders_(body.onlinePaymentHeaders),
+      true
+    );
+  }
+  if (rfpToAppend.length > 0) {
+    batchAppendOperationalRows_(
+      billingSs,
+      TRANSITORY_RFP_SHEET,
+      null,
+      rfpToAppend,
+      1,
+      mergeHeaders_(body.rfpHeaders),
+      true
+    );
+  }
+
+  SpreadsheetApp.flush();
+
+  return {
+    batchId: batchId,
+    stagedCount: items.length - skippedAlreadyStagedCount,
+    skippedAlreadyStagedCount: skippedAlreadyStagedCount,
+    countsByTab: {
+      soa: soaToAppend.length,
+      onlinePayment: onlineToAppend.length,
+      rfp: rfpToAppend.length
+    },
+    stagedAt: stagedAt
+  };
+}
+
+/**
+ * Clears either specific migratedRow entries or all rows (or deletes tabs) from _Transitory_* sandbox tabs ONLY.
+ */
+function clearTransitorySandbox_(billingSs, body, auditMeta) {
+  var targetMigRows = Array.isArray(body && body.migratedRows) ? body.migratedRows : null;
+  var deleteTabs = Boolean(body && body.deleteTabs);
+  var migRowSet = null;
+  if (targetMigRows && targetMigRows.length > 0) {
+    migRowSet = {};
+    for (var m = 0; m < targetMigRows.length; m++) {
+      var n = Number(targetMigRows[m] || 0);
+      if (n > 0) migRowSet[n] = true;
+    }
+  }
+
+  var tabNames = [TRANSITORY_SOA_SHEET, TRANSITORY_ONLINE_SHEET, TRANSITORY_RFP_SHEET];
+  var affectedTabs = [];
+  var removedRowsTotal = 0;
+
+  for (var t = 0; t < tabNames.length; t++) {
+    var sheet = billingSs.getSheetByName(tabNames[t]);
+    if (!sheet) continue;
+
+    if (deleteTabs && !migRowSet) {
+      var countDel = Math.max(0, sheet.getLastRow() - 1);
+      billingSs.deleteSheet(sheet);
+      removedRowsTotal += countDel;
+      affectedTabs.push(tabNames[t]);
+      continue;
+    }
+
+    var lastRow = sheet.getLastRow();
+    var lastCol = sheet.getLastColumn();
+    if (lastRow <= 1 || lastCol === 0) continue;
+
+    if (!migRowSet) {
+      var clearedCount = lastRow - 1;
+      sheet.getRange(2, 1, clearedCount, lastCol).clearContent();
+      removedRowsTotal += clearedCount;
+      affectedTabs.push(tabNames[t]);
+    } else {
+      var allVals = sheet.getRange(1, 1, lastRow, lastCol).getValues();
+      var headers = allVals[0] || [];
+      var migIdx = findHeaderColumnIndex_(headers.map(String), 'Migrated Row');
+      if (migIdx === -1) continue;
+      var kept = [headers];
+      var removedHere = 0;
+      for (var r = 1; r < allVals.length; r++) {
+        var rMig = Number(String(allVals[r][migIdx] || '').trim()) || 0;
+        if (rMig > 0 && migRowSet[rMig]) {
+          removedHere += 1;
+        } else {
+          kept.push(allVals[r]);
+        }
+      }
+      if (removedHere > 0) {
+        sheet.clearContents();
+        sheet.getRange(1, 1, kept.length, lastCol).setValues(kept);
+        removedRowsTotal += removedHere;
+        affectedTabs.push(tabNames[t]);
+      }
+    }
+  }
+
+  SpreadsheetApp.flush();
+  return {
+    cleared: true,
+    removedRowsTotal: removedRowsTotal,
+    affectedTabs: affectedTabs,
+    deletedTabs: Boolean(deleteTabs && !migRowSet),
+    clearedAt: new Date().toISOString()
+  };
+}
+
+/**
+ * Permanent Transitory Promotion:
+ * 1. Verifies each selected row in Migrated_Bills_2025 is not already Migrated_To_Live / Cancelled.
+ * 2. Appends mapped records to live SOA, Online_Payment, and/or RFP_Request (preserving all formulas!).
+ * 3. Permanently tags promoted rows in Migrated_Bills_2025:
+ *      Migration Status -> "Migrated_To_Live"
+ *      Migration Notes  -> appends "| Promoted to Live (<targets>) on <YYYY-MM-DD> by <actor> [Batch <id>, SOA <soaId>]"
+ * 4. Optionally removes promoted rows from _Transitory_* sandbox tabs.
+ * 5. Invalidates caches and writes Audit_Change_Log entries.
+ */
+function promoteTransitoryToLive_(billingSs, body, auditMeta) {
+  var items = Array.isArray(body.items) ? body.items : [];
+  if (items.length === 0) {
+    throw new Error('Select at least one migrated record to promote to live tables.');
+  }
+
+  var archiveSheet = billingSs.getSheetByName(MIGRATED_ARCHIVE_SHEET);
+  if (!archiveSheet || archiveSheet.getLastRow() < 2) {
+    throw new Error('Migrated archive sheet "' + MIGRATED_ARCHIVE_SHEET + '" has no data rows.');
+  }
+
+  var aMeta = resolveHeaders_(archiveSheet, 1);
+  var statusColIdx = findHeaderColumnIndex_(aMeta.headers, 'Migration Status');
+  var notesColIdx = findHeaderColumnIndex_(aMeta.headers, 'Migration Notes');
+  if (statusColIdx === -1) {
+    throw new Error('Column "Migration Status" was not found in ' + MIGRATED_ARCHIVE_SHEET + '.');
+  }
+
+  var archiveLastRow = archiveSheet.getLastRow();
+  var aRowCount = archiveLastRow - aMeta.headerRowIndex;
+  var statusRange = archiveSheet.getRange(aMeta.headerRowIndex + 1, statusColIdx + 1, aRowCount, 1);
+  var statusVals = statusRange.getValues();
+  var notesRange = notesColIdx !== -1
+    ? archiveSheet.getRange(aMeta.headerRowIndex + 1, notesColIdx + 1, aRowCount, 1)
+    : null;
+  var notesVals = notesRange ? notesRange.getValues() : null;
+
+  var batchId = String(body.batchId || ('CUTOVER-LIVE-' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyyMMdd-HHmmss')));
+  var actorName = String((auditMeta && auditMeta.actorUsername) || 'user');
+  var todayIso = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+
+  var soaRecords = [];
+  var onlineRecords = [];
+  var rfpRecords = [];
+  var promotedItems = [];
+  var skippedAlreadyPromotedCount = 0;
+
+  for (var i = 0; i < items.length; i++) {
+    var it = items[i] || {};
+    var migRow = Number(it.migratedRow || 0);
+    if (migRow <= aMeta.headerRowIndex || migRow > archiveLastRow) {
+      continue;
+    }
+    var arrOffset = migRow - (aMeta.headerRowIndex + 1);
+    var curStatus = String(statusVals[arrOffset][0] || '').trim();
+    if (/migrated_to_live|promoted_to_live|cancel|duplicate_superseded/i.test(curStatus)) {
+      skippedAlreadyPromotedCount += 1;
+      continue;
+    }
+
+    var targets = [];
+    if (it.soaRecord) {
+      soaRecords.push(it.soaRecord);
+      targets.push('SOA');
+    }
+    if (it.onlinePaymentRecord) {
+      onlineRecords.push(it.onlinePaymentRecord);
+      targets.push('Online_Payment');
+    }
+    if (it.rfpRecord) {
+      rfpRecords.push(it.rfpRecord);
+      targets.push('RFP_Request');
+    }
+
+    promotedItems.push({
+      migratedRow: migRow,
+      arrOffset: arrOffset,
+      soaId: String(it.soaId || ''),
+      targetsLabel: targets.join(' + ') || 'Live'
+    });
+  }
+
+  if (promotedItems.length === 0) {
+    return {
+      promoted: false,
+      batchId: batchId,
+      promotedCount: 0,
+      skippedAlreadyPromotedCount: skippedAlreadyPromotedCount,
+      countsByTab: { soa: 0, onlinePayment: 0, rfp: 0 },
+      taggedMigratedRows: [],
+      promotedAt: new Date().toISOString()
+    };
+  }
+
+  // 1. Append to live operational tabs (formula-preserving via batchAppendOperationalRows_)
+  if (soaRecords.length > 0) {
+    batchAppendOperationalRows_(billingSs, 'SOA', null, soaRecords, 0, body.soaHeaders || null, false);
+    invalidateCachedTabPayload_(billingSs.getId(), 'SOA');
+  }
+  if (onlineRecords.length > 0) {
+    batchAppendOperationalRows_(billingSs, 'Online_Payment', null, onlineRecords, 0, body.onlinePaymentHeaders || null, true);
+    invalidateCachedTabPayload_(billingSs.getId(), 'Online_Payment');
+  }
+  if (rfpRecords.length > 0) {
+    batchAppendOperationalRows_(billingSs, 'RFP_Request', null, rfpRecords, 0, body.rfpHeaders || null, false);
+    invalidateCachedTabPayload_(billingSs.getId(), 'RFP_Request');
+  }
+
+  // 2. Permanently tag promoted rows in Migrated_Bills_2025
+  var taggedRows = [];
+  for (var p = 0; p < promotedItems.length; p++) {
+    var pi = promotedItems[p];
+    statusVals[pi.arrOffset][0] = 'Migrated_To_Live';
+    if (notesVals) {
+      var prevNote = String(notesVals[pi.arrOffset][0] || '').trim();
+      var stamp = 'Promoted to Live (' + pi.targetsLabel + ') on ' + todayIso + ' by ' + actorName +
+        ' [Batch ' + batchId + (pi.soaId ? (', SOA ' + pi.soaId) : '') + ']';
+      notesVals[pi.arrOffset][0] = prevNote ? (prevNote + ' | ' + stamp) : stamp;
+    }
+    taggedRows.push(pi.migratedRow);
+  }
+  statusRange.setValues(statusVals);
+  if (notesRange && notesVals) {
+    notesRange.setValues(notesVals);
+  }
+  invalidateCachedTabPayload_(billingSs.getId(), MIGRATED_ARCHIVE_SHEET);
+
+  // 3. Optionally clean promoted rows out of _Transitory_* sandbox tabs
+  if (body.removeFromSandbox !== false) {
+    clearTransitorySandbox_(billingSs, { migratedRows: taggedRows }, auditMeta);
+  }
+
+  SpreadsheetApp.flush();
+
+  // 4. Write audit log summary
+  var warnAudit = appendAuditLogsSafe_([
+    buildAuditEntry_({
+      auditMeta: auditMeta || {},
+      dbScope: 'billing_db',
+      sheetName: MIGRATED_ARCHIVE_SHEET,
+      actionType: 'BATCH_CREATE',
+      recordKey: batchId,
+      targetRowIndex: taggedRows[0] || 2,
+      batchId: batchId,
+      summary: 'Promoted ' + promotedItems.length + ' migrated row(s) to live tables (SOA: ' + soaRecords.length +
+        ', Online_Payment: ' + onlineRecords.length + ', RFP_Request: ' + rfpRecords.length + ') and tagged Migrated_To_Live.',
+      beforeObj: { migratedRows: taggedRows.slice(0, 50) },
+      afterObj: {
+        status: 'Migrated_To_Live',
+        promotedCount: promotedItems.length,
+        countsByTab: { soa: soaRecords.length, onlinePayment: onlineRecords.length, rfp: rfpRecords.length }
+      }
+    })
+  ]);
+
+  var result = {
+    promoted: true,
+    batchId: batchId,
+    promotedCount: promotedItems.length,
+    skippedAlreadyPromotedCount: skippedAlreadyPromotedCount,
+    countsByTab: {
+      soa: soaRecords.length,
+      onlinePayment: onlineRecords.length,
+      rfp: rfpRecords.length
+    },
+    taggedMigratedRows: taggedRows,
+    promotedAt: new Date().toISOString()
+  };
+  if (warnAudit) result.auditWarning = warnAudit;
+  return result;
 }
 
 function jsonResponse_(payload) {

@@ -1,4 +1,4 @@
-# Unified Google Apps Script Database Bridge (`Code.gs` v2.6.3)
+# Unified Google Apps Script Database Bridge (`Code.gs` v2.7.0)
 
 This single Apps Script Web App (`Code.gs`) lets static deployments (such as **GitHub Pages**) securely read and write THREE strictly isolated Google Spreadsheets (plus read-only discovery of the Legacy 2026 source file) under **one** `/exec` URL (`VITE_APPS_SCRIPT_URL`):
 
@@ -21,8 +21,8 @@ This single Apps Script Web App (`Code.gs`) lets static deployments (such as **G
 
 ## Updating an Existing Deployment (Keeps the Exact Same `/exec` URL)
 
-1. Paste the updated `Code.gs` (`v2.6.3` — adds Read-Only Legacy 2026 Source Discovery `opsInspectLegacySource` / `inspectLegacyMigrationSource()`, Stage 2 Dry-Run ETL `opsRunLegacyMigrationDryRun` / `runLegacyMigrationDryRun(feeMode)` with `EQUAL_SPLIT` & `PRIMARY_ACCOUNT` non-SOA extra charge allocation and flattened `CV_OR` embedding, Stage 4 Atomic Commit `opsCommitLegacyMigration` / `commitLegacyMigration()` with automatic rollback on failure, and hard-pinned Isolated Emergency Wipe Safeguard `opsClearMigratedArchive` / `clearMigratedArchiveSafe(includeStaging)` restricted strictly to `Migrated_Bills_2025`; retains all `v2.5.0` optimizations and 3-spreadsheet isolation) into Apps Script and click **Save**.
+1. Paste the updated `Code.gs` (`v2.7.0` — adds Formula-Safe Operational Test Data Wipe `opsWipeOperationalTestData`, Isolated Transitory Cutover Sandbox `opsReadTransitorySandbox` / `opsStageTransitorySandbox` / `opsClearTransitorySandbox` writing to `_Transitory_SOA`, `_Transitory_Online_Payment`, `_Transitory_RFP_Request`, and Atomic Permanent Cutover Promotion `opsPromoteTransitoryToLive` tagging `Migrated_Bills_2025` as `Migrated_To_Live`; retains all `v2.6.3` legacy migration & `v2.5.0` optimizations) into Apps Script and click **Save**.
 2. Confirm your deployer Google account has **Editor** access to `1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY` and at least **Viewer** access to `1gXmyP3pctlwR75ry9-x3bTwpGqRNZDQ5TK_pAtenYsc`.
 3. Select `setupDailyChangeLogPruneTrigger` in the editor toolbar and click **Run** once (if not already scheduled).
 4. Click **Deploy → Manage deployments → Edit (pencil icon)** → choose **New version** → click **Deploy**.
-5. Your existing `VITE_APPS_SCRIPT_URL` remains unchanged — refresh the portal and open **Admin Dashboard → Database & Scripts** to run **Inspect Legacy Source (Read-Only)**.
+5. Your existing `VITE_APPS_SCRIPT_URL` remains unchanged — refresh the portal to use **Pre-Cutover Cleanup · Wipe Operational Test Data** (Admin Dashboard) and the temporary **Legacy Cutover** tab.

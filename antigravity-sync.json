@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.8.4",
+  "version": "1.8.7",
   "syncedFrom": "Google AI Studio",
   "lastUpdated": "2026-12-11",
-  "status": "phase_2c_legacy_migration_live_4941_rows",
+  "status": "phase_2c_advance_payments_and_ledgers_v1_8_7",
   "branding": {
     "favicon": "public/favicon.svg",
     "logoComponent": "src/components/PortalLogo.tsx",
@@ -269,17 +269,18 @@
           ]
         }
       },
-      "appsScriptBridge": "scripts/google-apps-script/Code.gs (unified v2.6.3: 3-spreadsheet strict isolation + Read-Only Legacy 2026 Source Discovery opsInspectLegacySource, Stage 2 Dry-Run Staging opsRunLegacyMigrationDryRun with EQUAL_SPLIT/PRIMARY_ACCOUNT non-SOA fee allocation & flattened CV_OR, Stage 4 Atomic Commit opsCommitLegacyMigration with auto-rollback, Hard-Pinned Isolated Emergency Wipe Safeguard opsClearMigratedArchive for Migrated_Bills_2025 only, plus all v2.5.0 optimizations)",
+      "appsScriptBridge": "scripts/google-apps-script/Code.gs (unified v2.7.0: 3-spreadsheet strict isolation + Formula-Safe Operational Test Data Wipe opsWipeOperationalTestData + Temporary Transitory Cutover Separate Sandbox opsReadTransitorySandbox/opsStageTransitorySandbox/opsClearTransitorySandbox & Permanent Live Promotion + Migrated_To_Live Source Tagging opsPromoteTransitoryToLive + Legacy 2026 Migration & Isolated Wipe Safeguard + all v2.5.0 optimizations)",
       "accessStatus": "private_served_by_unified_apps_script",
       "inspectorComponent": "src/components/OperationalSheetInspector.tsx",
       "legacyMigrationComponent": "src/components/LegacyMigrationPanel.tsx",
+      "transitoryCutoverComponent": "src/components/TransitoryCutoverWorkbench.tsx",
       "workbenchComponent": "src/components/SoaProcessingWorkbench.tsx",
       "soaDirectoryComponent": "src/components/SoaDirectoryView.tsx",
       "onlinePaymentComponent": "src/components/OnlinePaymentWorkbench.tsx",
       "rfpDisbursementComponent": "src/components/RfpDisbursementWorkbench.tsx",
       "rfpPrintableComponent": "src/components/RfpPrintableModal.tsx",
       "reportsComponent": "src/components/ReportsView.tsx",
-      "status": "phase_2c_legacy_migration_live_4941_rows"
+      "status": "phase_2c_transitory_cutover_v1_8_5"
     },
     "auditLogDb": {
       "provider": "Google Sheets",
@@ -293,7 +294,7 @@
         "max": 14,
         "default": 14
       },
-      "status": "active_deployed_code_gs_v2_6_3"
+      "status": "requires_republish_code_gs_v2_7_0"
     },
     "legacy2026SourceDb": {
       "provider": "Google Sheets",
@@ -408,7 +409,13 @@
     "legacy2026DryRunStagingAndNonSoaFeeAllocation": true,
     "legacy2026AtomicCommitWithAutoRollback": true,
     "legacy2026IsolatedEmergencyWipeSafeguard": true,
-    "flatMigratedArchiveLedgerAndDisbursementHydration": true
+    "flatMigratedArchiveLedgerAndDisbursementHydration": true,
+    "temporaryLegacyCutoverTab": true,
+    "transitorySeparateSandboxTabs": true,
+    "transitoryPermanentLivePromotionAndTagging": true,
+    "formulaSafeOperationalTestDataWipe": true,
+    "streamlinedTopBarWithManageAndAccountDropdowns": true,
+    "reorganizedSidebarAdminConsole": true
   },
   "accessLevels": [
     "administrator",
@@ -465,7 +472,11 @@
   "completedMajorFeatures": [
     "Site-Wide User Change Log & Safe Revert (v1.8.0 / Code.gs v2.4.1 on dedicated file 1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY)",
     "Phase 2C — RFP Creation (Regular SOA, Manual SOA, Online Liquidation, Separate Entries, E-Banking Account Names, Blank Sign-Offs), Online->Cheque Reassignment, CV Receiving (CV No, CV Date, Date Received), Multi-OR CV_OR Encoding, Cancelled RFPs Historical Popup Register, Letter Portrait Smart Print Engine, Reports Tab Account Historical Ledger, and Code.gs v2.5.0 Read/Write Optimizations (v1.8.0)",
-    "Legacy 2026 Historical Migration to Migrated_Bills_2025 — 4,941 flat rows committed live from POWER WATER BILLS (1gXmyP3pctlwR75ry9-x3bTwpGqRNZDQ5TK_pAtenYsc) with flattened CV_OR, configurable non-SOA fee allocation, and hard-pinned Isolated Emergency Wipe Safeguard (v1.8.4 / Code.gs v2.6.3)"
+    "Legacy 2026 Historical Migration to Migrated_Bills_2025 — 4,941 flat rows committed live from POWER WATER BILLS (1gXmyP3pctlwR75ry9-x3bTwpGqRNZDQ5TK_pAtenYsc) with flattened CV_OR, configurable non-SOA fee allocation, and hard-pinned Isolated Emergency Wipe Safeguard (v1.8.4 / Code.gs v2.6.3)",
+    "Temporary Legacy Cutover Transitory Workbench (No RFP, PRF without RFP, RFP without CV/OR), Separate _Transitory_* Test Sandbox, Permanent Live Promotion with Migrated_To_Live Source Tagging (Zero Double-Counting), and Formula-Safe Operational Test Data Wipe Safeguard (v1.8.5 / Code.gs v2.7.0)",
+    "Streamlined TopBar (5 pipeline links + Manage dropdown + compact Account Profile dropdown + mobile drawer) & Reorganized 5-Section Sidebar Admin Console (v1.8.6)",
+    "End-to-End Advance Payment, Credit Carryover, Zero-Bill Workflow & Universal Ledger Advance Tracking across SOA Intake, SOA Directory, Online Payment, RFP Queues, Reports Account Historical Ledger, and Printable RFP 12-Month Account Ledger (v1.8.7)",
+    "Pre-Cutover Formula-Safe Operational Test Data Wipe verified live on Code.gs v2.7.1 (2026-12-11): 42 test rows cleared cleanly — SOA: 11, Online_Payment: 6, RFP_Request: 19 (formulas preserved), CV_OR: 6; Migrated_Bills_2025 (4,941 rows) & LUT_* intact"
   ],
   "confirmedPaymentFlow": {
     "confirmedOn": "2026-12-11",
@@ -502,6 +513,7 @@
     "A_billLifecycleTrackerDrawer": "6-step stepper (For Process, SOA, Online/Cheque, RFP, CV, OR/Paid) with next-action button, linked IDs, mini history",
     "B_commandPaletteSavedViewsBulkActions": "Ctrl+K global jump/search, saved filter chips, bulk Add to Online Payment / Create RFP / Export CSV",
     "C_guidedRfpFlow": "Select SOAs -> Review & Format -> Print & Submit stepper with sticky summary rail, validation checklist, Smart Print savings preview",
+    "D_advancePaymentAndZeroBillFlow": "Implemented in v1.8.7 (zero Code.gs changes required): tracks upfront Advance Payment deposits (+₱X credit pool), Partial Advance (net Total Due > 0 proceeds to Online/RFP), Full Advance (auto-closes at SOA as Settled via Advance), Overpayment / Credit Carryover (Total Due < 0 auto-closes at SOA as Credit Carryover with one-click Apply -₱X as Arrear in SOA Intake), and Complete Zero Bill (auto-closes at SOA as Zero Bill), with running advance/credit balance columns and totals in BOTH Reports Account Historical Ledger (screen, print, CSV) and Printable RFP 12-Month Account Historical Ledger.",
     "mockups": ["mockup_a_lifecycle_tracker_1796990376375.jpg", "mockup_b_command_palette_bulk_1796990387703.jpg", "mockup_c_rfp_guided_flow_1796990376758.jpg", "mockup_p2_lane_stages_attention_1796991895470.jpg", "mockup_p3_cheque_steps_1796991892522.jpg", "mockup_p4_guardrails_1796991887586.jpg", "mockup_p7_two_lane_tracker_1796991894285.jpg"]
   },
   "plannedFeatures": {

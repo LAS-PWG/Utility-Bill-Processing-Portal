@@ -24,6 +24,7 @@ import {
 } from '../types/billing';
 import {
   buildAccountHistoricalLedger,
+  computeAccountAdvanceSummary,
   normalizeAccountKey,
   parseMoneyNumber,
   resolveDocumentPreviewUrl,
@@ -238,11 +239,14 @@ function formatPeso(value: number | string | undefined, withSymbol = true): stri
     typeof value === 'number'
       ? value
       : parseMoneyNumber(typeof value === 'string' ? value : '') ?? 0;
-  const formatted = num.toLocaleString('en-PH', {
+  const safeNum = Object.is(num, -0) || Math.abs(num) < 0.0005 ? 0 : num;
+  const isNeg = safeNum < 0;
+  const formatted = Math.abs(safeNum).toLocaleString('en-PH', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
-  return withSymbol ? `₱${formatted}` : formatted;
+  if (!withSymbol) return isNeg ? `-${formatted}` : formatted;
+  return isNeg ? `-₱${formatted}` : `₱${formatted}`;
 }
 
 function parseNumericConsumption(raw: string | undefined): number {
@@ -388,6 +392,9 @@ function normalizeLedgerStatusLabel(rawStatus: string, isCurrentTarget?: boolean
   const s = (rawStatus || '').trim();
   if (!s) return isCurrentTarget ? 'PROCESSED' : '';
   const low = s.toLowerCase();
+  if (low.includes('settled via advance') || low.includes('adv. settled')) return 'ADV. SETTLED';
+  if (low.includes('credit carryover') || low.includes('credit bal')) return 'CREDIT BAL.';
+  if (low.includes('zero bill')) return 'ZERO BILL';
   if (low.includes('paid') && low.includes('liquidat')) return 'PAID / LIQ.';
   if (low === 'paid' || low.includes('paid')) return 'PAID';
   if (low.includes('cheque') || low.includes('check')) return 'CHEQUE REL.';
@@ -694,7 +701,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
     return map;
   }, [snapshot.cvOrAll]);
 
-  // Build 12-month Jan-Dec ledger sheets for each account in the RFP
+  // Build 12-month Jan-Dec ledger sheets for each account in the RFP (preserving same-month advance deposits)
   const accountLedgers = useMemo(
     () =>
       uniqueAccounts.map((acct) => {
@@ -704,24 +711,59 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
           group.rfpNo,
           cvOrByRfpMap
         );
+        const advanceSummary = computeAccountAdvanceSummary(allHistory);
         const targetYear = acct.year || String(new Date().getFullYear());
 
-        const byMonth = new Map<string, (typeof allHistory)[number]>();
+        const byMonthList = new Map<string, Array<(typeof allHistory)[number]>>();
         for (const row of allHistory) {
           if (row.year && row.year !== targetYear) continue;
           const mKey = (row.month || '').trim().toLowerCase();
           if (!mKey) continue;
-          const existing = byMonth.get(mKey);
-          if (!existing || row.isCurrentTarget || row.source === 'RFP_Request') {
-            byMonth.set(mKey, row);
+          const existing = byMonthList.get(mKey) || [];
+          // Keep advance deposits alongside regular bills in the same month; deduplicate duplicate regular entries preferring current target / RFP_Request
+          if (row.billingTreatment === 'advance_deposit') {
+            existing.push(row);
+          } else {
+            const nonAdvIdx = existing.findIndex((r) => r.billingTreatment !== 'advance_deposit');
+            if (nonAdvIdx === -1) {
+              existing.push(row);
+            } else if (
+              row.isCurrentTarget ||
+              (row.source === 'RFP_Request' && !existing[nonAdvIdx].isCurrentTarget)
+            ) {
+              existing[nonAdvIdx] = row;
+            }
           }
+          byMonthList.set(mKey, existing);
         }
 
-        const twelveMonths = SOA_MONTH_OPTIONS.map((monthName) => ({
-          monthName,
-          year: targetYear,
-          entry: byMonth.get(monthName.toLowerCase()) || null,
-        }));
+        const twelveMonths: Array<{
+          rowKey: string;
+          monthName: string;
+          year: string;
+          entry: (typeof allHistory)[number] | null;
+        }> = [];
+
+        for (const monthName of SOA_MONTH_OPTIONS) {
+          const matches = byMonthList.get(monthName.toLowerCase()) || [];
+          if (matches.length === 0) {
+            twelveMonths.push({
+              rowKey: `${targetYear}-${monthName}-empty`,
+              monthName,
+              year: targetYear,
+              entry: null,
+            });
+          } else {
+            matches.forEach((entry, idx) => {
+              twelveMonths.push({
+                rowKey: `${targetYear}-${monthName}-${entry.id}-${idx}`,
+                monthName,
+                year: targetYear,
+                entry,
+              });
+            });
+          }
+        }
 
         const subDates = twelveMonths
           .map((m) => m.entry?.siteSubDate || '')
@@ -753,6 +795,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
           totalRequested,
           totalPaid,
           totalBillAmount,
+          advanceSummary,
         };
       }),
     [uniqueAccounts, snapshot, group.rfpNo, cvOrByRfpMap]
@@ -1982,6 +2025,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                                 <th className="py-0.5 px-1 text-center">Site Sub Date</th>
                                 <th className="py-0.5 px-1 text-center">Consumption</th>
                                 <th className="py-0.5 px-1.5 text-right">Amount</th>
+                                <th className="py-0.5 px-1 text-right">Adv / Bal</th>
                                 <th className="py-0.5 px-1 text-center">Payment</th>
                                 <th className="py-0.5 px-1.5 text-center">Status</th>
                               </tr>
@@ -1990,15 +2034,37 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                               {acct.twelveMonths.map((row) => {
                                 const e = row.entry;
                                 const isTarget = Boolean(e?.isCurrentTarget);
+                                const advDeposit = e?.advanceDeposit ?? 0;
+                                const advApplied = e?.advanceApplied ?? 0;
+                                const credRemaining = e?.creditRemaining ?? 0;
+                                const runningBal = e?.runningAdvanceBalance ?? 0;
+                                const advText = !e
+                                  ? ''
+                                  : e.billingTreatment === 'advance_deposit' && advDeposit > 0
+                                  ? `+${formatPeso(advDeposit, false)}`
+                                  : advApplied > 0
+                                  ? `-${formatPeso(advApplied, false)}`
+                                  : e.billingTreatment === 'overpayment_credit' && credRemaining > 0
+                                  ? `Cr ${formatPeso(credRemaining, false)}`
+                                  : '';
+                                const balText =
+                                  e && (runningBal > 0 || advDeposit > 0 || advApplied > 0)
+                                    ? formatPeso(runningBal, false)
+                                    : '';
                                 return (
                                   <tr
-                                    key={row.monthName}
+                                    key={row.rowKey}
                                     className={`border-b border-neutral-200 ${
                                       isTarget ? 'bg-neutral-100 font-semibold' : ''
                                     }`}
                                   >
-                                    <td className="py-0.5 px-1.5 text-left font-medium text-neutral-900">
+                                    <td className="py-0.5 px-1.5 text-left font-medium text-neutral-900 whitespace-nowrap">
                                       {row.monthName}
+                                      {e?.billingTreatment === 'advance_deposit' && (
+                                        <span className="ml-0.5 text-[7.5px] font-semibold text-neutral-600">
+                                          (Adv)
+                                        </span>
+                                      )}
                                     </td>
                                     <td className="py-0.5 px-1 text-center tabular-nums text-neutral-800">
                                       {row.year}
@@ -2023,6 +2089,17 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                                     <td className="py-0.5 px-1.5 text-right tabular-nums whitespace-nowrap">
                                       {e && e.amount ? formatPeso(e.amount, true) : ''}
                                     </td>
+                                    <td className="py-0.5 px-1 text-right text-[8px] tabular-nums whitespace-nowrap">
+                                      {advText || balText ? (
+                                        <span>
+                                          {advText}
+                                          {advText && balText ? ' / ' : ''}
+                                          {balText ? `B:${balText}` : ''}
+                                        </span>
+                                      ) : (
+                                        ''
+                                      )}
+                                    </td>
                                     <td className="py-0.5 px-1 text-center tabular-nums whitespace-nowrap">
                                       {e ? formatLedgerDate(e.paymentDate) : ''}
                                     </td>
@@ -2036,23 +2113,37 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                           </table>
                         </div>
 
-                        <div className="bg-neutral-800 text-white px-2.5 py-1 mt-1 flex items-center justify-between text-[9.5px] font-bold">
-                          <div className="flex items-center gap-3">
+                        <div className="bg-neutral-800 text-white px-2.5 py-1 mt-1 flex flex-wrap items-center justify-between gap-2 text-[9px] font-bold">
+                          <div className="flex items-center gap-2">
                             <span>Total Requested</span>
                             <span className="tabular-nums">
                               {formatPeso(acct.totalRequested, true)}
                             </span>
                           </div>
-                          <div className="flex items-center gap-3">
+                          <div className="flex items-center gap-2">
                             <span>Total Paid</span>
                             <span className="tabular-nums">
                               {formatPeso(acct.totalPaid, true)}
                             </span>
                           </div>
-                          <div className="flex items-center gap-3">
+                          <div className="flex items-center gap-2">
                             <span>Total Bill Amount</span>
                             <span className="tabular-nums">
                               {formatPeso(acct.totalBillAmount, true)}
+                            </span>
+                          </div>
+                          {acct.advanceSummary.totalAdvanceDeposited > 0 && (
+                            <div className="flex items-center gap-2">
+                              <span>Advances</span>
+                              <span className="tabular-nums">
+                                {formatPeso(acct.advanceSummary.totalAdvanceDeposited, true)}
+                              </span>
+                            </div>
+                          )}
+                          <div className="flex items-center gap-2">
+                            <span>Adv. Bal.</span>
+                            <span className="tabular-nums">
+                              {formatPeso(acct.advanceSummary.currentAdvanceBalance, true)}
                             </span>
                           </div>
                         </div>

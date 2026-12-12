@@ -21,6 +21,7 @@ import {
   SOA_MONTH_OPTIONS,
   SoaFormValues,
   SoaRecord,
+  isAutoClosedSoaStatus,
   isCancelledSoaType,
 } from '../types/billing';
 import { ConfirmDialogState, PortalUser } from '../types/portal';
@@ -67,6 +68,8 @@ type StatusFilter =
   | 'paid'
   | 'paid_liquidated'
   | 'online_payment'
+  | 'advance_credit'
+  | 'zero_bill'
   | 'cancelled';
 
 type ModalMode = 'view' | 'edit';
@@ -81,6 +84,8 @@ const STATUS_PILLS: Array<{ key: StatusFilter; label: string }> = [
   { key: 'paid', label: 'Paid (OR)' },
   { key: 'paid_liquidated', label: 'Paid & Liquidated' },
   { key: 'online_payment', label: 'Online Payment' },
+  { key: 'advance_credit', label: 'Advance / Credit' },
+  { key: 'zero_bill', label: 'Zero Bill' },
   { key: 'cancelled', label: 'Cancelled' },
 ];
 
@@ -239,6 +244,7 @@ export function SoaDirectoryView({
     let noRfp = 0;
     let withRfp = 0;
     let inOnlinePayment = 0;
+    let autoClosed = 0;
     let cancelled = 0;
 
     for (const r of soaAll) {
@@ -248,6 +254,8 @@ export function SoaDirectoryView({
         active += 1;
         if (r.hasRfp) {
           withRfp += 1;
+        } else if (isAutoClosedSoaStatus(r.lifecycleStatus)) {
+          autoClosed += 1;
         } else {
           noRfp += 1;
         }
@@ -263,6 +271,7 @@ export function SoaDirectoryView({
       noRfp,
       withRfp,
       inOnlinePayment,
+      autoClosed,
       cancelled,
     };
   }, [soaAll]);
@@ -327,11 +336,12 @@ export function SoaDirectoryView({
         (r.isCancelled ||
           r.lifecycleStatus === 'Paid' ||
           r.lifecycleStatus === 'Paid & Liquidated' ||
+          isAutoClosedSoaStatus(r.lifecycleStatus) ||
           !isUrgentDueDate(r.dueDate))
       ) {
         return false;
       }
-      if (statusFilter === 'no_rfp' && (r.isCancelled || r.hasRfp)) return false;
+      if (statusFilter === 'no_rfp' && r.lifecycleStatus !== 'No RFP') return false;
       if (statusFilter === 'with_rfp' && (r.isCancelled || !r.hasRfp)) return false;
       if (statusFilter === 'cheque_released' && r.lifecycleStatus !== 'Cheque Released') {
         return false;
@@ -341,6 +351,19 @@ export function SoaDirectoryView({
         return false;
       }
       if (statusFilter === 'online_payment' && (r.isCancelled || !r.isInOnlinePayment)) {
+        return false;
+      }
+      if (
+        statusFilter === 'advance_credit' &&
+        (r.isCancelled ||
+          (r.billingTreatment !== 'advance_deposit' &&
+            r.billingTreatment !== 'partial_advance' &&
+            r.billingTreatment !== 'full_advance' &&
+            r.billingTreatment !== 'overpayment_credit'))
+      ) {
+        return false;
+      }
+      if (statusFilter === 'zero_bill' && (r.isCancelled || r.billingTreatment !== 'zero_bill')) {
         return false;
       }
       if (statusFilter === 'cancelled' && !r.isCancelled) return false;
@@ -715,6 +738,34 @@ export function SoaDirectoryView({
         </span>
       );
     }
+    if (status === 'Settled via Advance') {
+      return (
+        <span className="inline-flex items-center rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 whitespace-nowrap">
+          Settled via Advance
+        </span>
+      );
+    }
+    if (status === 'Credit Carryover') {
+      return (
+        <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
+          <span className="inline-flex items-center rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-800">
+            Credit Carryover
+          </span>
+          {record.creditRemaining > 0 && (
+            <span className="font-mono text-[10px] text-blue-700 tabular-nums">
+              Cr. {formatPesoDisplay(record.creditRemaining)}
+            </span>
+          )}
+        </div>
+      );
+    }
+    if (status === 'Zero Bill') {
+      return (
+        <span className="inline-flex items-center rounded border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700 whitespace-nowrap">
+          Zero Bill
+        </span>
+      );
+    }
     if (record.isInOnlinePayment || status === 'Queued Online') {
       return (
         <span className="inline-flex items-center rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 whitespace-nowrap">
@@ -748,6 +799,12 @@ export function SoaDirectoryView({
               </span>
               <span aria-hidden="true">·</span>
               <span>{snapshot ? summaryCounts.withRfp : '—'} With RFP</span>
+              {summaryCounts.autoClosed > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-blue-700">{summaryCounts.autoClosed} Adv./Zero Closed</span>
+                </>
+              )}
               {summaryCounts.cancelled > 0 && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -1029,7 +1086,10 @@ export function SoaDirectoryView({
               </thead>
               <tbody className="divide-y divide-slate-100 bg-white">
                 {filteredRecords.map((record) => {
-                  const urgency = record.isCancelled ? null : getDueDateUrgency(record.dueDate);
+                  const urgency =
+                    record.isCancelled || isAutoClosedSoaStatus(record.lifecycleStatus)
+                      ? null
+                      : getDueDateUrgency(record.dueDate);
                   return (
                   <tr
                     key={`soa-dir-${record.rowIndex}-${record.soaId}`}
@@ -1094,10 +1154,24 @@ export function SoaDirectoryView({
                     </td>
                     <td
                       className={`px-3.5 py-2.5 text-right font-mono font-semibold tabular-nums whitespace-nowrap ${
-                        record.isCancelled ? 'text-slate-400 line-through' : 'text-slate-900'
+                        record.isCancelled
+                          ? 'text-slate-400 line-through'
+                          : record.billingTreatment === 'overpayment_credit'
+                          ? 'text-blue-700'
+                          : 'text-slate-900'
                       }`}
                     >
-                      {formatPesoDisplay(record.totalDue)}
+                      <div>{formatPesoDisplay(record.totalDue)}</div>
+                      {!record.isCancelled && record.billingTreatment === 'partial_advance' && (
+                        <div className="font-sans text-[10px] font-medium text-blue-700">
+                          Adv. -{formatPesoDisplay(record.advanceApplied)}
+                        </div>
+                      )}
+                      {!record.isCancelled && record.billingTreatment === 'advance_deposit' && (
+                        <div className="font-sans text-[10px] font-medium text-emerald-700">
+                          Advance Deposit
+                        </div>
+                      )}
                     </td>
                     <td className="px-3.5 py-2.5 whitespace-nowrap">
                       {renderStatusBadge(record)}

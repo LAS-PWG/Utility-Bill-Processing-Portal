@@ -361,14 +361,16 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     }
   };
 
-  // Eligible Regular SOAs (not cancelled, no active RFP, not currently active in Online_Payment)
+  // Eligible Regular SOAs (not cancelled, payable, no active RFP, not currently active in Online_Payment)
   // Sorted strictly by Developer -> Payee -> Account No
   const eligibleRegularSoas = useMemo(() => {
     if (!snapshot) return [];
     const q = sourceSearch.trim().toLowerCase();
     return snapshot.soaWithoutRfp
       .filter((soa) => {
-        if (soa.isCancelled || soa.hasRfp || soa.isInOnlinePayment) return false;
+        if (soa.isCancelled || soa.hasRfp || soa.isInOnlinePayment || !soa.requiresDisbursement) {
+          return false;
+        }
         if (!q) return true;
         return (
           soa.soaId.toLowerCase().includes(q) ||
@@ -1784,7 +1786,19 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                               <div className="text-slate-800">
                                 {soa.month} {soa.year}
                               </div>
-                              <div className="text-[10px] text-slate-500">{soa.type}</div>
+                              <div className="text-[10px] text-slate-500">
+                                {soa.type}
+                                {soa.billingTreatment === 'partial_advance' && (
+                                  <span className="ml-1 font-medium text-blue-700">
+                                    · Partial Adv. (-{formatPesoDisplay(soa.advanceApplied)})
+                                  </span>
+                                )}
+                                {soa.billingTreatment === 'advance_deposit' && (
+                                  <span className="ml-1 font-medium text-emerald-700">
+                                    · Advance Deposit
+                                  </span>
+                                )}
+                              </div>
                             </td>
                             <td className="px-2.5 py-2 whitespace-nowrap font-mono text-[11px] tabular-nums text-slate-700">
                               {soa.dueDate || '—'}
