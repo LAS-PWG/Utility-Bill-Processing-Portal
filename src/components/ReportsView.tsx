@@ -32,6 +32,7 @@ import { formatDisplayDate } from '../utils/billingUi';
 interface ReportsViewProps {
   currentUser: PortalUser;
   dbConfig: DatabaseConfig;
+  initialAccountNo?: string;
 }
 
 type ReportTabKey = 'account_ledger';
@@ -74,19 +75,30 @@ const MONTH_SHORT = [
 
 const DEVELOPER_FULL_NAME_MAP: Record<string, string> = {
   TNADC: 'THE NEW APEC DEVELOPMENT CORPORATION',
+  'THE NEW APEC DEVELOPMENT CORP': 'THE NEW APEC DEVELOPMENT CORPORATION',
+  'THE NEW APEC DEVELOPMENT CORP.': 'THE NEW APEC DEVELOPMENT CORPORATION',
   'THE NEW APEC DEVELOPMENT CORPORATION': 'THE NEW APEC DEVELOPMENT CORPORATION',
-  ALC: 'APEC LAND CORPORATION (ALC)',
-  CDC: 'CDC',
+  CDC: 'CUMBERLAND DEVELOPMENT CORPORATION',
+  'CUMBERLAND DEVELOPMENT CORP': 'CUMBERLAND DEVELOPMENT CORPORATION',
+  'CUMBERLAND DEVELOPMENT CORP.': 'CUMBERLAND DEVELOPMENT CORPORATION',
+  'CUMBERLAND DEVELOPMENT CORPORATION': 'CUMBERLAND DEVELOPMENT CORPORATION',
+  ALC: 'AMANALAND CORPORATION',
+  'AMANALAND CORP': 'AMANALAND CORPORATION',
+  'AMANALAND CORP.': 'AMANALAND CORPORATION',
+  'AMANALAND CORPORATION': 'AMANALAND CORPORATION',
+};
+
+const DEVELOPER_DISPLAY_NAME_MAP: Record<string, string> = {
+  'THE NEW APEC DEVELOPMENT CORPORATION': 'The New Apec Development Corporation',
+  'CUMBERLAND DEVELOPMENT CORPORATION': 'Cumberland Development Corporation',
+  'AMANALAND CORPORATION': 'Amanaland Corporation',
 };
 
 function resolveDeveloperDisplayName(rawDev: string): string {
   const trimmed = (rawDev || '').trim();
   if (!trimmed) return '—';
   const full = DEVELOPER_FULL_NAME_MAP[trimmed.toUpperCase()] || trimmed.toUpperCase();
-  if (full === 'THE NEW APEC DEVELOPMENT CORPORATION') {
-    return 'The New Apec Development Corporation';
-  }
-  return full;
+  return DEVELOPER_DISPLAY_NAME_MAP[full] || full;
 }
 
 function formatLedgerDate(raw: string | undefined): string {
@@ -189,16 +201,25 @@ function escapeCsvCell(val: string | number | undefined): string {
   return str;
 }
 
-export function ReportsView({ currentUser, dbConfig }: ReportsViewProps) {
+export function ReportsView({ currentUser, dbConfig, initialAccountNo }: ReportsViewProps) {
   const [activeReport] = useState<ReportTabKey>('account_ledger');
   const [snapshot, setSnapshot] = useState<BillingWorkspaceSnapshot | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   // Left accounts sidebar state
-  const [accountSearch, setAccountSearch] = useState('');
+  const [accountSearch, setAccountSearch] = useState(initialAccountNo || '');
   const [accountScope, setAccountScope] = useState<'all' | 'with_history'>('all');
-  const [selectedAccountKey, setSelectedAccountKey] = useState<string>('');
+  const [selectedAccountKey, setSelectedAccountKey] = useState<string>(
+    initialAccountNo ? normalizeAccountKey(initialAccountNo) : ''
+  );
+
+  useEffect(() => {
+    if (initialAccountNo) {
+      setSelectedAccountKey(normalizeAccountKey(initialAccountNo));
+      setAccountSearch(initialAccountNo);
+    }
+  }, [initialAccountNo]);
 
   // Right report controls state
   const [selectedYear, setSelectedYear] = useState<string>('ALL');
@@ -827,7 +848,7 @@ export function ReportsView({ currentUser, dbConfig }: ReportsViewProps) {
   };
 
   return (
-    <main className="mx-auto max-w-[1440px] px-4 py-5 sm:px-6 lg:px-8">
+    <main className="mx-auto max-w-[1680px] px-4 py-5 sm:px-6 lg:px-8">
       {/* ==================== PAGE HEADER & REPORT SWITCHER (SCREEN ONLY) ==================== */}
       <div className="rfp-print-hide mb-4 flex flex-col justify-between gap-3 border-b border-slate-200 pb-4 sm:flex-row sm:items-end">
         <div>
@@ -916,7 +937,7 @@ export function ReportsView({ currentUser, dbConfig }: ReportsViewProps) {
       {/* ==================== 2-PANE WORKSPACE: SMALL LEFT ACCOUNTS PANEL + RIGHT LEDGER REPORT ==================== */}
       <div className="flex flex-col gap-5 lg:flex-row lg:items-start">
         {/* SMALL LEFT PANEL: ALL ACCOUNTS WITH SMART SEARCH & CLEAR SEARCH (SCREEN ONLY) */}
-        <aside className="rfp-print-hide w-full shrink-0 rounded-lg border border-slate-200 bg-white lg:sticky lg:top-20 lg:w-[272px] xl:w-[290px] flex flex-col max-h-[calc(100vh-7rem)] overflow-hidden">
+        <aside className="rfp-print-hide w-full shrink-0 rounded-lg border border-slate-200 bg-white lg:sticky lg:top-20 lg:w-[296px] xl:w-[324px] flex flex-col max-h-[calc(100vh-7rem)] overflow-hidden">
           <div className="border-b border-slate-200 p-3 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-xs font-semibold text-slate-900">All Accounts</h2>
@@ -1140,9 +1161,9 @@ export function ReportsView({ currentUser, dbConfig }: ReportsViewProps) {
                 </div>
               </div>
 
-              {/* ==================== PRINTABLE WHITE-PAPER ACCOUNT LEDGER SHEET ==================== */}
+              {/* ==================== PRINTABLE ACCOUNT LEDGER FORM SHEET ==================== */}
               <div className="rfp-print-root">
-                <div className="report-print-sheet rounded-lg border border-slate-200 bg-white p-4 sm:p-5 text-neutral-950 space-y-3">
+                <div className="report-print-sheet rounded-lg border-2 border-neutral-300 bg-white p-4 sm:p-5 text-neutral-950 shadow-sm space-y-3">
                   {/* EXACT RFP ATTACHMENT LEDGER HEADER LINE */}
                   <div className="flex flex-wrap items-baseline justify-between gap-2 px-0.5">
                     <div className="flex flex-wrap items-baseline gap-2.5">
@@ -1214,8 +1235,8 @@ export function ReportsView({ currentUser, dbConfig }: ReportsViewProps) {
                   </table>
 
                   {/* EXTENDED LEDGER TABLE: RFP ATTACHMENT FORMAT + ACTUAL RFP, CV & PAYMENT DETAILS */}
-                  <div className="overflow-x-auto">
-                    <table className="w-full border-collapse text-[10.5px] leading-snug">
+                  <div className="overflow-x-auto border border-neutral-800">
+                    <table className="report-ledger-table w-full border-collapse text-[10.5px] leading-snug">
                       <thead>
                         {/* Grouped Section Header Band */}
                         <tr className="bg-neutral-900 text-white text-[9.5px] font-semibold">
@@ -1312,12 +1333,23 @@ export function ReportsView({ currentUser, dbConfig }: ReportsViewProps) {
                             </td>
                           </tr>
                         ) : (
-                          displayRows.map((row) => {
+                          displayRows.map((row, rowIdx) => {
                             const e = row.entry;
                             const payMeta = e
                               ? formatPayTypeDetail(e)
                               : { primary: '', secondary: '' };
                             const isCancelled = Boolean(e?.isCancelled);
+                            const isAltRow = rowIdx % 2 === 1;
+                            const rowBgClass = isCancelled
+                              ? 'bg-red-50/40 text-neutral-500'
+                              : isAltRow
+                              ? `report-row-alt bg-neutral-50 ${e ? 'text-neutral-950' : 'text-neutral-400'}`
+                              : `bg-white ${e ? 'text-neutral-950' : 'text-neutral-400'}`;
+                            const stickyBgClass = isCancelled
+                              ? 'bg-red-50'
+                              : isAltRow
+                              ? 'report-row-alt bg-neutral-50'
+                              : 'bg-white';
                             const statusText = e ? normalizeLedgerStatusLabel(e.status) : '';
                             const statusColor = isCancelled
                               ? 'text-red-700'
@@ -1334,19 +1366,11 @@ export function ReportsView({ currentUser, dbConfig }: ReportsViewProps) {
                             return (
                               <tr
                                 key={row.rowKey}
-                                className={`border-b border-neutral-200 align-top ${
-                                  isCancelled
-                                    ? 'bg-red-50/40 text-neutral-500'
-                                    : e
-                                    ? 'bg-white text-neutral-950'
-                                    : 'bg-white text-neutral-400'
-                                }`}
+                                className={`border-b border-neutral-300 align-top ${rowBgClass}`}
                               >
                                 {/* Month (+ optional subtle bill link on screen) */}
                                 <td
-                                  className={`sticky left-0 z-10 w-[96px] min-w-[96px] py-1.5 px-1.5 text-left font-medium text-neutral-900 whitespace-nowrap ${
-                                    isCancelled ? 'bg-red-50' : 'bg-white'
-                                  }`}
+                                  className={`sticky left-0 z-10 w-[96px] min-w-[96px] py-1.5 px-1.5 text-left font-medium text-neutral-900 whitespace-nowrap ${stickyBgClass}`}
                                 >
                                   <div className="inline-flex items-center gap-1">
                                     <span>{row.monthLabel}</span>
@@ -1372,9 +1396,7 @@ export function ReportsView({ currentUser, dbConfig }: ReportsViewProps) {
 
                                 {/* Year */}
                                 <td
-                                  className={`sticky left-[96px] z-10 w-[56px] min-w-[56px] py-1.5 px-1 text-center tabular-nums text-neutral-800 whitespace-nowrap report-sticky-shadow ${
-                                    isCancelled ? 'bg-red-50' : 'bg-white'
-                                  }`}
+                                  className={`sticky left-[96px] z-10 w-[56px] min-w-[56px] py-1.5 px-1 text-center tabular-nums text-neutral-800 whitespace-nowrap report-sticky-shadow ${stickyBgClass}`}
                                 >
                                   {row.yearLabel}
                                 </td>

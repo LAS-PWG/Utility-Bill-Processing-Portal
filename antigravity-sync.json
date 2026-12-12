@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.8.7",
-  "syncedFrom": "Google AI Studio",
-  "lastUpdated": "2026-12-11",
-  "status": "phase_2c_advance_payments_and_ledgers_v1_8_7",
+  "version": "1.9.1",
+  "syncedFrom": "Antigravity",
+  "lastUpdated": "2026-12-12",
+  "status": "phase_3a_audit_cleanup_and_optimization_v1_9_1",
   "branding": {
     "favicon": "public/favicon.svg",
     "logoComponent": "src/components/PortalLogo.tsx",
@@ -218,8 +218,7 @@
             "Group",
             "Area",
             "Site",
-            "Block",
-            "Lot",
+            "SME Type",
             "Biller",
             "Modifier",
             "AccountRef",
@@ -230,7 +229,7 @@
           ]
         },
         "LUT_AccntUsage": {
-          "columns": ["Date", "Account ID", "AccountNo", "Used For"]
+          "columns": ["Date", "Account ID", "AccountNo", "Used For", "Location"]
         },
         "LUT_Dropdown": {
           "columns": {
@@ -470,6 +469,7 @@
   },
   "plannedFeaturesCount": 4,
   "completedMajorFeatures": [
+    "Switchable Warm Studio / Classic Slate Theme Architecture (src/themes/themeRegistry.ts + src/themes/warmTheme.css, Light & Dark modes, persisted in ubpp_visual_theme_v1) & Intuitive Action-First Button/Navigation Labels (v1.8.8)",
     "Site-Wide User Change Log & Safe Revert (v1.8.0 / Code.gs v2.4.1 on dedicated file 1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY)",
     "Phase 2C — RFP Creation (Regular SOA, Manual SOA, Online Liquidation, Separate Entries, E-Banking Account Names, Blank Sign-Offs), Online->Cheque Reassignment, CV Receiving (CV No, CV Date, Date Received), Multi-OR CV_OR Encoding, Cancelled RFPs Historical Popup Register, Letter Portrait Smart Print Engine, Reports Tab Account Historical Ledger, and Code.gs v2.5.0 Read/Write Optimizations (v1.8.0)",
     "Legacy 2026 Historical Migration to Migrated_Bills_2025 — 4,941 flat rows committed live from POWER WATER BILLS (1gXmyP3pctlwR75ry9-x3bTwpGqRNZDQ5TK_pAtenYsc) with flattened CV_OR, configurable non-SOA fee allocation, and hard-pinned Isolated Emergency Wipe Safeguard (v1.8.4 / Code.gs v2.6.3)",
@@ -531,17 +531,15 @@
     },
     "2_accountManagementLutAccnts": {
       "id": 2,
-      "title": "Account Management (LUT_Accnts — Master Directory, Status, Account Number Changes & Linked History)",
-      "status": "planned",
+      "title": "Account Management (LUT_Accnts, LUT_AccntUsage, LUT_AccntStatus) & Biller Management (LUT_Billers)",
+      "status": "completed_v1_9_0",
       "priority": "high",
       "module": "account_ledger",
-      "sheets": ["LUT_Accnts", "LUT_AccntStatus", "LUT_AccntUsage", "LUT_Sites"],
-      "purpose": "Dedicated Account Management module displaying all registered utility accounts in LUT_Accnts with account status management, tracking of utility account number changes, and automatic linking of billing/disbursement history across old and new account numbers.",
+      "sheets": ["LUT_Accnts", "LUT_AccntStatus", "LUT_AccntUsage", "LUT_Billers", "LUT_Sites"],
+      "purpose": "Implemented in v1.9.0 / Code.gs v2.8.0: effective-dated master account & biller registry anchored by permanent continuous AccntID (ACC-0001..), POWER/WATER utility types, adaptive due cadence from actual submitted bills, AccntID-aware unified cross-account history & duplicate checks, and 4-stage read-only discovery -> review/rename-link -> _Stage_LUT_* staging -> atomic commit migration wizard from POWER WATER BILLS.",
       "details": [
-        "Master searchable & filterable list of all accounts from LUT_Accnts (AccntID, AccountNo, AccountNoAlt, AccountRef, Biller, Site, Developer, Type, Group, Area, Block, Lot, Modifier/Service Rate, Used For, Status, User)",
-        "Account status management (Active, Disconnected, Inactive, Transferred, etc.) aligned with LUT_AccntStatus and logged in Audit_Change_Log",
-        "Account number change tracking recording old account number -> new account number, effective date, reason/notes, and actor via AccountNo / AccountNoAlt and a linked change chain",
-        "Unified cross-account history linking that consolidates SOA, Online_Payment, RFP_Request, CV_OR, and Migrated_Bills_2025 history across old and new account numbers inside Reports Account Historical Ledger, RFP Attachment Ledger, and duplicate checks"
+        "AccountsBillersView.tsx: top-level Accounts tab with Accounts Directory (search across current + historical AccountNo/CAN, Change Account No., Usage History & Rolling Status timelines, Unified Ledger jump) and Billers Directory (LUT_Billers with OCR aliases & LUT_Dropdown fallback)",
+        "AccountMigrationPanel.tsx: 4-stage Admin Console migration wizard reconciling legacy Database + 2026 RFP_Request"
       ]
     },
     "3_phase3MeterAndTariffModules": {
@@ -567,12 +565,43 @@
       ]
     }
   },
-  "pendingUserActions": [],
+  "monitoredNonPrimaryCodeForRemoval": [
+    {
+      "id": 1,
+      "name": "Legacy 2026 Historical Migration Engine (Migrated_Bills_2025)",
+      "status": "kept_monitored",
+      "files": ["src/components/LegacyMigrationPanel.tsx", "src/services/billingService.ts", "scripts/google-apps-script/Code.gs"],
+      "purpose": "One-time ETL from POWER WATER BILLS into Migrated_Bills_2025 (4,941 rows already committed live; Migrated_Bills_2025 archive & Reports reads remain permanently)."
+    },
+    {
+      "id": 2,
+      "name": "Account & Biller Migration Wizard (LUT_*)",
+      "status": "kept_monitored",
+      "files": ["src/components/AccountMigrationPanel.tsx", "src/services/billingService.ts", "scripts/google-apps-script/Code.gs"],
+      "purpose": "One-time 4-stage migration into LUT_Billers, LUT_Accnts, LUT_AccntUsage, LUT_AccntStatus (42 billers & 737 accounts already committed live)."
+    },
+    {
+      "id": 3,
+      "name": "2026 Cutover Transitory Workbench (_Transitory_*)",
+      "status": "kept_monitored",
+      "files": ["src/components/TransitoryCutoverWorkbench.tsx", "src/services/billingService.ts", "scripts/google-apps-script/Code.gs"],
+      "purpose": "Temporary cutover bridge promoting in-flight 2026 bills from Migrated_Bills_2025 into live SOA / Online_Payment / RFP_Request."
+    },
+    {
+      "id": 4,
+      "name": "Pre-Cutover Operational Test Data Wipe (WIPE TEST DATA)",
+      "status": "kept_monitored",
+      "files": ["src/components/LegacyMigrationPanel.tsx", "src/services/billingService.ts", "scripts/google-apps-script/Code.gs"],
+      "purpose": "One-time formula-safe wipe of test rows in SOA, Online_Payment, RFP_Request, CV_OR (42 test rows already cleared)."
+    }
+  ],
+  "pendingUserActions": [
+    "Republish scripts/google-apps-script/Code.gs (v2.8.6) in Google Apps Script (Save -> Deploy -> Manage deployments -> Edit -> New version -> Deploy) to match the cleaned 14-column LUT_Accnts schema and removed diagnostic helpers."
+  ],
   "nextMilestones": [
     "1. Build Parked UX Proposal: Operations Overview KPI dashboard + TopBar live queue badges & Account dropdown",
-    "2. Build Account Management (LUT_Accnts master list, status management, account number change tracking & unified cross-account history linking)",
-    "3. Build Phase 3+ Modules (Meter Reading Validation & Tariff Computation)",
-    "4. Implement PRF Tagging Back to Database (if approved)",
-    "Pre-Production Gate: Restore strict password policy (PASSWORD_POLICY_MODE = 'strict')"
+    "2. Build Phase 3+ Modules (Meter Reading Validation & Tariff Computation)",
+    "3. Implement PRF Tagging Back to Database (if approved)",
+    "Future Cleanup: Remove remaining 4 monitored temporary migration/cutover items once 2026 cutover is complete"
   ]
 }

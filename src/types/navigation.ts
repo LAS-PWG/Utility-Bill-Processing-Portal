@@ -6,6 +6,7 @@ export type PortalRoute =
   | 'rfp_disbursement'
   | 'legacy_cutover'
   | 'reports'
+  | 'accounts_billers'
   | 'change_log'
   | 'admin'
   | 'password';

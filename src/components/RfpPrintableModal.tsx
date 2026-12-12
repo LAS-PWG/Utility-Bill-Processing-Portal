@@ -207,9 +207,23 @@ const MONTH_SHORT = [
 
 const DEVELOPER_FULL_NAME_MAP: Record<string, string> = {
   TNADC: 'THE NEW APEC DEVELOPMENT CORPORATION',
+  'THE NEW APEC DEVELOPMENT CORP': 'THE NEW APEC DEVELOPMENT CORPORATION',
+  'THE NEW APEC DEVELOPMENT CORP.': 'THE NEW APEC DEVELOPMENT CORPORATION',
   'THE NEW APEC DEVELOPMENT CORPORATION': 'THE NEW APEC DEVELOPMENT CORPORATION',
-  ALC: 'APEC LAND CORPORATION (ALC)',
-  CDC: 'CDC',
+  CDC: 'CUMBERLAND DEVELOPMENT CORPORATION',
+  'CUMBERLAND DEVELOPMENT CORP': 'CUMBERLAND DEVELOPMENT CORPORATION',
+  'CUMBERLAND DEVELOPMENT CORP.': 'CUMBERLAND DEVELOPMENT CORPORATION',
+  'CUMBERLAND DEVELOPMENT CORPORATION': 'CUMBERLAND DEVELOPMENT CORPORATION',
+  ALC: 'AMANALAND CORPORATION',
+  'AMANALAND CORP': 'AMANALAND CORPORATION',
+  'AMANALAND CORP.': 'AMANALAND CORPORATION',
+  'AMANALAND CORPORATION': 'AMANALAND CORPORATION',
+};
+
+const DEVELOPER_DISPLAY_NAME_MAP: Record<string, string> = {
+  'THE NEW APEC DEVELOPMENT CORPORATION': 'The New Apec Development Corporation',
+  'CUMBERLAND DEVELOPMENT CORPORATION': 'Cumberland Development Corporation',
+  'AMANALAND CORPORATION': 'Amanaland Corporation',
 };
 
 function resolveDeveloperFullName(rawDev: string): string {
@@ -220,10 +234,7 @@ function resolveDeveloperFullName(rawDev: string): string {
 
 function resolveDeveloperDisplayName(rawDev: string): string {
   const full = resolveDeveloperFullName(rawDev);
-  if (full === 'THE NEW APEC DEVELOPMENT CORPORATION') {
-    return 'The New Apec Development Corporation';
-  }
-  return full;
+  return DEVELOPER_DISPLAY_NAME_MAP[full] || full;
 }
 
 function formatSlashDate(raw: string): string {
@@ -1069,7 +1080,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-blue-700 text-xs font-semibold text-white hover:bg-blue-800 whitespace-nowrap"
             >
               <Printer className="w-3.5 h-3.5" />
-              Print All ({packedPages.length}p)
+              Print Everything ({packedPages.length}p)
             </button>
 
             {/* Batch 2: Print Summary + Ledger */}
@@ -1080,7 +1091,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-slate-900 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
             >
               <FileText className="w-3.5 h-3.5" />
-              Print Summary + Ledger ({summaryLedgerCount})
+              Print Summary &amp; Ledgers ({summaryLedgerCount})
             </button>
 
             {/* Batch 3: Print All Attachments (All SOA Bills) */}
@@ -1091,7 +1102,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
             >
               <Paperclip className="w-3.5 h-3.5" />
-              Print All Attachments ({totalLinkableBillCount})
+              Print Bill Scans Only ({totalLinkableBillCount})
             </button>
 
             {/* Batch 4: Print All Except RFP */}
@@ -1102,7 +1113,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
             >
               <Printer className="w-3.5 h-3.5" />
-              Print All Except RFP ({selectedAttachmentsTotal})
+              Print Without RFP Slip ({selectedAttachmentsTotal})
             </button>
 
             {/* Single: Print RFP Only */}
@@ -1111,7 +1122,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
               onClick={() => setPrintJob({ kind: 'rfp' })}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-blue-200 bg-blue-50 text-xs font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap"
             >
-              Print RFP
+              Print RFP Slip Only
             </button>
 
             <button
@@ -1120,7 +1131,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
-              {showPrintOptions ? 'Hide Fields' : 'Edit Fields'}
+              {showPrintOptions ? 'Hide Fields' : 'Customize Fields'}
             </button>
 
             <button
@@ -2283,7 +2294,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-blue-700 text-[11px] font-semibold text-white hover:bg-blue-800"
                         >
                           <Printer className="w-3 h-3" />
-                          Print RFP Only
+                          Print RFP Slip Only Only
                         </button>
                       )}
                     </div>

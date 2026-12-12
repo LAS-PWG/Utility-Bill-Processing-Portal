@@ -1,7 +1,14 @@
-import {
+﻿import {
   AccountAdvanceSummary,
   AccountLedgerRow,
   AccountLookupEntry,
+  AccountMigrationClearStageResult,
+  AccountMigrationCommitResult,
+  AccountMigrationInspectResult,
+  AccountMigrationStageResult,
+  AccountStatusEntry,
+  AccountUsageEntry,
+  BillerRecord,
   BillingWorkspaceSnapshot,
   ClearMigratedArchiveResult,
   CreateRfpPayload,
@@ -17,6 +24,8 @@ import {
   LegacyMigrationCommitResult,
   LegacyMigrationDryRunResult,
   LegacySourceInspectionReport,
+  MasterAccountRecord,
+  MasterAccountSnapshotRow,
   MigratedBillRecord,
   OPERATIONAL_BILLING_TABS,
   OnlinePaymentOverride,
@@ -30,6 +39,7 @@ import {
   SOA_CANCELLED_TYPE,
   SOA_MONTH_OPTIONS,
   SOA_SHEET_HEADERS,
+  SiteLookupEntry,
   SoaBillingTreatment,
   SoaBillingTreatmentInfo,
   SoaFormValues,
@@ -428,7 +438,7 @@ export function buildDuplicateKey(
 
 export function parseMoneyString(raw: string | undefined): string {
   if (isNotOnBillOrBlank(raw)) return '';
-  let cleaned = (raw || '').replace(/[₱$€,PHP\s]/gi, '').trim();
+  let cleaned = (raw || '').replace(/[â‚±$â‚¬,PHP\s]/gi, '').trim();
   if (!cleaned) return '';
   // Support accounting parentheses for negative credits/advances: (2,000.00) -> -2000.00
   const parenMatch = /^\((.+)\)$/.exec(cleaned);
@@ -450,9 +460,9 @@ export function parseMoneyNumber(raw: string | undefined): number | null {
 export function formatPesoDisplay(raw: string | number | undefined): string {
   const num =
     typeof raw === 'number' ? (Number.isFinite(raw) ? raw : null) : parseMoneyNumber(raw);
-  if (num === null) return '—';
+  if (num === null) return 'â€”';
   const sign = num < -0.0005 ? '-' : '';
-  return `${sign}₱${Math.abs(num).toLocaleString('en-PH', {
+  return `${sign}â‚±${Math.abs(num).toLocaleString('en-PH', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
@@ -503,7 +513,7 @@ export function classifySoaBillingTreatment(params: {
         : 0;
     return {
       treatment: 'overpayment_credit',
-      label: 'Overpayment · Credit Carryover',
+      label: 'Overpayment Â· Credit Carryover',
       shortLabel: 'Credit Carryover',
       requiresDisbursement: false,
       currentCharge: currentNum,
@@ -521,7 +531,7 @@ export function classifySoaBillingTreatment(params: {
       const applied = currentNum > EPS ? currentNum : Math.abs(arrearNum);
       return {
         treatment: 'full_advance',
-        label: 'Full Advance · Settled (₱0 Net)',
+        label: 'Full Advance Â· Settled (â‚±0 Net)',
         shortLabel: 'Settled via Advance',
         requiresDisbursement: false,
         currentCharge: currentNum,
@@ -534,7 +544,7 @@ export function classifySoaBillingTreatment(params: {
     }
     return {
       treatment: 'zero_bill',
-      label: 'Complete Zero Bill (₱0)',
+      label: 'Complete Zero Bill (â‚±0)',
       shortLabel: 'Zero Bill',
       requiresDisbursement: false,
       currentCharge: 0,
@@ -957,6 +967,8 @@ async function readAllOperationalTabs(
     OPERATIONAL_BILLING_TABS.IR_SITE_SUB,
     OPERATIONAL_BILLING_TABS.LUT_ACCNTS,
     OPERATIONAL_BILLING_TABS.LUT_ACCNT_USAGE,
+    OPERATIONAL_BILLING_TABS.LUT_ACCNT_STATUS,
+    OPERATIONAL_BILLING_TABS.LUT_BILLERS,
     OPERATIONAL_BILLING_TABS.LUT_SITES,
     OPERATIONAL_BILLING_TABS.LUT_DROPDOWN,
   ];
@@ -993,8 +1005,12 @@ async function readAllOperationalTabs(
   try {
     batch = await fetchBatch(requestedNames);
   } catch {
-    // Retry without Online_Payment if that tab has not been created yet
-    requestedNames = sheetNames.filter((n) => n !== OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT);
+    // Retry without optional/not-yet-created tabs (LUT_Billers, Online_Payment)
+    requestedNames = sheetNames.filter(
+      (n) =>
+        n !== OPERATIONAL_BILLING_TABS.LUT_BILLERS &&
+        n !== OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT
+    );
     onlineTabMissingInOAuth = true;
     batch = await fetchBatch(requestedNames);
   }
@@ -1097,21 +1113,30 @@ function buildBillingSnapshotFromTabs(
   const irSiteSubTab = tabs[OPERATIONAL_BILLING_TABS.IR_SITE_SUB];
   const lutAccntsTab = tabs[OPERATIONAL_BILLING_TABS.LUT_ACCNTS];
   const lutAccntUsageTab = tabs[OPERATIONAL_BILLING_TABS.LUT_ACCNT_USAGE];
+  const lutAccntStatusTab = tabs[OPERATIONAL_BILLING_TABS.LUT_ACCNT_STATUS];
+  const lutBillersTab = tabs[OPERATIONAL_BILLING_TABS.LUT_BILLERS];
   const lutSitesTab = tabs[OPERATIONAL_BILLING_TABS.LUT_SITES];
   const lutDropdownTab = tabs[OPERATIONAL_BILLING_TABS.LUT_DROPDOWN];
 
   // 1. Parse LUT_Sites (Col A = SiteCode, Col B = SiteName, Col C = Developer)
   const siteDeveloperMap = new Map<string, string>();
+  const siteLookups: SiteLookupEntry[] = [];
   if (lutSitesTab && lutSitesTab.rows.length > 0) {
     const hIdx = buildHeaderIndex(lutSitesTab.headers);
     for (const row of lutSitesTab.rows) {
       const site =
         getCellByAliases(row, hIdx, ['SiteCode', 'Site Code', 'Site', 'Code']) ||
         (row.values[0] || '').trim();
+      const siteName =
+        getCellByAliases(row, hIdx, ['SiteName', 'Site Name', 'Project Name']) ||
+        (row.values[1] || '').trim();
       const dev =
         getCellByAliases(row, hIdx, ['Developer', 'Company', 'Entity']) ||
         (row.values[2] || '').trim() ||
         (row.values[1] || '').trim();
+      if (site) {
+        siteLookups.push({ siteCode: site, siteName, developer: dev });
+      }
       if (site && dev) {
         siteDeveloperMap.set(site.toLowerCase(), dev);
       }
@@ -1326,7 +1351,7 @@ function buildBillingSnapshotFromTabs(
       );
 
       // Unpack metadata encoded into Receipt Type by compact 6-column CV_OR sheets, e.g.:
-      // "Official Receipt #12345 (Acct 202505-070 · ₱1,200.00)"
+      // "Official Receipt #12345 (Acct 202505-070 Â· â‚±1,200.00)"
       let receiptType = rawReceiptType;
       let accountNo = explicitAccountNo;
       let receiptNo = explicitReceiptNo;
@@ -1338,7 +1363,7 @@ function buildBillingSnapshotFromTabs(
         if (parenMatch) {
           const inner = parenMatch[1];
           const segments = inner
-            .split(/\s*[·|]\s*/)
+            .split(/\s*[Â·|]\s*/)
             .map((s) => s.trim())
             .filter(Boolean);
           const remainingSegments: string[] = [];
@@ -1348,7 +1373,7 @@ function buildBillingSnapshotFromTabs(
               if (!accountNo) accountNo = acctMatch[1].trim();
               continue;
             }
-            const amtMatch = /^₱\s*([\d,]+(?:\.\d+)?)$/.exec(seg);
+            const amtMatch = /^â‚±\s*([\d,]+(?:\.\d+)?)$/.exec(seg);
             if (amtMatch) {
               if (!amount) amount = parseMoneyString(amtMatch[1]);
               continue;
@@ -1357,7 +1382,7 @@ function buildBillingSnapshotFromTabs(
           }
           working = working.slice(0, parenMatch.index).trim();
           if (remainingSegments.length > 0) {
-            working = `${working} (${remainingSegments.join(' · ')})`.trim();
+            working = `${working} (${remainingSegments.join(' Â· ')})`.trim();
           }
         }
         const hashMatch = /\s+#([^\s(]+)\s*$/.exec(working);
@@ -1567,7 +1592,7 @@ function buildBillingSnapshotFromTabs(
     const uniqueBillers = Array.from(new Set(rows.map((r) => r.biller).filter(Boolean)));
     const billerSummary =
       uniqueBillers.length === 0
-        ? '—'
+        ? 'â€”'
         : uniqueBillers.length === 1
         ? uniqueBillers[0]
         : `${uniqueBillers[0]} +${uniqueBillers.length - 1}`;
@@ -1904,67 +1929,319 @@ function buildBillingSnapshotFromTabs(
     }
   }
 
-  // Parse LUT_AccntUsage (Col C = AccountNo, Col D = Used For)
+  // Parse LUT_Billers (canonical biller directory â€” enriches recommendedPayMethodMap while keeping LUT_Dropdown as fallback)
+  const billers: BillerRecord[] = [];
+  if (lutBillersTab && !lutBillersTab.missing && lutBillersTab.rows.length > 0) {
+    const bIdx = buildHeaderIndex(lutBillersTab.headers);
+    for (const row of lutBillersTab.rows) {
+      const billerName =
+        getCellByAliases(row, bIdx, ['BillerName', 'Biller Name', 'Biller']) ||
+        (row.values[2] || '').trim();
+      if (!billerName) continue;
+      const billerId =
+        getCellByAliases(row, bIdx, ['BillerID', 'Biller ID']) ||
+        (row.values[0] || '').trim() ||
+        `BIL-${String(row.rowIndex - 1).padStart(3, '0')}`;
+      const billerCode =
+        getCellByAliases(row, bIdx, ['BillerCode', 'Biller Code', 'Code']) ||
+        (row.values[1] || '').trim();
+      const legalPayeeName =
+        getCellByAliases(row, bIdx, ['LegalPayeeName', 'Legal Payee Name', 'Payee Name']) ||
+        (row.values[3] || '').trim();
+      const utilityType =
+        (
+          getCellByAliases(row, bIdx, ['UtilityType', 'Utility Type', 'Type']) ||
+          (row.values[4] || '').trim() ||
+          'POWER'
+        ).toUpperCase();
+      const defaultPayType =
+        getCellByAliases(row, bIdx, ['DefaultPayType', 'Default Pay Type', 'Pay Type']) ||
+        (row.values[5] || '').trim();
+      const defaultRfpFormat =
+        getCellByAliases(row, bIdx, ['DefaultRfpFormat', 'Default RFP Format', 'RFP Format']) ||
+        (row.values[6] || '').trim();
+      const aliasesRaw =
+        getCellByAliases(row, bIdx, ['Aliases', 'OCR Aliases', 'Variants']) ||
+        (row.values[7] || '').trim();
+      const aliases = aliasesRaw
+        ? aliasesRaw
+            .split('|')
+            .map((a) => a.trim())
+            .filter(Boolean)
+        : [];
+      const paymentNotes =
+        getCellByAliases(row, bIdx, ['PaymentNotes', 'Payment Notes', 'Notes']) ||
+        (row.values[8] || '').trim();
+      const status =
+        (
+          getCellByAliases(row, bIdx, ['Status']) ||
+          (row.values[9] || '').trim() ||
+          'ACTIVE'
+        ).toUpperCase();
+      const updatedAt =
+        getCellByAliases(row, bIdx, ['UpdatedAt', 'Updated At']) ||
+        (row.values[10] || '').trim();
+      const updatedBy =
+        getCellByAliases(row, bIdx, ['UpdatedBy', 'Updated By']) ||
+        (row.values[11] || '').trim();
+
+      billers.push({
+        rowIndex: row.rowIndex,
+        billerId,
+        billerCode,
+        billerName,
+        legalPayeeName,
+        utilityType,
+        defaultPayType,
+        defaultRfpFormat,
+        aliases,
+        paymentNotes,
+        status,
+        updatedAt,
+        updatedBy,
+      });
+
+      if (defaultPayType && status !== 'INACTIVE') {
+        pushPayMethodPair(billerName, defaultPayType);
+        if (legalPayeeName) pushPayMethodPair(legalPayeeName, defaultPayType);
+        for (const al of aliases) {
+          pushPayMethodPair(al, defaultPayType);
+        }
+      }
+    }
+  }
+
+  // Parse LUT_AccntUsage (effective-dated: Col A = Date, Col B = Account ID, Col C = AccountNo, Col D = Used For)
+  const usageEntriesAll: AccountUsageEntry[] = [];
   const accountUsageMap = new Map<string, string>();
   if (lutAccntUsageTab && lutAccntUsageTab.rows.length > 0) {
     const hIdx = buildHeaderIndex(lutAccntUsageTab.headers);
     for (const row of lutAccntUsageTab.rows) {
+      const dateRaw =
+        getCellByAliases(row, hIdx, ['Date', 'Effective Date']) ||
+        (row.values[0] || '').trim();
+      const dateIso = parseSheetDateToIso(dateRaw) || dateRaw;
+      const accntId =
+        getCellByAliases(row, hIdx, ['Account ID', 'AccntID', 'AccountID']) ||
+        (row.values[1] || '').trim();
       const acc =
         getCellByAliases(row, hIdx, ['AccountNo', 'Account No', 'Account_No', 'Account Number']) ||
         (row.values[2] || '').trim();
       const usedFor =
         getCellByAliases(row, hIdx, ['Used For', 'UsedFor', 'Usage', 'Purpose']) ||
         (row.values[3] || '').trim();
-      if (acc && usedFor) {
-        accountUsageMap.set(normalizeAccountKey(acc), usedFor);
+      const location =
+        getCellByAliases(row, hIdx, ['Location', 'Blk & Lot', 'Blk&Lot', 'Service Location']) ||
+        (row.values[4] || '').trim();
+      if ((accntId || acc) && (usedFor || location)) {
+        usageEntriesAll.push({
+          rowIndex: row.rowIndex,
+          date: dateIso,
+          accntId,
+          accountNo: acc,
+          usedFor,
+          location,
+        });
+      }
+    }
+  }
+  const sortDatedNewestFirst = <T extends { date: string; rowIndex: number }>(list: T[]): T[] =>
+    [...list].sort((a, b) => {
+      const dCmp = (b.date || '').localeCompare(a.date || '');
+      return dCmp !== 0 ? dCmp : b.rowIndex - a.rowIndex;
+    });
+  for (const u of sortDatedNewestFirst(usageEntriesAll)) {
+    if (u.accountNo && !accountUsageMap.has(normalizeAccountKey(u.accountNo))) {
+      accountUsageMap.set(normalizeAccountKey(u.accountNo), u.usedFor);
+    }
+  }
+
+  // Parse LUT_AccntStatus (rolling effective-dated: Col A = Date, Col B = AccountNo, Col C = Status, optional D:F = AccntID, Remarks, User)
+  const statusEntriesAll: AccountStatusEntry[] = [];
+  if (lutAccntStatusTab && !lutAccntStatusTab.missing && lutAccntStatusTab.rows.length > 0) {
+    const sIdx = buildHeaderIndex(lutAccntStatusTab.headers);
+    for (const row of lutAccntStatusTab.rows) {
+      const dateRaw =
+        getCellByAliases(row, sIdx, ['Date', 'Effective Date']) ||
+        (row.values[0] || '').trim();
+      const dateIso = parseSheetDateToIso(dateRaw) || dateRaw;
+      const acc =
+        getCellByAliases(row, sIdx, ['AccountNo', 'Account No', 'Account_No', 'Account Number']) ||
+        (row.values[1] || '').trim();
+      const statusVal =
+        (
+          getCellByAliases(row, sIdx, ['Status', 'Account Status']) ||
+          (row.values[2] || '').trim()
+        ).toUpperCase();
+      const accntId =
+        getCellByAliases(row, sIdx, ['AccntID', 'Account ID', 'AccountID']) ||
+        (row.values[3] || '').trim();
+      const remarks =
+        getCellByAliases(row, sIdx, ['Remarks', 'Reason', 'Notes']) ||
+        (row.values[4] || '').trim();
+      const user =
+        getCellByAliases(row, sIdx, ['User', 'Updated By', 'Actor']) ||
+        (row.values[5] || '').trim();
+      if ((acc || accntId) && statusVal) {
+        statusEntriesAll.push({
+          rowIndex: row.rowIndex,
+          date: dateIso,
+          accountNo: acc,
+          status: statusVal,
+          accntId,
+          remarks,
+          user,
+        });
       }
     }
   }
 
-  // Parse LUT_Accnts (Col C = Type, Col D = Group, Col F = Site, Col I = Biller, Col J = Modifier, Col K = AccountRef, Col L = AccountNo, Col M = AccountNoAlt)
+  // Parse LUT_Accnts (effective-dated snapshots grouped by permanent AccntID)
+  const snapshotsByAccntId = new Map<string, MasterAccountSnapshotRow[]>();
+  const accountEquivalenceMap = new Map<string, Set<string>>();
   if (lutAccntsTab && lutAccntsTab.rows.length > 0) {
     const hIdx = buildHeaderIndex(lutAccntsTab.headers);
     for (const row of lutAccntsTab.rows) {
+      const dateRaw =
+        getCellByAliases(row, hIdx, ['Date', 'Effective Date']) ||
+        (row.values[0] || '').trim();
+      const dateIso = parseSheetDateToIso(dateRaw) || dateRaw;
       const composite = getCellByAliases(row, hIdx, ['AccountRef', 'Account Number', 'Composite Account']);
       const acc =
         getCellByAliases(row, hIdx, ['AccountNo', 'Account No', 'Account_No']) ||
         extractBaseAccountNo(composite);
-      const accAlt = getCellByAliases(row, hIdx, ['AccountNoAlt', 'Alt Account']);
-      const site = getCellByAliases(row, hIdx, ['Site', 'SiteCode', 'Site Code']);
-      const payee = getCellByAliases(row, hIdx, ['Biller', 'Payee', 'Utility', 'Provider']);
-      const accountType = getCellByAliases(row, hIdx, ['Type', 'Category', 'Utility Type']);
-      const group = getCellByAliases(row, hIdx, ['Group', 'SME Type', 'Expense Group']);
-      const serviceRate = getCellByAliases(row, hIdx, ['Service Rate', 'Rate', 'Modifier']);
-      const developer =
-        getCellByAliases(row, hIdx, ['Developer']) ||
-        (site ? siteDeveloperMap.get(site.toLowerCase()) || '' : '');
-      const usedFor =
-        (acc ? accountUsageMap.get(normalizeAccountKey(acc)) : undefined) ||
-        (accAlt ? accountUsageMap.get(normalizeAccountKey(accAlt)) : undefined) ||
-        '';
+      const accAlt = getCellByAliases(row, hIdx, ['AccountNoAlt', 'Alt Account', 'CAN']);
+      const accntId =
+        getCellByAliases(row, hIdx, ['AccntID', 'Account ID', 'AccountID']) ||
+        (row.values[1] || '').trim() ||
+        (acc ? `ACC-ROW-${row.rowIndex}` : '');
+      if (!accntId && !acc) continue;
 
-      const entry: AccountLookupEntry | null = acc
-        ? {
-            accountNo: extractBaseAccountNo(acc),
-            compositeAccount: composite || acc,
-            site,
-            payee,
-            developer,
-            accountType,
-            group,
-            serviceRate,
-            usedFor,
-          }
-        : null;
-
-      if (entry) {
-        accountLookupMap.set(normalizeAccountKey(acc), entry);
-        if (accAlt) {
-          accountLookupMap.set(normalizeAccountKey(accAlt), entry);
-        }
-      }
+      const snap: MasterAccountSnapshotRow = {
+        rowIndex: row.rowIndex,
+        date: dateIso,
+        accntId,
+        type: (getCellByAliases(row, hIdx, ['Type', 'Category', 'Utility Type']) || '').toUpperCase(),
+        group: getCellByAliases(row, hIdx, ['Group', 'SME Type', 'Expense Group']),
+        area: getCellByAliases(row, hIdx, ['Area']),
+        site: getCellByAliases(row, hIdx, ['Site', 'SiteCode', 'Site Code']),
+        smeType: getCellByAliases(row, hIdx, ['SME Type', 'SMEType', 'RFP Type']) || '',
+        biller: getCellByAliases(row, hIdx, ['Biller', 'Payee', 'Utility', 'Provider']),
+        modifier: getCellByAliases(row, hIdx, ['Modifier', 'Service Rate', 'Rate']),
+        accountRef: composite || acc,
+        accountNo: extractBaseAccountNo(acc),
+        accountNoAlt: accAlt,
+        status: (getCellByAliases(row, hIdx, ['Status']) || '').toUpperCase(),
+        user: getCellByAliases(row, hIdx, ['User', 'Updated By']),
+      };
+      const list = snapshotsByAccntId.get(accntId) || [];
+      list.push(snap);
+      snapshotsByAccntId.set(accntId, list);
     }
   }
+
+  // Build effective-dated MasterAccountRecord list & accountEquivalenceMap
+  const masterAccounts: MasterAccountRecord[] = [];
+  for (const [accntId, rawSnaps] of snapshotsByAccntId.entries()) {
+    const snaps = sortDatedNewestFirst(rawSnaps);
+    const latest = snaps[0];
+    if (!latest) continue;
+
+    const linkedSetDisplay = new Set<string>();
+    const linkedNormSet = new Set<string>();
+    const prevSet = new Set<string>();
+    const latestNorm = normalizeAccountKey(latest.accountNo);
+
+    for (const s of snaps) {
+      if (s.accountNo) {
+        linkedSetDisplay.add(s.accountNo);
+        const nk = normalizeAccountKey(s.accountNo);
+        if (nk) linkedNormSet.add(nk);
+        if (nk && nk !== latestNorm) prevSet.add(s.accountNo);
+      }
+      if (s.accountNoAlt) {
+        linkedSetDisplay.add(s.accountNoAlt);
+        const nkAlt = normalizeAccountKey(s.accountNoAlt);
+        if (nkAlt) linkedNormSet.add(nkAlt);
+      }
+    }
+
+    for (const nk of linkedNormSet) {
+      accountEquivalenceMap.set(nk, linkedNormSet);
+    }
+
+    const usageHistory = sortDatedNewestFirst(
+      usageEntriesAll.filter(
+        (u) =>
+          (u.accntId && u.accntId.toLowerCase() === accntId.toLowerCase()) ||
+          (u.accountNo && linkedNormSet.has(normalizeAccountKey(u.accountNo)))
+      )
+    );
+    const statusHistory = sortDatedNewestFirst(
+      statusEntriesAll.filter(
+        (st) =>
+          (st.accntId && st.accntId.toLowerCase() === accntId.toLowerCase()) ||
+          (st.accountNo && linkedNormSet.has(normalizeAccountKey(st.accountNo)))
+      )
+    );
+
+    const developer = latest.site ? siteDeveloperMap.get(latest.site.toLowerCase()) || '' : '';
+    const currentUsedFor = usageHistory.find((u) => u.usedFor)?.usedFor || '';
+    const currentLocation = usageHistory.find((u) => u.location)?.location || '';
+    const currentStatus = statusHistory[0]?.status || latest.status || 'ACTIVE';
+    const linkedAccountNos = Array.from(linkedSetDisplay);
+    const previousAccountNos = Array.from(prevSet);
+
+    masterAccounts.push({
+      accntId,
+      currentAccountNo: latest.accountNo,
+      currentAccountNoAlt: latest.accountNoAlt,
+      accountRef: latest.accountRef || `${latest.accountNo}_${latest.site}_${latest.biller}`,
+      utilityType: latest.type || 'POWER',
+      group: latest.group,
+      area: latest.area,
+      site: latest.site,
+      developer,
+      smeType: latest.smeType || latest.group,
+      biller: latest.biller,
+      modifier: latest.modifier,
+      currentUsedFor,
+      currentLocation,
+      currentStatus,
+      lastUpdatedDate: latest.date,
+      lastUpdatedBy: latest.user,
+      hasAccountNumberChange: previousAccountNos.length > 0,
+      linkedAccountNos,
+      previousAccountNos,
+      snapshots: snaps,
+      usageHistory,
+      statusHistory,
+      adaptiveDueDay: null,
+      adaptiveLastBillPeriod: '',
+      adaptiveBillCount: 0,
+    });
+
+    const lookupEntry: AccountLookupEntry = {
+      accountNo: latest.accountNo,
+      compositeAccount: latest.accountRef || latest.accountNo,
+      site: latest.site,
+      payee: latest.biller,
+      developer,
+      accntId,
+      accountNoAlt: latest.accountNoAlt,
+      accountType: latest.type,
+      group: latest.smeType || latest.group,
+      serviceRate: latest.modifier,
+      usedFor: currentUsedFor,
+      status: currentStatus,
+      linkedAccountNos,
+    };
+
+    for (const nk of linkedNormSet) {
+      accountLookupMap.set(nk, lookupEntry);
+    }
+  }
+  masterAccounts.sort((a, b) => a.accntId.localeCompare(b.accntId, undefined, { numeric: true }));
 
   // Parse IR_SiteSub (Col A = Request ID, Col H = Site, Col I = Biller, Col J = Account Number, Col N = Submitted At)
   if (irSiteSubTab && irSiteSubTab.rows.length > 0) {
@@ -2482,6 +2759,68 @@ function buildBillingSnapshotFromTabs(
       )
     );
 
+  // Compute adaptive billing / due cadence on each MasterAccountRecord from actual submitted bills
+  if (masterAccounts.length > 0) {
+    const billStatsByNormAcc = new Map<
+      string,
+      { dueDays: number[]; latestSort: number; latestPeriod: string; count: number }
+    >();
+    const addBillStat = (accNo: string, dueDateIso: string, year: string, month: string) => {
+      const nk = normalizeAccountKey(accNo);
+      if (!nk) return;
+      const bucket = billStatsByNormAcc.get(nk) || {
+        dueDays: [],
+        latestSort: 0,
+        latestPeriod: '',
+        count: 0,
+      };
+      bucket.count += 1;
+      const dm = /^\d{4}-\d{2}-(\d{2})$/.exec((dueDateIso || '').trim());
+      if (dm) {
+        const day = Number(dm[1]);
+        if (day >= 1 && day <= 31) bucket.dueDays.push(day);
+      }
+      const sortVal = (Number(year) || 0) * 100 + monthIndexFromName(month);
+      if (sortVal > bucket.latestSort) {
+        bucket.latestSort = sortVal;
+        bucket.latestPeriod = [month, year].filter(Boolean).join(' ');
+      }
+      billStatsByNormAcc.set(nk, bucket);
+    };
+    for (const s of soaAll) {
+      if (!s.isCancelled) addBillStat(s.accountNo, s.dueDate, s.year, s.month);
+    }
+    for (const m of migratedAll) {
+      if (!m.isCancelled && !m.isPromotedToLive) addBillStat(m.accountNo, m.dueDate || '', m.year, m.month);
+    }
+    for (const fp of forProcessAll) {
+      addBillStat(fp.accountNo, fp.prefillDueDate, fp.inferredYear, fp.inferredMonth);
+    }
+
+    for (const acc of masterAccounts) {
+      const allDueDays: number[] = [];
+      let bestSort = 0;
+      let bestPeriod = '';
+      let totalBills = 0;
+      for (const rawNo of acc.linkedAccountNos) {
+        const st = billStatsByNormAcc.get(normalizeAccountKey(rawNo));
+        if (!st) continue;
+        allDueDays.push(...st.dueDays);
+        totalBills += st.count;
+        if (st.latestSort > bestSort) {
+          bestSort = st.latestSort;
+          bestPeriod = st.latestPeriod;
+        }
+      }
+      if (allDueDays.length > 0) {
+        allDueDays.sort((a, b) => a - b);
+        acc.adaptiveDueDay = allDueDays[Math.floor(allDueDays.length / 2)];
+      }
+      acc.adaptiveLastBillPeriod = bestPeriod;
+      acc.adaptiveBillCount = totalBills;
+    }
+  }
+
   return {
     forProcessAll,
     forProcessQueue,
@@ -2505,6 +2844,10 @@ function buildBillingSnapshotFromTabs(
     accountLookups: Array.from(accountLookupMap.values()).sort((a, b) =>
       a.accountNo.localeCompare(b.accountNo)
     ),
+    masterAccounts,
+    billers,
+    siteLookups,
+    accountEquivalenceMap,
     transactionTypes,
     recommendedPayMethodMap,
     payMethodLookups,
@@ -2528,12 +2871,26 @@ export function findDuplicatesForForm(
   if (!snapshot) return [];
   if (isCancelledSoaType(type)) return [];
 
-  const key = buildDuplicateKey(accountNo, year, month, type);
-  if (!key) return [];
-  const matches = snapshot.duplicateIndex.get(key) || [];
-  if (excludeSoaRowIndex === undefined) return matches;
+  const normAcc = normalizeAccountKey(accountNo);
+  const linkedNorms =
+    (normAcc && snapshot.accountEquivalenceMap?.get(normAcc)) ||
+    (normAcc ? new Set([normAcc]) : new Set<string>());
 
-  return matches.filter((m) => !(m.source === 'SOA' && m.rowIndex === excludeSoaRowIndex));
+  const combined: DuplicateMatch[] = [];
+  const seen = new Set<string>();
+  for (const accKey of linkedNorms) {
+    const key = buildDuplicateKey(accKey, year, month, type);
+    if (!key) continue;
+    for (const m of snapshot.duplicateIndex.get(key) || []) {
+      const dedupeKey = `${m.source}-${m.rowIndex}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      combined.push(m);
+    }
+  }
+  if (excludeSoaRowIndex === undefined) return combined;
+
+  return combined.filter((m) => !(m.source === 'SOA' && m.rowIndex === excludeSoaRowIndex));
 }
 
 /* ======================= WRITE OPERATIONS (SOA & ONLINE_PAYMENT) ======================= */
@@ -2638,7 +2995,7 @@ export async function appendSoaRecord(
       headers: effectiveHeaders,
       auditMeta: buildAuditMeta({
         recordKey: form.soaId.trim() || form.accountNo.trim(),
-        summary: `Encoded SOA ${form.soaId.trim() || form.accountNo.trim()} (${form.month} ${form.year} · ${form.payee || form.accountNo})`,
+        summary: `Encoded SOA ${form.soaId.trim() || form.accountNo.trim()} (${form.month} ${form.year} Â· ${form.payee || form.accountNo})`,
       }),
     });
     return { rowIndex: res.rowIndex };
@@ -2981,7 +3338,7 @@ export async function updateOnlinePaymentRecord(
       auditMeta: buildAuditMeta({
         moduleSource: 'Online Payment',
         recordKey: existingRow.soaId || existingRow.accountNo,
-        summary: `Updated Online_Payment ${existingRow.soaId || existingRow.accountNo}${updates.status ? ` → ${updates.status}` : ''}`,
+        summary: `Updated Online_Payment ${existingRow.soaId || existingRow.accountNo}${updates.status ? ` â†’ ${updates.status}` : ''}`,
       }),
     });
     return;
@@ -3628,11 +3985,11 @@ export async function createRfpBatch(
             }
             if (r.amount.trim()) {
               const formattedAmt = formatPesoDisplay(r.amount);
-              if (formattedAmt !== '—') metaParts.push(formattedAmt);
+              if (formattedAmt !== 'â€”') metaParts.push(formattedAmt);
             }
             const packedReceiptType =
               metaParts.length > 0
-                ? `${parts.join(' ')} (${metaParts.join(' · ')})`
+                ? `${parts.join(' ')} (${metaParts.join(' Â· ')})`
                 : parts.join(' ');
             return mapCanonicalFieldsToLiveHeaders(cvOrHeadersForCreate, [
               { aliases: ['Developer', 'Company'], value: devName },
@@ -3662,7 +4019,7 @@ export async function createRfpBatch(
     onlineReceiptSummaryList.length > 0
       ? ` [Online Receipts: ${onlineReceiptSummaryList.join('; ')}]`
       : isOnlineLiq && payload.onlinePaymentReceiptRef?.trim()
-      ? ` [Online Paid Confirmed · Receipt/Ref: ${payload.onlinePaymentReceiptRef.trim()}]`
+      ? ` [Online Paid Confirmed Â· Receipt/Ref: ${payload.onlinePaymentReceiptRef.trim()}]`
       : '';
   const overrideAuditSuffix =
     (overrideReasons.length > 0 ? ` [Unpaid override: ${overrideReasons.join('; ')}]` : '') +
@@ -4177,10 +4534,10 @@ export async function encodeCvOrReceipts(
     }
     if (r.amount.trim()) {
       const formattedAmt = formatPesoDisplay(r.amount);
-      if (formattedAmt !== '—') metaParts.push(formattedAmt);
+      if (formattedAmt !== 'â€”') metaParts.push(formattedAmt);
     }
     const packedReceiptType =
-      metaParts.length > 0 ? `${parts.join(' ')} (${metaParts.join(' · ')})` : parts.join(' ');
+      metaParts.length > 0 ? `${parts.join(' ')} (${metaParts.join(' Â· ')})` : parts.join(' ');
 
     return mapCanonicalFieldsToLiveHeaders(cvOrHeaders, [
       { aliases: ['Developer', 'Company'], value: group.developer },
@@ -4337,7 +4694,7 @@ export async function cancelRfpBatch(
     recordKey: `${group.rfpNo} / ${r.accountNo}`,
     expectedKeyColumn: r.rfpNo ? 'RFP No' : '',
     expectedKeyValue: r.rfpNo || '',
-    summary: `Cancelled RFP ${group.rfpNo} (${r.accountNo})${trimmedReason ? ` — ${trimmedReason}` : ''}`,
+    summary: `Cancelled RFP ${group.rfpNo} (${r.accountNo})${trimmedReason ? ` â€” ${trimmedReason}` : ''}`,
   }));
   const rfpCancelAuditMeta = buildAuditMeta({
     actorUsername,
@@ -4443,7 +4800,7 @@ function monthIndexFromName(month: string): number {
 /**
  * Builds a chronological historical ledger for an account (combining Migrated_Bills_2025,
  * RFP_Request, SOA, Online_Payment, and CV_OR) for both the half-letter printable RFP
- * attachment and the full Reports → Account Ledger Report.
+ * attachment and the full Reports â†’ Account Ledger Report.
  */
 export function buildAccountHistoricalLedger(
   accountNo: string,
@@ -4454,6 +4811,8 @@ export function buildAccountHistoricalLedger(
 ): AccountLedgerRow[] {
   const normTarget = normalizeAccountKey(accountNo);
   if (!normTarget) return [];
+  const linkedNormKeys =
+    snapshot.accountEquivalenceMap?.get(normTarget) || new Set<string>([normTarget]);
   const includeCancelled = Boolean(options?.includeCancelled);
 
   const cvOrByRfp =
@@ -4474,7 +4833,7 @@ export function buildAccountHistoricalLedger(
   const onlineBySoaId = new Map<string, OnlinePaymentRecord>();
   for (const op of snapshot.onlinePaymentRows || []) {
     if (isMovedToChequeStatus(op.status)) continue;
-    if (normalizeAccountKey(op.accountNo) !== normTarget) continue;
+    if (!linkedNormKeys.has(normalizeAccountKey(op.accountNo))) continue;
     if (op.soaId) {
       onlineBySoaId.set(op.soaId.trim().toLowerCase(), op);
     }
@@ -4485,7 +4844,7 @@ export function buildAccountHistoricalLedger(
   // 1. Seed from Migrated_Bills_2025 (flat historical archive with embedded CV & OR)
   //    Skip rows already promoted to live tables so live SOA/RFP rows are the sole source of truth without double-counting.
   for (const mig of snapshot.migratedAll || []) {
-    if (normalizeAccountKey(mig.accountNo) !== normTarget) continue;
+    if (!linkedNormKeys.has(normalizeAccountKey(mig.accountNo))) continue;
     if (mig.isPromotedToLive) continue;
     if ((mig.isCancelled || mig.isDuplicateSuperseded) && !includeCancelled) continue;
     const yr = Number(mig.year) || 2026;
@@ -4501,14 +4860,14 @@ export function buildAccountHistoricalLedger(
       id: `mig-${mig.rowIndex}`,
       source: 'Migrated_Bills_2025',
       year: mig.year || '2026',
-      month: mig.month || '—',
+      month: mig.month || 'â€”',
       sortKey: yr * 100 + mo,
-      periodLabel: `${mig.month || '—'} ${mig.year || ''}`.trim(),
+      periodLabel: `${mig.month || 'â€”'} ${mig.year || ''}`.trim(),
       cycleFrom: mig.dateFrom || '',
       cycleTo: mig.dateTo || '',
       dueDate: mig.dueDate || '',
       siteSubDate: mig.dateSubmitted || '',
-      consumption: mig.consumption || '—',
+      consumption: mig.consumption || 'â€”',
       amount: migAmount,
       currentCharge: migAmount,
       arrearAmount: '',
@@ -4516,9 +4875,9 @@ export function buildAccountHistoricalLedger(
       advanceDeposit: migTreatment.advanceDepositAmount,
       advanceApplied: migTreatment.advanceApplied,
       creditRemaining: migTreatment.creditRemaining,
-      rfpNo: mig.rfpNo || '—',
+      rfpNo: mig.rfpNo || 'â€”',
       rfpDate: mig.rfpDate || '',
-      cvNo: mig.cvNo || '—',
+      cvNo: mig.cvNo || 'â€”',
       cvDate: mig.cvDate || '',
       cvReceivedDate: mig.cvReceivedDate || '',
       paymentDate: mig.paymentDate || '',
@@ -4549,7 +4908,7 @@ export function buildAccountHistoricalLedger(
   // 2. Add SOA rows (skip cancelled unless requested)
   const soaById = new Map<string, SoaRecord>();
   for (const soa of snapshot.soaAll || []) {
-    if (normalizeAccountKey(soa.accountNo) !== normTarget) continue;
+    if (!linkedNormKeys.has(normalizeAccountKey(soa.accountNo))) continue;
     if (soa.soaId) soaById.set(soa.soaId.trim().toLowerCase(), soa);
     if (soa.isCancelled && !includeCancelled) continue;
     const yr = Number(soa.year) || 0;
@@ -4562,12 +4921,12 @@ export function buildAccountHistoricalLedger(
       year: soa.year,
       month: soa.month,
       sortKey: yr * 100 + mo,
-      periodLabel: `${soa.month || '—'} ${soa.year || ''}`.trim(),
+      periodLabel: `${soa.month || 'â€”'} ${soa.year || ''}`.trim(),
       cycleFrom: soa.from,
       cycleTo: soa.to,
       dueDate: soa.dueDate || '',
       siteSubDate: soa.dateSubmitted || '',
-      consumption: soa.consumption || '—',
+      consumption: soa.consumption || 'â€”',
       amount: soa.totalDue !== '' ? soa.totalDue : soa.currentDue,
       currentCharge: soa.currentDue,
       arrearAmount: soa.arrear,
@@ -4575,9 +4934,9 @@ export function buildAccountHistoricalLedger(
       advanceDeposit: soa.advanceDepositAmount,
       advanceApplied: soa.advanceApplied,
       creditRemaining: soa.creditRemaining,
-      rfpNo: soa.matchedRfpRef || '—',
+      rfpNo: soa.matchedRfpRef || 'â€”',
       rfpDate: '',
-      cvNo: soa.matchedCvNo || '—',
+      cvNo: soa.matchedCvNo || 'â€”',
       cvDate: '',
       paymentDate: '',
       orSummary: '',
@@ -4608,7 +4967,7 @@ export function buildAccountHistoricalLedger(
   // 3. Merge/overlay RFP_Request rows (richer RFP/CV/OR/Payment data + matched SOA advance fields)
   for (const rfp of snapshot.rfpAll || []) {
     if (rfp.isCancelled && !includeCancelled) continue;
-    if (normalizeAccountKey(rfp.accountNo) !== normTarget) continue;
+    if (!linkedNormKeys.has(normalizeAccountKey(rfp.accountNo))) continue;
     const yr = Number(rfp.year) || 0;
     const mo = monthIndexFromName(rfp.month);
     const matchedSoa = rfp.requestId ? soaById.get(rfp.requestId.trim().toLowerCase()) : undefined;
@@ -4616,10 +4975,10 @@ export function buildAccountHistoricalLedger(
     const rfpNoKey = rfp.rfpNo ? rfp.rfpNo.trim().toLowerCase() : '';
     const allRfpOrs = rfpNoKey ? cvOrByRfp.get(rfpNoKey) || [] : [];
     const rfpRowCount = rfpNoKey ? rfpAccountCountByRfpNo.get(rfpNoKey) || 1 : 1;
-    // Strictly show only receipts belonging to this account (never leak another account's OR from a multi-account RFP).
+    // Strictly show only receipts belonging to this account (or its linked AccntID numbers).
     const ors = allRfpOrs.filter((o) => {
       if (o.accountNo) {
-        return normalizeAccountKey(o.accountNo) === normTarget;
+        return linkedNormKeys.has(normalizeAccountKey(o.accountNo));
       }
       return rfpRowCount <= 1;
     });
@@ -4665,12 +5024,12 @@ export function buildAccountHistoricalLedger(
       year: rfp.year,
       month: rfp.month,
       sortKey: yr * 100 + mo,
-      periodLabel: `${rfp.month || '—'} ${rfp.year || ''}`.trim(),
+      periodLabel: `${rfp.month || 'â€”'} ${rfp.year || ''}`.trim(),
       cycleFrom: rfp.dateFrom || matchedSoa?.from || '',
       cycleTo: rfp.dateTo || matchedSoa?.to || '',
       dueDate: rfp.dueDate || matchedSoa?.dueDate || '',
       siteSubDate: rfp.submitted || matchedSoa?.dateSubmitted || '',
-      consumption: rfp.consumption || matchedSoa?.consumption || '—',
+      consumption: rfp.consumption || matchedSoa?.consumption || 'â€”',
       amount: effectiveAmount,
       currentCharge: matchedSoa?.currentDue || effectiveAmount,
       arrearAmount: matchedSoa?.arrear || '',
@@ -4678,9 +5037,9 @@ export function buildAccountHistoricalLedger(
       advanceDeposit: rfpTreatment.advanceDepositAmount,
       advanceApplied: rfpTreatment.advanceApplied,
       creditRemaining: rfpTreatment.creditRemaining,
-      rfpNo: rfp.rfpNo || '—',
+      rfpNo: rfp.rfpNo || 'â€”',
       rfpDate: rfp.rfpDate || '',
-      cvNo: rfp.cvNumber || '—',
+      cvNo: rfp.cvNumber || 'â€”',
       cvDate: rfp.cvDate || '',
       paymentDate: rfp.isCancelled ? '' : resolvedPaymentDate,
       orSummary: rfp.isCancelled ? '' : orSummary,
@@ -4885,7 +5244,7 @@ export const LEGACY_MIGRATION_SOURCE_SPREADSHEET_ID =
 
 /**
  * Stage 1 (Read-Only): Inspects the legacy 2026 source spreadsheet (1gXmy...Ysc)
- * via Code.gs v2.6.3 — visible vs. hidden columns, filler columns, RFP_Request & CV_OR stats.
+ * via Code.gs v2.6.3 â€” visible vs. hidden columns, filler columns, RFP_Request & CV_OR stats.
  */
 export async function inspectLegacyMigrationSource(
   dbConfig: DatabaseConfig
@@ -4953,6 +5312,7 @@ export async function commitLegacyMigration(
   return res;
 }
 
+
 /**
  * SAFEGUARD (Isolated Emergency Wipe): Clears ALL rows strictly in Migrated_Bills_2025
  * (+ optional temporary staging tabs) without deleting the tab or touching live data.
@@ -4987,12 +5347,13 @@ export async function clearMigratedArchiveSafe(
   return res;
 }
 
+
 /* ============= TRANSITORY CUTOVER & FORMULA-SAFE TEST DATA WIPE APIs ============= */
 
 const NON_RFP_PLACEHOLDERS = new Set([
   '',
   '-',
-  '—',
+  'â€”',
   'n/a',
   'na',
   'none',
@@ -5008,7 +5369,7 @@ const NON_RFP_PLACEHOLDERS = new Set([
 const NON_CV_PLACEHOLDERS = new Set([
   '',
   '-',
-  '—',
+  'â€”',
   'n/a',
   'na',
   'none',
@@ -5032,11 +5393,11 @@ export function hasRealCvNo(cvNo: string | undefined): boolean {
 export function hasRealOrInfo(rec: MigratedBillRecord): boolean {
   if ((rec.orCount || 0) > 0) return true;
   const summary = (rec.orSummary || '').trim().toLowerCase();
-  if (summary && summary !== '—' && summary !== '-' && summary !== 'none' && summary !== 'n/a') {
+  if (summary && summary !== 'â€”' && summary !== '-' && summary !== 'none' && summary !== 'n/a') {
     return true;
   }
   const rTypes = (rec.receiptTypes || '').trim().toLowerCase();
-  return Boolean(rTypes && rTypes !== '—' && rTypes !== '-');
+  return Boolean(rTypes && rTypes !== 'â€”' && rTypes !== '-');
 }
 
 export function isMigratedPrfRecord(rec: MigratedBillRecord): boolean {
@@ -5325,6 +5686,7 @@ export async function wipeOperationalTestDataSafe(
   return res;
 }
 
+
 export async function fetchTransitorySandbox(
   dbConfig: DatabaseConfig
 ): Promise<TransitorySandboxSnapshot> {
@@ -5439,4 +5801,454 @@ export async function promoteTransitoryToLive(
   );
   invalidateBillingSnapshotCache();
   return res;
+}
+
+/* ==================== ACCOUNT & BILLER MANAGEMENT CRUD + MIGRATION (v1.9.0) ==================== */
+
+export function generateNextAccntId(existingAccounts: MasterAccountRecord[]): string {
+  let maxNum = 0;
+  for (const acc of existingAccounts || []) {
+    const m = /^ACC-(\d+)$/i.exec((acc.accntId || '').trim());
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n > maxNum) maxNum = n;
+    }
+  }
+  return `ACC-${String(maxNum + 1).padStart(4, '0')}`;
+}
+
+export function generateNextBillerId(existingBillers: BillerRecord[]): string {
+  let maxNum = 0;
+  for (const b of existingBillers || []) {
+    const m = /^BIL-(\d+)$/i.exec((b.billerId || '').trim());
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n > maxNum) maxNum = n;
+    }
+  }
+  return `BIL-${String(maxNum + 1).padStart(3, '0')}`;
+}
+
+export async function createMasterAccount(
+  dbConfig: DatabaseConfig,
+  input: {
+    date: string;
+    accntId: string;
+    type: string;
+    group: string;
+    area: string;
+    site: string;
+    smeType?: string;
+    biller: string;
+    modifier: string;
+    accountNo: string;
+    accountNoAlt: string;
+    usedFor: string;
+    location?: string;
+    status: string;
+    remarks?: string;
+    actorUsername: string;
+    actorRole?: string;
+  }
+): Promise<void> {
+  if (!dbConfig.appsScriptUrl) {
+    throw new Error('Creating an account requires the deployed Apps Script URL.');
+  }
+  const effectiveDate = input.date || new Date().toISOString().slice(0, 10);
+  const accRef = `${input.accountNo.trim()}_${input.site.trim()}_${input.biller.trim()}`;
+  const operations: Array<Record<string, unknown>> = [
+    {
+      type: 'append',
+      sheetName: OPERATIONAL_BILLING_TABS.LUT_ACCNTS,
+      record: {
+        Date: effectiveDate,
+        AccntID: input.accntId.trim(),
+        Type: (input.type || 'POWER').trim().toUpperCase(),
+        Group: input.group.trim(),
+        Area: input.area.trim(),
+        Site: input.site.trim(),
+        'SME Type': (input.smeType || '').trim(),
+        Biller: input.biller.trim(),
+        Modifier: input.modifier.trim(),
+        AccountRef: accRef,
+        AccountNo: input.accountNo.trim(),
+        AccountNoAlt: input.accountNoAlt.trim(),
+        Status: (input.status || 'ACTIVE').trim().toUpperCase(),
+        User: input.actorUsername,
+      },
+      summary: `Created account ${input.accntId} (${input.accountNo})`,
+      recordKey: input.accntId.trim(),
+    },
+    {
+      type: 'append',
+      sheetName: OPERATIONAL_BILLING_TABS.LUT_ACCNT_STATUS,
+      record: {
+        Date: effectiveDate,
+        AccountNo: input.accountNo.trim(),
+        Status: (input.status || 'ACTIVE').trim().toUpperCase(),
+        AccntID: input.accntId.trim(),
+        Remarks: (input.remarks || 'Initial account registration').trim(),
+        User: input.actorUsername,
+      },
+      summary: `Initial status ${input.status || 'ACTIVE'} for ${input.accntId}`,
+      recordKey: input.accntId.trim(),
+    },
+  ];
+  const initialLocation = (input.location || '').trim();
+  if (input.usedFor.trim() || initialLocation) {
+    operations.push({
+      type: 'append',
+      sheetName: OPERATIONAL_BILLING_TABS.LUT_ACCNT_USAGE,
+      record: {
+        Date: effectiveDate,
+        'Account ID': input.accntId.trim(),
+        AccountNo: input.accountNo.trim(),
+        'Used For': input.usedFor.trim(),
+        Location: initialLocation,
+      },
+      summary: `Initial usage/location for ${input.accntId}: ${input.usedFor.trim()}${initialLocation ? ` (${initialLocation})` : ''}`,
+      recordKey: input.accntId.trim(),
+    });
+  }
+
+  await appsScriptPost(dbConfig.appsScriptUrl, {
+    action: 'opsMultiWrite',
+    spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+    operations,
+    auditMeta: buildAuditMeta({
+      actorUsername: input.actorUsername,
+      actorRole: input.actorRole || '',
+      moduleSource: 'Account Management',
+    }),
+  });
+  invalidateBillingSnapshotCache();
+}
+
+export async function appendAccountSnapshot(
+  dbConfig: DatabaseConfig,
+  input: {
+    date: string;
+    accntId: string;
+    type: string;
+    group: string;
+    area: string;
+    site: string;
+    smeType?: string;
+    biller: string;
+    modifier: string;
+    accountNo: string;
+    accountNoAlt: string;
+    status: string;
+    summary: string;
+    actorUsername: string;
+    actorRole?: string;
+  }
+): Promise<void> {
+  if (!dbConfig.appsScriptUrl) {
+    throw new Error('Updating account snapshots requires the deployed Apps Script URL.');
+  }
+  const effectiveDate = input.date || new Date().toISOString().slice(0, 10);
+  const accRef = `${input.accountNo.trim()}_${input.site.trim()}_${input.biller.trim()}`;
+  await appsScriptPost(dbConfig.appsScriptUrl, {
+    action: 'opsAppendRow',
+    spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+    sheetName: OPERATIONAL_BILLING_TABS.LUT_ACCNTS,
+    record: {
+      Date: effectiveDate,
+      AccntID: input.accntId.trim(),
+      Type: (input.type || 'POWER').trim().toUpperCase(),
+      Group: input.group.trim(),
+      Area: input.area.trim(),
+      Site: input.site.trim(),
+      'SME Type': (input.smeType || '').trim(),
+      Biller: input.biller.trim(),
+      Modifier: input.modifier.trim(),
+      AccountRef: accRef,
+      AccountNo: input.accountNo.trim(),
+      AccountNoAlt: input.accountNoAlt.trim(),
+      Status: (input.status || 'ACTIVE').trim().toUpperCase(),
+      User: input.actorUsername,
+    },
+    auditMeta: buildAuditMeta({
+      actorUsername: input.actorUsername,
+      actorRole: input.actorRole || '',
+      moduleSource: 'Account Management',
+      recordKey: input.accntId.trim(),
+      summary: input.summary,
+    }),
+  });
+  invalidateBillingSnapshotCache();
+}
+
+export async function appendAccountUsage(
+  dbConfig: DatabaseConfig,
+  input: {
+    date: string;
+    accntId: string;
+    accountNo: string;
+    usedFor: string;
+    location?: string;
+    actorUsername: string;
+    actorRole?: string;
+  }
+): Promise<void> {
+  if (!dbConfig.appsScriptUrl) {
+    throw new Error('Updating account usage requires the deployed Apps Script URL.');
+  }
+  const loc = (input.location || '').trim();
+  await appsScriptPost(dbConfig.appsScriptUrl, {
+    action: 'opsAppendRow',
+    spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+    sheetName: OPERATIONAL_BILLING_TABS.LUT_ACCNT_USAGE,
+    fallbackHeaders: ['Date', 'Account ID', 'AccountNo', 'Used For', 'Location'],
+    record: {
+      Date: input.date || new Date().toISOString().slice(0, 10),
+      'Account ID': input.accntId.trim(),
+      AccountNo: input.accountNo.trim(),
+      'Used For': input.usedFor.trim(),
+      Location: loc,
+    },
+    auditMeta: buildAuditMeta({
+      actorUsername: input.actorUsername,
+      actorRole: input.actorRole || '',
+      moduleSource: 'Account Management',
+      recordKey: input.accntId.trim(),
+      summary: `Logged usage/relocation for ${input.accntId}: ${input.usedFor.trim()}${loc ? ` @ ${loc}` : ''}`,
+    }),
+  });
+  invalidateBillingSnapshotCache();
+}
+
+export async function appendAccountStatus(
+  dbConfig: DatabaseConfig,
+  input: {
+    date: string;
+    accntId: string;
+    accountNo: string;
+    status: string;
+    remarks: string;
+    actorUsername: string;
+    actorRole?: string;
+  }
+): Promise<void> {
+  if (!dbConfig.appsScriptUrl) {
+    throw new Error('Updating account status requires the deployed Apps Script URL.');
+  }
+  const normStatus = (input.status || 'ACTIVE').trim().toUpperCase();
+  await appsScriptPost(dbConfig.appsScriptUrl, {
+    action: 'opsAppendRow',
+    spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+    sheetName: OPERATIONAL_BILLING_TABS.LUT_ACCNT_STATUS,
+    record: {
+      Date: input.date || new Date().toISOString().slice(0, 10),
+      AccountNo: input.accountNo.trim(),
+      Status: normStatus,
+      AccntID: input.accntId.trim(),
+      Remarks: input.remarks.trim(),
+      User: input.actorUsername,
+    },
+    auditMeta: buildAuditMeta({
+      actorUsername: input.actorUsername,
+      actorRole: input.actorRole || '',
+      moduleSource: 'Account Management',
+      recordKey: input.accntId.trim(),
+      summary: `Updated status for ${input.accntId} (${input.accountNo}) -> ${normStatus}`,
+    }),
+  });
+  invalidateBillingSnapshotCache();
+}
+
+export async function saveBillerRecord(
+  dbConfig: DatabaseConfig,
+  input: {
+    rowIndex?: number;
+    billerId: string;
+    billerCode: string;
+    billerName: string;
+    legalPayeeName: string;
+    utilityType: string;
+    defaultPayType: string;
+    defaultRfpFormat: string;
+    aliases: string[];
+    paymentNotes: string;
+    status: string;
+    actorUsername: string;
+    actorRole?: string;
+  }
+): Promise<void> {
+  if (!dbConfig.appsScriptUrl) {
+    throw new Error('Saving biller records requires the deployed Apps Script URL.');
+  }
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const record = {
+    BillerID: input.billerId.trim(),
+    BillerCode: input.billerCode.trim().toUpperCase(),
+    BillerName: input.billerName.trim(),
+    LegalPayeeName: input.legalPayeeName.trim(),
+    UtilityType: (input.utilityType || 'POWER').trim().toUpperCase(),
+    DefaultPayType: input.defaultPayType.trim(),
+    DefaultRfpFormat: input.defaultRfpFormat.trim(),
+    Aliases: input.aliases
+      .map((a) => a.trim())
+      .filter(Boolean)
+      .join('|'),
+    PaymentNotes: input.paymentNotes.trim(),
+    Status: (input.status || 'ACTIVE').trim().toUpperCase(),
+    UpdatedAt: todayIso,
+    UpdatedBy: input.actorUsername,
+  };
+
+  if (input.rowIndex && input.rowIndex >= 2) {
+    await appsScriptPost(dbConfig.appsScriptUrl, {
+      action: 'opsUpdateRow',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+      sheetName: OPERATIONAL_BILLING_TABS.LUT_BILLERS,
+      rowIndex: input.rowIndex,
+      expectedKeyColumn: 'BillerID',
+      expectedKeyValue: input.billerId.trim(),
+      updates: record,
+      auditMeta: buildAuditMeta({
+        actorUsername: input.actorUsername,
+        actorRole: input.actorRole || '',
+        moduleSource: 'Biller Management',
+        recordKey: input.billerId.trim(),
+        summary: `Updated biller ${input.billerName} (${input.billerId})`,
+      }),
+    });
+  } else {
+    await appsScriptPost(dbConfig.appsScriptUrl, {
+      action: 'opsAppendRow',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+      sheetName: OPERATIONAL_BILLING_TABS.LUT_BILLERS,
+      createIfMissing: true,
+      fallbackHeaders: [
+        'BillerID',
+        'BillerCode',
+        'BillerName',
+        'LegalPayeeName',
+        'UtilityType',
+        'DefaultPayType',
+        'DefaultRfpFormat',
+        'Aliases',
+        'PaymentNotes',
+        'Status',
+        'UpdatedAt',
+        'UpdatedBy',
+      ],
+      record,
+      auditMeta: buildAuditMeta({
+        actorUsername: input.actorUsername,
+        actorRole: input.actorRole || '',
+        moduleSource: 'Biller Management',
+        recordKey: input.billerId.trim(),
+        summary: `Added biller ${input.billerName} (${input.billerId})`,
+      }),
+    });
+  }
+  invalidateBillingSnapshotCache();
+}
+
+export async function inspectAccountMigration(
+  dbConfig: DatabaseConfig
+): Promise<AccountMigrationInspectResult> {
+  if (!dbConfig.appsScriptUrl) {
+    throw new Error('Account & Biller migration discovery requires the deployed Apps Script URL.');
+  }
+  return appsScriptPost<AccountMigrationInspectResult>(
+    dbConfig.appsScriptUrl,
+    {
+      action: 'opsInspectAccountMigration',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+    },
+    120000
+  );
+}
+
+export async function stageAccountMigration(
+  dbConfig: DatabaseConfig,
+  payload: {
+    billerRows: Array<Record<string, string>>;
+    accountRows: Array<Record<string, string>>;
+    usageRows: Array<Record<string, string>>;
+    statusRows: Array<Record<string, string>>;
+    actorUsername?: string;
+    actorRole?: string;
+  }
+): Promise<AccountMigrationStageResult> {
+  if (!dbConfig.appsScriptUrl) {
+    throw new Error('Staging Account & Biller migration requires the deployed Apps Script URL.');
+  }
+  return appsScriptPost<AccountMigrationStageResult>(
+    dbConfig.appsScriptUrl,
+    {
+      action: 'opsStageAccountMigration',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+      billerRows: payload.billerRows,
+      accountRows: payload.accountRows,
+      usageRows: payload.usageRows,
+      statusRows: payload.statusRows,
+      auditMeta: buildAuditMeta({
+        actorUsername: payload.actorUsername || 'admin',
+        actorRole: payload.actorRole || '',
+        moduleSource: 'Account Migration (Stage)',
+      }),
+    },
+    120000
+  );
+}
+
+export async function commitAccountMigration(
+  dbConfig: DatabaseConfig,
+  payload: {
+    confirmPhrase: string;
+    overwriteExisting?: boolean;
+    clearStageAfter?: boolean;
+    actorUsername?: string;
+    actorRole?: string;
+  }
+): Promise<AccountMigrationCommitResult> {
+  if (!dbConfig.appsScriptUrl) {
+    throw new Error('Committing Account & Biller migration requires the deployed Apps Script URL.');
+  }
+  const res = await appsScriptPost<AccountMigrationCommitResult>(
+    dbConfig.appsScriptUrl,
+    {
+      action: 'opsCommitAccountMigration',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+      confirmPhrase: payload.confirmPhrase,
+      overwriteExisting: Boolean(payload.overwriteExisting),
+      clearStageAfter: payload.clearStageAfter !== false,
+      auditMeta: buildAuditMeta({
+        actorUsername: payload.actorUsername || 'admin',
+        actorRole: payload.actorRole || '',
+        moduleSource: 'Account Migration (Commit)',
+      }),
+    },
+    120000
+  );
+  invalidateBillingSnapshotCache();
+  return res;
+}
+
+export async function clearAccountMigrationStage(
+  dbConfig: DatabaseConfig,
+  actorUsername?: string,
+  actorRole?: string
+): Promise<AccountMigrationClearStageResult> {
+  if (!dbConfig.appsScriptUrl) {
+    throw new Error('Clearing Account & Biller stage tabs requires the deployed Apps Script URL.');
+  }
+  return appsScriptPost<AccountMigrationClearStageResult>(
+    dbConfig.appsScriptUrl,
+    {
+      action: 'opsClearAccountMigrationStage',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+      auditMeta: buildAuditMeta({
+        actorUsername: actorUsername || 'admin',
+        actorRole: actorRole || '',
+        moduleSource: 'Account Migration (Clear Stage)',
+      }),
+    },
+    60000
+  );
 }

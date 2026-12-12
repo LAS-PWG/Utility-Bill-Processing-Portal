@@ -4,23 +4,81 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 
 ---
 
-## Planned Roadmap (4 Remaining Tracked Features)
+## Planned Roadmap (3 Remaining Tracked Features)
 
 1. **Operations Overview KPI Dashboard & Live TopBar Badges *(Parked — Medium Priority)***
    - **Scope:** Upgrade `BlankWelcomeView` into an actionable **Operations Overview** featuring 4 clickable pipeline stage KPI cards (`For Process`, `SOA Ready`, `Online & Cheque`, `RFP & CV Releasing`) plus a **Priority Upcoming Due Dates** table.
    - **Navigation Polish:** Streamline `TopBar` with live queue badge counts and move `Change Password`, theme switcher, and `Sign Out` into a compact User Profile dropdown.
-2. **Account Management (`LUT_Accnts` — Master Directory, Status, Account Number Change Tracking & Linked History) *(Planned — High Priority)***
-   - **Master Account Directory:** Full searchable and filterable listing of all utility accounts in **`LUT_Accnts`** (`AccntID`, `AccountNo`, `AccountNoAlt`, `AccountRef`, `Biller`, `Site`, `Developer` via `LUT_Sites`, `Type`, `Group`, `Area`, `Block`, `Lot`, `Modifier`/Service Rate, `Used For` via `LUT_AccntUsage`, `Status`, `User`).
-   - **Account Status Management:** Track, filter, and update lifecycle statuses (e.g., Active, Disconnected, Inactive, Transferred) aligned with `LUT_AccntStatus` and logged to `Audit_Change_Log`.
-   - **Account Number Change Tracking:** Record whenever a utility biller reissues or changes an account number (old account number → new account number, effective date, reason/reference, and actor) leveraging `AccountNo` / `AccountNoAlt` and a linked change chain.
-   - **Unified Cross-Account History Linking:** Automatically link and consolidate historical billing, `SOA`, `Online_Payment`, `RFP_Request`, `CV_OR`, and `Migrated_Bills_2025` records across old and new account numbers so the **Reports → Account Historical Ledger**, **RFP Attachment Ledger**, and duplicate checks display one uninterrupted timeline for the account.
-3. **Phase 3+ Remaining Portal Modules — Meter Reading Validation & Tariff Computation *(Planned — Normal Priority)***
+2. **Phase 3+ Remaining Portal Modules — Meter Reading Validation & Tariff Computation *(Planned — Normal Priority)***
    - **Meter Reading Validation (`meter_validation`):** Validate current vs. previous meter readings, flag abnormal consumption spikes or missing readings against historical baselines, and cross-check billed kWh / cubic meters.
    - **Tariff & Rate Computation (`tariff_computation`):** Calculate expected charges from provider tariff schedules and `LUT_Accnts!Modifier` service rates to highlight billing variances before SOA approval.
-4. **PRF Tagging Back to Database *(Future Consideration — Low Priority)***
+3. **PRF Tagging Back to Database *(Future Consideration — Low Priority)***
    - **Scope:** Tag PRF (Payment Return / Fund Return) details back to the database after `Paid & Liquidated` online CV release, evaluating integration with the existing external online-payment fund-return monitoring workflow (currently kept separate per user instruction).
 
+*(Completed in `v1.9.0`: Former Plan #2 — **Account Management (`LUT_Accnts`, `LUT_AccntUsage`, `LUT_AccntStatus`) & Biller Management (`LUT_Billers`)** — effective-dated master registries with permanent `AccntID`, unified cross-account history linking, adaptive billing cadence, and 4-stage migration wizard from `POWER WATER BILLS`.)*
 *(Completed in `v1.8.4`: Former Plan #2 — **Pull Migrated Bills History (`Migrated_Bills_2025`)** — 4,941 flat historical rows committed live from `POWER WATER BILLS` and active in Reports & Ledgers.)*
+
+## Monitored Temporary / Non-Primary Code Registry (4 Active Items — Tracked for Future Removal)
+
+These non-primary-flow migration and cutover tools are intentionally kept for now and tracked here for clean removal once 2026 cutover is fully finalized:
+
+1. **Legacy 2026 Historical Migration Engine (`Migrated_Bills_2025`):** `src/components/LegacyMigrationPanel.tsx` + `billingService.ts` legacy ETL methods + `Code.gs` (`inspectLegacySource_`, `runLegacyMigrationDryRun_`, `commitLegacyMigration_`, `clearMigratedArchiveSafe_`). *Note: `Migrated_Bills_2025` sheet & Reports/Ledger reads stay permanently; only the migration wizard/engine is tracked for removal.*
+2. **Account & Biller Migration Wizard (`LUT_*`):** `src/components/AccountMigrationPanel.tsx` + `billingService.ts` account migration methods + `Code.gs` (`inspectAccountMigration_`, `stageAccountMigration_`, `commitAccountMigration_`, `clearAccountMigrationStage_`).
+3. **2026 Cutover Transitory Workbench (`_Transitory_*`):** `src/components/TransitoryCutoverWorkbench.tsx` + TopBar `2026 Cutover` route + `billingService.ts` transitory methods + `Code.gs` (`readTransitorySandbox_`, `stageTransitorySandbox_`, `clearTransitorySandbox_`, `promoteTransitoryToLive_`).
+4. **Pre-Cutover Formula-Safe Operational Test Data Wipe (`WIPE TEST DATA`):** Inside `LegacyMigrationPanel.tsx` + `billingService.ts` + `Code.gs` (`wipeOperationalTestDataSafe_`).
+
+---
+
+## v1.9.1 — 2026-12-12
+
+### Cleaned & Optimized — Codebase Audit Cleanup (#5–#10), Strict Password Policy & 82% Admin Bundle Reduction (`Code.gs v2.8.6`)
+- **Removed Selected Non-Primary / Diagnostic Code:**
+  - **#5 (`Code.gs v2.8.6`):** Removed one-off Apps Script diagnostic helpers (`testInspectOperationalSheet`, `analyzeLutDropdownColKtoO`, `testBenchmarkSoaSync`, `opsInspectLutKtoO`, `inspectLutDropdownRange_`).
+  - **#6:** Removed `src/components/OperationalSheetInspector.tsx` from Admin Console → `Workbooks & Health`.
+  - **#7:** Removed superseded Node CLI scripts (`scripts/sheets-db.mjs`, `scripts/hash-password.mjs`) and their viewer tabs in `AdminDashboard.tsx`.
+  - **#8:** Deleted unused untracked `package-lock.json` (repo tracks `bun.lock`).
+  - **#9 (`src/utils/crypto.ts`):** Restored production **`PASSWORD_POLICY_MODE = 'strict'`** (8+ chars with uppercase, lowercase, number, and symbol).
+  - **#10 (`src/types/billing.ts`, `src/services/billingService.ts`, `src/components/AccountsBillersView.tsx`):** Removed dead `block` & `lot` fields after `LUT_Accnts` moved to 14 columns (`Col G = SME Type`, relocation `Location` in `LUT_AccntUsage`).
+- **Bundle Optimization (`src/components/AdminDashboard.tsx`):**
+  - Converted static `?raw` import of `Code.gs` & `README.md` into on-demand dynamic `import()` when opening **Scripts & Tools**, slashing `AdminDashboard` from **`618.58 kB` → `108.66 kB`** (`22.15 kB` gzip, **-82%**) with zero Vite chunk-size warnings.
+- **Monitored Code Registry Added:** Persisted the 4 remaining temporary migration/cutover items (#1–#4) in `PATCH_NOTES.md`, `ANTIGRAVITY_SYNC.md`, and `antigravity-sync.json` for tracked future removal.
+
+---
+
+## v1.9.0 — 2026-12-12
+
+### Added — Effective-Dated Account Management (`LUT_Accnts`, `LUT_AccntUsage`, `LUT_AccntStatus`), Biller Management (`LUT_Billers`) & 4-Stage Migration Wizard (`Code.gs v2.8.5`)
+- **Unified Apps Script Bridge (`scripts/google-apps-script/Code.gs` v2.8.5):**
+  - Added `LUT_Billers` and `LUT_AccntStatus` to 300s `ScriptCache` lookup caching and enabled controlled audited writes on `LUT_Billers`, `LUT_Accnts`, `LUT_AccntUsage`, and `LUT_AccntStatus` (while keeping `For_Process`, `Migrated_Bills_2025`, `LUT_Sites`, `LUT_Dropdown`, and `IR_SiteSub` strictly read-only).
+  - Finalized 14-column `LUT_Accnts` (`A:N`): `Site` (Col F) strictly selects from `LUT_Sites`, Col G is **`SME Type`** (`SME COMPANY USE ELECTRICITY`, `SME COMPANY USE WATER`, `SME STREETLIGHTS` — matching RFP formats without `EXPENSE AT`), and redundant `Block`/`Lot` columns are removed (service relocation `Location` is tracked chronologically in `LUT_AccntUsage`).
+  - Added 4-stage Account & Biller Migration actions: `opsInspectAccountMigration` (read-only 4-bucket reconciliation across `POWER WATER BILLS` `Database` + 2026 `RFP_Request`, cross-referenced with `Migrated_Bills_2025` `SOA_BILL` & `isLikelyNonSoaFeeRow_` so non-account fee/error rows are excluded, carrying `Database` Col I `Blk & lot` as `Location`), `opsStageAccountMigration` (isolated `_Stage_LUT_*` tabs), `opsCommitAccountMigration` (requires `"COMMIT ACCOUNTS"`, auto-creates `LUT_Billers`, non-destructively appends `Location` to `LUT_AccntUsage` and `AccntID | Remarks | User` to `LUT_AccntStatus`, invalidates cache, writes `Audit_Change_Log`), and `opsClearAccountMigrationStage`.
+- **Effective-Dated Account Resolution & AccntID-Aware Unified History (`src/types/billing.ts`, `src/services/billingService.ts`):**
+  - Groups `LUT_Accnts` snapshots by permanent continuous `AccntID` (`ACC-0001`, `ACC-0002`, ...) with `POWER` / `WATER` utility types, resolves latest `LUT_AccntUsage` (`Used For`) and rolling `LUT_AccntStatus` by effective `Date`, and computes **adaptive due-day cadence** dynamically from actual submitted bills (`SOA`, `For_Process`, `Migrated_Bills_2025`).
+  - Builds `accountEquivalenceMap` across all current and historical `AccountNo` / `AccountNoAlt` values sharing the same `AccntID` so **Reports → Account Historical Ledger**, **RFP Attachment Ledgers**, and **SOA Duplicate Checks** automatically unify old & new account numbers with zero broken history.
+  - Parses **`LUT_Billers`** (`BillerID`, `BillerCode`, `BillerName`, `LegalPayeeName`, `UtilityType`, `DefaultPayType`, `DefaultRfpFormat`, `Aliases`, `PaymentNotes`, `Status`) to power Pay Method recommendations across canonical names and OCR aliases, keeping `LUT_Dropdown!H:I` as an automatic fallback.
+- **New Top-Level `Accounts` Workspace (`src/components/AccountsBillersView.tsx`, `TopBar.tsx`, `App.tsx`, `ReportsView.tsx`):**
+  - **Accounts Directory:** Search across `AccntID`, current or old `AccountNo`, `CAN`, `Biller`, `Site`, and `Used For`; filter by `Status`, `POWER`/`WATER`, `Developer`, and `Has Account# Change`; inspect linked account numbers, adaptive cadence, effective-dated **Usage History**, and **Rolling Status** timelines; **Edit Profile**, **Change Account Number** (appending a dated row under the same `AccntID`), or jump directly to **Unified Ledger** in `ReportsView`.
+  - **Billers Directory (`LUT_Billers`):** Searchable canonical biller list with live active account counts and an Add/Edit panel for codes, legal payee names, default pay methods, RFP formats, OCR aliases, and payment notes.
+- **4-Stage Account & Biller Migration Wizard (`src/components/AccountMigrationPanel.tsx`, `AdminDashboard.tsx`):**
+  - Mounted in **Admin Console → Migration & Cleanup**: Stage 1 Read-Only Discovery → Stage 2 Interactive Bucket Review (`Matched Working`, `RFP-Only / Possible Renamed` with link-to-existing-`AccntID` selector, `Database-Only Historical`, `Biller Normalization`) → Stage 3 Dry-Run Staging (`_Stage_LUT_*`) → Stage 4 Atomic Commit (`COMMIT ACCOUNTS`).
+
+---
+
+## v1.8.8 — 2026-12-12
+
+### Added — Switchable `Warm Studio` Theme File (`warm` / `classic`) & Intuitive Action-First Button Labels
+- **Dedicated Reversible Theme Architecture (`src/themes/themeRegistry.ts`, `src/themes/warmTheme.css`, `src/index.css`, `src/App.tsx`):**
+  - Packaged the warm SaaS redesign into a dedicated, non-destructive theme file (`src/themes/warmTheme.css`) activated via `html.theme-warm` and persisted in `localStorage` (`ubpp_visual_theme_v1`), defaulting to **`Warm Studio`** while preserving 100% instant rollback to **`Classic Slate`** (original cool slate & royal blue) with zero page reload.
+  - **Warm Light Mode (`html.theme-warm:not(.dark)`):** Soft warm alabaster canvas (`#FAF8F5`), crisp white cards (`#FFFFFF`) with warm stone borders (`#E7E2DA`), warm charcoal typography (`#1C1917` / `#57534E`), and warm terracotta primary accent (`#C86428`).
+  - **Warm Dark Mode (`html.theme-warm.dark`):** Deep warm espresso-charcoal canvas (`#171513`), elevated dark stone cards (`#211E1B`) with warm borders (`#35302B`), warm cream text (`#F5F2EC` / `#A8A29E`), and warm copper-terracotta primary accent (`#E07A3E`).
+  - **Original `PortalLogo` Colors Preserved & Enlarged Header Brand Lockup:** Kept the original emerald/teal/blue `PortalLogo` icon colors intact across both Warm and Classic themes (adapting only the logo tile background/border to the surface), enlarged the header icon (`h-9 w-9 sm:h-10 sm:w-10`) and title (`text-base sm:text-lg`), and renamed the header lockup to **`Utility Bills Processing`**.
+  - **Dedicated TopBar Appearance Selector:** Separated **Appearance** (`Light` / `Dark`) and **Color Theme** (`Warm` / `Classic`) out of the User Profile dropdown into their own dedicated TopBar selector button (alongside the `Warm` / `Classic` pill on `LoginView`).
+  - **Theme-Following Screen Print Views + Forced White-Paper `@media print`:** On screen, the Reports Account Historical Ledger (`.report-print-sheet`) and Print Window sheets (`.letter-print-page`, excluding scanned bill image sheets) follow the active UI theme (Warm Light, Warm Dark, Classic Light, Classic Dark) with crisp outer form framing, full vertical/horizontal table grid borders, and alternating zebra-striped rows (`.report-row-alt`), while **`@media print`** strictly enforces standard white paper mode (`#ffffff` background, crisp charcoal headers & dark ink) for all physical/PDF printouts.
+  - **Corrected Corporate Developer Names in RFP Printing & Reports (`RfpPrintableModal.tsx`, `ReportsView.tsx`):** Standardized all three developer codes using the full word **`CORPORATION`** (matching the saved sample RFP format): `TNADC` → **`THE NEW APEC DEVELOPMENT CORPORATION`**, `CDC` → **`CUMBERLAND DEVELOPMENT CORPORATION`**, and `ALC` → **`AMANALAND CORPORATION`** (plus matching title-case display names in Account Ledger headers).
+  - **Widened Workspace Panes & Comfortable Sizing:** Expanded desktop container width (`max-w-[1680px]`), widened left queue panels in SOA Intake, Online Payment, and Reports, widened 3-part RFP Number inputs, and standardized comfortable input heights (`min-height: 2.2rem`) to match the updated typography.
+- **Intuitive Action-First Navigation & Button Labels (`TopBar.tsx`, `BlankWelcomeView.tsx`, `SoaProcessingWorkbench.tsx`, `OnlinePaymentWorkbench.tsx`, `RfpDisbursementWorkbench.tsx`, `RfpPrintableModal.tsx`):**
+  - TopBar links refined to **`Bill Intake`**, **`SOA List`**, **`Online Pay`**, **`RFP & CV`**, **`Reports`**, and **`Tools ▾`** (`2026 Cutover`, `Activity Log`, `Admin Console`).
+  - Replaced technical button labels with clear verb+object actions across workbenches: **`Save Bill & Open Next`**, **`Encode Paper Bill`**, **`Set as ₱0 Bill`**, **`Send to Online Pay`**, **`Review & Edit`**, **`Switch to Cheque`**, **`Create RFP` / `CV & Releases` / `Receipts (OR)` / `Cancelled`**, **`Print Packet`**, **`Record CV & Cheque`**, **`Record CV (Liquidated)`**, and Print Window controls (**`Print Everything`**, **`Print Summary & Ledgers`**, **`Print Bill Scans Only`**, **`Print Without RFP Slip`**, **`Print RFP Slip Only`**, **`Customize Fields`**).
 
 ---
 

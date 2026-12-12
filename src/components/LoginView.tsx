@@ -7,11 +7,13 @@ import {
   KeyRound,
   Lock,
   Moon,
+  Palette,
   RefreshCw,
   Sun,
 } from 'lucide-react';
 import { AccessLevel, ConfirmDialogState, ConnectionMode, PortalUser, SpreadsheetInspection, UserStatus } from '../types/portal';
 import { DatabaseConfig } from '../services/sheetsDatabase';
+import { VISUAL_THEMES, VisualThemeId } from '../themes/themeRegistry';
 import { PASSWORD_POLICY_MODE, hashPassword, validatePasswordStrength, verifyPassword } from '../utils/crypto';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { PortalLogo } from './PortalLogo';
@@ -35,6 +37,8 @@ interface LoginViewProps {
   onRequirePasswordChange: (user: PortalUser) => void;
   theme?: 'light' | 'dark';
   onToggleTheme?: () => void;
+  visualTheme?: VisualThemeId;
+  onToggleVisualTheme?: () => void;
 }
 
 export function LoginView({
@@ -56,6 +60,8 @@ export function LoginView({
   onRequirePasswordChange,
   theme = 'light',
   onToggleTheme,
+  visualTheme = 'warm',
+  onToggleVisualTheme,
 }: LoginViewProps) {
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
@@ -239,7 +245,18 @@ export function LoginView({
   return (
     <div className="flex min-h-screen flex-col justify-between bg-slate-50">
       {/* Minimal top utility bar */}
-      <header className="flex items-center justify-end px-6 pt-5 sm:px-8">
+      <header className="flex items-center justify-end gap-2 px-6 pt-5 sm:px-8">
+        {onToggleVisualTheme && (
+          <button
+            type="button"
+            onClick={onToggleVisualTheme}
+            title={`Switch color theme (current: ${VISUAL_THEMES[visualTheme].label})`}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-blue-700"
+          >
+            <Palette className="h-3.5 w-3.5 text-blue-700" />
+            <span>{VISUAL_THEMES[visualTheme].shortLabel}</span>
+          </button>
+        )}
         {onToggleTheme && (
           <button
             type="button"

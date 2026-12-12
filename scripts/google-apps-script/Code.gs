@@ -1,5 +1,5 @@
 /**
- * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.7.1)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.8.6)
  *
  * Single Web App deployment serving THREE strictly isolated Google Spreadsheets:
  *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
@@ -10,7 +10,7 @@
  *   2. Operational Billing DB:  1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc
  *        Focus Tabs: For_Process (READ-ONLY), SOA, Online_Payment, RFP_Request, CV_OR,
  *                    Migrated_Bills_2025, IR_SiteSub, LUT_*
- *        Actions: opsInspect (whole workbook), opsInspectLutKtoO (LUT_Dropdown K:O),
+ *        Actions: opsInspect (whole workbook),
  *                 opsReadSheet, opsReadMultiple, opsAppendRow, opsBatchAppendRows,
  *                 opsUpdateRow, opsBatchUpdateRows, opsMultiWrite, opsDeleteRow, opsSyncHeaders
  *
@@ -110,6 +110,8 @@ var __AUDIT_READY_MEMO__ = {};
 var CACHEABLE_LOOKUP_TABS = {
   lut_accnts: true,
   lut_accntusage: true,
+  lut_accntstatus: true,
+  lut_billers: true,
   lut_sites: true,
   lut_dropdown: true,
   migrated_bills_2025: true,
@@ -119,11 +121,65 @@ var CACHEABLE_LOOKUP_TABS = {
 var READ_ONLY_OPERATIONAL_TABS = {
   for_process: true,
   migrated_bills_2025: true,
-  lut_accnts: true,
-  lut_accntusage: true,
   lut_sites: true,
   lut_dropdown: true,
   ir_sitesub: true
+};
+
+var LUT_BILLERS_HEADERS = [
+  'BillerID',
+  'BillerCode',
+  'BillerName',
+  'LegalPayeeName',
+  'UtilityType',
+  'DefaultPayType',
+  'DefaultRfpFormat',
+  'Aliases',
+  'PaymentNotes',
+  'Status',
+  'UpdatedAt',
+  'UpdatedBy'
+];
+
+var LUT_ACCNTS_HEADERS = [
+  'Date',
+  'AccntID',
+  'Type',
+  'Group',
+  'Area',
+  'Site',
+  'SME Type',
+  'Biller',
+  'Modifier',
+  'AccountRef',
+  'AccountNo',
+  'AccountNoAlt',
+  'Status',
+  'User'
+];
+
+var LUT_ACCNT_USAGE_HEADERS = [
+  'Date',
+  'Account ID',
+  'AccountNo',
+  'Used For',
+  'Location'
+];
+
+var LUT_ACCNT_STATUS_HEADERS = [
+  'Date',
+  'AccountNo',
+  'Status',
+  'AccntID',
+  'Remarks',
+  'User'
+];
+
+var ACCOUNT_MIGRATION_STAGE_TABS = {
+  billers: '_Stage_LUT_Billers',
+  accounts: '_Stage_LUT_Accnts',
+  usage: '_Stage_LUT_AccntUsage',
+  status: '_Stage_LUT_AccntStatus'
 };
 
 var USERS_HEADERS = [
@@ -183,8 +239,8 @@ var READ_ONLY_ACTIONS = {
   readUsers: true,
   readAccessDefaults: true,
   opsInspect: true,
-  opsInspectLutKtoO: true,
   opsInspectLegacySource: true,
+  opsInspectAccountMigration: true,
   opsReadTransitorySandbox: true,
   opsReadSheet: true,
   opsReadMultiple: true,
@@ -193,8 +249,11 @@ var READ_ONLY_ACTIONS = {
 
 var BILLING_ACTIONS = {
   opsInspect: true,
-  opsInspectLutKtoO: true,
   opsInspectLegacySource: true,
+  opsInspectAccountMigration: true,
+  opsStageAccountMigration: true,
+  opsCommitAccountMigration: true,
+  opsClearAccountMigrationStage: true,
   opsRunLegacyMigrationDryRun: true,
   opsCommitLegacyMigration: true,
   opsClearMigratedArchive: true,
@@ -284,44 +343,6 @@ function setupDailyChangeLogPruneTrigger() {
 }
 
 /**
- * Manual utility callable from the Apps Script editor to inspect the ENTIRE operational workbook.
- */
-function testInspectOperationalSheet() {
-  var ss = openSpreadsheetFast_(BILLING_DB_SPREADSHEET_ID);
-  var report = inspectOperational_(ss, null);
-  Logger.log(JSON.stringify(report, null, 2));
-  return report;
-}
-
-/**
- * Manual utility callable from the Apps Script editor to specifically analyze
- * `LUT_Dropdown` Columns K through O (headers, formulas, distinct values, and row-by-row mappings).
- */
-function analyzeLutDropdownColKtoO() {
-  var ss = openSpreadsheetFast_(BILLING_DB_SPREADSHEET_ID);
-  var report = inspectLutDropdownRange_(ss, 11, 15); // Col K (11) to Col O (15)
-  Logger.log(JSON.stringify(report, null, 2));
-  return report;
-}
-
-/**
- * Quick benchmark helper callable from the Apps Script editor to verify SOA sync speed.
- */
-function testBenchmarkSoaSync() {
-  var started = Date.now();
-  var ss = openSpreadsheetFast_(BILLING_DB_SPREADSHEET_ID);
-  var tabs = ['For_Process', 'SOA', 'Online_Payment', 'RFP_Request', 'CV_OR', 'Migrated_Bills_2025', 'LUT_Accnts', 'LUT_Sites', 'LUT_Dropdown'];
-  var out = {};
-  for (var i = 0; i < tabs.length; i++) {
-    var name = tabs[i];
-    var needLinks = name === 'For_Process' || name === 'SOA';
-    var res = readOperationalSheet_(ss, name, 0, 0, 0, needLinks);
-    out[name] = res.totalRows + ' rows';
-  }
-  Logger.log('Completed in ' + (Date.now() - started) + ' ms: ' + JSON.stringify(out));
-}
-
-/**
  * STAGE 1 (READ-ONLY): Inspects the legacy 2026 source workbook (1gXmy...Ysc) —
  * visible vs. hidden columns, filler/formula columns, RFP_Request non-SOA fee candidates,
  * CV_OR duplicate/conflict stats, and Data base monthly summary structure.
@@ -387,21 +408,23 @@ function doGet(e) {
       var billingSs = openSpreadsheetFast_(BILLING_DB_SPREADSHEET_ID);
       return jsonResponse_({ ok: true, data: inspectOperational_(billingSs, requestedTabs) });
     }
-    if (action === 'opsInspectLutKtoO') {
-      var lutSs = openSpreadsheetFast_(BILLING_DB_SPREADSHEET_ID);
-      return jsonResponse_({ ok: true, data: inspectLutDropdownRange_(lutSs, 11, 15) });
-    }
 
     if (action === 'opsInspectLegacySource') {
       var legacyGetSs = openSpreadsheetFast_(LEGACY_MIGRATION_SPREADSHEET_ID);
       return jsonResponse_({ ok: true, data: inspectLegacySource_(legacyGetSs) });
     }
 
+    if (action === 'opsInspectAccountMigration') {
+      var legacyAccSs = openSpreadsheetFast_(LEGACY_MIGRATION_SPREADSHEET_ID);
+      var billingAccSs = openSpreadsheetFast_(BILLING_DB_SPREADSHEET_ID);
+      return jsonResponse_({ ok: true, data: inspectAccountMigration_(legacyAccSs, billingAccSs) });
+    }
+
     return jsonResponse_({
       ok: true,
       data: {
         service: 'Utility Bills Processing Portal Unified Sheets Bridge',
-        version: '2.7.1',
+        version: '2.8.6',
         userDbSpreadsheetId: USER_DB_SPREADSHEET_ID,
         billingDbSpreadsheetId: BILLING_DB_SPREADSHEET_ID,
         auditLogSpreadsheetId: AUDIT_LOG_SPREADSHEET_ID,
@@ -782,12 +805,6 @@ function handleBillingAction_(ss, action, body) {
       return jsonResponse_({ ok: true, data: inspectOperational_(ss, tabs) });
     }
 
-    case 'opsInspectLutKtoO': {
-      var startCol = Math.max(1, Number(body.startCol || 11)); // Col K = 11
-      var endCol = Math.max(startCol, Number(body.endCol || 15)); // Col O = 15
-      return jsonResponse_({ ok: true, data: inspectLutDropdownRange_(ss, startCol, endCol) });
-    }
-
     case 'opsReadSheet': {
       var sheetName = String(body.sheetName || DEFAULT_BILLING_FOCUS_TABS[0]);
       var headerRowOverride = body.headerRowIndex ? Number(body.headerRowIndex) : 0;
@@ -1164,6 +1181,30 @@ function handleBillingAction_(ss, action, body) {
     case 'opsInspectLegacySource': {
       var legacySsRead = openSpreadsheetFast_(LEGACY_MIGRATION_SPREADSHEET_ID);
       return jsonResponse_({ ok: true, data: inspectLegacySource_(legacySsRead) });
+    }
+
+    case 'opsInspectAccountMigration': {
+      var legacyAccSsPost = openSpreadsheetFast_(LEGACY_MIGRATION_SPREADSHEET_ID);
+      return jsonResponse_({ ok: true, data: inspectAccountMigration_(legacyAccSsPost, ss) });
+    }
+
+    case 'opsStageAccountMigration': {
+      var stageAccRes = stageAccountMigration_(ss, body, auditMeta);
+      return jsonResponse_({ ok: true, data: stageAccRes });
+    }
+
+    case 'opsCommitAccountMigration': {
+      var commitPhrase = String(body.confirmPhrase || '').trim().toUpperCase();
+      if (commitPhrase !== 'COMMIT ACCOUNTS') {
+        throw new Error('Committing Account & Biller migration requires confirmation phrase "COMMIT ACCOUNTS".');
+      }
+      var commitAccRes = commitAccountMigration_(ss, body, auditMeta);
+      return jsonResponse_({ ok: true, data: commitAccRes });
+    }
+
+    case 'opsClearAccountMigrationStage': {
+      var clearAccStageRes = clearAccountMigrationStage_(ss, auditMeta);
+      return jsonResponse_({ ok: true, data: clearAccStageRes });
     }
 
     case 'opsRunLegacyMigrationDryRun': {
@@ -2029,60 +2070,6 @@ function extractRangeColumnDetails_(displayRows, formulaRows, headerIdx, startCo
     columns: cols,
     rowCount: rows.length,
     rows: rows
-  };
-}
-
-/**
- * Directly inspects `LUT_Dropdown` for a 1-based column span (default Col K=11 to Col O=15).
- */
-function inspectLutDropdownRange_(ss, startCol1Based, endCol1Based) {
-  var sheet = findSheetCaseInsensitive_(ss, 'LUT_Dropdown');
-  if (!sheet) {
-    throw new Error('Sheet tab "LUT_Dropdown" not found in spreadsheet ' + ss.getId() + '.');
-  }
-  var maxRows = sheet.getMaxRows();
-  var maxCols = sheet.getMaxColumns();
-  var lastRow = sheet.getLastRow();
-  var probeRows = Math.min(Math.max(lastRow, 200), maxRows, 500);
-  var probeCols = Math.min(Math.max(sheet.getLastColumn(), endCol1Based), maxCols);
-
-  if (probeRows === 0 || probeCols < startCol1Based) {
-    return {
-      spreadsheetId: ss.getId(),
-      sheetName: sheet.getName(),
-      range: indexToColumnLetter_(startCol1Based - 1) + ':' + indexToColumnLetter_(endCol1Based - 1),
-      empty: true,
-      columns: [],
-      rowCount: 0,
-      rows: [],
-      analyzedAt: new Date().toISOString()
-    };
-  }
-
-  var range = sheet.getRange(1, 1, probeRows, probeCols);
-  var displayRows = range.getDisplayValues();
-  var formulaRows = probeRows > 1 ? range.getFormulas() : [];
-  var headerIdx = detectHeaderRowIndex_(displayRows);
-  var details = extractRangeColumnDetails_(
-    displayRows,
-    formulaRows,
-    headerIdx,
-    startCol1Based - 1,
-    Math.min(endCol1Based - 1, probeCols - 1)
-  );
-
-  return {
-    spreadsheetId: ss.getId(),
-    spreadsheetTitle: ss.getName(),
-    sheetName: sheet.getName(),
-    sheetLastRow: lastRow,
-    sheetLastColumn: sheet.getLastColumn(),
-    range: details.range,
-    headerRowIndex: details.headerRowIndex,
-    columns: details.columns,
-    rowCount: details.rowCount,
-    rows: details.rows,
-    analyzedAt: new Date().toISOString()
   };
 }
 
@@ -5253,6 +5240,714 @@ function promoteTransitoryToLive_(billingSs, body, auditMeta) {
   };
   if (warnAudit) result.auditWarning = warnAudit;
   return result;
+}
+
+/* ==================== ACCOUNT & BILLER MIGRATION (v2.8.0) ==================== */
+
+function isLegitimateUtilityAccountNo_(accountNo, txType, biller, rfpNo) {
+  var acc = cleanLegacyCell_(accountNo);
+  if (!acc) return false;
+  if (isLegacyErrorCell_(acc)) return false;
+  if (isLikelyNonSoaFeeRow_(acc, txType, biller, rfpNo || 'CHECK')) return false;
+  // Utility account / service IDs contain at least 4 digits (filters out free-text fee/memo labels)
+  var digitsOnly = acc.replace(/\D/g, '');
+  if (digitsOnly.length < 4) return false;
+  return true;
+}
+
+function normalizeAccountMigrationKey_(raw) {
+  return String(raw || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
+}
+
+function normalizeUtilityTypePowerWater_(rawType, rawGroup, rawBiller) {
+  var combined = [rawType, rawGroup, rawBiller].join(' ').toLowerCase();
+  if (/water|mwss|maynilad|manila water|primewater|hiyas|water district|bpw|waterworks/.test(combined)) {
+    return 'WATER';
+  }
+  if (/electric|power|meralco|streetlight|batelec|pelco|canoreco|veco|casureco|ileco|more power|celcor|sfelapco|presco|tarlac|pampanga rural|electricity/.test(combined)) {
+    return 'POWER';
+  }
+  var t = String(rawType || '').trim().toUpperCase();
+  if (t === 'ELECTRIC' || t === 'ELECTRICITY' || t === 'POWER') return 'POWER';
+  if (t === 'WATER') return 'WATER';
+  return t || 'POWER';
+}
+
+function parseBlockAndLot_(rawBlkLot) {
+  var s = String(rawBlkLot || '').trim();
+  if (!s || s === '0' || s === '-' || s.toLowerCase() === 'n/a') {
+    return { block: '', lot: '' };
+  }
+  var blkMatch = s.match(/b(?:lk|lock)?\.?\s*([a-z0-9-]+)/i);
+  var lotMatch = s.match(/l(?:ot)?\.?\s*([a-z0-9-]+)/i);
+  if (blkMatch || lotMatch) {
+    return {
+      block: blkMatch ? blkMatch[1].trim() : '',
+      lot: lotMatch ? lotMatch[1].trim() : ''
+    };
+  }
+  return { block: s, lot: '' };
+}
+
+function normalizeLegacyMonthDateIso_(raw, fallbackIso) {
+  var s = String(raw || '').trim();
+  if (!s || s === '-' || s === '0') return fallbackIso || '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  var d = new Date(s);
+  if (!isNaN(d.getTime()) && d.getFullYear() >= 2000 && d.getFullYear() <= 2099) {
+    return Utilities.formatDate(d, Session.getScriptTimeZone() || 'Asia/Manila', 'yyyy-MM-dd');
+  }
+  // Handle "Jul 2024" / "March 2025"
+  var myMatch = s.match(/^([A-Za-z]{3,9})\s+(\d{4})$/);
+  if (myMatch) {
+    var d2 = new Date(myMatch[1] + ' 1, ' + myMatch[2]);
+    if (!isNaN(d2.getTime())) {
+      return Utilities.formatDate(d2, Session.getScriptTimeZone() || 'Asia/Manila', 'yyyy-MM-dd');
+    }
+  }
+  return fallbackIso || '';
+}
+
+function makeBillerCode_(billerName) {
+  var clean = String(billerName || '').trim().toUpperCase().replace(/[^A-Z0-9\s]/g, ' ');
+  var words = clean.split(/\s+/).filter(function (w) {
+    return w && ['INC', 'CORP', 'CORPORATION', 'CO', 'THE', 'OF', 'AND'].indexOf(w) === -1;
+  });
+  if (words.length === 0) return 'BILLER';
+  if (words.length === 1) return words[0].slice(0, 10);
+  if (words[0].length <= 6 && words.length === 2) return (words[0] + '_' + words[1].slice(0, 4)).slice(0, 12);
+  var initials = words.map(function (w) { return w.charAt(0); }).join('');
+  return initials.length >= 3 ? initials.slice(0, 10) : (words[0].slice(0, 6) + initials).slice(0, 10);
+}
+
+function inferDefaultRfpFormat_(utilityType, smeGroup) {
+  var g = String(smeGroup || '').toLowerCase();
+  if (g.indexOf('streetlight') !== -1) return 'Streetlights';
+  if (utilityType === 'WATER') return 'Water';
+  return 'Electricity';
+}
+
+function readOptionalOperationalSheet_(ss, sheetName) {
+  try {
+    return readOperationalSheet_(ss, sheetName, 0, 0, 0, false);
+  } catch (err) {
+    return {
+      sheetName: sheetName,
+      missing: true,
+      headerRowIndex: 1,
+      headers: [],
+      totalRows: 0,
+      rows: []
+    };
+  }
+}
+
+/**
+ * STAGE 1 (READ-ONLY): Inspects POWER WATER BILLS (Database + RFP_Request) alongside
+ * Utility Bill V2027 (Migrated_Bills_2025, LUT_Sites, LUT_Dropdown, existing LUT_Billers/LUT_Accnts)
+ * and classifies every discovered account into 4 reconciliation buckets without writing anything.
+ */
+function inspectAccountMigration_(legacySs, billingSs) {
+  var dbSheet = findSheetFuzzy_(legacySs, ['Database', 'Data base', 'Data_base', 'DB']);
+  var rfpSheet = findSheetFuzzy_(legacySs, ['RFP_Request', 'RFP Request', 'RFP']);
+
+  // 1. Read LUT_Sites (SiteCode -> Developer) & LUT_Dropdown (Biller -> Suggested Pay Type)
+  var siteDevMap = {};
+  var sitesRes = readOptionalOperationalSheet_(billingSs, 'LUT_Sites');
+  for (var si = 0; si < sitesRes.rows.length; si++) {
+    var sr = sitesRes.rows[si].values || [];
+    var sCode = String(sr[0] || '').trim();
+    var sDev = String(sr[2] || '').trim();
+    if (sCode) siteDevMap[sCode.toLowerCase()] = sDev;
+  }
+
+  var dropdownPayMap = {};
+  var dropdownRawBillers = [];
+  var dropRes = readOptionalOperationalSheet_(billingSs, 'LUT_Dropdown');
+  for (var di = 0; di < dropRes.rows.length; di++) {
+    var dr = dropRes.rows[di].values || [];
+    var bName = String(dr[7] || '').trim(); // Col H
+    var pType = String(dr[8] || '').trim(); // Col I
+    if (bName) {
+      dropdownPayMap[bName.toLowerCase()] = pType;
+      dropdownRawBillers.push(bName);
+    }
+  }
+
+  var existingAccntsRes = readOptionalOperationalSheet_(billingSs, 'LUT_Accnts');
+  var existingBillersRes = readOptionalOperationalSheet_(billingSs, 'LUT_Billers');
+  var migratedRes = readOptionalOperationalSheet_(billingSs, MIGRATED_ARCHIVE_SHEET);
+
+  // 2. Read legacy Database (Cols A:O, Header Row 2 or detected)
+  var dbRecords = [];
+  var dbByKey = {};
+  var dbBySiteBiller = {};
+  if (dbSheet && dbSheet.getLastRow() >= 2) {
+    var dbCols = Math.min(dbSheet.getLastColumn(), 16);
+    var dbGrid = dbSheet.getRange(1, 1, dbSheet.getLastRow(), dbCols).getDisplayValues();
+    var dbHeaderIdx = 0;
+    for (var hi = 0; hi < Math.min(dbGrid.length, 5); hi++) {
+      var joined = dbGrid[hi].join(' ').toLowerCase();
+      if (joined.indexOf('service id') !== -1 || joined.indexOf('account') !== -1) {
+        dbHeaderIdx = hi;
+        break;
+      }
+    }
+    for (var r = dbHeaderIdx + 1; r < dbGrid.length; r++) {
+      var row = dbGrid[r];
+      var accNo = String(row[0] || '').trim();
+      var canNo = String(row[1] || '').trim();
+      if (!accNo && !canNo) continue;
+      if (accNo.toLowerCase() === 'service id no.') continue;
+      var companyName = String(row[2] || '').trim();
+      var rawType = String(row[3] || '').trim();
+      var site = String(row[4] || '').trim();
+      var serviceRate = String(row[5] || '').trim();
+      if (serviceRate === '0' || serviceRate === '-') serviceRate = '';
+      var smeType = String(row[6] || '').trim();
+      var provider = String(row[7] || '').trim();
+      var rawBlkLotStr = String(row[8] || '').trim();
+      var cleanLocation = (!rawBlkLotStr || rawBlkLotStr === '0' || rawBlkLotStr === '-' || rawBlkLotStr.toLowerCase() === 'n/a') ? '' : rawBlkLotStr;
+      var blkLot = parseBlockAndLot_(row[8]);
+      var serviceAddress = String(row[9] || '').trim();
+      var status0725 = String(row[10] || '').trim().toUpperCase() || 'ACTIVE';
+      var dateActive = normalizeLegacyMonthDateIso_(row[13], '2025-07-01');
+      var dateInactive = normalizeLegacyMonthDateIso_(row[14], '');
+      var devCode = normalizeLegacyDeveloperCode_(companyName) || (site ? (siteDevMap[site.toLowerCase()] || '') : '');
+      var utilType = normalizeUtilityTypePowerWater_(rawType, smeType, provider);
+
+      var rec = {
+        dbRowIndex: r + 1,
+        accountNo: accNo,
+        accountNoAlt: canNo === '0' || canNo === '-' ? '' : canNo,
+        developer: devCode,
+        utilityType: utilType,
+        site: site,
+        modifier: serviceRate,
+        group: smeType,
+        biller: provider,
+        block: blkLot.block,
+        lot: blkLot.lot,
+        location: cleanLocation,
+        usedFor: serviceAddress,
+        status: status0725,
+        dateActive: dateActive,
+        dateInactive: dateInactive
+      };
+      dbRecords.push(rec);
+      var kAcc = normalizeAccountMigrationKey_(accNo);
+      if (kAcc && !dbByKey[kAcc]) dbByKey[kAcc] = rec;
+      var kAlt = normalizeAccountMigrationKey_(rec.accountNoAlt);
+      if (kAlt && !dbByKey[kAlt]) dbByKey[kAlt] = rec;
+
+      var sbKey = (site.toLowerCase() + '||' + provider.toLowerCase());
+      if (site || provider) {
+        if (!dbBySiteBiller[sbKey]) dbBySiteBiller[sbKey] = [];
+        dbBySiteBiller[sbKey].push(rec);
+      }
+    }
+  }
+
+  // 3. Build verified SOA_BILL account set from Migrated_Bills_2025 (already cleaned by RFP_Request migration)
+  var migratedLegitSet = {};
+  var migratedMetaByKey = {};
+  if (migratedRes && migratedRes.rows.length > 0) {
+    var mHMap0 = {};
+    for (var mc0 = 0; mc0 < migratedRes.headers.length; mc0++) {
+      var mn0 = String(migratedRes.headers[mc0] || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (mn0 && mHMap0[mn0] === undefined) mHMap0[mn0] = mc0;
+    }
+    var mIdxAcc0 = mHMap0.accountno !== undefined ? mHMap0.accountno : 5;
+    var mIdxBiller0 = mHMap0.biller !== undefined ? mHMap0.biller : 7;
+    var mIdxSite0 = mHMap0.site !== undefined ? mHMap0.site : 8;
+    var mIdxDev0 = mHMap0.developer !== undefined ? mHMap0.developer : 9;
+    var mIdxKind0 = mHMap0.recordkind !== undefined ? mHMap0.recordkind : 2;
+    var mIdxTx0 = mHMap0.transactiontype !== undefined ? mHMap0.transactiontype : (mHMap0.type !== undefined ? mHMap0.type : 6);
+    for (var mr0 = 0; mr0 < migratedRes.rows.length; mr0++) {
+      var mv0 = migratedRes.rows[mr0].values || [];
+      var mKind = String(mv0[mIdxKind0] || '').trim().toUpperCase();
+      if (mKind && mKind !== 'SOA_BILL') continue;
+      var mAcc0 = cleanLegacyCell_(mv0[mIdxAcc0]);
+      var mBiller0 = cleanLegacyCell_(mv0[mIdxBiller0]);
+      var mTx0 = cleanLegacyCell_(mv0[mIdxTx0]);
+      if (!isLegitimateUtilityAccountNo_(mAcc0, mTx0, mBiller0, 'MIG')) continue;
+      var mk0 = normalizeAccountMigrationKey_(mAcc0);
+      if (!mk0) continue;
+      migratedLegitSet[mk0] = true;
+      if (!migratedMetaByKey[mk0]) {
+        migratedMetaByKey[mk0] = {
+          biller: mBiller0,
+          site: cleanLegacyCell_(mv0[mIdxSite0]),
+          developer: cleanLegacyCell_(mv0[mIdxDev0])
+        };
+      }
+    }
+  }
+
+  // 4. Read legacy RFP_Request working accounts (strictly filtering out non-SOA fees & non-account text via RFP_Request migration rules)
+  var rfpAccountsMap = {};
+  var filteredNonAccountCount = 0;
+  var filteredNonAccountSamples = [];
+  var filteredSampleSeen = {};
+  if (rfpSheet && rfpSheet.getLastRow() >= 2) {
+    var rCols = Math.min(rfpSheet.getLastColumn(), 24);
+    var rGrid = rfpSheet.getRange(1, 1, rfpSheet.getLastRow(), rCols).getDisplayValues();
+    var rHeaders = rGrid[0] || [];
+    var rHMap = {};
+    for (var hc = 0; hc < rHeaders.length; hc++) {
+      var hNorm = String(rHeaders[hc] || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (hNorm && rHMap[hNorm] === undefined) rHMap[hNorm] = hc;
+    }
+    var idxAcc = rHMap.accountnumber !== undefined ? rHMap.accountnumber : (rHMap.accountno !== undefined ? rHMap.accountno : 0);
+    var idxYear = rHMap.year !== undefined ? rHMap.year : 1;
+    var idxMonth = rHMap.month !== undefined ? rHMap.month : 2;
+    var idxBiller = rHMap.biller !== undefined ? rHMap.biller : (rHMap.payee !== undefined ? rHMap.payee : 3);
+    var idxStatus = rHMap.accountstatus !== undefined ? rHMap.accountstatus : 4;
+    var idxSite = rHMap.site !== undefined ? rHMap.site : 5;
+    var idxDev = rHMap.developer !== undefined ? rHMap.developer : 6;
+    var idxType = rHMap.type !== undefined ? rHMap.type : 7;
+    var idxTx = rHMap.transactiontype !== undefined ? rHMap.transactiontype : idxType;
+    var idxPay = rHMap.paytype !== undefined ? rHMap.paytype : 15;
+    var idxRfpNo = rHMap.rfpno !== undefined ? rHMap.rfpno : 16;
+    var idxRfpDate = rHMap.rfpdate !== undefined ? rHMap.rfpdate : 17;
+    var idxCancel = rHMap.rfpcancel !== undefined ? rHMap.rfpcancel : 20;
+
+    for (var rr = 1; rr < rGrid.length; rr++) {
+      var rv = rGrid[rr];
+      var rAccRaw = String(rv[idxAcc] || '').trim();
+      if (!rAccRaw) continue;
+      if (String(rv[idxCancel] || '').trim().toLowerCase().indexOf('cancel') !== -1) continue;
+      var rBiller = cleanLegacyCell_(rv[idxBiller]);
+      var rGroup = cleanLegacyCell_(rv[idxType]);
+      var rTx = cleanLegacyCell_(rv[idxTx]);
+      var rNo = cleanLegacyCell_(rv[idxRfpNo]);
+      if (!isLegitimateUtilityAccountNo_(rAccRaw, rTx, rBiller, rNo)) {
+        filteredNonAccountCount += 1;
+        if (!filteredSampleSeen[rAccRaw] && filteredNonAccountSamples.length < 15) {
+          filteredSampleSeen[rAccRaw] = true;
+          filteredNonAccountSamples.push(rAccRaw);
+        }
+        continue;
+      }
+      var rAcc = cleanLegacyCell_(rAccRaw);
+      var rk = normalizeAccountMigrationKey_(rAcc);
+      if (!rk) continue;
+      var rSite = cleanLegacyCell_(rv[idxSite]);
+      var rDev = normalizeLegacyDeveloperCode_(rv[idxDev]) || (rSite ? (siteDevMap[rSite.toLowerCase()] || '') : '');
+      var rStat = cleanLegacyCell_(rv[idxStatus]).toUpperCase();
+      var rPay = cleanLegacyCell_(rv[idxPay]);
+      var rDate = normalizeLegacyMonthDateIso_(rv[idxRfpDate], '');
+      var rPeriod = [cleanLegacyCell_(rv[idxMonth]), cleanLegacyCell_(rv[idxYear])].filter(Boolean).join(' ');
+      var migMeta = migratedMetaByKey[rk];
+      if (!rBiller && migMeta && migMeta.biller) rBiller = migMeta.biller;
+      if (!rSite && migMeta && migMeta.site) rSite = migMeta.site;
+      if (!rDev && migMeta && migMeta.developer) rDev = migMeta.developer;
+
+      if (!rfpAccountsMap[rk]) {
+        rfpAccountsMap[rk] = {
+          accountNo: rAcc,
+          biller: rBiller,
+          site: rSite,
+          developer: rDev,
+          group: rGroup,
+          status: rStat || 'ACTIVE',
+          payType: rPay,
+          rfpCount: 1,
+          latestRfpNo: rNo,
+          latestRfpDate: rDate,
+          latestPeriod: rPeriod,
+          verifiedInMigratedSoa: Boolean(migratedLegitSet[rk]),
+          source: 'RFP_Request'
+        };
+      } else {
+        var existing = rfpAccountsMap[rk];
+        existing.rfpCount += 1;
+        if (rBiller && !existing.biller) existing.biller = rBiller;
+        if (rSite) existing.site = rSite;
+        if (rDev) existing.developer = rDev;
+        if (rGroup) existing.group = rGroup;
+        if (rStat) existing.status = rStat;
+        if (rDate && (!existing.latestRfpDate || rDate >= existing.latestRfpDate)) {
+          existing.latestRfpDate = rDate;
+          if (rNo) existing.latestRfpNo = rNo;
+          if (rPeriod) existing.latestPeriod = rPeriod;
+        }
+      }
+    }
+  }
+
+  // 4. Classify into 3 Account Buckets + 1 Biller Normalization Bucket
+  var matchedWorking = [];
+  var databaseOnlyHistorical = [];
+  var rfpOnlyCandidates = [];
+  var matchedDbKeys = {};
+  var rawBillerStats = {};
+
+  function trackBiller_(rawName, utilType, smeGroup) {
+    var clean = String(rawName || '').trim();
+    if (!clean || clean === '-' || clean === '0') return;
+    var norm = clean.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (!norm) return;
+    if (!rawBillerStats[norm]) {
+      rawBillerStats[norm] = {
+        normKey: norm,
+        canonicalName: clean,
+        aliases: [clean],
+        utilityType: utilType || 'POWER',
+        defaultPayType: dropdownPayMap[clean.toLowerCase()] || '',
+        defaultRfpFormat: inferDefaultRfpFormat_(utilType || 'POWER', smeGroup || ''),
+        accountCount: 1
+      };
+    } else {
+      var st = rawBillerStats[norm];
+      st.accountCount += 1;
+      if (st.aliases.indexOf(clean) === -1) st.aliases.push(clean);
+      if (!st.defaultPayType && dropdownPayMap[clean.toLowerCase()]) {
+        st.defaultPayType = dropdownPayMap[clean.toLowerCase()];
+      }
+      // Prefer mixed/proper-cased name over ALL CAPS
+      if (st.canonicalName === st.canonicalName.toUpperCase() && clean !== clean.toUpperCase()) {
+        st.canonicalName = clean;
+      }
+    }
+  }
+
+  for (var di2 = 0; di2 < dropdownRawBillers.length; di2++) {
+    var dB = dropdownRawBillers[di2];
+    trackBiller_(dB, normalizeUtilityTypePowerWater_('', '', dB), '');
+    // Adjust seeded count back by 1 so accountCount reflects actual accounts
+    var dNorm = dB.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (rawBillerStats[dNorm]) rawBillerStats[dNorm].accountCount = Math.max(0, rawBillerStats[dNorm].accountCount - 1);
+  }
+
+  for (var i = 0; i < dbRecords.length; i++) {
+    var dbRec = dbRecords[i];
+    var k1 = normalizeAccountMigrationKey_(dbRec.accountNo);
+    var k2 = normalizeAccountMigrationKey_(dbRec.accountNoAlt);
+    var rfpMatch = (k1 && rfpAccountsMap[k1]) || (k2 && rfpAccountsMap[k2]) || null;
+
+    if (rfpMatch) {
+      if (k1) matchedDbKeys[k1] = true;
+      if (k2) matchedDbKeys[k2] = true;
+      var mKey = normalizeAccountMigrationKey_(rfpMatch.accountNo);
+      matchedDbKeys[mKey] = true;
+
+      var mergedBiller = dbRec.biller || rfpMatch.biller;
+      var mergedSite = rfpMatch.site || dbRec.site;
+      var mergedDev = rfpMatch.developer || dbRec.developer;
+      var mergedGroup = rfpMatch.group || dbRec.group;
+      var mergedUtil = normalizeUtilityTypePowerWater_(dbRec.utilityType, mergedGroup, mergedBiller);
+      var hasConflict = (dbRec.status !== 'ACTIVE' && rfpMatch.status === 'ACTIVE');
+
+      trackBiller_(mergedBiller, mergedUtil, mergedGroup);
+      matchedWorking.push({
+        dbRowIndex: dbRec.dbRowIndex,
+        accountNo: dbRec.accountNo,
+        accountNoAlt: dbRec.accountNoAlt,
+        utilityType: mergedUtil,
+        group: mergedGroup,
+        site: mergedSite,
+        developer: mergedDev,
+        block: dbRec.block,
+        lot: dbRec.lot,
+        location: dbRec.location,
+        biller: mergedBiller,
+        modifier: dbRec.modifier,
+        usedFor: dbRec.usedFor,
+        dbStatus: dbRec.status,
+        rfpStatus: rfpMatch.status,
+        resolvedStatus: rfpMatch.status || dbRec.status,
+        dateActive: dbRec.dateActive,
+        dateInactive: dbRec.dateInactive,
+        rfpCount: rfpMatch.rfpCount,
+        latestRfpNo: rfpMatch.latestRfpNo,
+        latestRfpDate: rfpMatch.latestRfpDate,
+        hasStatusConflict: hasConflict
+      });
+    } else {
+      trackBiller_(dbRec.biller, dbRec.utilityType, dbRec.group);
+      databaseOnlyHistorical.push({
+        dbRowIndex: dbRec.dbRowIndex,
+        accountNo: dbRec.accountNo,
+        accountNoAlt: dbRec.accountNoAlt,
+        utilityType: dbRec.utilityType,
+        group: dbRec.group,
+        site: dbRec.site,
+        developer: dbRec.developer,
+        block: dbRec.block,
+        lot: dbRec.lot,
+        location: dbRec.location,
+        biller: dbRec.biller,
+        modifier: dbRec.modifier,
+        usedFor: dbRec.usedFor,
+        status: dbRec.status,
+        dateActive: dbRec.dateActive,
+        dateInactive: dbRec.dateInactive
+      });
+    }
+  }
+
+  var rfpKeys = Object.keys(rfpAccountsMap);
+  for (var ri = 0; ri < rfpKeys.length; ri++) {
+    var rk2 = rfpKeys[ri];
+    if (matchedDbKeys[rk2]) continue;
+    var ro = rfpAccountsMap[rk2];
+    var roUtil = normalizeUtilityTypePowerWater_('', ro.group, ro.biller);
+    trackBiller_(ro.biller, roUtil, ro.group);
+
+    // Suggest Database-Only accounts sharing the same Site + Biller as possible rename targets
+    var sbKey2 = (ro.site.toLowerCase() + '||' + ro.biller.toLowerCase());
+    var suggestions = [];
+    var candidates = dbBySiteBiller[sbKey2] || [];
+    for (var ci = 0; ci < candidates.length && suggestions.length < 5; ci++) {
+      var cand = candidates[ci];
+      var ck = normalizeAccountMigrationKey_(cand.accountNo);
+      if (!matchedDbKeys[ck]) {
+        suggestions.push({
+          dbRowIndex: cand.dbRowIndex,
+          accountNo: cand.accountNo,
+          accountNoAlt: cand.accountNoAlt,
+          usedFor: cand.usedFor,
+          status: cand.status
+        });
+      }
+    }
+
+    rfpOnlyCandidates.push({
+      accountNo: ro.accountNo,
+      utilityType: roUtil,
+      group: ro.group,
+      site: ro.site,
+      developer: ro.developer,
+      biller: ro.biller,
+      status: ro.status || 'ACTIVE',
+      rfpCount: ro.rfpCount,
+      latestRfpNo: ro.latestRfpNo,
+      latestRfpDate: ro.latestRfpDate,
+      latestPeriod: ro.latestPeriod,
+      verifiedInMigratedSoa: Boolean(ro.verifiedInMigratedSoa),
+      suggestedMatches: suggestions
+    });
+  }
+
+  var billerList = Object.keys(rawBillerStats).map(function (bk, idx) {
+    var st = rawBillerStats[bk];
+    return {
+      billerId: 'BIL-' + ('000' + (idx + 1)).slice(-3),
+      billerCode: makeBillerCode_(st.canonicalName),
+      billerName: st.canonicalName,
+      legalPayeeName: '',
+      utilityType: st.utilityType,
+      defaultPayType: st.defaultPayType || (st.utilityType === 'WATER' ? 'Online' : 'Cheque'),
+      defaultRfpFormat: st.defaultRfpFormat,
+      aliases: st.aliases,
+      accountCount: st.accountCount
+    };
+  }).sort(function (a, b) {
+    return b.accountCount - a.accountCount || a.billerName.localeCompare(b.billerName);
+  });
+
+  // Re-number billerId sequentially after sorting
+  for (var bi = 0; bi < billerList.length; bi++) {
+    billerList[bi].billerId = 'BIL-' + ('000' + (bi + 1)).slice(-3);
+  }
+
+  return {
+    inspectedAt: new Date().toISOString(),
+    existingCounts: {
+      lutAccnts: existingAccntsRes.rows.length,
+      lutBillers: existingBillersRes.rows.length
+    },
+    counts: {
+      databaseTotal: dbRecords.length,
+      rfpDistinctTotal: rfpKeys.length,
+      matchedWorking: matchedWorking.length,
+      rfpOnlyCandidates: rfpOnlyCandidates.length,
+      databaseOnlyHistorical: databaseOnlyHistorical.length,
+      billerCandidates: billerList.length,
+      filteredNonAccountCount: filteredNonAccountCount
+    },
+    filteredNonAccountSamples: filteredNonAccountSamples,
+    matchedWorking: matchedWorking,
+    rfpOnlyCandidates: rfpOnlyCandidates,
+    databaseOnlyHistorical: databaseOnlyHistorical,
+    billerCandidates: billerList
+  };
+}
+
+/**
+ * STAGE 3 (DRY-RUN STAGING ONLY): Writes proposed LUT_Billers, LUT_Accnts, LUT_AccntUsage,
+ * and LUT_AccntStatus rows into isolated _Stage_LUT_* tabs without touching any live tab.
+ */
+function stageAccountMigration_(billingSs, body, auditMeta) {
+  var billerRows = Array.isArray(body.billerRows) ? body.billerRows : [];
+  var accountRows = Array.isArray(body.accountRows) ? body.accountRows : [];
+  var usageRows = Array.isArray(body.usageRows) ? body.usageRows : [];
+  var statusRows = Array.isArray(body.statusRows) ? body.statusRows : [];
+
+  function writeStageTab_(tabName, headers, rowObjects) {
+    var sheet = findSheetCaseInsensitive_(billingSs, tabName);
+    if (!sheet) {
+      sheet = billingSs.insertSheet(tabName);
+    } else {
+      sheet.clearContents();
+    }
+    var matrix = [headers];
+    for (var i = 0; i < rowObjects.length; i++) {
+      var obj = rowObjects[i] || {};
+      var rowArr = headers.map(function (h) {
+        return obj[h] !== undefined && obj[h] !== null ? String(obj[h]) : '';
+      });
+      matrix.push(rowArr);
+    }
+    sheet.getRange(1, 1, matrix.length, headers.length).setValues(matrix);
+    sheet.setFrozenRows(1);
+    return rowObjects.length;
+  }
+
+  var stagedBillers = writeStageTab_(ACCOUNT_MIGRATION_STAGE_TABS.billers, LUT_BILLERS_HEADERS, billerRows);
+  var stagedAccounts = writeStageTab_(ACCOUNT_MIGRATION_STAGE_TABS.accounts, LUT_ACCNTS_HEADERS, accountRows);
+  var stagedUsage = writeStageTab_(ACCOUNT_MIGRATION_STAGE_TABS.usage, LUT_ACCNT_USAGE_HEADERS, usageRows);
+  var stagedStatus = writeStageTab_(ACCOUNT_MIGRATION_STAGE_TABS.status, LUT_ACCNT_STATUS_HEADERS, statusRows);
+  SpreadsheetApp.flush();
+
+  return {
+    staged: true,
+    stagedAt: new Date().toISOString(),
+    tabs: ACCOUNT_MIGRATION_STAGE_TABS,
+    counts: {
+      billers: stagedBillers,
+      accounts: stagedAccounts,
+      usage: stagedUsage,
+      status: stagedStatus
+    }
+  };
+}
+
+/**
+ * STAGE 4 (ATOMIC COMMIT): Copies staged _Stage_LUT_* rows into live LUT_Billers, LUT_Accnts,
+ * LUT_AccntUsage, and LUT_AccntStatus, auto-creating LUT_Billers and safely appending trailing
+ * columns (AccntID, Remarks, User) to LUT_AccntStatus if needed.
+ */
+function commitAccountMigration_(billingSs, body, auditMeta) {
+  var clearStageAfter = body.clearStageAfter !== false;
+  var overwriteExisting = Boolean(body.overwriteExisting);
+
+  function readStageTab_(tabName) {
+    var st = findSheetCaseInsensitive_(billingSs, tabName);
+    if (!st || st.getLastRow() < 2) return { headers: [], rows: [] };
+    var vals = st.getRange(1, 1, st.getLastRow(), st.getLastColumn()).getDisplayValues();
+    return { headers: vals[0], rows: vals.slice(1) };
+  }
+
+  var stBillers = readStageTab_(ACCOUNT_MIGRATION_STAGE_TABS.billers);
+  var stAccnts = readStageTab_(ACCOUNT_MIGRATION_STAGE_TABS.accounts);
+  var stUsage = readStageTab_(ACCOUNT_MIGRATION_STAGE_TABS.usage);
+  var stStatus = readStageTab_(ACCOUNT_MIGRATION_STAGE_TABS.status);
+
+  if (stAccnts.rows.length === 0 && stBillers.rows.length === 0) {
+    throw new Error('No staged Account or Biller rows found. Please run Stage 3 (Dry-Run Staging) first.');
+  }
+
+  function commitIntoTarget_(targetName, defaultHeaders, stageData) {
+    if (stageData.rows.length === 0) return 0;
+    var target = findSheetCaseInsensitive_(billingSs, targetName);
+    if (!target) {
+      target = billingSs.insertSheet(targetName);
+      target.getRange(1, 1, 1, defaultHeaders.length).setValues([defaultHeaders]);
+      target.setFrozenRows(1);
+    } else if (target.getLastRow() === 0) {
+      target.getRange(1, 1, 1, defaultHeaders.length).setValues([defaultHeaders]);
+      target.setFrozenRows(1);
+    } else {
+      // Non-destructively append any missing trailing headers (e.g., AccntID, Remarks, User on LUT_AccntStatus)
+      syncMissingHeaders_(target, 1, defaultHeaders);
+    }
+
+    var liveHeaders = target.getRange(1, 1, 1, target.getLastColumn()).getDisplayValues()[0];
+    var stageColIdx = {};
+    for (var sc = 0; sc < stageData.headers.length; sc++) {
+      stageColIdx[String(stageData.headers[sc] || '').trim().toLowerCase()] = sc;
+    }
+
+    if (overwriteExisting && target.getLastRow() > 1) {
+      target.getRange(2, 1, target.getLastRow() - 1, target.getLastColumn()).clearContent();
+    }
+
+    var outMatrix = [];
+    for (var r = 0; r < stageData.rows.length; r++) {
+      var sRow = stageData.rows[r];
+      var mapped = liveHeaders.map(function (lh) {
+        var idx = stageColIdx[String(lh || '').trim().toLowerCase()];
+        return idx !== undefined ? sRow[idx] : '';
+      });
+      outMatrix.push(mapped);
+    }
+
+    var startRow = overwriteExisting ? 2 : Math.max(2, target.getLastRow() + 1);
+    target.getRange(startRow, 1, outMatrix.length, liveHeaders.length).setValues(outMatrix);
+    invalidateCachedTabPayload_(billingSs.getId(), targetName);
+    return outMatrix.length;
+  }
+
+  var committedBillers = commitIntoTarget_('LUT_Billers', LUT_BILLERS_HEADERS, stBillers);
+  var committedAccounts = commitIntoTarget_('LUT_Accnts', LUT_ACCNTS_HEADERS, stAccnts);
+  var committedUsage = commitIntoTarget_('LUT_AccntUsage', LUT_ACCNT_USAGE_HEADERS, stUsage);
+  var committedStatus = commitIntoTarget_('LUT_AccntStatus', LUT_ACCNT_STATUS_HEADERS, stStatus);
+
+  if (clearStageAfter) {
+    clearAccountMigrationStage_(billingSs, auditMeta);
+  }
+  SpreadsheetApp.flush();
+
+  var warnAudit = appendAuditLogsSafe_([
+    buildAuditEntry_({
+      auditMeta: auditMeta || {},
+      dbScope: 'billing_db',
+      sheetName: 'LUT_Accnts',
+      actionType: 'BATCH_CREATE',
+      recordKey: 'ACCOUNT_MIGRATION',
+      targetRowIndex: 2,
+      summary: 'Committed Account & Biller migration (LUT_Billers: ' + committedBillers +
+        ', LUT_Accnts: ' + committedAccounts +
+        ', LUT_AccntUsage: ' + committedUsage +
+        ', LUT_AccntStatus: ' + committedStatus + ').',
+      beforeObj: null,
+      afterObj: {
+        billers: committedBillers,
+        accounts: committedAccounts,
+        usage: committedUsage,
+        status: committedStatus
+      }
+    })
+  ]);
+
+  var out = {
+    committed: true,
+    committedAt: new Date().toISOString(),
+    counts: {
+      billers: committedBillers,
+      accounts: committedAccounts,
+      usage: committedUsage,
+      status: committedStatus
+    }
+  };
+  if (warnAudit) out.auditWarning = warnAudit;
+  return out;
+}
+
+function clearAccountMigrationStage_(billingSs, auditMeta) {
+  var removed = [];
+  var keys = Object.keys(ACCOUNT_MIGRATION_STAGE_TABS);
+  for (var i = 0; i < keys.length; i++) {
+    var name = ACCOUNT_MIGRATION_STAGE_TABS[keys[i]];
+    var sh = findSheetCaseInsensitive_(billingSs, name);
+    if (sh) {
+      billingSs.deleteSheet(sh);
+      removed.push(name);
+    }
+  }
+  return { cleared: true, removedTabs: removed };
 }
 
 function jsonResponse_(payload) {

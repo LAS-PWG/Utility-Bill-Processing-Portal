@@ -120,13 +120,10 @@ export function isValidStoredHash(value: string): boolean {
 }
 
 /**
- * TEMPORARY TESTING OVERRIDE:
- * Set to 'testing' (min 4 chars) for faster testing.
- * STANDING REMINDER: Whenever the user says "remove temporary and placeholder",
- * explicitly prompt to switch PASSWORD_POLICY_MODE back to 'strict' (8+ chars,
- * uppercase, lowercase, number, and symbol).
+ * Production Password Policy:
+ * 'strict' enforces 8+ characters with uppercase, lowercase, number, and symbol.
  */
-export const PASSWORD_POLICY_MODE: 'testing' | 'strict' = 'testing';
+export const PASSWORD_POLICY_MODE: 'testing' | 'strict' = 'strict';
 
 export interface PasswordValidationResult {
   valid: boolean;

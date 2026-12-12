@@ -827,7 +827,7 @@ export function OnlinePaymentWorkbench({
   };
 
   return (
-    <main className="mx-auto flex max-w-[1600px] flex-col px-4 py-4 lg:h-[calc(100vh-4rem)] lg:px-6">
+    <main className="mx-auto flex max-w-[1680px] flex-col px-4 py-4 lg:h-[calc(100vh-4rem)] lg:px-6">
       {/* Compact Header Toolbar */}
       <header className="flex flex-col justify-between gap-3 border-b border-slate-200 pb-3.5 md:flex-row md:items-center shrink-0">
         <div className="min-w-0">
@@ -930,7 +930,7 @@ export function OnlinePaymentWorkbench({
         className={`mt-3.5 grid min-h-0 flex-1 grid-cols-1 gap-4 ${
           isLeftPaneCollapsed
             ? ''
-            : 'lg:grid-cols-[410px_minmax(0,1fr)] xl:grid-cols-[440px_minmax(0,1fr)]'
+            : 'lg:grid-cols-[440px_minmax(0,1fr)] xl:grid-cols-[480px_minmax(0,1fr)]'
         }`}
       >
         {/* LEFT PANE: UN-RFP'D SOAS WITH SUGGESTED PAY TYPE & MULTI-SELECT ADD */}
@@ -1079,7 +1079,7 @@ export function OnlinePaymentWorkbench({
               className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap shrink-0 tabular-nums"
             >
               <Plus className="h-3.5 w-3.5" />
-              Add Selected ({selectedVisibleRecords.length})
+              Send to Online Pay ({selectedVisibleRecords.length})
             </button>
           </div>
 
@@ -1234,7 +1234,7 @@ export function OnlinePaymentWorkbench({
                             className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 transition-colors hover:border-slate-500 hover:text-slate-900 whitespace-nowrap shrink-0"
                           >
                             <Eye className="h-3 w-3" />
-                            Inspect / Override
+                            Review &amp; Edit
                           </button>
 
                           {record.isInOnlinePayment ? (
@@ -1618,7 +1618,7 @@ export function OnlinePaymentWorkbench({
                                   className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:border-amber-500 hover:text-amber-800"
                                 >
                                   <ArrowRightLeft className="h-3 w-3" />
-                                  To Cheque
+                                  Switch to Cheque
                                 </button>
                               )}
                             <button

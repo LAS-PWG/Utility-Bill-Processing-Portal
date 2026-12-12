@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   ArrowRightLeft,
@@ -18,10 +18,6 @@ import {
   Trash2,
   Users,
 } from 'lucide-react';
-import appsScriptSource from '../../scripts/google-apps-script/Code.gs?raw';
-import appsScriptReadme from '../../scripts/google-apps-script/README.md?raw';
-import sheetsDbScriptSource from '../../scripts/sheets-db.mjs?raw';
-import hashPasswordScriptSource from '../../scripts/hash-password.mjs?raw';
 import {
   ACCESS_LEVELS,
   ACCESS_LEVEL_BY_KEY,
@@ -41,52 +37,29 @@ import {
 } from '../types/portal';
 import { DatabaseConfig } from '../services/sheetsDatabase';
 import { hashPassword } from '../utils/crypto';
+import { AccountMigrationPanel } from './AccountMigrationPanel';
 import { LegacyMigrationPanel } from './LegacyMigrationPanel';
-import { OperationalSheetInspector } from './OperationalSheetInspector';
 import { PasswordResetModal } from './PasswordResetModal';
 import { UserEditorModal } from './UserEditorModal';
 
 export type AdminTab = 'users' | 'defaults' | 'migration' | 'workbooks' | 'scripts';
 
-type ScriptTabKey = 'apps_script' | 'sheets_cli' | 'hash_cli' | 'setup_guide';
+type ScriptTabKey = 'apps_script' | 'setup_guide';
 
-const APPS_SCRIPT_VERSION =
-  appsScriptSource.match(/version:\s*'([^']+)'/)?.[1] || '2.7.0';
-
-const BUNDLED_SCRIPTS: Array<{
+const SCRIPT_DEFINITIONS: Array<{
   key: ScriptTabKey;
   label: string;
   filename: string;
   path: string;
   description: string;
-  content: string;
 }> = [
   {
     key: 'apps_script',
-    label: `Code.gs (v${APPS_SCRIPT_VERSION})`,
+    label: 'Code.gs (Unified Bridge)',
     filename: 'Code.gs',
     path: 'scripts/google-apps-script/Code.gs',
     description:
-      'Unified Apps Script Web App strictly isolating User DB (1Wxh...YaY), Operational Billing DB (1gcA...swc), and Dedicated Change Log DB (1Dz-...MxY), including Legacy 2026 Migration, Transitory Cutover Sandbox, Permanent Live Promotion, and Formula-Safe Test Data Wipe.',
-    content: appsScriptSource,
-  },
-  {
-    key: 'sheets_cli',
-    label: 'sheets-db.mjs',
-    filename: 'sheets-db.mjs',
-    path: 'scripts/sheets-db.mjs',
-    description:
-      'Node.js CLI script to inspect, initialize, read, and write the User DB spreadsheet using Google Sheets API v4.',
-    content: sheetsDbScriptSource,
-  },
-  {
-    key: 'hash_cli',
-    label: 'hash-password.mjs',
-    filename: 'hash-password.mjs',
-    path: 'scripts/hash-password.mjs',
-    description:
-      'Standalone PBKDF2-SHA256 password hash and verification CLI matching the portal crypto module.',
-    content: hashPasswordScriptSource,
+      'Unified Apps Script Web App strictly isolating User DB (1Wxh...YaY), Operational Billing DB (1gcA...swc), and Dedicated Change Log DB (1Dz-...MxY). Loaded on demand to keep Admin Console fast.',
   },
   {
     key: 'setup_guide',
@@ -95,7 +68,6 @@ const BUNDLED_SCRIPTS: Array<{
     path: 'scripts/google-apps-script/README.md',
     description:
       'Step-by-step instructions to publish Code.gs and connect it to GitHub Pages.',
-    content: appsScriptReadme,
   },
 ];
 
@@ -139,7 +111,7 @@ const ADMIN_NAV_GROUPS: AdminNavSection[] = [
       {
         key: 'workbooks',
         label: 'Workbooks & Health',
-        subtitle: 'User DB & operational inspector',
+        subtitle: 'User DB schema & connection status',
         icon: Database,
       },
     ],
@@ -150,7 +122,7 @@ const ADMIN_NAV_GROUPS: AdminNavSection[] = [
       {
         key: 'scripts',
         label: 'Scripts & Tools',
-        subtitle: `Code.gs v${APPS_SCRIPT_VERSION} & hash utility`,
+        subtitle: 'Code.gs bridge & hash utility',
         icon: Code2,
       },
     ],
@@ -224,6 +196,38 @@ export function AdminDashboard({
   // Draft state for Access Level Default Modules Matrix
   const [draftDefaults, setDraftDefaults] = useState<AccessLevelDefaultsMap>(defaultsMap);
   const [defaultsDirty, setDefaultsDirty] = useState(false);
+
+  // Lazy-loaded raw script contents (loaded only when user opens Scripts & Tools)
+  const [loadedScripts, setLoadedScripts] = useState<Partial<Record<ScriptTabKey, string>>>({});
+  const [isLoadingScript, setIsLoadingScript] = useState(false);
+
+  useEffect(() => {
+    if (activeTab !== 'scripts') return;
+    if (loadedScripts[activeScriptKey] !== undefined) return;
+    let cancelled = false;
+    setIsLoadingScript(true);
+    const loader =
+      activeScriptKey === 'apps_script'
+        ? import('../../scripts/google-apps-script/Code.gs?raw')
+        : import('../../scripts/google-apps-script/README.md?raw');
+    loader
+      .then((mod) => {
+        if (!cancelled) {
+          setLoadedScripts((prev) => ({ ...prev, [activeScriptKey]: mod.default }));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingScript(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, activeScriptKey, loadedScripts]);
+
+  const appsScriptVersion = useMemo(() => {
+    const src = loadedScripts.apps_script || '';
+    return src.match(/version:\s*'([^']+)'/)?.[1] || '2.8.6';
+  }, [loadedScripts.apps_script]);
 
   // Standalone PBKDF2 Hash Generator in Scripts & Tools
   const [plainInput, setPlainInput] = useState('');
@@ -367,11 +371,13 @@ export function AdminDashboard({
   };
 
   const selectedScript =
-    BUNDLED_SCRIPTS.find((s) => s.key === activeScriptKey) || BUNDLED_SCRIPTS[0];
+    SCRIPT_DEFINITIONS.find((s) => s.key === activeScriptKey) || SCRIPT_DEFINITIONS[0];
+  const selectedScriptContent = loadedScripts[selectedScript.key] || '';
 
   const handleCopyScript = async () => {
+    if (!selectedScriptContent) return;
     try {
-      await navigator.clipboard.writeText(selectedScript.content);
+      await navigator.clipboard.writeText(selectedScriptContent);
       setCopiedScriptKey(selectedScript.key);
       setTimeout(() => setCopiedScriptKey(null), 1800);
     } catch {
@@ -380,7 +386,8 @@ export function AdminDashboard({
   };
 
   const handleDownloadScript = () => {
-    const blob = new Blob([selectedScript.content], { type: 'text/plain;charset=utf-8' });
+    if (!selectedScriptContent) return;
+    const blob = new Blob([selectedScriptContent], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
@@ -408,11 +415,11 @@ export function AdminDashboard({
     workbooks: {
       title: 'Workbooks & Health',
       subtitle:
-        'Verify User DB schema configuration and inspect live tabs across the Operational Billing workbook.',
+        'Verify User DB schema configuration and live spreadsheet connectivity.',
     },
     scripts: {
       title: 'Scripts & Developer Tools',
-      subtitle: `Copy or download unified Code.gs v${APPS_SCRIPT_VERSION}, CLI utilities, and generate PBKDF2-SHA256 hashes.`,
+      subtitle: `Copy or download unified Code.gs v${appsScriptVersion} and generate PBKDF2-SHA256 hashes.`,
     },
   };
 
@@ -971,6 +978,11 @@ export function AdminDashboard({
           {/* SECTION 3: Migration & Cleanup */}
           {activeTab === 'migration' && (
             <section className="space-y-6">
+              <AccountMigrationPanel
+                currentUser={currentUser}
+                dbConfig={dbConfig}
+                onCommitted={onRefresh}
+              />
               <LegacyMigrationPanel
                 currentUser={currentUser}
                 dbConfig={dbConfig}
@@ -1051,13 +1063,6 @@ export function AdminDashboard({
               </div>
 
               {/* Operational Billing Spreadsheet Inspector */}
-              <OperationalSheetInspector
-                portalAppsScriptUrl={dbConfig.appsScriptUrl}
-                googleConnected={googleConnected}
-                googleAccountEmail={googleAccountEmail}
-                isConnectingGoogle={isConnectingGoogle}
-                onConnectGoogleReadOnly={onConnectGoogleReadOnly}
-              />
             </section>
           )}
 
@@ -1068,7 +1073,7 @@ export function AdminDashboard({
               <div className="rounded-lg border border-slate-200 bg-white">
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-5 py-3">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {BUNDLED_SCRIPTS.map((script) => (
+                    {SCRIPT_DEFINITIONS.map((script) => (
                       <button
                         key={script.key}
                         type="button"
@@ -1079,7 +1084,9 @@ export function AdminDashboard({
                             : 'text-slate-600 hover:text-slate-900'
                         }`}
                       >
-                        {script.label}
+                        {script.key === 'apps_script'
+                          ? `Code.gs (v${appsScriptVersion})`
+                          : script.label}
                       </button>
                     ))}
                   </div>
@@ -1093,7 +1100,11 @@ export function AdminDashboard({
                     {selectedScript.description}
                   </p>
                   <pre className="max-h-[460px] overflow-auto rounded-md border border-slate-200 bg-slate-950 p-4 font-mono text-xs leading-relaxed text-slate-100">
-                    <code>{selectedScript.content}</code>
+                    <code>
+                      {isLoadingScript && !selectedScriptContent
+                        ? 'Loading script source…'
+                        : selectedScriptContent}
+                    </code>
                   </pre>
                 </div>
               </div>
@@ -1166,7 +1177,7 @@ export function AdminDashboard({
                   <dl className="mt-4 divide-y divide-slate-100 border-t border-slate-100 text-xs">
                     <div className="flex items-center justify-between gap-4 py-2.5">
                       <dt className="font-mono text-slate-800">Code.gs</dt>
-                      <dd className="text-slate-500">Unified bridge v{APPS_SCRIPT_VERSION}</dd>
+                      <dd className="text-slate-500">Unified bridge v{appsScriptVersion}</dd>
                     </div>
                     <div className="flex items-center justify-between gap-4 py-2.5">
                       <dt className="font-mono text-slate-800">PATCH_NOTES.md</dt>

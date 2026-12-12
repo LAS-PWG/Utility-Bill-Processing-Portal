@@ -8,6 +8,8 @@ export const OPERATIONAL_BILLING_TABS = {
   IR_SITE_SUB: 'IR_SiteSub',
   LUT_ACCNTS: 'LUT_Accnts',
   LUT_ACCNT_USAGE: 'LUT_AccntUsage',
+  LUT_ACCNT_STATUS: 'LUT_AccntStatus',
+  LUT_BILLERS: 'LUT_Billers',
   LUT_SITES: 'LUT_Sites',
   LUT_DROPDOWN: 'LUT_Dropdown',
 } as const;
@@ -506,10 +508,103 @@ export interface AccountLookupEntry {
   site: string;
   payee: string;
   developer: string;
+  accntId?: string;
+  accountNoAlt?: string;
   accountType?: string;
   group?: string;
   serviceRate?: string;
   usedFor?: string;
+  status?: string;
+  linkedAccountNos?: string[];
+}
+
+export interface SiteLookupEntry {
+  siteCode: string;
+  siteName: string;
+  developer: string;
+}
+
+export interface MasterAccountSnapshotRow {
+  rowIndex: number;
+  date: string;
+  accntId: string;
+  type: string; // POWER | WATER
+  group: string; // SME Type
+  area: string;
+  site: string;
+  smeType: string; // Col G: SME COMPANY USE ELECTRICITY | SME COMPANY USE WATER | SME STREETLIGHTS
+  biller: string;
+  modifier: string; // Service Rate
+  accountRef: string;
+  accountNo: string;
+  accountNoAlt: string;
+  status: string;
+  user: string;
+}
+
+export interface AccountUsageEntry {
+  rowIndex: number;
+  date: string;
+  accntId: string;
+  accountNo: string;
+  usedFor: string;
+  location: string;
+}
+
+export interface AccountStatusEntry {
+  rowIndex: number;
+  date: string;
+  accountNo: string;
+  status: string;
+  accntId: string;
+  remarks: string;
+  user: string;
+}
+
+export interface MasterAccountRecord {
+  accntId: string;
+  currentAccountNo: string;
+  currentAccountNoAlt: string;
+  accountRef: string;
+  utilityType: string; // POWER | WATER
+  group: string; // SME Type
+  area: string;
+  site: string;
+  developer: string;
+  smeType?: string;
+  biller: string;
+  modifier: string; // Service Rate
+  currentUsedFor: string;
+  currentLocation: string;
+  currentStatus: string;
+  lastUpdatedDate: string;
+  lastUpdatedBy: string;
+  hasAccountNumberChange: boolean;
+  linkedAccountNos: string[]; // all historical & current AccountNo + AccountNoAlt values
+  previousAccountNos: string[]; // historical AccountNo values distinct from currentAccountNo
+  snapshots: MasterAccountSnapshotRow[]; // newest first
+  usageHistory: AccountUsageEntry[]; // newest first
+  statusHistory: AccountStatusEntry[]; // newest first
+  // Adaptive cadence computed from actual submitted bills (SOA / For_Process / Migrated_Bills_2025)
+  adaptiveDueDay: number | null;
+  adaptiveLastBillPeriod: string;
+  adaptiveBillCount: number;
+}
+
+export interface BillerRecord {
+  rowIndex: number;
+  billerId: string;
+  billerCode: string;
+  billerName: string;
+  legalPayeeName: string;
+  utilityType: string; // POWER | WATER | TELCO | OTHER
+  defaultPayType: string;
+  defaultRfpFormat: string;
+  aliases: string[];
+  paymentNotes: string;
+  status: string; // ACTIVE | INACTIVE
+  updatedAt: string;
+  updatedBy: string;
 }
 
 export interface SoaFormValues {
@@ -599,6 +694,10 @@ export interface BillingWorkspaceSnapshot {
   migratedCount: number;
   duplicateIndex: Map<string, DuplicateMatch[]>;
   accountLookups: AccountLookupEntry[];
+  masterAccounts: MasterAccountRecord[];
+  billers: BillerRecord[];
+  siteLookups: SiteLookupEntry[];
+  accountEquivalenceMap: Map<string, Set<string>>;
   transactionTypes: string[];
   recommendedPayMethodMap: Record<string, string>;
   payMethodLookups: PayMethodLookupEntry[];
@@ -822,4 +921,142 @@ export interface TransitoryPromoteResult {
   taggedMigratedRows: number[];
   promotedAt: string;
   auditWarning?: string;
+}
+
+export interface AccountMigrationMatchedItem {
+  dbRowIndex: number;
+  accountNo: string;
+  accountNoAlt: string;
+  utilityType: string;
+  group: string;
+  site: string;
+  developer: string;
+  smeType?: string;
+  block: string;
+  lot: string;
+  location: string;
+  biller: string;
+  modifier: string;
+  usedFor: string;
+  dbStatus: string;
+  rfpStatus: string;
+  resolvedStatus: string;
+  dateActive: string;
+  dateInactive: string;
+  rfpCount: number;
+  latestRfpNo: string;
+  latestRfpDate: string;
+  hasStatusConflict: boolean;
+}
+
+export interface AccountMigrationSuggestedMatch {
+  dbRowIndex: number;
+  accountNo: string;
+  accountNoAlt: string;
+  usedFor: string;
+  status: string;
+}
+
+export interface AccountMigrationRfpOnlyItem {
+  accountNo: string;
+  utilityType: string;
+  group: string;
+  site: string;
+  developer: string;
+  biller: string;
+  status: string;
+  rfpCount: number;
+  latestRfpNo: string;
+  latestRfpDate: string;
+  latestPeriod: string;
+  verifiedInMigratedSoa?: boolean;
+  suggestedMatches: AccountMigrationSuggestedMatch[];
+}
+
+export interface AccountMigrationDatabaseOnlyItem {
+  dbRowIndex: number;
+  accountNo: string;
+  accountNoAlt: string;
+  utilityType: string;
+  group: string;
+  site: string;
+  developer: string;
+  smeType?: string;
+  block: string;
+  lot: string;
+  location: string;
+  biller: string;
+  modifier: string;
+  usedFor: string;
+  status: string;
+  dateActive: string;
+  dateInactive: string;
+}
+
+export interface AccountMigrationBillerCandidate {
+  billerId: string;
+  billerCode: string;
+  billerName: string;
+  legalPayeeName: string;
+  utilityType: string;
+  defaultPayType: string;
+  defaultRfpFormat: string;
+  aliases: string[];
+  accountCount: number;
+}
+
+export interface AccountMigrationInspectResult {
+  inspectedAt: string;
+  existingCounts: {
+    lutAccnts: number;
+    lutBillers: number;
+  };
+  counts: {
+    databaseTotal: number;
+    rfpDistinctTotal: number;
+    matchedWorking: number;
+    rfpOnlyCandidates: number;
+    databaseOnlyHistorical: number;
+    billerCandidates: number;
+    filteredNonAccountCount?: number;
+  };
+  filteredNonAccountSamples?: string[];
+  matchedWorking: AccountMigrationMatchedItem[];
+  rfpOnlyCandidates: AccountMigrationRfpOnlyItem[];
+  databaseOnlyHistorical: AccountMigrationDatabaseOnlyItem[];
+  billerCandidates: AccountMigrationBillerCandidate[];
+}
+
+export interface AccountMigrationStageResult {
+  staged: boolean;
+  stagedAt: string;
+  tabs: {
+    billers: string;
+    accounts: string;
+    usage: string;
+    status: string;
+  };
+  counts: {
+    billers: number;
+    accounts: number;
+    usage: number;
+    status: number;
+  };
+}
+
+export interface AccountMigrationCommitResult {
+  committed: boolean;
+  committedAt: string;
+  counts: {
+    billers: number;
+    accounts: number;
+    usage: number;
+    status: number;
+  };
+  auditWarning?: string;
+}
+
+export interface AccountMigrationClearStageResult {
+  cleared: boolean;
+  removedTabs: string[];
 }

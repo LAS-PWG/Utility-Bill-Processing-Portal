@@ -746,7 +746,7 @@ export function SoaProcessingWorkbench({
       : undefined;
 
   return (
-    <main className="mx-auto flex max-w-[1600px] flex-col px-4 py-4 lg:h-[calc(100vh-4rem)] lg:px-6">
+    <main className="mx-auto flex max-w-[1680px] flex-col px-4 py-4 lg:h-[calc(100vh-4rem)] lg:px-6">
       {/* Compact Workbench Header Toolbar */}
       <header className="flex flex-col justify-between gap-3 border-b border-slate-200 pb-3.5 md:flex-row md:items-center shrink-0">
         <div className="min-w-0">
@@ -789,7 +789,7 @@ export function SoaProcessingWorkbench({
             className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0"
           >
             <FilePlus2 className="h-3.5 w-3.5" />
-            Manual SOA
+            Encode Paper Bill
           </button>
         </div>
       </header>
@@ -812,7 +812,7 @@ export function SoaProcessingWorkbench({
       )}
 
       {/* TABBED QUEUE + SPLIT EDITOR WORKBENCH GRID */}
-      <div className="mt-3.5 grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[360px_minmax(0,1fr)] xl:grid-cols-[390px_minmax(0,1fr)]">
+      <div className="mt-3.5 grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[380px_minmax(0,1fr)] xl:grid-cols-[420px_minmax(0,1fr)]">
         {/* LEFT COLUMN: FULL-HEIGHT TABBED QUEUE PANEL */}
         <aside
           aria-label="Billing queues"
@@ -2037,7 +2037,7 @@ export function SoaProcessingWorkbench({
                               }}
                               className="text-[11px] font-medium text-slate-600 hover:text-slate-900 hover:underline"
                             >
-                              Set Zero Bill (₱0)
+                              Set as ₱0 Bill
                             </button>
                             <span className="text-slate-300" aria-hidden="true">·</span>
                             <button
@@ -2146,7 +2146,7 @@ export function SoaProcessingWorkbench({
                             >
                               {liveDuplicateMatches.length > 0
                                 ? 'Transfer Override'
-                                : 'Transfer & Next'}
+                                : 'Save Bill & Open Next'}
                               <ArrowRight className="h-3.5 w-3.5" />
                             </button>
                           )}

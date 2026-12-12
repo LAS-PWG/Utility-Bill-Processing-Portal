@@ -8,11 +8,13 @@ import {
   LogOut,
   Menu,
   Moon,
+  Palette,
   ShieldCheck,
   Sun,
   X,
 } from 'lucide-react';
 import { ACCESS_LEVEL_BY_KEY } from '../config/modules';
+import { VISUAL_THEMES, VisualThemeId } from '../themes/themeRegistry';
 import { PortalRoute } from '../types/navigation';
 import { PortalUser } from '../types/portal';
 import { PortalLogo } from './PortalLogo';
@@ -26,10 +28,13 @@ interface TopBarProps {
   canAccessRfp: boolean;
   canAccessLegacyCutover: boolean;
   canAccessReports: boolean;
+  canAccessAccounts: boolean;
   canAccessChangeLog: boolean;
   canAccessAdmin: boolean;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
+  visualTheme: VisualThemeId;
+  onToggleVisualTheme: () => void;
   onNavigate: (route: PortalRoute) => void;
   onSignOut: () => void;
 }
@@ -59,14 +64,17 @@ export function TopBar({
   canAccessRfp,
   canAccessLegacyCutover,
   canAccessReports,
+  canAccessAccounts,
   canAccessChangeLog,
   canAccessAdmin,
   theme,
   onToggleTheme,
+  visualTheme,
+  onToggleVisualTheme,
   onNavigate,
   onSignOut,
 }: TopBarProps) {
-  const [openMenu, setOpenMenu] = useState<'tools' | 'account' | 'mobile' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'tools' | 'appearance' | 'account' | 'mobile' | null>(null);
   const headerRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
@@ -90,11 +98,12 @@ export function TopBar({
   }, [openMenu]);
 
   const allPrimaryItems: Array<{ route: PortalRoute; label: string; visible: boolean }> = [
-    { route: 'soa_processing', label: 'SOA Intake', visible: canAccessSoa },
-    { route: 'soa_directory', label: 'SOA', visible: canAccessSoaDirectory },
-    { route: 'online_payment', label: 'Online', visible: canAccessOnlinePayment },
+    { route: 'soa_processing', label: 'Bill Intake', visible: canAccessSoa },
+    { route: 'soa_directory', label: 'SOA List', visible: canAccessSoaDirectory },
+    { route: 'online_payment', label: 'Online Pay', visible: canAccessOnlinePayment },
     { route: 'rfp_disbursement', label: 'RFP & CV', visible: canAccessRfp },
     { route: 'reports', label: 'Reports', visible: canAccessReports },
+    { route: 'accounts_billers', label: 'Accounts', visible: canAccessAccounts },
   ];
   const primaryItems = allPrimaryItems.filter((item) => item.visible);
 
@@ -107,21 +116,21 @@ export function TopBar({
   }> = [
     {
       route: 'legacy_cutover',
-      label: 'Legacy Cutover',
+      label: '2026 Cutover',
       description: 'Temporary · Transitory 2026 staging',
       icon: ArrowRightLeft,
       visible: canAccessLegacyCutover,
     },
     {
       route: 'change_log',
-      label: 'Change Log',
+      label: 'Activity Log',
       description: '7–14 day audit trail & safe revert',
       icon: History,
       visible: canAccessChangeLog,
     },
     {
       route: 'admin',
-      label: 'Admin',
+      label: 'Admin Console',
       description: 'Users, roles, migration & scripts',
       icon: ShieldCheck,
       visible: canAccessAdmin,
@@ -141,16 +150,16 @@ export function TopBar({
 
   return (
     <header ref={headerRef} className="sticky top-0 z-30 border-b border-slate-200 bg-white">
-      <div className="mx-auto flex h-15 max-w-[1440px] items-center justify-between gap-6 px-4 sm:px-6 lg:px-8">
-        {/* Zone 1: Compact brand lockup (clicks home) */}
+      <div className="mx-auto flex h-16 max-w-[1680px] items-center justify-between gap-6 px-4 sm:px-6 lg:px-8">
+        {/* Zone 1: Enlarged brand lockup (clicks home) */}
         <button
           type="button"
           onClick={() => handleSelectRoute('welcome')}
           title="Home / Overview"
-          className="inline-flex items-center gap-2.5 font-display text-sm font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-700 sm:text-base"
+          className="inline-flex items-center gap-3 font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-700 sm:text-lg"
         >
-          <PortalLogo className="h-7 w-7 shrink-0" />
-          <span>Utility Bills</span>
+          <PortalLogo className="h-9 w-9 sm:h-10 sm:w-10 shrink-0" />
+          <span>Utility Bills Processing</span>
         </button>
 
         {/* Zone 2: Clean single-line pipeline links + consolidated Tools menu */}
@@ -195,7 +204,7 @@ export function TopBar({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <span>{activeToolItem ? activeToolItem.label : 'Manage'}</span>
+                <span>{activeToolItem ? activeToolItem.label : 'Tools'}</span>
                 <ChevronDown
                   className={`h-3.5 w-3.5 text-slate-400 transition-transform ${
                     openMenu === 'tools' ? 'rotate-180' : ''
@@ -249,8 +258,122 @@ export function TopBar({
           )}
         </nav>
 
-        {/* Zone 3: Compact Account Menu + Mobile Hamburger */}
+        {/* Zone 3: Dedicated Appearance Selector + Compact Account Menu + Mobile Hamburger */}
         <div className="flex items-center gap-2 shrink-0">
+          {/* Dedicated Appearance & Theme Selector */}
+          <div className="relative">
+            <button
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={openMenu === 'appearance'}
+              onClick={() => setOpenMenu((prev) => (prev === 'appearance' ? null : 'appearance'))}
+              title={`Appearance: ${VISUAL_THEMES[visualTheme].label} · ${theme === 'dark' ? 'Dark' : 'Light'}`}
+              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-700 ${
+                openMenu === 'appearance'
+                  ? 'border-slate-300 bg-slate-50 text-slate-950'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 hover:text-slate-950'
+              }`}
+            >
+              {theme === 'dark' ? (
+                <Moon className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+              ) : (
+                <Sun className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+              )}
+              <span className="hidden lg:inline">
+                {VISUAL_THEMES[visualTheme].shortLabel} · {theme === 'dark' ? 'Dark' : 'Light'}
+              </span>
+              <ChevronDown
+                className={`h-3.5 w-3.5 text-slate-400 transition-transform ${
+                  openMenu === 'appearance' ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {openMenu === 'appearance' && (
+              <div
+                role="menu"
+                className="absolute right-0 top-full mt-1.5 w-64 rounded-lg border border-slate-200 bg-white p-3 shadow-lg space-y-3"
+              >
+                <div>
+                  <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    Mode
+                  </p>
+                  <div className="grid grid-cols-2 gap-1 rounded-md border border-slate-200 bg-slate-50 p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (theme !== 'light') onToggleTheme();
+                      }}
+                      className={`inline-flex items-center justify-center gap-1.5 rounded px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                        theme === 'light'
+                          ? 'bg-white text-slate-950 shadow-xs ring-1 ring-slate-200'
+                          : 'text-slate-600 hover:text-slate-950'
+                      }`}
+                    >
+                      <Sun className="h-3.5 w-3.5 text-amber-600" />
+                      Light
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (theme !== 'dark') onToggleTheme();
+                      }}
+                      className={`inline-flex items-center justify-center gap-1.5 rounded px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                        theme === 'dark'
+                          ? 'bg-white text-slate-950 shadow-xs ring-1 ring-slate-200'
+                          : 'text-slate-600 hover:text-slate-950'
+                      }`}
+                    >
+                      <Moon className="h-3.5 w-3.5 text-amber-500" />
+                      Dark
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    Color Theme
+                  </p>
+                  <div className="grid grid-cols-2 gap-1 rounded-md border border-slate-200 bg-slate-50 p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (visualTheme !== 'warm') onToggleVisualTheme();
+                      }}
+                      className={`inline-flex items-center justify-center gap-1.5 rounded px-2 py-1.5 text-xs font-medium transition-colors ${
+                        visualTheme === 'warm'
+                          ? 'bg-white text-slate-950 shadow-xs ring-1 ring-slate-200'
+                          : 'text-slate-600 hover:text-slate-950'
+                      }`}
+                    >
+                      <span className="h-2.5 w-2.5 rounded-full bg-[#c86428] shrink-0" />
+                      Warm
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (visualTheme !== 'classic') onToggleVisualTheme();
+                      }}
+                      className={`inline-flex items-center justify-center gap-1.5 rounded px-2 py-1.5 text-xs font-medium transition-colors ${
+                        visualTheme === 'classic'
+                          ? 'bg-white text-slate-950 shadow-xs ring-1 ring-slate-200'
+                          : 'text-slate-600 hover:text-slate-950'
+                      }`}
+                    >
+                      <span className="h-2.5 w-2.5 rounded-full bg-[#1d4ed8] shrink-0" />
+                      Classic
+                    </button>
+                  </div>
+                </div>
+
+                <p className="border-t border-slate-100 pt-2 text-[10.5px] leading-snug text-slate-500 flex items-center gap-1.5">
+                  <Palette className="h-3 w-3 shrink-0 text-blue-700" />
+                  <span>Printouts always use standard white paper mode.</span>
+                </p>
+              </div>
+            )}
+          </div>
+
           <div className="relative">
             <button
               type="button"
@@ -319,25 +442,6 @@ export function TopBar({
                   >
                     <KeyRound className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                     <span>Change Password</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={onToggleTheme}
-                    className="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-950"
-                  >
-                    <span className="inline-flex items-center gap-2.5">
-                      {theme === 'dark' ? (
-                        <Sun className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-                      ) : (
-                        <Moon className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                      )}
-                      <span>Appearance</span>
-                    </span>
-                    <span className="text-[11px] font-normal text-slate-500">
-                      {theme === 'dark' ? 'Dark' : 'Light'}
-                    </span>
                   </button>
                 </div>
 

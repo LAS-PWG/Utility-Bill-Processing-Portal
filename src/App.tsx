@@ -29,6 +29,11 @@ import {
   updateUserInSheet,
 } from './services/sheetsDatabase';
 import { setAuditActorContext } from './services/auditLogService';
+import {
+  VisualThemeId,
+  applyVisualThemeToDocument,
+  loadInitialVisualTheme,
+} from './themes/themeRegistry';
 import { BlankWelcomeView } from './components/BlankWelcomeView';
 import { ConfirmModal } from './components/ConfirmModal';
 import { LoginView } from './components/LoginView';
@@ -36,6 +41,11 @@ import { PasswordChangeView } from './components/PasswordChangeView';
 import { TopBar } from './components/TopBar';
 
 // Route-level code splitting: heavy workbenches load on first visit instead of inflating the initial bundle.
+const AccountsBillersView = lazy(() =>
+  import('./components/AccountsBillersView').then((m) => ({
+    default: m.AccountsBillersView,
+  }))
+);
 const AdminDashboard = lazy(() =>
   import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
 );
@@ -183,6 +193,7 @@ const PERSISTABLE_ROUTES = new Set<PortalRoute>([
   'rfp_disbursement',
   'legacy_cutover',
   'reports',
+  'accounts_billers',
   'change_log',
   'admin',
 ]);
@@ -195,6 +206,7 @@ const ROUTE_AUDIT_LABELS: Record<PortalRoute, string> = {
   rfp_disbursement: 'RFP & CV Disbursement',
   legacy_cutover: 'Legacy Cutover (Transitory)',
   reports: 'Reports',
+  accounts_billers: 'Account & Biller Management',
   change_log: 'Site-Wide Change Log',
   admin: 'Admin Dashboard',
   password: 'Password Rotation',
@@ -237,6 +249,7 @@ export default function App() {
   const [activeRoute, setActiveRoute] = useState<PortalRoute>(() =>
     loadPersistedPortalSession() ? loadPersistedPortalRoute() : 'welcome'
   );
+  const [reportFocusAccountNo, setReportFocusAccountNo] = useState<string>('');
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -291,6 +304,17 @@ export default function App() {
 
   const toggleTheme = useCallback(() => {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  }, []);
+
+  // Switchable visual theme preset ('warm' | 'classic', persisted in localStorage)
+  const [visualTheme, setVisualTheme] = useState<VisualThemeId>(() => loadInitialVisualTheme());
+
+  useEffect(() => {
+    applyVisualThemeToDocument(visualTheme);
+  }, [visualTheme]);
+
+  const toggleVisualTheme = useCallback(() => {
+    setVisualTheme((prev) => (prev === 'warm' ? 'classic' : 'warm'));
   }, []);
 
   // Explicit confirmation modal state for every Google Sheets write
@@ -526,6 +550,8 @@ export default function App() {
           }}
           theme={theme}
           onToggleTheme={toggleTheme}
+          visualTheme={visualTheme}
+          onToggleVisualTheme={toggleVisualTheme}
         />
         <ConfirmModal dialog={confirmDialog} onClose={() => setConfirmDialog(null)} />
       </>
@@ -551,6 +577,10 @@ export default function App() {
     canAccessSoaDirectory ||
     canAccessChangeLog ||
     userHasModule(activeUser, defaultsMap, ModuleKey.AccountLedger);
+  const canAccessAccounts =
+    canAccessAdmin || userHasModule(activeUser, defaultsMap, ModuleKey.AccountLedger);
+  const canEditAccounts =
+    canAccessAccounts && activeUser.accessLevel !== AccessLevel.Viewer;
   const canAccessLegacyCutover = canAccessAdmin || canAccessRfp || canAccessSoa;
   const canEditSoa = canAccessSoa && activeUser.accessLevel !== AccessLevel.Viewer;
 
@@ -563,6 +593,7 @@ export default function App() {
     (activeRoute === 'rfp_disbursement' && !canAccessRfp) ||
     (activeRoute === 'legacy_cutover' && !canAccessLegacyCutover) ||
     (activeRoute === 'reports' && !canAccessReports) ||
+    (activeRoute === 'accounts_billers' && !canAccessAccounts) ||
     (activeRoute === 'change_log' && !canAccessChangeLog)
       ? 'welcome'
       : activeRoute;
@@ -578,10 +609,13 @@ export default function App() {
         canAccessRfp={canAccessRfp}
         canAccessLegacyCutover={canAccessLegacyCutover}
         canAccessReports={canAccessReports}
+        canAccessAccounts={canAccessAccounts}
         canAccessChangeLog={canAccessChangeLog}
         canAccessAdmin={canAccessAdmin}
         theme={theme}
         onToggleTheme={toggleTheme}
+        visualTheme={visualTheme}
+        onToggleVisualTheme={toggleVisualTheme}
         onNavigate={setActiveRoute}
         onSignOut={handlePortalSignOut}
       />
@@ -637,7 +671,26 @@ export default function App() {
       )}
 
       {resolvedRoute === 'reports' && canAccessReports && (
-        <ReportsView currentUser={activeUser} dbConfig={dbConfig} />
+        <ReportsView
+          currentUser={activeUser}
+          dbConfig={dbConfig}
+          initialAccountNo={reportFocusAccountNo}
+        />
+      )}
+
+      {resolvedRoute === 'accounts_billers' && canAccessAccounts && (
+        <AccountsBillersView
+          currentUser={activeUser}
+          dbConfig={dbConfig}
+          canEdit={canEditAccounts}
+          canOpenAdminMigration={canAccessAdmin}
+          onOpenAccountLedger={(accountNo) => {
+            setReportFocusAccountNo(accountNo);
+            setActiveRoute('reports');
+          }}
+          onOpenAdminMigration={() => setActiveRoute('admin')}
+          onRequestConfirm={setConfirmDialog}
+        />
       )}
 
       {resolvedRoute === 'change_log' && canAccessChangeLog && (

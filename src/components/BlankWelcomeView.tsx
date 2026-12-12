@@ -67,7 +67,7 @@ export function BlankWelcomeView({ user, defaultsMap, onNavigate }: BlankWelcome
                 onClick={() => onNavigate('soa_processing')}
                 className="inline-flex items-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 whitespace-nowrap shrink-0"
               >
-                Open SOA Processing
+                Open Bill Intake
                 <ArrowRight className="h-4 w-4" />
               </button>
             )}
@@ -77,7 +77,7 @@ export function BlankWelcomeView({ user, defaultsMap, onNavigate }: BlankWelcome
                 onClick={() => onNavigate('soa_directory')}
                 className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 whitespace-nowrap shrink-0"
               >
-                View SOA
+                View SOA List
                 <ArrowRight className="h-4 w-4" />
               </button>
             )}
@@ -87,7 +87,7 @@ export function BlankWelcomeView({ user, defaultsMap, onNavigate }: BlankWelcome
                 onClick={() => onNavigate('online_payment')}
                 className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 whitespace-nowrap shrink-0"
               >
-                Online Payment
+                Online Pay
                 <ArrowRight className="h-4 w-4" />
               </button>
             )}
@@ -107,7 +107,7 @@ export function BlankWelcomeView({ user, defaultsMap, onNavigate }: BlankWelcome
                 onClick={() => onNavigate('legacy_cutover')}
                 className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 whitespace-nowrap shrink-0"
               >
-                Legacy Cutover
+                2026 Cutover
                 <ArrowRight className="h-4 w-4" />
               </button>
             )}
