@@ -267,6 +267,29 @@ export function AdminDashboard({
     return target.accessLevel !== AccessLevel.Administrator;
   };
 
+  const handleApplyRoleGroupPreset = (
+    level: AccessLevel,
+    groupMods: typeof PORTAL_MODULES,
+    preset: 'all' | 'view_only' | 'remove_all'
+  ) => {
+    if (!isFullAdmin) return;
+    setDraftDefaults((prev) => {
+      const base = prev || { ...defaultsMap };
+      const currentSet = new Set<ModuleKey>(base[level] || []);
+      for (const mod of groupMods) {
+        if (level === AccessLevel.Administrator && mod.key === ModuleKey.AdminUsers) continue;
+        const want =
+          preset === 'all' ? true : preset === 'view_only' ? Boolean(mod.isViewPermission) : false;
+        if (want) currentSet.add(mod.key);
+        else currentSet.delete(mod.key);
+      }
+      return {
+        ...base,
+        [level]: Array.from(currentSet),
+      };
+    });
+  };
+
   const handleToggleDefaultModule = (level: AccessLevel, moduleKey: ModuleKey) => {
     if (!isFullAdmin) return;
     if (level === AccessLevel.Administrator && moduleKey === ModuleKey.AdminUsers) return;
@@ -939,16 +962,48 @@ export function AdminDashboard({
                     {PORTAL_MODULES.map((mod, idx) => {
                       const showGroupHeader =
                         idx === 0 || PORTAL_MODULES[idx - 1].tabGroup !== mod.tabGroup;
+                      const groupMods = showGroupHeader
+                        ? PORTAL_MODULES.filter((m) => m.tabGroup === mod.tabGroup)
+                        : [];
                       return (
                         <Fragment key={mod.key}>
                           {showGroupHeader && (
                             <tr className="bg-slate-100/80">
-                              <td
-                                colSpan={ACCESS_LEVELS.length + 1}
-                                className="px-4 py-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-600"
-                              >
+                              <td className="px-4 py-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-700">
                                 {mod.tabGroup}
                               </td>
+                              {ACCESS_LEVELS.map((lvl) => (
+                                <td key={lvl.level} className="px-2 py-1.5 text-center">
+                                  {isFullAdmin && (
+                                    <div className="inline-flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => handleApplyRoleGroupPreset(lvl.level, groupMods, 'all')}
+                                        title={`Grant all ${mod.tabGroup} to ${lvl.label}`}
+                                        className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[9px] font-semibold text-slate-600 hover:bg-blue-50 hover:text-blue-700"
+                                      >
+                                        All
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleApplyRoleGroupPreset(lvl.level, groupMods, 'view_only')}
+                                        title={`View Only ${mod.tabGroup} for ${lvl.label}`}
+                                        className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[9px] font-semibold text-slate-600 hover:bg-emerald-50 hover:text-emerald-700"
+                                      >
+                                        View
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleApplyRoleGroupPreset(lvl.level, groupMods, 'remove_all')}
+                                        title={`Remove all ${mod.tabGroup} from ${lvl.label}`}
+                                        className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[9px] font-semibold text-red-600 hover:bg-red-50"
+                                      >
+                                        Off
+                                      </button>
+                                    </div>
+                                  )}
+                                </td>
+                              ))}
                             </tr>
                           )}
                           <tr className="hover:bg-slate-50/60">

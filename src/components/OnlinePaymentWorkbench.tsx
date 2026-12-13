@@ -67,6 +67,8 @@ import { ToastBanner } from './ToastBanner';
 interface OnlinePaymentWorkbenchProps {
   currentUser: PortalUser;
   dbConfig: DatabaseConfig;
+  canQueue?: boolean;
+  canSyncPrf?: boolean;
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
 }
 
@@ -158,6 +160,8 @@ function dateDiffers(a: string | undefined, b: string | undefined): boolean {
 export function OnlinePaymentWorkbench({
   currentUser,
   dbConfig,
+  canQueue = true,
+  canSyncPrf = true,
   onRequestConfirm,
 }: OnlinePaymentWorkbenchProps) {
   const [snapshot, setSnapshot] = useState<BillingWorkspaceSnapshot | null>(() =>
@@ -1252,7 +1256,7 @@ export function OnlinePaymentWorkbench({
 
             <button
               type="button"
-              disabled={selectedVisibleRecords.length === 0}
+              disabled={!canQueue || selectedVisibleRecords.length === 0}
               onClick={() => requestAddRecordsToOnlinePayment(selectedVisibleRecords)}
               className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap shrink-0 tabular-nums"
             >
@@ -1487,27 +1491,31 @@ export function OnlinePaymentWorkbench({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => void handleFetchPrfInbound()}
-                  disabled={isLoadingPrfInbound}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-40 whitespace-nowrap shrink-0"
-                  title="Read-only check against PRF Schedule (1M321Iz...bI) for Paid Online status, Channel, Source Fund & Fees"
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 ${isLoadingPrfInbound ? 'animate-spin' : ''}`} />
-                  {prfInbound ? `PRF Sync (${prfInbound.counts.paidOnlineCount} Paid)` : 'Sync PRF (Read-Only)'}
-                </button>
+                {canSyncPrf && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void handleFetchPrfInbound()}
+                      disabled={isLoadingPrfInbound}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-40 whitespace-nowrap shrink-0"
+                      title="Read-only check against PRF Schedule (1M321Iz...bI) for Paid Online status, Channel, Source Fund & Fees"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${isLoadingPrfInbound ? 'animate-spin' : ''}`} />
+                      {prfInbound ? `PRF Sync (${prfInbound.counts.paidOnlineCount} Paid)` : 'Sync PRF (Read-Only)'}
+                    </button>
 
-                <button
-                  type="button"
-                  onClick={() => void handleSyncOutboundFeed()}
-                  disabled={isSyncingPrfOutbound || !snapshot}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:opacity-40 whitespace-nowrap shrink-0"
-                  title="Updates PRF_Outbound_Feed (26-col IR_RFPReq schema) in Utility Bill V2027 so PRF Schedule updates itself via IMPORTRANGE"
-                >
-                  <ArrowRightLeft className={`h-3.5 w-3.5 ${isSyncingPrfOutbound ? 'animate-spin' : ''}`} />
-                  Sync Outbound Feed
-                </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleSyncOutboundFeed()}
+                      disabled={isSyncingPrfOutbound || !snapshot}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:opacity-40 whitespace-nowrap shrink-0"
+                      title="Updates PRF_Outbound_Feed (26-col IR_RFPReq schema) in Utility Bill V2027 so PRF Schedule updates itself via IMPORTRANGE"
+                    >
+                      <ArrowRightLeft className={`h-3.5 w-3.5 ${isSyncingPrfOutbound ? 'animate-spin' : ''}`} />
+                      Sync Outbound Feed
+                    </button>
+                  </>
+                )}
 
                 <button
                   type="button"

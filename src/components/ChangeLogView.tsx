@@ -32,6 +32,7 @@ import { NumericDateInput } from './NumericDateInput';
 interface ChangeLogViewProps {
   currentUser: PortalUser;
   dbConfig: DatabaseConfig;
+  canRevertOverride?: boolean;
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
   onDataReverted?: () => void;
 }
@@ -62,6 +63,7 @@ function getActionTone(action: string): string {
 export const ChangeLogView: React.FC<ChangeLogViewProps> = ({
   currentUser,
   dbConfig,
+  canRevertOverride,
   onRequestConfirm,
   onDataReverted,
 }) => {
@@ -93,8 +95,10 @@ export const ChangeLogView: React.FC<ChangeLogViewProps> = ({
   const [conflictState, setConflictState] = useState<AuditRevertResult | null>(null);
 
   const canRevert =
-    currentUser.accessLevel === AccessLevel.Administrator ||
-    currentUser.accessLevel === AccessLevel.SubAdministrator;
+    typeof canRevertOverride === 'boolean'
+      ? canRevertOverride
+      : currentUser.accessLevel === AccessLevel.Administrator ||
+        currentUser.accessLevel === AccessLevel.SubAdministrator;
   const canPrune = currentUser.accessLevel === AccessLevel.Administrator;
 
   const loadLogs = useCallback(

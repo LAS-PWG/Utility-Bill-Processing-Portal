@@ -558,25 +558,67 @@ export default function App() {
     );
   }
 
-  // Strict per-module access checks (every feature honors Role Defaults & per-user overrides)
-  const canAccessAdmin = userHasModule(activeUser, defaultsMap, ModuleKey.AdminUsers);
-  const canAccessSoa = userHasModule(activeUser, defaultsMap, ModuleKey.BillsIntake);
-  const canAccessSoaDirectory = userHasModule(activeUser, defaultsMap, ModuleKey.SoaDirectory);
-  const canAccessOnlinePayment = userHasModule(activeUser, defaultsMap, ModuleKey.PaymentBatching);
-  const canAccessRfpDisbursement = userHasModule(activeUser, defaultsMap, ModuleKey.InvoiceApproval);
-  const canAccessOnlineReplenishment = userHasModule(
-    activeUser,
-    defaultsMap,
-    ModuleKey.OnlineReplenishment
-  );
-  const canAccessRfp = canAccessRfpDisbursement || canAccessOnlineReplenishment;
+  // Strict granular per-module access checks (honors Role Defaults & per-user overrides)
+  const isViewer = activeUser.accessLevel === AccessLevel.Viewer;
+
+  // 1. Bill Intake & SOA
+  const canViewSoa = userHasModule(activeUser, defaultsMap, ModuleKey.BillsIntake);
+  const canEditSoa = !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.BillsIntakeEncode);
+  const canAccessSoa = canViewSoa || canEditSoa;
+  const canViewSoaDir = userHasModule(activeUser, defaultsMap, ModuleKey.SoaDirectory);
+  const canEditSoaDirectory =
+    !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.SoaDirectoryEdit);
+  const canAccessSoaDirectory = canViewSoaDir || canEditSoaDirectory;
+
+  // 2. Online Pay
+  const canViewOnlinePay = userHasModule(activeUser, defaultsMap, ModuleKey.PaymentBatching);
+  const canQueueOnlinePay =
+    !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.OnlinePayQueue);
+  const canSyncOnlinePrf =
+    !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.OnlinePayPrfSync);
+  const canAccessOnlinePayment = canViewOnlinePay || canQueueOnlinePay || canSyncOnlinePrf;
+
+  // 3. RFP & CV
+  const canViewCreateRfp = userHasModule(activeUser, defaultsMap, ModuleKey.InvoiceApproval);
+  const canCreateRfp = !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.RfpCreate);
+  const canViewCvReleases = userHasModule(activeUser, defaultsMap, ModuleKey.RfpCvView);
+  const canRecordCv = !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.RfpCvRecord);
+  const canCancelRfp = !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.RfpCancel);
+  const canAccessRfpOr = userHasModule(activeUser, defaultsMap, ModuleKey.RfpOrManage);
+  const canViewReplenishment = userHasModule(activeUser, defaultsMap, ModuleKey.OnlineReplenishment);
+  const canTagReplenishment =
+    !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.OnlineReplenishmentTag);
+  const canViewCancelledRfps = userHasModule(activeUser, defaultsMap, ModuleKey.RfpCancelledView);
+  const canAccessRfp =
+    canViewCreateRfp ||
+    canCreateRfp ||
+    canViewCvReleases ||
+    canRecordCv ||
+    canCancelRfp ||
+    canAccessRfpOr ||
+    canViewReplenishment ||
+    canTagReplenishment ||
+    canViewCancelledRfps;
+
+  // 4. Reports & Directories
   const canAccessReports = userHasModule(activeUser, defaultsMap, ModuleKey.Reports);
-  const canAccessAccounts = userHasModule(activeUser, defaultsMap, ModuleKey.AccountLedger);
+  const canViewAccountsDir = userHasModule(activeUser, defaultsMap, ModuleKey.AccountLedger);
   const canEditAccounts =
-    canAccessAccounts && activeUser.accessLevel !== AccessLevel.Viewer;
+    !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.AccountsManage);
+  const canViewBillersDir = userHasModule(activeUser, defaultsMap, ModuleKey.BillersView);
+  const canEditBillers =
+    !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.BillersManage);
+  const canAccessAccounts =
+    canViewAccountsDir || canEditAccounts || canViewBillersDir || canEditBillers;
+
+  // 5. Tools & Admin
   const canAccessLegacyCutover = userHasModule(activeUser, defaultsMap, ModuleKey.LegacyCutover);
-  const canAccessChangeLog = userHasModule(activeUser, defaultsMap, ModuleKey.AuditReports);
-  const canEditSoa = canAccessSoa && activeUser.accessLevel !== AccessLevel.Viewer;
+  const canViewChangeLog = userHasModule(activeUser, defaultsMap, ModuleKey.AuditReports);
+  const canRevertAudit = !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.AuditRevert);
+  const canAccessChangeLog = canViewChangeLog || canRevertAudit;
+  const canAccessAdmin =
+    userHasModule(activeUser, defaultsMap, ModuleKey.AdminUsers) ||
+    userHasModule(activeUser, defaultsMap, ModuleKey.AdminRoles);
 
   // Guard module routes strictly by effective module access
   const resolvedRoute: PortalRoute =
@@ -635,7 +677,7 @@ export default function App() {
         <SoaDirectoryView
           currentUser={activeUser}
           dbConfig={dbConfig}
-          canEdit={canEditSoa}
+          canEdit={canEditSoaDirectory}
           onRequestConfirm={setConfirmDialog}
         />
       )}
@@ -644,6 +686,8 @@ export default function App() {
         <OnlinePaymentWorkbench
           currentUser={activeUser}
           dbConfig={dbConfig}
+          canQueue={canQueueOnlinePay}
+          canSyncPrf={canSyncOnlinePrf}
           onRequestConfirm={setConfirmDialog}
         />
       )}
@@ -653,8 +697,16 @@ export default function App() {
           currentUser={activeUser}
           dbConfig={dbConfig}
           onRequestConfirm={setConfirmDialog}
-          canAccessDisbursement={canAccessRfpDisbursement}
-          canAccessReplenishment={canAccessOnlineReplenishment}
+          canViewCreate={canViewCreateRfp || canCreateRfp}
+          canCreateRfp={canCreateRfp}
+          canViewCv={canViewCvReleases || canRecordCv || canCancelRfp}
+          canRecordCv={canRecordCv}
+          canCancelRfp={canCancelRfp}
+          canAccessOr={canAccessRfpOr}
+          canEncodeOr={!isViewer && canAccessRfpOr}
+          canViewReplenishment={canViewReplenishment || canTagReplenishment}
+          canTagReplenishment={canTagReplenishment}
+          canViewCancelled={canViewCancelledRfps}
         />
       )}
 
@@ -679,7 +731,10 @@ export default function App() {
           currentUser={activeUser}
           dbConfig={dbConfig}
           canEdit={canEditAccounts}
-          canOpenAdminMigration={canAccessAdmin}
+          canViewAccounts={canViewAccountsDir || canEditAccounts}
+          canViewBillers={canViewBillersDir || canEditBillers}
+          canEditBillers={canEditBillers}
+          canOpenAdminMigration={activeUser.accessLevel === AccessLevel.Administrator}
           onOpenAccountLedger={(accountNo) => {
             setReportFocusAccountNo(accountNo);
             setActiveRoute('reports');
@@ -693,6 +748,7 @@ export default function App() {
         <ChangeLogView
           currentUser={activeUser}
           dbConfig={dbConfig}
+          canRevertOverride={canRevertAudit}
           onRequestConfirm={setConfirmDialog}
           onDataReverted={() => void loadDirectoryData(dbConfig)}
         />

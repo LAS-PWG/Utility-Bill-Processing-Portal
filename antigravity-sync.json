@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.10.4",
+  "version": "1.11.0",
   "syncedFrom": "Antigravity",
   "lastUpdated": "2026-12-13",
-  "status": "phase_3b_complete_12_module_rbac_enforcement_v1_10_4",
+  "status": "phase_3c_granular_action_level_rbac_and_group_presets_v1_11_0",
   "branding": {
     "favicon": "public/favicon.svg",
     "logoComponent": "src/components/PortalLogo.tsx",
@@ -469,6 +469,7 @@
   },
   "plannedFeaturesCount": 2,
   "completedMajorFeatures": [
+    "Granular Action-Level RBAC (28 Permissions across 6 Tab Groups: separate View/Reprint vs Create/Record/Cancel/Sync/Manage/Revert) + 1-Click All / View Only / Level Base / Remove All Group Quick-Preset Bars in User Editor & Role Defaults (v1.11.0 / Code.gs v2.9.5)",
     "Complete 12-Module RBAC Registry (added soa_directory, online_replenishment, reports, legacy_cutover; marked account_ledger live) & Strict Per-Module Enforcement in App.tsx & RfpDisbursementWorkbench.tsx (v1.10.4 / Code.gs v2.9.4)",
     "Administrator-Only Activity Log Prune All & Prune Date Range (MM-DD-YYYY) with 2-Step Typed-Phrase Confirmation Guardrail (v1.10.3 / Code.gs v2.9.3)",
     "Live Migrated Badges (SOA List, Online Pay, RFP & CV), Completed (CV/OR) Indicator & 1-Click Formula-Safe Rollback to Cutover (opsRollbackPromotedMigrated) + Cutover Date Range & Exclude Sent to Sandbox filters (v1.10.2 / Code.gs v2.9.2)",
@@ -608,8 +609,7 @@
     }
   ],
   "pendingUserActions": [
-    "In Admin Console -> Role Defaults, review the 4 new module checkboxes (SOA List, Online Replenishment, Reports, 2026 Cutover) for SubAdministrator/Supervisor/Processor/Viewer and click Save Role Defaults so existing AccessLevelDefaults rows in Google Sheets include them (Administrators automatically inherit all 12).",
-    "Optional: Republish Code.gs (v2.9.4) only if you ever re-initialize AccessLevelDefaults from scratch (existing Role Defaults save works on v2.9.3 too).",
+    "In Admin Console -> Role Defaults, use the new All / View / Off group preset buttons to configure the 28 granular permissions for SubAdministrator, Supervisor, Processor, and Viewer and click Save Role Defaults (Administrators automatically inherit all 28).",
     "Post-Cutover Reminder (Later): Once all old 2026 bills are closed in POWER WATER BILLS, remove the first IMPORTRANGE from PRF Schedule!IR_RFPReq!A1 so it reads solely from Utility Bill V2027!PRF_Outbound_Feed!A:Z."
   ],
   "nextMilestones": [

@@ -42,6 +42,25 @@ These non-primary-flow migration and cutover tools are intentionally kept for no
 
 ---
 
+## v1.11.0 — 2026-12-13
+
+### Added — Granular Action-Level RBAC (28 Permissions in 6 Tab Groups) & Group Quick-Preset Bars (`Code.gs v2.9.5`)
+- **Granular Tab-Step Permission Registry (`src/types/portal.ts`, `src/config/modules.ts`, `Code.gs v2.9.5`):**
+  - Expanded RBAC to **28 granular permissions** organized into **6 tab-step groups** (with Export CSV bundled into each tab's `View` permission and high-impact actions separated):
+    1. **Bill Intake & SOA:** `Bill Intake · View`, `Bill Intake · Encode & Save`, `SOA List · View & Export`, `SOA List · Edit & Cancel`.
+    2. **Online Pay:** `Online Pay · View & Export`, `Online Pay · Queue & Override`, `Online Pay · PRF Sync & Outbound`.
+    3. **RFP & CV:** `Create RFP · View & Draft Print` (allows reprinting without creating), `Create RFP · Create`, `CV & Releases · View & Print`, `CV & Releases · Record CV`, `CV & Releases · Cancel RFP` *(high-impact)*, `Receipts (OR) · View & Encode`, `Replenishment · View & Verify`, `Replenishment · Tag & Sync`, `Cancelled RFPs · View & Print`.
+    4. **Reports & Directories:** `Reports · View, Print & Export`, `Accounts Directory · View`, `Accounts Directory · Manage`, `Billers Directory · View`, `Billers Directory · Manage`.
+    5. **Tools & Admin:** `2026 Cutover · Access`, `Activity Log · View & Export`, `Activity Log · Revert` *(Prune stays Administrator-only)*, `Admin · User Directory`, `Admin · Role Defaults` *(Migration/Workbooks/Scripts stay Administrator-only)*.
+    6. **Upcoming Modules:** `Meter & Usage Validation`, `Rate & Tariff Computation`.
+- **1-Click Group & Global Quick-Preset Bars (`src/components/UserEditorModal.tsx`, `src/components/AdminDashboard.tsx`):**
+  - **User Editor Modal:** Added **`All`** / **`View Only`** / **`Level Base`** / **`Remove All`** preset buttons on **every group header** AND globally across all 28 permissions (preserving self-admin lock).
+  - **Admin Console → Role Defaults:** Added **`All`** / **`View`** / **`Off`** per-group per-role quick buttons on every group header row.
+- **Full End-to-End Enforcement (`App.tsx`, `OnlinePaymentWorkbench.tsx`, `RfpDisbursementWorkbench.tsx`, `OnlineReplenishmentPanel.tsx`, `AccountsBillersView.tsx`, `ChangeLogView.tsx`):**
+  - Every sub-tab and action button (`Send to Online Pay`, `Sync PRF / Outbound`, `Create RFP`, `Record CV`, `Cancel RFP`, `Encode OR`, `Tag Replenished`, `Add/Edit Account`, `Add/Edit Biller`, `Revert Change`) strictly honors its granular permission while preserving Print/Reprint for view-only users.
+
+---
+
 ## v1.10.4 — 2026-12-13
 
 ### Improved — Complete RBAC Module Registry (12 Modules) & Strict Per-Module Access Enforcement (`Code.gs v2.9.4`)

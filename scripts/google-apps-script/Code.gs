@@ -1,5 +1,5 @@
 /**
- * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.9.4)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.9.5)
  *
  * Single Web App deployment serving THREE strictly isolated Google Spreadsheets:
  *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
@@ -281,11 +281,11 @@ var AUDIT_LOG_HEADERS = [
 var REDACTED_HASH_MARKER = '[REDACTED_HASH]';
 
 var INITIAL_DEFAULTS = [
-  ['administrator', 'bills_intake,soa_directory,payment_batching,invoice_approval,online_replenishment,reports,account_ledger,legacy_cutover,audit_reports,admin_users,meter_validation,tariff_computation'],
-  ['sub_administrator', 'bills_intake,soa_directory,payment_batching,invoice_approval,online_replenishment,reports,account_ledger,legacy_cutover,audit_reports,admin_users,meter_validation,tariff_computation'],
-  ['supervisor', 'bills_intake,soa_directory,payment_batching,invoice_approval,online_replenishment,reports,account_ledger,audit_reports,meter_validation,tariff_computation'],
-  ['processor', 'bills_intake,soa_directory,payment_batching,reports,account_ledger,meter_validation,tariff_computation'],
-  ['viewer', 'soa_directory,reports,account_ledger,audit_reports']
+  ['administrator', 'bills_intake,bills_intake_encode,soa_directory,soa_directory_edit,payment_batching,online_pay_queue,online_pay_prf_sync,invoice_approval,rfp_create,rfp_cv_view,rfp_cv_record,rfp_cancel,rfp_or_view_encode,online_replenishment,online_replenishment_tag,rfp_cancelled_view,reports,account_ledger,accounts_manage,billers_view,billers_manage,legacy_cutover,audit_reports,audit_revert,admin_users,admin_roles,meter_validation,tariff_computation'],
+  ['sub_administrator', 'bills_intake,bills_intake_encode,soa_directory,soa_directory_edit,payment_batching,online_pay_queue,online_pay_prf_sync,invoice_approval,rfp_create,rfp_cv_view,rfp_cv_record,rfp_cancel,rfp_or_view_encode,online_replenishment,online_replenishment_tag,rfp_cancelled_view,reports,account_ledger,accounts_manage,billers_view,billers_manage,legacy_cutover,audit_reports,audit_revert,admin_users,admin_roles,meter_validation,tariff_computation'],
+  ['supervisor', 'bills_intake,bills_intake_encode,soa_directory,soa_directory_edit,payment_batching,online_pay_queue,online_pay_prf_sync,invoice_approval,rfp_create,rfp_cv_view,rfp_cv_record,rfp_cancel,rfp_or_view_encode,online_replenishment,online_replenishment_tag,rfp_cancelled_view,reports,account_ledger,accounts_manage,billers_view,billers_manage,audit_reports,meter_validation,tariff_computation'],
+  ['processor', 'bills_intake,bills_intake_encode,soa_directory,soa_directory_edit,payment_batching,online_pay_queue,reports,account_ledger,billers_view,meter_validation,tariff_computation'],
+  ['viewer', 'soa_directory,rfp_cv_view,rfp_cancelled_view,reports,account_ledger,billers_view,audit_reports']
 ];
 
 var READ_ONLY_ACTIONS = {
@@ -488,7 +488,7 @@ function doGet(e) {
       ok: true,
       data: {
         service: 'Utility Bills Processing Portal Unified Sheets Bridge',
-        version: '2.9.4',
+        version: '2.9.5',
         userDbSpreadsheetId: USER_DB_SPREADSHEET_ID,
         billingDbSpreadsheetId: BILLING_DB_SPREADSHEET_ID,
         auditLogSpreadsheetId: AUDIT_LOG_SPREADSHEET_ID,

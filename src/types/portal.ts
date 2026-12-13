@@ -7,16 +7,38 @@ export enum AccessLevel {
 }
 
 export enum ModuleKey {
+  // 1. Bill Intake & SOA
   BillsIntake = 'bills_intake',
+  BillsIntakeEncode = 'bills_intake_encode',
   SoaDirectory = 'soa_directory',
+  SoaDirectoryEdit = 'soa_directory_edit',
+  // 2. Online Pay
   PaymentBatching = 'payment_batching',
+  OnlinePayQueue = 'online_pay_queue',
+  OnlinePayPrfSync = 'online_pay_prf_sync',
+  // 3. RFP & CV
   InvoiceApproval = 'invoice_approval',
+  RfpCreate = 'rfp_create',
+  RfpCvView = 'rfp_cv_view',
+  RfpCvRecord = 'rfp_cv_record',
+  RfpCancel = 'rfp_cancel',
+  RfpOrManage = 'rfp_or_view_encode',
   OnlineReplenishment = 'online_replenishment',
+  OnlineReplenishmentTag = 'online_replenishment_tag',
+  RfpCancelledView = 'rfp_cancelled_view',
+  // 4. Reports & Directories
   Reports = 'reports',
   AccountLedger = 'account_ledger',
+  AccountsManage = 'accounts_manage',
+  BillersView = 'billers_view',
+  BillersManage = 'billers_manage',
+  // 5. Tools & Admin
   LegacyCutover = 'legacy_cutover',
   AuditReports = 'audit_reports',
+  AuditRevert = 'audit_revert',
   AdminUsers = 'admin_users',
+  AdminRoles = 'admin_roles',
+  // 6. Upcoming
   MeterValidation = 'meter_validation',
   TariffComputation = 'tariff_computation',
 }
@@ -28,15 +50,20 @@ export enum UserStatus {
 
 export type ConnectionMode = 'sheets_oauth' | 'apps_script';
 
+export type ModuleTabGroup =
+  | '1. Bill Intake & SOA'
+  | '2. Online Pay'
+  | '3. RFP & CV'
+  | '4. Reports & Directories'
+  | '5. Tools & Admin'
+  | '6. Upcoming Modules';
+
 export interface PortalModuleDefinition {
   key: ModuleKey;
   label: string;
-  tabGroup:
-    | '1. Billing Pipeline'
-    | '2. Reports & Directories'
-    | '3. Tools & Admin'
-    | '4. Upcoming Modules';
+  tabGroup: ModuleTabGroup;
   stepBadge: string;
+  isViewPermission?: boolean;
   category: 'Operations' | 'Finance' | 'Oversight' | 'Administration';
   description: string;
   availableNow: boolean;

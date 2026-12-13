@@ -41,6 +41,9 @@ interface AccountsBillersViewProps {
   currentUser: PortalUser;
   dbConfig: DatabaseConfig;
   canEdit: boolean;
+  canViewAccounts?: boolean;
+  canViewBillers?: boolean;
+  canEditBillers?: boolean;
   canOpenAdminMigration: boolean;
   onOpenAccountLedger: (accountNo: string) => void;
   onOpenAdminMigration: () => void;
@@ -80,11 +83,15 @@ export function AccountsBillersView({
   currentUser,
   dbConfig,
   canEdit,
+  canViewAccounts = true,
+  canViewBillers = true,
+  canEditBillers,
   canOpenAdminMigration,
   onOpenAccountLedger,
   onOpenAdminMigration,
   onRequestConfirm,
 }: AccountsBillersViewProps) {
+  const effectiveCanEditBillers = typeof canEditBillers === 'boolean' ? canEditBillers : canEdit;
   const [snapshot, setSnapshot] = useState<BillingWorkspaceSnapshot | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
@@ -525,28 +532,32 @@ export function AccountsBillersView({
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3">
         <div className="flex flex-wrap items-center gap-3">
           <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5">
-            <button
-              type="button"
-              onClick={() => setActiveSubTab('accounts')}
-              className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
-                activeSubTab === 'accounts'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Accounts Directory ({masterAccounts.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveSubTab('billers')}
-              className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
-                activeSubTab === 'billers'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Billers Directory ({billers.length})
-            </button>
+            {canViewAccounts && (
+              <button
+                type="button"
+                onClick={() => setActiveSubTab('accounts')}
+                className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  activeSubTab === 'accounts'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Accounts Directory ({masterAccounts.length})
+              </button>
+            )}
+            {canViewBillers && (
+              <button
+                type="button"
+                onClick={() => setActiveSubTab('billers')}
+                className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  activeSubTab === 'billers'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Billers Directory ({billers.length})
+              </button>
+            )}
           </div>
           <span className="hidden md:inline text-xs text-slate-500">
             Effective-dated master registry · Permanent <code className="font-mono">AccntID</code> · Unified cross-account history
@@ -583,7 +594,7 @@ export function AccountsBillersView({
               Add Account
             </button>
           )}
-          {canEdit && activeSubTab === 'billers' && (
+          {effectiveCanEditBillers && activeSubTab === 'billers' && (
             <button
               type="button"
               onClick={startNewBiller}

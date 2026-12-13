@@ -113,6 +113,48 @@ export function UserEditorModal({
     setRemovedModules((prev) => prev.filter((k) => nextDefaults.has(k)));
   };
 
+  const handleApplyPreset = (
+    targetMods: typeof PORTAL_MODULES,
+    preset: 'all' | 'view_only' | 'level_default' | 'remove_all'
+  ) => {
+    const levelDefaults = new Set<ModuleKey>(
+      accessLevel === AccessLevel.Administrator
+        ? PORTAL_MODULES.map((m) => m.key)
+        : defaultsMap[accessLevel] || []
+    );
+    const nextAdded = new Set<ModuleKey>(addedModules);
+    const nextRemoved = new Set<ModuleKey>(removedModules);
+
+    for (const mod of targetMods) {
+      const isSelfAdminLock =
+        editingUser?.userId === currentActor.userId && mod.key === ModuleKey.AdminUsers;
+      if (isSelfAdminLock) continue;
+
+      const inDefault = levelDefaults.has(mod.key);
+      if (preset === 'level_default') {
+        nextAdded.delete(mod.key);
+        nextRemoved.delete(mod.key);
+        continue;
+      }
+
+      const wantGranted =
+        preset === 'all' ? true : preset === 'view_only' ? Boolean(mod.isViewPermission) : false;
+
+      if (wantGranted) {
+        nextRemoved.delete(mod.key);
+        if (!inDefault) nextAdded.add(mod.key);
+        else nextAdded.delete(mod.key);
+      } else {
+        nextAdded.delete(mod.key);
+        if (inDefault) nextRemoved.add(mod.key);
+        else nextRemoved.delete(mod.key);
+      }
+    }
+
+    setAddedModules(Array.from(nextAdded));
+    setRemovedModules(Array.from(nextRemoved));
+  };
+
   const handleCopyTempPassword = async () => {
     try {
       await navigator.clipboard.writeText(tempPassword);
@@ -422,10 +464,49 @@ export function UserEditorModal({
                 )}
               </div>
 
-              <div className="mt-3 divide-y divide-slate-100 rounded-md border border-slate-200 overflow-hidden">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-slate-500">
+                  Quick apply to all {PORTAL_MODULES.length} permissions:
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleApplyPreset(PORTAL_MODULES, 'all')}
+                    className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-blue-50 hover:text-blue-700 hover:border-blue-300"
+                  >
+                    Allow All
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleApplyPreset(PORTAL_MODULES, 'view_only')}
+                    className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-300"
+                  >
+                    View Only
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleApplyPreset(PORTAL_MODULES, 'level_default')}
+                    className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                  >
+                    Level Default
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleApplyPreset(PORTAL_MODULES, 'remove_all')}
+                    className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-red-700 hover:bg-red-50 hover:border-red-300"
+                  >
+                    Remove All
+                  </button>
+                </div>
+              </div>
+
+              <div className="mt-2.5 divide-y divide-slate-100 rounded-md border border-slate-200 overflow-hidden">
                 {PORTAL_MODULES.map((mod, idx) => {
                   const showGroupHeader =
                     idx === 0 || PORTAL_MODULES[idx - 1].tabGroup !== mod.tabGroup;
+                  const groupMods = showGroupHeader
+                    ? PORTAL_MODULES.filter((m) => m.tabGroup === mod.tabGroup)
+                    : [];
                   const state = effectiveModules.find((e) => e.key === mod.key);
                   const granted = state?.granted ?? false;
                   const source = state?.source ?? 'none';
@@ -435,8 +516,40 @@ export function UserEditorModal({
                   return (
                     <div key={mod.key}>
                       {showGroupHeader && (
-                        <div className="bg-slate-100/80 px-4 py-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-600 border-b border-slate-200/70">
-                          {mod.tabGroup}
+                        <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-100/80 px-4 py-1.5 border-b border-slate-200/70">
+                          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-700">
+                            {mod.tabGroup}
+                          </span>
+                          <div className="flex flex-wrap items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleApplyPreset(groupMods, 'all')}
+                              className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-blue-50 hover:text-blue-700"
+                            >
+                              All
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleApplyPreset(groupMods, 'view_only')}
+                              className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-emerald-50 hover:text-emerald-700"
+                            >
+                              View Only
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleApplyPreset(groupMods, 'level_default')}
+                              className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100"
+                            >
+                              Level Base
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleApplyPreset(groupMods, 'remove_all')}
+                              className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-red-700 hover:bg-red-50"
+                            >
+                              Remove All
+                            </button>
+                          </div>
                         </div>
                       )}
                       <div className="flex items-center justify-between gap-4 px-4 py-3 hover:bg-slate-50/70">

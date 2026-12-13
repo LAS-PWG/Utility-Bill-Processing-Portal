@@ -28,6 +28,7 @@ interface OnlineReplenishmentPanelProps {
   currentUser: PortalUser;
   dbConfig: DatabaseConfig;
   snapshot: BillingWorkspaceSnapshot;
+  canTag?: boolean;
   onRefreshSnapshot: () => Promise<void>;
 }
 
@@ -35,6 +36,7 @@ export function OnlineReplenishmentPanel({
   currentUser,
   dbConfig,
   snapshot,
+  canTag = true,
   onRefreshSnapshot,
 }: OnlineReplenishmentPanelProps) {
   const [inbound, setInbound] = useState<PrfInboundBridgeSnapshot | null>(null);
@@ -214,27 +216,31 @@ export function OnlineReplenishmentPanel({
             <RefreshCw className={`h-3.5 w-3.5 ${isLoadingInbound ? 'animate-spin' : ''}`} />
             {inbound ? 'Refresh PRF Schedule (Read-Only)' : 'Pull PRF Schedule (Read-Only)'}
           </button>
-          <label
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 cursor-pointer select-none"
-            title="Keep checked during parallel cutover so promoted 2026 rows stay solely in POWER WATER BILLS and never duplicate in PRF Schedule VSTACK"
-          >
-            <input
-              type="checkbox"
-              checked={excludeMigratedOutbound}
-              onChange={(e) => setExcludeMigratedOutbound(e.target.checked)}
-              className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-            />
-            Fresh 2027 Only (No Overlap)
-          </label>
-          <button
-            type="button"
-            onClick={() => void handleSyncOutbound()}
-            disabled={isSyncingOutbound}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-          >
-            <ArrowRightLeft className={`h-3.5 w-3.5 ${isSyncingOutbound ? 'animate-spin' : ''}`} />
-            Sync PRF_Outbound_Feed
-          </button>
+          {canTag && (
+            <>
+              <label
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 cursor-pointer select-none"
+                title="Keep checked during parallel cutover so promoted 2026 rows stay solely in POWER WATER BILLS and never duplicate in PRF Schedule VSTACK"
+              >
+                <input
+                  type="checkbox"
+                  checked={excludeMigratedOutbound}
+                  onChange={(e) => setExcludeMigratedOutbound(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                />
+                Fresh 2027 Only (No Overlap)
+              </label>
+              <button
+                type="button"
+                onClick={() => void handleSyncOutbound()}
+                disabled={isSyncingOutbound}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                <ArrowRightLeft className={`h-3.5 w-3.5 ${isSyncingOutbound ? 'animate-spin' : ''}`} />
+                Sync PRF_Outbound_Feed
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -424,7 +430,9 @@ export function OnlineReplenishmentPanel({
                         )}
                       </td>
                       <td className="px-3 py-2 text-right whitespace-nowrap">
-                        {ev.isCancelled ? (
+                        {!canTag ? (
+                          <span className="text-[11px] text-slate-400">View only</span>
+                        ) : ev.isCancelled ? (
                           <button
                             type="button"
                             disabled={isSavingKey === ev.rfpKey}

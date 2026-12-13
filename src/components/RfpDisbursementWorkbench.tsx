@@ -73,8 +73,16 @@ interface RfpDisbursementWorkbenchProps {
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
   initialSnapshot?: BillingWorkspaceSnapshot | null;
   onSnapshotUpdated?: (snapshot: BillingWorkspaceSnapshot) => void;
-  canAccessDisbursement?: boolean;
-  canAccessReplenishment?: boolean;
+  canViewCreate?: boolean;
+  canCreateRfp?: boolean;
+  canViewCv?: boolean;
+  canRecordCv?: boolean;
+  canCancelRfp?: boolean;
+  canAccessOr?: boolean;
+  canEncodeOr?: boolean;
+  canViewReplenishment?: boolean;
+  canTagReplenishment?: boolean;
+  canViewCancelled?: boolean;
 }
 
 type WorkbenchTab = 'create' | 'releasing' | 'or_register' | 'replenishment' | 'cancelled_history';
@@ -205,8 +213,16 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   onRequestConfirm,
   initialSnapshot,
   onSnapshotUpdated,
-  canAccessDisbursement = true,
-  canAccessReplenishment = true,
+  canViewCreate = true,
+  canCreateRfp = true,
+  canViewCv = true,
+  canRecordCv = true,
+  canCancelRfp = true,
+  canAccessOr = true,
+  canEncodeOr = true,
+  canViewReplenishment = true,
+  canTagReplenishment = true,
+  canViewCancelled = true,
 }) => {
   const [snapshot, setSnapshot] = useState<BillingWorkspaceSnapshot | null>(
     () => initialSnapshot || getCachedBillingSnapshot(dbConfig)
@@ -216,9 +232,13 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   const [error, setError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<WorkbenchTab>(() =>
-    canAccessDisbursement ? 'create' : 'replenishment'
-  );
+  const [activeTab, setActiveTab] = useState<WorkbenchTab>(() => {
+    if (canViewCreate) return 'create';
+    if (canViewCv) return 'releasing';
+    if (canAccessOr) return 'or_register';
+    if (canViewReplenishment) return 'replenishment';
+    return 'cancelled_history';
+  });
 
   // --- TAB 1: CREATE RFP STATE ---
   const [createSource, setCreateSource] = useState<CreateSource>('soa_regular');
@@ -1509,44 +1529,46 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex items-center rounded-md border border-slate-200 bg-white p-0.5 text-xs">
-            {canAccessDisbursement && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('create')}
-                  className={`px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
-                    activeTab === 'create'
-                      ? 'bg-blue-700 text-white'
-                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                  }`}
-                >
-                  Create RFP
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('releasing')}
-                  className={`px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
-                    activeTab === 'releasing'
-                      ? 'bg-blue-700 text-white'
-                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                  }`}
-                >
-                  CV &amp; Releases ({activeRfpGroups.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('or_register')}
-                  className={`px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
-                    activeTab === 'or_register'
-                      ? 'bg-blue-700 text-white'
-                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                  }`}
-                >
-                  Receipts (OR) ({snapshot?.cvOrAll.length ?? 0})
-                </button>
-              </>
+            {canViewCreate && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('create')}
+                className={`px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
+                  activeTab === 'create'
+                    ? 'bg-blue-700 text-white'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                Create RFP
+              </button>
             )}
-            {canAccessReplenishment && (
+            {canViewCv && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('releasing')}
+                className={`px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
+                  activeTab === 'releasing'
+                    ? 'bg-blue-700 text-white'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                CV &amp; Releases ({activeRfpGroups.length})
+              </button>
+            )}
+            {canAccessOr && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('or_register')}
+                className={`px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
+                  activeTab === 'or_register'
+                    ? 'bg-blue-700 text-white'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                Receipts (OR) ({snapshot?.cvOrAll.length ?? 0})
+              </button>
+            )}
+            {canViewReplenishment && (
               <button
                 type="button"
                 onClick={() => setActiveTab('replenishment')}
@@ -1559,7 +1581,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                 Replenishment ({snapshot?.onlineReplenishmentRows.length ?? 0})
               </button>
             )}
-            {canAccessDisbursement && (
+            {canViewCancelled && (
               <button
                 type="button"
                 onClick={() => setActiveTab('cancelled_history')}
@@ -2338,6 +2360,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
               <button
                 type="button"
                 disabled={
+                  !canCreateRfp ||
                   busy ||
                   selectedLines.length === 0 ||
                   !isRfpNoFormatValid ||
@@ -2543,7 +2566,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                                 </button>
 
                                 {/* Receive CV / Cheque */}
-                                {!group.isCancelled && group.stage === 'Pending CV' && (
+                                {canRecordCv && !group.isCancelled && group.stage === 'Pending CV' && (
                                   <button
                                     type="button"
                                     onClick={() => openCvModal(group)}
@@ -2557,7 +2580,8 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                                 )}
 
                                 {/* Encode OR / Receipts (Non-online Cheque Released or add more to Paid) */}
-                                {!group.isCancelled &&
+                                {canEncodeOr &&
+                                  !group.isCancelled &&
                                   !group.isOnlineLiquidation &&
                                   (group.stage === 'Cheque Released' || group.stage === 'Paid') && (
                                     <button
@@ -2571,7 +2595,8 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                                   )}
 
                                 {/* Cancel RFP */}
-                                {!group.isCancelled &&
+                                {canCancelRfp &&
+                                  !group.isCancelled &&
                                   (group.stage === 'Pending CV' ||
                                     group.stage === 'Cheque Released') && (
                                     <button
@@ -2735,6 +2760,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           currentUser={currentUser}
           dbConfig={dbConfig}
           snapshot={snapshot}
+          canTag={canTagReplenishment}
           onRefreshSnapshot={() => syncWorkspace(true)}
         />
       )}
