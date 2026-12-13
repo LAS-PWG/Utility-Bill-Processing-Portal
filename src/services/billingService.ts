@@ -443,7 +443,7 @@ export function buildDuplicateKey(
 
 export function parseMoneyString(raw: string | undefined): string {
   if (isNotOnBillOrBlank(raw)) return '';
-  let cleaned = (raw || '').replace(/[â‚±$â‚¬,PHP\s]/gi, '').trim();
+  let cleaned = (raw || '').replace(/[\u20B1$\u20AC,PHP\s]/gi, '').trim();
   if (!cleaned) return '';
   // Support accounting parentheses for negative credits/advances: (2,000.00) -> -2000.00
   const parenMatch = /^\((.+)\)$/.exec(cleaned);
@@ -465,9 +465,9 @@ export function parseMoneyNumber(raw: string | undefined): number | null {
 export function formatPesoDisplay(raw: string | number | undefined): string {
   const num =
     typeof raw === 'number' ? (Number.isFinite(raw) ? raw : null) : parseMoneyNumber(raw);
-  if (num === null) return 'â€”';
+  if (num === null) return '\u2014';
   const sign = num < -0.0005 ? '-' : '';
-  return `${sign}â‚±${Math.abs(num).toLocaleString('en-PH', {
+  return `${sign}\u20B1${Math.abs(num).toLocaleString('en-PH', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
@@ -536,7 +536,7 @@ export function classifySoaBillingTreatment(params: {
       const applied = currentNum > EPS ? currentNum : Math.abs(arrearNum);
       return {
         treatment: 'full_advance',
-        label: 'Full Advance Â· Settled (â‚±0 Net)',
+        label: 'Full Advance · Settled (\u20B10 Net)',
         shortLabel: 'Settled via Advance',
         requiresDisbursement: false,
         currentCharge: currentNum,
@@ -549,7 +549,7 @@ export function classifySoaBillingTreatment(params: {
     }
     return {
       treatment: 'zero_bill',
-      label: 'Complete Zero Bill (â‚±0)',
+      label: 'Complete Zero Bill (\u20B10)',
       shortLabel: 'Zero Bill',
       requiresDisbursement: false,
       currentCharge: 0,
@@ -1359,7 +1359,7 @@ function buildBillingSnapshotFromTabs(
       );
 
       // Unpack metadata encoded into Receipt Type by compact 6-column CV_OR sheets, e.g.:
-      // "Official Receipt #12345 (Acct 202505-070 Â· â‚±1,200.00)"
+      // "Official Receipt #12345 (Acct 202505-070 · ₱1,200.00)"
       let receiptType = rawReceiptType;
       let accountNo = explicitAccountNo;
       let receiptNo = explicitReceiptNo;
@@ -1371,7 +1371,7 @@ function buildBillingSnapshotFromTabs(
         if (parenMatch) {
           const inner = parenMatch[1];
           const segments = inner
-            .split(/\s*[Â·|]\s*/)
+            .split(/\s*[\u00B7|]\s*/)
             .map((s) => s.trim())
             .filter(Boolean);
           const remainingSegments: string[] = [];
@@ -1381,7 +1381,7 @@ function buildBillingSnapshotFromTabs(
               if (!accountNo) accountNo = acctMatch[1].trim();
               continue;
             }
-            const amtMatch = /^â‚±\s*([\d,]+(?:\.\d+)?)$/.exec(seg);
+            const amtMatch = /^[\u20B1]\s*([\d,]+(?:\.\d+)?)$/.exec(seg);
             if (amtMatch) {
               if (!amount) amount = parseMoneyString(amtMatch[1]);
               continue;
@@ -2299,6 +2299,22 @@ function buildBillingSnapshotFromTabs(
   const soaAll: SoaRecord[] = [];
   const encodedSoaByRequestId = new Map<string, string>();
 
+  // Index Migrated_Bills_2026 rows so promoted MIG-* SOAs backfill Payee, Site, Developer & Date Submitted
+  const migratedByRowIndex = new Map<number, MigratedBillRecord>();
+  const migratedBySoaId = new Map<string, MigratedBillRecord>();
+  const migratedByPeriodAcc = new Map<string, MigratedBillRecord>();
+  for (const m of migratedAll) {
+    migratedByRowIndex.set(m.rowIndex, m);
+    const stampedMatch = (m.migrationNotes || '').match(/SOA\s+([A-Z0-9_-]+)/i);
+    if (stampedMatch && stampedMatch[1]) {
+      migratedBySoaId.set(stampedMatch[1].trim().toLowerCase(), m);
+    }
+    const pKey = `${normalizeAccountKey(m.accountNo)}|${normalizeYearValue(m.year)}|${normalizeMonthName(m.month).toLowerCase()}`;
+    if (pKey && !migratedByPeriodAcc.has(pKey)) {
+      migratedByPeriodAcc.set(pKey, m);
+    }
+  }
+
   if (soaTab && soaTab.rows.length > 0) {
     const hIdx = buildHeaderIndex(soaTab.headers);
     const hasHeaders = hIdx.size > 0;
@@ -2409,6 +2425,13 @@ function buildBillingSnapshotFromTabs(
       }
 
       const reqMatch = soaId ? requestIdBillerMap.get(soaId.trim().toLowerCase()) : undefined;
+      const migRowNumMatch = /^MIG-\d{4}-R(\d+)$/i.exec((soaId || '').trim());
+      const migMatch =
+        (soaId ? migratedBySoaId.get(soaId.trim().toLowerCase()) : undefined) ||
+        (migRowNumMatch ? migratedByRowIndex.get(Number(migRowNumMatch[1])) : undefined) ||
+        migratedByPeriodAcc.get(
+          `${normalizeAccountKey(accountNo)}|${normalizeYearValue(year)}|${normalizeMonthName(month).toLowerCase()}`
+        );
       const lookupEntry = accountLookupMap.get(normalizeAccountKey(accountNo));
       const inferredCompositeSite = accountNo.includes('_')
         ? (accountNo.split('_')[1] || '').trim()
@@ -2417,14 +2440,33 @@ function buildBillingSnapshotFromTabs(
         ? accountNo.split('_').slice(2).join('_').trim()
         : '';
       const resolvedPayee =
-        explicitPayee || reqMatch?.payee || lookupEntry?.payee || inferredCompositeBiller;
+        explicitPayee ||
+        reqMatch?.payee ||
+        migMatch?.biller ||
+        matchedOnlineRec?.payee ||
+        lookupEntry?.payee ||
+        inferredCompositeBiller;
       const resolvedSite =
-        explicitSite || reqMatch?.site || lookupEntry?.site || inferredCompositeSite;
+        explicitSite ||
+        reqMatch?.site ||
+        migMatch?.site ||
+        lookupEntry?.site ||
+        inferredCompositeSite;
+      const resolvedDeveloper =
+        developer ||
+        migMatch?.developer ||
+        matchedOnlineRec?.developer ||
+        lookupEntry?.developer ||
+        '';
+      const migSubmittedIso = migMatch?.dateSubmitted
+        ? parseSheetDateToIso(migMatch.dateSubmitted) || migMatch.dateSubmitted
+        : '';
       const resolvedDateSubmitted = isNotOnBillOrBlank(explicitDateSubmittedRaw)
-        ? reqMatch?.dateSubmitted || ''
+        ? reqMatch?.dateSubmitted || migSubmittedIso || ''
         : parseSheetDateToIso(explicitDateSubmittedRaw) ||
           explicitDateSubmittedRaw ||
           reqMatch?.dateSubmitted ||
+          migSubmittedIso ||
           '';
 
       const record: SoaRecord = {
@@ -2438,7 +2480,7 @@ function buildBillingSnapshotFromTabs(
         site: resolvedSite,
         dateSubmitted: resolvedDateSubmitted,
         link,
-        developer,
+        developer: resolvedDeveloper,
         from: parseSheetDateToIso(fromRaw) || fromRaw,
         to: parseSheetDateToIso(toRaw) || toRaw,
         dueDate: parseSheetDateToIso(dueDateRaw) || dueDateRaw,
