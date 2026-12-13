@@ -1,5 +1,5 @@
 /**
- * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.8.6)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.9.1)
  *
  * Single Web App deployment serving THREE strictly isolated Google Spreadsheets:
  *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
@@ -9,7 +9,7 @@
  *
  *   2. Operational Billing DB:  1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc
  *        Focus Tabs: For_Process (READ-ONLY), SOA, Online_Payment, RFP_Request, CV_OR,
- *                    Migrated_Bills_2025, IR_SiteSub, LUT_*
+ *                    Migrated_Bills_2026, IR_SiteSub, LUT_*
  *        Actions: opsInspect (whole workbook),
  *                 opsReadSheet, opsReadMultiple, opsAppendRow, opsBatchAppendRows,
  *                 opsUpdateRow, opsBatchUpdateRows, opsMultiWrite, opsDeleteRow, opsSyncHeaders
@@ -27,7 +27,7 @@
  *     `opsBatchUpdateRows` prevents stale-row overwrites and auto-relocates shifted unique keys
  *   - Safe effectiveLastRow probing (skips truncation on `LUT_*`, widens probe to 12 cols)
  *   - Normalized header fallback matching (`Account_No` <-> `Account No`) on operational writes
- *   - Server-side read-only guard on `For_Process`, `Migrated_Bills_2025`, `IR_SiteSub`, and all `LUT_*`
+ *   - Server-side read-only guard on `For_Process`, `Migrated_Bills_2026`, `IR_SiteSub`, and all `LUT_*`
  *
  * Updating your existing deployment (keeps the EXACT SAME /exec URL — no secret changes needed):
  *   1. Open Extensions -> Apps Script in your spreadsheet.
@@ -40,11 +40,64 @@ var USER_DB_SPREADSHEET_ID = '1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY';
 var BILLING_DB_SPREADSHEET_ID = '1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc';
 var AUDIT_LOG_SPREADSHEET_ID = '1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY';
 var LEGACY_MIGRATION_SPREADSHEET_ID = '1gXmyP3pctlwR75ry9-x3bTwpGqRNZDQ5TK_pAtenYsc';
+var PRF_TAGGING_SPREADSHEET_ID = '1M321Iz_6KMhUMzGKlWAu8fvIPeH3um3i3oH61SbA1bI'; // STRICTLY READ-ONLY (Inbound Compatibility Adapter)
+var PRF_OUTBOUND_FEED_SHEET = 'PRF_Outbound_Feed';
+var ONLINE_REPLENISHMENT_SHEET = 'Online_Replenishment';
+
+var PRF_OUTBOUND_FEED_HEADERS = [
+  'Account Number',
+  'Year',
+  'Month',
+  'Helper',
+  'Account Status',
+  'Site',
+  'Developer',
+  'Type',
+  'Date Submitted',
+  'Link',
+  'View',
+  'Date From',
+  'Date To',
+  'Due Date',
+  'Consumption',
+  'Pay Type',
+  'RFP No',
+  'RFP Date',
+  'RFP Amount',
+  'RFP Status',
+  'RFP Cancel',
+  'CV Helper',
+  'CV Date',
+  'Payment Date',
+  'Expected PRF Replenish',
+  'Duplicate_Checker'
+];
+
+var ONLINE_REPLENISHMENT_HEADERS = [
+  'RfpKey',
+  'Developer',
+  'RFP No',
+  'RFP Date',
+  'AccountCount',
+  'CoveredLines',
+  'RfpTotalAmount',
+  'OnlinePaidPrincipal',
+  'OnlinePaidFees',
+  'VarianceAmount',
+  'CheckStatus',
+  'ReplenishmentStatus',
+  'DateReplenished',
+  'ExpectedDate',
+  'SyncSource',
+  'Remarks',
+  'UpdatedAt'
+];
 
 var DEFAULT_USERS_SHEET = 'Users';
 var DEFAULTS_SHEET = 'AccessLevelDefaults';
 var AUDIT_LOG_SHEET = 'Audit_Change_Log';
-var MIGRATED_ARCHIVE_SHEET = 'Migrated_Bills_2025';
+var MIGRATED_ARCHIVE_SHEET = 'Migrated_Bills_2026';
+var LEGACY_MIGRATED_ARCHIVE_ALIAS = 'Migrated_Bills_2025';
 var MIGRATION_STAGE_BILLS_SHEET = '_Stage_Migrated_Bills';
 var MIGRATION_AUDIT_REVIEW_SHEET = '_Migration_Audit_Review';
 var TRANSITORY_SOA_SHEET = '_Transitory_SOA';
@@ -114,12 +167,14 @@ var CACHEABLE_LOOKUP_TABS = {
   lut_billers: true,
   lut_sites: true,
   lut_dropdown: true,
+  migrated_bills_2026: true,
   migrated_bills_2025: true,
   ir_sitesub: true
 };
 
 var READ_ONLY_OPERATIONAL_TABS = {
   for_process: true,
+  migrated_bills_2026: true,
   migrated_bills_2025: true,
   lut_sites: true,
   lut_dropdown: true,
@@ -241,6 +296,7 @@ var READ_ONLY_ACTIONS = {
   opsInspect: true,
   opsInspectLegacySource: true,
   opsInspectAccountMigration: true,
+  opsReadPrfInboundBridge: true,
   opsReadTransitorySandbox: true,
   opsReadSheet: true,
   opsReadMultiple: true,
@@ -251,6 +307,9 @@ var BILLING_ACTIONS = {
   opsInspect: true,
   opsInspectLegacySource: true,
   opsInspectAccountMigration: true,
+  opsReadPrfInboundBridge: true,
+  opsSyncPrfOutboundFeed: true,
+  opsUpsertOnlineReplenishment: true,
   opsStageAccountMigration: true,
   opsCommitAccountMigration: true,
   opsClearAccountMigrationStage: true,
@@ -371,8 +430,8 @@ function runLegacyMigrationDryRun(feeMode) {
 
 /**
  * STAGE 4 (ATOMIC COMMIT WITH AUTO-ROLLBACK):
- * Promotes verified _Stage_Migrated_Bills into Migrated_Bills_2025. On any failure or row
- * mismatch, automatically clears partial writes from Migrated_Bills_2025 while keeping staging intact.
+ * Promotes verified _Stage_Migrated_Bills into Migrated_Bills_2026. On any failure or row
+ * mismatch, automatically clears partial writes from Migrated_Bills_2026 while keeping staging intact.
  */
 function commitLegacyMigration() {
   var billingSs = openSpreadsheetFast_(BILLING_DB_SPREADSHEET_ID);
@@ -383,7 +442,7 @@ function commitLegacyMigration() {
 
 /**
  * SAFEGUARD (ISOLATED EMERGENCY WIPE):
- * Clears ALL data strictly in Migrated_Bills_2025 (never deletes the tab, never touches live
+ * Clears ALL data strictly in Migrated_Bills_2026 (never deletes the tab, never touches live
  * operational tabs or LUT_Accnts), invalidates lookup cache, and records an audit entry.
  * @param {boolean=} includeStaging Also clears/removes _Stage_Migrated_Bills & _Migration_Audit_Review
  */
@@ -420,11 +479,16 @@ function doGet(e) {
       return jsonResponse_({ ok: true, data: inspectAccountMigration_(legacyAccSs, billingAccSs) });
     }
 
+    if (action === 'opsReadPrfInboundBridge') {
+      var prfSs = openSpreadsheetFast_(PRF_TAGGING_SPREADSHEET_ID);
+      return jsonResponse_({ ok: true, data: readPrfInboundBridge_(prfSs) });
+    }
+
     return jsonResponse_({
       ok: true,
       data: {
         service: 'Utility Bills Processing Portal Unified Sheets Bridge',
-        version: '2.8.6',
+        version: '2.9.1',
         userDbSpreadsheetId: USER_DB_SPREADSHEET_ID,
         billingDbSpreadsheetId: BILLING_DB_SPREADSHEET_ID,
         auditLogSpreadsheetId: AUDIT_LOG_SPREADSHEET_ID,
@@ -1186,6 +1250,26 @@ function handleBillingAction_(ss, action, body) {
     case 'opsInspectAccountMigration': {
       var legacyAccSsPost = openSpreadsheetFast_(LEGACY_MIGRATION_SPREADSHEET_ID);
       return jsonResponse_({ ok: true, data: inspectAccountMigration_(legacyAccSsPost, ss) });
+    }
+
+    case 'opsReadPrfInboundBridge': {
+      var prfSsPost = openSpreadsheetFast_(PRF_TAGGING_SPREADSHEET_ID);
+      return jsonResponse_({ ok: true, data: readPrfInboundBridge_(prfSsPost) });
+    }
+
+    case 'opsSyncPrfOutboundFeed': {
+      var outRes = syncPrfOutboundFeed_(ss, body, auditMeta);
+      return jsonResponse_({ ok: true, data: outRes });
+    }
+
+    case 'opsUpsertOnlineReplenishment': {
+      var repRes = upsertOnlineReplenishment_(ss, body, auditMeta);
+      return jsonResponse_({ ok: true, data: repRes });
+    }
+
+    case 'opsSetMigratedCloseoutStatus': {
+      var closeoutRes = setMigratedCloseoutStatus_(ss, body, auditMeta);
+      return jsonResponse_({ ok: true, data: closeoutRes });
     }
 
     case 'opsStageAccountMigration': {
@@ -2075,6 +2159,9 @@ function extractRangeColumnDetails_(displayRows, formulaRows, headerIdx, startCo
 
 function readOperationalSheet_(ss, sheetName, headerRowOverride, offset, limit, extractLinks) {
   var sheet = findSheetCaseInsensitive_(ss, sheetName);
+  if (!sheet && String(sheetName || '').toLowerCase() === MIGRATED_ARCHIVE_SHEET.toLowerCase()) {
+    sheet = findSheetCaseInsensitive_(ss, LEGACY_MIGRATED_ARCHIVE_ALIAS);
+  }
   if (!sheet) throw new Error('Sheet tab not found: ' + sheetName);
 
   var lastRow = sheet.getLastRow();
@@ -3797,7 +3884,7 @@ function inspectLegacySource_(legacySs) {
 
 /**
  * Stage 2 — Dry-Run Extraction & Reconciliation into temporary staging tabs ONLY
- * (_Stage_Migrated_Bills & _Migration_Audit_Review). Zero writes to Migrated_Bills_2025,
+ * (_Stage_Migrated_Bills & _Migration_Audit_Review). Zero writes to Migrated_Bills_2026,
  * LUT_Accnts, or any live operational tab.
  */
 function runLegacyMigrationDryRun_(legacySs, billingSs, options) {
@@ -4467,8 +4554,8 @@ function runLegacyMigrationDryRun_(legacySs, billingSs, options) {
 
 /**
  * Stage 4 — Atomic Commit with Automatic Rollback Safeguard.
- * Promotes verified _Stage_Migrated_Bills into Migrated_Bills_2025 ONLY.
- * If ANY error or row-count mismatch occurs, clears partial writes from Migrated_Bills_2025
+ * Promotes verified _Stage_Migrated_Bills into Migrated_Bills_2026 ONLY.
+ * If ANY error or row-count mismatch occurs, clears partial writes from Migrated_Bills_2026
  * while leaving _Stage_Migrated_Bills intact.
  */
 function commitLegacyMigration_(billingSs, auditMeta) {
@@ -4496,13 +4583,13 @@ function commitLegacyMigration_(billingSs, auditMeta) {
       throw new Error('Row count verification failed (expected ' + stageValues.length + ', found ' + verifiedLastRow + ').');
     }
   } catch (commitErr) {
-    // AUTOMATIC FAIL-SAFE ROLLBACK: never leave partial/corrupt data in Migrated_Bills_2025
+    // AUTOMATIC FAIL-SAFE ROLLBACK: never leave partial/corrupt data in Migrated_Bills_2026
     try {
       archiveSheet.clearContents();
       SpreadsheetApp.flush();
       invalidateCachedTabPayload_(billingSs.getId(), MIGRATED_ARCHIVE_SHEET);
     } catch (_) {}
-    throw new Error('Commit failed and was automatically rolled back cleanly (Migrated_Bills_2025 cleared; staging tab preserved): ' + (commitErr && commitErr.message ? commitErr.message : String(commitErr)));
+    throw new Error('Commit failed and was automatically rolled back cleanly (Migrated_Bills_2026 cleared; staging tab preserved): ' + (commitErr && commitErr.message ? commitErr.message : String(commitErr)));
   }
 
   invalidateCachedTabPayload_(billingSs.getId(), MIGRATED_ARCHIVE_SHEET);
@@ -4534,7 +4621,7 @@ function commitLegacyMigration_(billingSs, auditMeta) {
 
 /**
  * SAFEGUARD — Strictly Isolated Emergency Wipe for Migrated Archive ONLY.
- * Hard-pinned to MIGRATED_ARCHIVE_SHEET (Migrated_Bills_2025) and optional staging tabs.
+ * Hard-pinned to MIGRATED_ARCHIVE_SHEET (Migrated_Bills_2026) and optional staging tabs.
  * Never deletes the tab itself (prevents #REF!), never touches any live tab or LUT_Accnts,
  * invalidates the 300s lookup cache immediately, and logs the reset in Audit_Change_Log.
  */
@@ -4601,7 +4688,7 @@ var TRANSITORY_META_HEADERS = [
  * Formula-Safe Operational Test Data Wipe.
  * Whitelisted strictly to SOA, Online_Payment, RFP_Request, and CV_OR.
  * Preserves row 1 headers, sheet tabs, and ALL formula cells (e.g., RFP_Request 1,000-row formula grid).
- * NEVER touches For_Process, Migrated_Bills_2025 (except optional reset of Migrated_To_Live tags),
+ * NEVER touches For_Process, Migrated_Bills_2026 (except optional reset of Migrated_To_Live tags),
  * IR_SiteSub, LUT_*, or User DB.
  */
 function wipeOperationalTestDataSafe_(billingSs, options, auditMeta) {
@@ -4866,7 +4953,7 @@ function readTransitorySandbox_(billingSs) {
 
 /**
  * Stages selected migrated records into separate _Transitory_* test sheets ONLY.
- * Zero writes to live SOA, Online_Payment, RFP_Request, CV_OR, or Migrated_Bills_2025.
+ * Zero writes to live SOA, Online_Payment, RFP_Request, CV_OR, or Migrated_Bills_2026.
  */
 function stageTransitorySandbox_(billingSs, body, auditMeta) {
   var items = Array.isArray(body.items) ? body.items : [];
@@ -5072,9 +5159,9 @@ function clearTransitorySandbox_(billingSs, body, auditMeta) {
 
 /**
  * Permanent Transitory Promotion:
- * 1. Verifies each selected row in Migrated_Bills_2025 is not already Migrated_To_Live / Cancelled.
+ * 1. Verifies each selected row in Migrated_Bills_2026 is not already Migrated_To_Live / Cancelled.
  * 2. Appends mapped records to live SOA, Online_Payment, and/or RFP_Request (preserving all formulas!).
- * 3. Permanently tags promoted rows in Migrated_Bills_2025:
+ * 3. Permanently tags promoted rows in Migrated_Bills_2026:
  *      Migration Status -> "Migrated_To_Live"
  *      Migration Notes  -> appends "| Promoted to Live (<targets>) on <YYYY-MM-DD> by <actor> [Batch <id>, SOA <soaId>]"
  * 4. Optionally removes promoted rows from _Transitory_* sandbox tabs.
@@ -5178,7 +5265,7 @@ function promoteTransitoryToLive_(billingSs, body, auditMeta) {
     invalidateCachedTabPayload_(billingSs.getId(), 'RFP_Request');
   }
 
-  // 2. Permanently tag promoted rows in Migrated_Bills_2025
+  // 2. Permanently tag promoted rows in Migrated_Bills_2026
   var taggedRows = [];
   for (var p = 0; p < promotedItems.length; p++) {
     var pi = promotedItems[p];
@@ -5344,7 +5431,7 @@ function readOptionalOperationalSheet_(ss, sheetName) {
 
 /**
  * STAGE 1 (READ-ONLY): Inspects POWER WATER BILLS (Database + RFP_Request) alongside
- * Utility Bill V2027 (Migrated_Bills_2025, LUT_Sites, LUT_Dropdown, existing LUT_Billers/LUT_Accnts)
+ * Utility Bill V2027 (Migrated_Bills_2026, LUT_Sites, LUT_Dropdown, existing LUT_Billers/LUT_Accnts)
  * and classifies every discovered account into 4 reconciliation buckets without writing anything.
  */
 function inspectAccountMigration_(legacySs, billingSs) {
@@ -5448,7 +5535,7 @@ function inspectAccountMigration_(legacySs, billingSs) {
     }
   }
 
-  // 3. Build verified SOA_BILL account set from Migrated_Bills_2025 (already cleaned by RFP_Request migration)
+  // 3. Build verified SOA_BILL account set from Migrated_Bills_2026 (already cleaned by RFP_Request migration)
   var migratedLegitSet = {};
   var migratedMetaByKey = {};
   if (migratedRes && migratedRes.rows.length > 0) {
@@ -5948,6 +6035,348 @@ function clearAccountMigrationStage_(billingSs, auditMeta) {
     }
   }
   return { cleared: true, removedTabs: removed };
+}
+
+/* ==================== BIDIRECTIONAL PRF COMPATIBILITY ADAPTER (v2.9.0) ==================== */
+
+/**
+ * STRICTLY READ-ONLY on external PRF Schedule (1M321Iz...bI).
+ * Reads populated rows from `PRF To Pay V2`, `For RFP V2`, and `Liquidation V2`
+ * so the Portal can reconcile Paid Online status, Tx/Transfer Fees, Channel/Source Fund,
+ * and Replenishment Date Received without ever writing to the external workbook.
+ */
+function readPrfInboundBridge_(prfSs) {
+  function readNonEmptyByColA_(sheetName, maxCols) {
+    var sheet = findSheetFuzzy_(prfSs, [sheetName]);
+    if (!sheet) return { found: false, rows: [] };
+    var lastRow = sheet.getLastRow();
+    if (lastRow < 2) return { found: true, rows: [] };
+    var cols = Math.min(sheet.getLastColumn(), maxCols);
+    // Find actual last non-empty row in Col A using fast bounded scan
+    var colAVals = sheet.getRange(2, 1, lastRow - 1, 1).getDisplayValues();
+    var effCount = 0;
+    for (var i = colAVals.length - 1; i >= 0; i--) {
+      if (String(colAVals[i][0] || '').trim() !== '') {
+        effCount = i + 1;
+        break;
+      }
+    }
+    if (effCount === 0) return { found: true, rows: [] };
+    var grid = sheet.getRange(2, 1, effCount, cols).getDisplayValues();
+    return { found: true, rows: grid };
+  }
+
+  var toPayData = readNonEmptyByColA_('PRF To Pay V2', 19);
+  var forRfpData = readNonEmptyByColA_('For RFP V2', 13);
+  var liqData = readNonEmptyByColA_('Liquidation V2', 10);
+
+  // Index For RFP V2 by Helper (Col A) for quick RFP No / Total / Status enrichment
+  var forRfpByHelper = {};
+  for (var fi = 0; fi < forRfpData.rows.length; fi++) {
+    var fr = forRfpData.rows[fi];
+    var fHelper = String(fr[0] || '').trim();
+    if (!fHelper) continue;
+    forRfpByHelper[fHelper.toLowerCase()] = {
+      totalWithFees: String(fr[7] || '').trim(),
+      site: String(fr[8] || '').trim(),
+      rfpNo: String(fr[9] || '').trim(),
+      rfpDate: String(fr[10] || '').trim(),
+      developer: String(fr[11] || '').trim(),
+      forRfpStatus: String(fr[12] || '').trim()
+    };
+  }
+
+  var paidRows = [];
+  for (var pi = 0; pi < toPayData.rows.length; pi++) {
+    var pr = toPayData.rows[pi];
+    var helper = String(pr[0] || '').trim();
+    if (!helper) continue;
+    var fInfo = forRfpByHelper[helper.toLowerCase()] || {};
+    paidRows.push({
+      helper: helper,
+      month: String(pr[1] || '').trim(),
+      year: String(pr[2] || '').trim(),
+      accountNo: String(pr[3] || '').trim(),
+      payee: String(pr[4] || '').trim(),
+      amount: String(pr[5] || '').trim(),
+      dueDate: String(pr[6] || '').trim(),
+      paymentDate: String(pr[7] || '').trim(),
+      remarks: String(pr[9] || '').trim(),
+      userEmail: String(pr[10] || '').trim(),
+      transactionFee: String(pr[11] || '').trim(),
+      transferFees: String(pr[12] || '').trim(),
+      developer: String(pr[13] || '').trim() || fInfo.developer || '',
+      channel: String(pr[17] || '').trim(),
+      sourceFund: String(pr[18] || '').trim(),
+      totalWithFees: fInfo.totalWithFees || '',
+      rfpNo: fInfo.rfpNo || '',
+      rfpDate: fInfo.rfpDate || '',
+      forRfpStatus: fInfo.forRfpStatus || ''
+    });
+  }
+
+  var liquidationRows = [];
+  for (var li = 0; li < liqData.rows.length; li++) {
+    var lr = liqData.rows[li];
+    var rfpKey = String(lr[0] || '').trim();
+    if (!rfpKey) continue;
+    liquidationRows.push({
+      rfpKey: rfpKey,
+      rfpNo: String(lr[1] || '').trim(),
+      rfpDate: String(lr[2] || '').trim(),
+      amount: String(lr[3] || '').trim(),
+      expectedDate: String(lr[4] || '').trim(),
+      dateReceived: String(lr[5] || '').trim(),
+      remarks: String(lr[6] || '').trim(),
+      userEmail: String(lr[7] || '').trim()
+    });
+  }
+
+  return {
+    loadedAt: new Date().toISOString(),
+    sourceSpreadsheetId: prfSs.getId(),
+    sourceTitle: prfSs.getName(),
+    counts: {
+      toPayTotal: paidRows.length,
+      paidOnlineCount: paidRows.filter(function (r) { return r.paymentDate !== ''; }).length,
+      liquidationTotal: liquidationRows.length,
+      replenishedCount: liquidationRows.filter(function (r) { return r.dateReceived !== ''; }).length
+    },
+    paidRows: paidRows,
+    liquidationRows: liquidationRows
+  };
+}
+
+/**
+ * OUTBOUND COMPATIBILITY VIEW: Materializes `PRF_Outbound_Feed` (A:Z, 26 cols matching
+ * `1M321Iz...!IR_RFPReq`) inside `Utility Bill V2027` so `PRF Schedule` updates itself
+ * automatically via IMPORTRANGE without touching the external PRF web app.
+ */
+function syncPrfOutboundFeed_(billingSs, body, auditMeta) {
+  var rows = Array.isArray(body.rows) ? body.rows : [];
+  var sheet = findSheetCaseInsensitive_(billingSs, PRF_OUTBOUND_FEED_SHEET);
+  if (!sheet) {
+    sheet = billingSs.insertSheet(PRF_OUTBOUND_FEED_SHEET);
+  } else {
+    sheet.clearContents();
+  }
+
+  var matrix = [PRF_OUTBOUND_FEED_HEADERS];
+  for (var i = 0; i < rows.length; i++) {
+    var obj = rows[i] || {};
+    var arr = PRF_OUTBOUND_FEED_HEADERS.map(function (h) {
+      return obj[h] !== undefined && obj[h] !== null ? String(obj[h]) : '';
+    });
+    matrix.push(arr);
+  }
+
+  sheet.getRange(1, 1, matrix.length, PRF_OUTBOUND_FEED_HEADERS.length).setValues(matrix);
+  sheet.setFrozenRows(1);
+  SpreadsheetApp.flush();
+
+  var warnAudit = appendAuditLogsSafe_([
+    buildAuditEntry_({
+      auditMeta: auditMeta || {},
+      dbScope: 'billing_db',
+      sheetName: PRF_OUTBOUND_FEED_SHEET,
+      actionType: 'BATCH_CREATE',
+      recordKey: 'PRF_OUTBOUND_SYNC',
+      targetRowIndex: 2,
+      summary: 'Synced ' + rows.length + ' row(s) to Outbound Compatibility View (' + PRF_OUTBOUND_FEED_SHEET + ').',
+      beforeObj: null,
+      afterObj: { rowCount: rows.length }
+    })
+  ]);
+
+  var out = {
+    synced: true,
+    sheetName: PRF_OUTBOUND_FEED_SHEET,
+    rowCount: rows.length,
+    syncedAt: new Date().toISOString()
+  };
+  if (warnAudit) out.auditWarning = warnAudit;
+  return out;
+}
+
+/**
+ * Upserts replenishment / liquidation verification rows into `Online_Replenishment`
+ * inside `Utility Bill V2027`, keyed strictly by `RfpKey` (`Developer-RFPNo`).
+ */
+function upsertOnlineReplenishment_(billingSs, body, auditMeta) {
+  var items = Array.isArray(body.items) ? body.items : [];
+  if (items.length === 0) {
+    return { upsertedCount: 0, updatedCount: 0, insertedCount: 0, syncedAt: new Date().toISOString() };
+  }
+
+  var sheet = findSheetCaseInsensitive_(billingSs, ONLINE_REPLENISHMENT_SHEET);
+  if (!sheet) {
+    sheet = billingSs.insertSheet(ONLINE_REPLENISHMENT_SHEET);
+    sheet.getRange(1, 1, 1, ONLINE_REPLENISHMENT_HEADERS.length).setValues([ONLINE_REPLENISHMENT_HEADERS]);
+    sheet.setFrozenRows(1);
+  } else if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, ONLINE_REPLENISHMENT_HEADERS.length).setValues([ONLINE_REPLENISHMENT_HEADERS]);
+    sheet.setFrozenRows(1);
+  } else {
+    syncMissingHeaders_(sheet, 1, ONLINE_REPLENISHMENT_HEADERS);
+  }
+
+  var liveHeaders = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getDisplayValues()[0];
+  var existingRowByKey = {};
+  if (sheet.getLastRow() >= 2) {
+    var keyColVals = sheet.getRange(2, 1, sheet.getLastRow() - 1, 1).getDisplayValues();
+    for (var r = 0; r < keyColVals.length; r++) {
+      var k = String(keyColVals[r][0] || '').trim().toUpperCase();
+      if (k) existingRowByKey[k] = r + 2;
+    }
+  }
+
+  var updatedCount = 0;
+  var appendMatrix = [];
+  var nowIso = new Date().toISOString();
+
+  for (var i = 0; i < items.length; i++) {
+    var rec = items[i] || {};
+    var key = String(rec.RfpKey || '').trim().toUpperCase();
+    if (!key) continue;
+    rec.UpdatedAt = rec.UpdatedAt || nowIso;
+    var rowValues = liveHeaders.map(function (h) {
+      return rec[h] !== undefined && rec[h] !== null ? String(rec[h]) : '';
+    });
+    if (existingRowByKey[key]) {
+      sheet.getRange(existingRowByKey[key], 1, 1, liveHeaders.length).setValues([rowValues]);
+      updatedCount += 1;
+    } else {
+      appendMatrix.push(rowValues);
+    }
+  }
+
+  if (appendMatrix.length > 0) {
+    var startRow = Math.max(2, sheet.getLastRow() + 1);
+    sheet.getRange(startRow, 1, appendMatrix.length, liveHeaders.length).setValues(appendMatrix);
+  }
+
+  invalidateCachedTabPayload_(billingSs.getId(), ONLINE_REPLENISHMENT_SHEET);
+  SpreadsheetApp.flush();
+
+  var warnAudit = appendAuditLogsSafe_([
+    buildAuditEntry_({
+      auditMeta: auditMeta || {},
+      dbScope: 'billing_db',
+      sheetName: ONLINE_REPLENISHMENT_SHEET,
+      actionType: 'UPDATE',
+      recordKey: items.length === 1 ? String(items[0].RfpKey || 'REPLENISHMENT') : 'BATCH_REPLENISHMENT',
+      targetRowIndex: 2,
+      summary: 'Upserted ' + items.length + ' row(s) in Online_Replenishment (inserted: ' +
+        appendMatrix.length + ', updated: ' + updatedCount + ').',
+      beforeObj: null,
+      afterObj: { inserted: appendMatrix.length, updated: updatedCount }
+    })
+  ]);
+
+  var out = {
+    upsertedCount: appendMatrix.length + updatedCount,
+    insertedCount: appendMatrix.length,
+    updatedCount: updatedCount,
+    syncedAt: nowIso
+  };
+  if (warnAudit) out.auditWarning = warnAudit;
+  return out;
+}
+
+/**
+ * Old DB Closeout Status Toggle (v2.9.1):
+ * Safely updates ONLY `Migration Status` (Migrated_To_Live <-> Closed_In_Old_DB) and appends
+ * an audit stamp to `Migration Notes` on Migrated_Bills_2026 (with fallback to Migrated_Bills_2025).
+ */
+function setMigratedCloseoutStatus_(billingSs, body, auditMeta) {
+  var sheet = findSheetCaseInsensitive_(billingSs, MIGRATED_ARCHIVE_SHEET) ||
+    findSheetCaseInsensitive_(billingSs, LEGACY_MIGRATED_ARCHIVE_ALIAS);
+  if (!sheet) {
+    throw new Error('Sheet tab not found: ' + MIGRATED_ARCHIVE_SHEET);
+  }
+  var rowIndexes = Array.isArray(body && body.rowIndexes) ? body.rowIndexes : [];
+  if (rowIndexes.length === 0) {
+    throw new Error('No rowIndexes provided for closeout status update.');
+  }
+  var targetStatus = String(body && body.status ? body.status : '').trim();
+  if (targetStatus !== 'Closed_In_Old_DB' && targetStatus !== 'Migrated_To_Live') {
+    throw new Error('Invalid closeout status: ' + targetStatus);
+  }
+
+  var lastRow = sheet.getLastRow();
+  var lastCol = sheet.getLastColumn();
+  if (lastRow < 2 || lastCol < 2) {
+    throw new Error('Migrated archive sheet has no data rows.');
+  }
+  var headers = sheet.getRange(1, 1, 1, lastCol).getDisplayValues()[0];
+  var statusCol = -1;
+  var notesCol = -1;
+  for (var c = 0; c < headers.length; c++) {
+    var h = String(headers[c] || '').trim().toLowerCase();
+    if (h === 'migration status') statusCol = c + 1;
+    if (h === 'migration notes') notesCol = c + 1;
+  }
+  if (statusCol < 1) {
+    throw new Error('Migration Status column not found in ' + sheet.getName());
+  }
+
+  var statusRange = sheet.getRange(2, statusCol, lastRow - 1, 1);
+  var statusVals = statusRange.getDisplayValues();
+  var notesRange = notesCol >= 1 ? sheet.getRange(2, notesCol, lastRow - 1, 1) : null;
+  var notesVals = notesRange ? notesRange.getDisplayValues() : null;
+
+  var actorName = String((auditMeta && auditMeta.actorUsername) || 'portal_user');
+  var todayIso = Utilities.formatDate(new Date(), Session.getScriptTimeZone() || 'Asia/Manila', 'yyyy-MM-dd');
+  var noteSuffix = String(body && body.note ? body.note : '').trim();
+  var updatedRows = [];
+
+  for (var i = 0; i < rowIndexes.length; i++) {
+    var rIdx = Number(rowIndexes[i]);
+    if (!rIdx || rIdx < 2 || rIdx > lastRow) continue;
+    var arrOffset = rIdx - 2;
+    var cur = String(statusVals[arrOffset][0] || '').trim();
+    if (cur !== 'Migrated_To_Live' && cur !== 'Closed_In_Old_DB') continue;
+    statusVals[arrOffset][0] = targetStatus;
+    if (notesVals) {
+      var prev = String(notesVals[arrOffset][0] || '').trim();
+      var stamp = (targetStatus === 'Closed_In_Old_DB' ? 'Closed in Old DB on ' : 'Reopened Old DB Closeout on ') +
+        todayIso + ' by ' + actorName + (noteSuffix ? (' (' + noteSuffix + ')') : '');
+      notesVals[arrOffset][0] = prev ? (prev + ' | ' + stamp) : stamp;
+    }
+    updatedRows.push(rIdx);
+  }
+
+  if (updatedRows.length > 0) {
+    statusRange.setValues(statusVals);
+    if (notesRange && notesVals) {
+      notesRange.setValues(notesVals);
+    }
+    invalidateCachedTabPayload_(billingSs.getId(), MIGRATED_ARCHIVE_SHEET);
+    invalidateCachedTabPayload_(billingSs.getId(), LEGACY_MIGRATED_ARCHIVE_ALIAS);
+    SpreadsheetApp.flush();
+  }
+
+  var warnAudit = appendAuditLogsSafe_([
+    buildAuditEntry_({
+      auditMeta: auditMeta || {},
+      dbScope: 'billing_db',
+      sheetName: sheet.getName(),
+      actionType: 'UPDATE',
+      recordKey: updatedRows.length === 1 ? ('ROW-' + updatedRows[0]) : ('CLOSEOUT-' + updatedRows.length),
+      targetRowIndex: updatedRows[0] || 2,
+      summary: 'Marked ' + updatedRows.length + ' migrated row(s) as ' + targetStatus + '.',
+      beforeObj: { rowIndexes: updatedRows.slice(0, 50) },
+      afterObj: { status: targetStatus, updatedCount: updatedRows.length }
+    })
+  ]);
+
+  var res = {
+    updatedCount: updatedRows.length,
+    status: targetStatus,
+    rowIndexes: updatedRows
+  };
+  if (warnAudit) res.auditWarning = warnAudit;
+  return res;
 }
 
 function jsonResponse_(payload) {

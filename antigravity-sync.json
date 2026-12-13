@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.9.1",
+  "version": "1.10.1",
   "syncedFrom": "Antigravity",
-  "lastUpdated": "2026-12-12",
-  "status": "phase_3a_audit_cleanup_and_optimization_v1_9_1",
+  "lastUpdated": "2026-12-13",
+  "status": "phase_3b_prf_adapter_overlap_fix_and_old_db_closeout_v1_10_1",
   "branding": {
     "favicon": "public/favicon.svg",
     "logoComponent": "src/components/PortalLogo.tsx",
@@ -467,8 +467,12 @@
     "alwaysUpdateReportsAndSyncFiles": true,
     "standingPasswordPolicyTrigger": "remove temporary and placeholder"
   },
-  "plannedFeaturesCount": 4,
+  "plannedFeaturesCount": 2,
   "completedMajorFeatures": [
+    "Migrated_Bills_2026 Archive Rename (with graceful Migrated_Bills_2025 fallback), Zero-Overlap PRF_Outbound_Feed (default Fresh 2027 Only excluding Migrated_To_Live/Closed_In_Old_DB), and Dedicated Old DB Closeout Tracker in 2026 Cutover with Old DB Row #, exact 2027 field diff pills, CSV export & Mark Closed in Old DB toggle (v1.10.1 / Code.gs v2.9.1)",
+    "Bidirectional Compatibility Adapter for PRF Schedule (v1.10.0 / Code.gs v2.9.0): strictly read-only inbound sync from 1M321Iz... (PRF To Pay V2, For RFP V2 principal+fees+channel+Source Fund, Liquidation V2 Date Received), PRF_Outbound_Feed (A:Z matching IR_RFPReq for IMPORTRANGE self-update), Online_Replenishment (A:Q keyed by Developer-RFPNo), Online Pay Latest Actual Attachment auto-resolver + multi-month consolidation/overrides, and RFP & CV Replenishment tab with 2-level RFP verification + independent CV vs. Replenishment + cancel unwind alerts",
+    "Codebase Audit Cleanup #5-#10, Strict Password Policy Restored, 82% Admin Bundle Reduction (618 kB -> 108 kB) & Monitored Temporary Code Registry (v1.9.1 / Code.gs v2.8.6)",
+    "Effective-Dated Account Management (LUT_Accnts, LUT_AccntUsage, LUT_AccntStatus), Biller Management (LUT_Billers) & 4-Stage Migration Wizard (v1.9.0 / Code.gs v2.8.5)",
     "Switchable Warm Studio / Classic Slate Theme Architecture (src/themes/themeRegistry.ts + src/themes/warmTheme.css, Light & Dark modes, persisted in ubpp_visual_theme_v1) & Intuitive Action-First Button/Navigation Labels (v1.8.8)",
     "Site-Wide User Change Log & Safe Revert (v1.8.0 / Code.gs v2.4.1 on dedicated file 1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY)",
     "Phase 2C — RFP Creation (Regular SOA, Manual SOA, Online Liquidation, Separate Entries, E-Banking Account Names, Blank Sign-Offs), Online->Cheque Reassignment, CV Receiving (CV No, CV Date, Date Received), Multi-OR CV_OR Encoding, Cancelled RFPs Historical Popup Register, Letter Portrait Smart Print Engine, Reports Tab Account Historical Ledger, and Code.gs v2.5.0 Read/Write Optimizations (v1.8.0)",
@@ -556,12 +560,16 @@
     },
     "4_prfTaggingBackToDatabase": {
       "id": 4,
-      "title": "PRF Tagging Back to Database",
-      "status": "planned",
-      "priority": "low",
-      "purpose": "Tag PRF (Payment Return / Fund Return) details back to the database after Paid & Liquidated online CV release, evaluating integration with the existing external online-payment fund-return monitoring workflow (currently kept separate per user instruction).",
+      "title": "Bidirectional Compatibility Adapter for PRF Schedule (PRF Tagging & Online Replenishment)",
+      "status": "completed_v1_10_0",
+      "priority": "high",
+      "sheets": ["PRF_Outbound_Feed", "Online_Replenishment", "Online_Payment", "RFP_Request"],
+      "externalReadOnlySpreadsheetId": "1M321Iz_6KMhUMzGKlWAu8fvIPeH3um3i3oH61SbA1bI",
+      "purpose": "Implemented in v1.10.0 / Code.gs v2.9.0: strictly read-only inbound sync from external PRF Schedule (PRF To Pay V2, For RFP V2, Liquidation V2), outbound compatibility view PRF_Outbound_Feed (A:Z matching IR_RFPReq for IMPORTRANGE self-updates), Online_Replenishment (A:Q) tracking independent CV vs. Replenishment status and cancellation unwinds, Online Pay latest actual attachment auto-resolver + multi-month consolidation/overrides, and 2-level RFP verification (Month_Year_AccountNo line match + totals vs. online paid+fees).",
       "details": [
-        "Write PRF tagging and post-liquidation fund-return reconciliation status back to the operational database once approved"
+        "Code.gs v2.9.0: opsReadPrfInboundBridge, opsSyncPrfOutboundFeed, opsUpsertOnlineReplenishment (and removed temporary opsInspectPrfWorkbook)",
+        "OnlinePaymentWorkbench.tsx: latest actual bill scan auto-resolver + switcher strip, 1-click multi-month consolidation (latest due date), manual Target Month/Year & CoveredPeriods overrides, Sync PRF & Sync Outbound Feed actions",
+        "OnlineReplenishmentPanel.tsx & RfpDisbursementWorkbench.tsx: Replenishment tab with Level 1 per-line paid audit, Level 2 totals check, independent CV vs. Replenishment badges, and cancellation unwind alerts"
       ]
     }
   },
@@ -596,12 +604,11 @@
     }
   ],
   "pendingUserActions": [
-    "Republish scripts/google-apps-script/Code.gs (v2.8.6) in Google Apps Script (Save -> Deploy -> Manage deployments -> Edit -> New version -> Deploy) to match the cleaned 14-column LUT_Accnts schema and removed diagnostic helpers."
+    "Post-Cutover Reminder (Later): Once all old 2026 bills are closed in POWER WATER BILLS, remove the first IMPORTRANGE from PRF Schedule!IR_RFPReq!A1 so it reads solely from Utility Bill V2027!PRF_Outbound_Feed!A:Z."
   ],
   "nextMilestones": [
     "1. Build Parked UX Proposal: Operations Overview KPI dashboard + TopBar live queue badges & Account dropdown",
     "2. Build Phase 3+ Modules (Meter Reading Validation & Tariff Computation)",
-    "3. Implement PRF Tagging Back to Database (if approved)",
     "Future Cleanup: Remove remaining 4 monitored temporary migration/cutover items once 2026 cutover is complete"
   ]
 }

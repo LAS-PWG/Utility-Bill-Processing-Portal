@@ -58,6 +58,7 @@ import {
 import { DatabaseConfig } from '../services/sheetsDatabase';
 import { formatDisplayDate } from '../utils/billingUi';
 import { NumericDateInput } from './NumericDateInput';
+import { OnlineReplenishmentPanel } from './OnlineReplenishmentPanel';
 import {
   RfpPrintableModal,
   buildRfpEntryFormatKey,
@@ -73,7 +74,7 @@ interface RfpDisbursementWorkbenchProps {
   onSnapshotUpdated?: (snapshot: BillingWorkspaceSnapshot) => void;
 }
 
-type WorkbenchTab = 'create' | 'releasing' | 'or_register' | 'cancelled_history';
+type WorkbenchTab = 'create' | 'releasing' | 'or_register' | 'replenishment' | 'cancelled_history';
 type CreateSource = 'soa_regular' | 'online_liquidation';
 type StageFilter =
   | 'ALL'
@@ -1536,6 +1537,17 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
             </button>
             <button
               type="button"
+              onClick={() => setActiveTab('replenishment')}
+              className={`px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
+                activeTab === 'replenishment'
+                  ? 'bg-blue-700 text-white'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+              }`}
+            >
+              Replenishment ({snapshot?.onlineReplenishmentRows.length ?? 0})
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveTab('cancelled_history')}
               className={`px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
                 activeTab === 'cancelled_history'
@@ -2679,6 +2691,15 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
       )}
 
       {/* ==================== TAB 4: CANCELLED RFPs HISTORICAL REGISTER ==================== */}
+      {activeTab === 'replenishment' && snapshot && (
+        <OnlineReplenishmentPanel
+          currentUser={currentUser}
+          dbConfig={dbConfig}
+          snapshot={snapshot}
+          onRefreshSnapshot={() => syncWorkspace(true)}
+        />
+      )}
+
       {activeTab === 'cancelled_history' && (
         <div className="space-y-3">
           {/* Summary & Filter Toolbar */}

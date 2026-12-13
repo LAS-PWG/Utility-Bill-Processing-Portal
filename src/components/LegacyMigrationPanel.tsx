@@ -159,7 +159,7 @@ export function LegacyMigrationPanel({
     onRequestConfirm({
       title: 'Run Legacy 2026 Dry-Run Staging',
       description:
-        'Reads the legacy 2026 workbook strictly read-only, flattens CV_OR, allocates non-SOA extra charges, and writes temporary staging tabs (_Stage_Migrated_Bills & _Migration_Audit_Review). Zero changes are made to Migrated_Bills_2025, LUT_Accnts, or live operational tabs.',
+        'Reads the legacy 2026 workbook strictly read-only, flattens CV_OR, allocates non-SOA extra charges, and writes temporary staging tabs (_Stage_Migrated_Bills & _Migration_Audit_Review). Zero changes are made to Migrated_Bills_2026, LUT_Accnts, or live operational tabs.',
       details: [
         `Legacy Source (Read-Only): ${LEGACY_MIGRATION_SOURCE_SPREADSHEET_ID}`,
         `Non-SOA Fee Allocation: ${modeLabel}`,
@@ -194,18 +194,18 @@ export function LegacyMigrationPanel({
     if (!isFullAdmin) return;
     setErrorMessage(null);
     onRequestConfirm({
-      title: 'Commit Staged Records to Migrated_Bills_2025',
+      title: 'Commit Staged Records to Migrated_Bills_2026',
       description:
-        'Replaces the contents of Migrated_Bills_2025 using the verified _Stage_Migrated_Bills tab as flat, zero-formula historical reference records. Includes automatic rollback if any write or row-count check fails. Live tabs and LUT_Accnts are never touched.',
+        'Replaces the contents of Migrated_Bills_2026 using the verified _Stage_Migrated_Bills tab as flat, zero-formula historical reference records. Includes automatic rollback if any write or row-count check fails. Live tabs and LUT_Accnts are never touched.',
       details: [
-        `Target Archive Tab ONLY: ${operationalSpreadsheetId} / Migrated_Bills_2025`,
+        `Target Archive Tab ONLY: ${operationalSpreadsheetId} / Migrated_Bills_2026`,
         dryRunResult
           ? `Last Dry-Run Staged Rows: ${dryRunResult.totalStagedRows.toLocaleString()} (${dryRunResult.proceededRows.toLocaleString()} Proceeded, ${dryRunResult.cancelledRows.toLocaleString()} Cancelled)`
           : 'Source Tab: _Stage_Migrated_Bills',
-        'Auto-Rollback: Restores prior Migrated_Bills_2025 snapshot automatically on failure',
+        'Auto-Rollback: Restores prior Migrated_Bills_2026 snapshot automatically on failure',
         'Live Operational Tabs & LUT_Accnts: Strictly untouched',
       ],
-      confirmLabel: 'Commit to Migrated_Bills_2025',
+      confirmLabel: 'Commit to Migrated_Bills_2026',
       tone: 'primary',
       onConfirm: async () => {
         setCommitting(true);
@@ -235,11 +235,11 @@ export function LegacyMigrationPanel({
 
     setErrorMessage(null);
     onRequestConfirm({
-      title: 'Emergency Wipe: Clear Migrated_Bills_2025 Only',
+      title: 'Emergency Wipe: Clear Migrated_Bills_2026 Only',
       description:
-        'Deletes all migrated data rows inside Migrated_Bills_2025 while preserving the sheet tab and headers. Does NOT affect For_Process, SOA, Online_Payment, RFP_Request, CV_OR, LUT_Accnts, or Users. Logged in Audit_Change_Log as MIGRATION_RESET.',
+        'Deletes all migrated data rows inside Migrated_Bills_2026 while preserving the sheet tab and headers. Does NOT affect For_Process, SOA, Online_Payment, RFP_Request, CV_OR, LUT_Accnts, or Users. Logged in Audit_Change_Log as MIGRATION_RESET.',
       details: [
-        `Target Sheet (Hard-Pinned): ${operationalSpreadsheetId} / Migrated_Bills_2025`,
+        `Target Sheet (Hard-Pinned): ${operationalSpreadsheetId} / Migrated_Bills_2026`,
         `Delete Temporary Staging Tabs: ${
           wipeIncludeStaging ? 'Yes (_Stage_Migrated_Bills & _Migration_Audit_Review)' : 'No (Keep staging tabs)'
         }`,
@@ -264,7 +264,7 @@ export function LegacyMigrationPanel({
           setWipePhrase('');
         } catch (err) {
           setErrorMessage(
-            err instanceof Error ? err.message : 'Failed to clear Migrated_Bills_2025.'
+            err instanceof Error ? err.message : 'Failed to clear Migrated_Bills_2026.'
           );
           throw err;
         } finally {
@@ -289,12 +289,12 @@ export function LegacyMigrationPanel({
     onRequestConfirm({
       title: 'Formula-Safe Wipe: Clear Operational Test Data',
       description:
-        'Clears user-entered test rows from the selected live operational tabs while preserving Row 1 headers, sheet tabs, and ALL formula cells (including the RFP_Request formula grid). NEVER touches For_Process, LUT_Accnts, Users, or Migrated_Bills_2025 data rows.',
+        'Clears user-entered test rows from the selected live operational tabs while preserving Row 1 headers, sheet tabs, and ALL formula cells (including the RFP_Request formula grid). NEVER touches For_Process, LUT_Accnts, Users, or Migrated_Bills_2026 data rows.',
       details: [
         `Selected Operational Tabs: ${testWipeTabs.length > 0 ? testWipeTabs.join(', ') : 'None'}`,
         `Clear _Transitory_* Test Sandbox: ${testWipeSandbox ? 'Yes' : 'No'}`,
         `Reset Migrated_To_Live Tags -> Proceeded: ${testWipeResetPromoted ? 'Yes' : 'No (Keep promoted tags)'}`,
-        'Protected Tabs (Untouched): For_Process, Migrated_Bills_2025 rows, LUT_*, IR_SiteSub, Users',
+        'Protected Tabs (Untouched): For_Process, Migrated_Bills_2026 rows, LUT_*, IR_SiteSub, Users',
       ],
       confirmLabel: 'Wipe Test Data Safely',
       tone: 'danger',
@@ -355,7 +355,7 @@ export function LegacyMigrationPanel({
             <p className="mt-1 text-xs text-slate-600">
               Extracts legacy 2026 <span className="font-mono">RFP_Request</span> + flattened{' '}
               <span className="font-mono">CV_OR</span> from the read-only source workbook into{' '}
-              <span className="font-mono">Migrated_Bills_2025</span> without formulas or live tab
+              <span className="font-mono">Migrated_Bills_2026</span> without formulas or live tab
               side effects. Requires <span className="font-mono">Code.gs v2.7.0</span> and Viewer
               access on the legacy file for the Apps Script deployer account.
             </p>
@@ -839,7 +839,7 @@ export function LegacyMigrationPanel({
             <div>
               <div className="flex items-center gap-2">
                 <h3 className="text-sm font-semibold text-slate-900">
-                  Stage 4 · Commit Verified Staging to Migrated_Bills_2025
+                  Stage 4 · Commit Verified Staging to Migrated_Bills_2026
                 </h3>
                 {!isFullAdmin && (
                   <span className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
@@ -850,7 +850,7 @@ export function LegacyMigrationPanel({
               <p className="mt-0.5 text-xs text-slate-600">
                 Atomically copies verified rows from{' '}
                 <span className="font-mono">_Stage_Migrated_Bills</span> into{' '}
-                <span className="font-mono">Migrated_Bills_2025</span>. Automatically restores the
+                <span className="font-mono">Migrated_Bills_2026</span>. Automatically restores the
                 prior archive snapshot if any write or verification error occurs.
               </p>
             </div>
@@ -866,7 +866,7 @@ export function LegacyMigrationPanel({
               ) : (
                 <UploadCloud className="h-3.5 w-3.5" />
               )}
-              {committing ? 'Committing…' : 'Commit to Migrated_Bills_2025'}
+              {committing ? 'Committing…' : 'Commit to Migrated_Bills_2026'}
             </button>
           </div>
 
@@ -898,12 +898,12 @@ export function LegacyMigrationPanel({
                     Isolated Emergency Safeguard · Clear Migrated Sheet Only
                   </h3>
                   <span className="rounded border border-red-200 bg-red-100 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-red-800">
-                    Hard-Pinned to Migrated_Bills_2025
+                    Hard-Pinned to Migrated_Bills_2026
                   </span>
                 </div>
                 <p className="mt-1 text-xs text-red-800/90">
                   If a migration fails or looks corrupted, use this safeguard to wipe all rows in{' '}
-                  <span className="font-mono font-semibold">Migrated_Bills_2025</span> while keeping
+                  <span className="font-mono font-semibold">Migrated_Bills_2026</span> while keeping
                   the tab and headers intact. Live operational tabs (
                   <span className="font-mono">For_Process</span>,{' '}
                   <span className="font-mono">SOA</span>,{' '}
@@ -952,7 +952,7 @@ export function LegacyMigrationPanel({
                   ) : (
                     <Trash2 className="h-3.5 w-3.5" />
                   )}
-                  {wiping ? 'Clearing Archive…' : 'Clear Migrated_Bills_2025'}
+                  {wiping ? 'Clearing Archive…' : 'Clear Migrated_Bills_2026'}
                 </button>
               </div>
 
@@ -988,7 +988,7 @@ export function LegacyMigrationPanel({
                     Pre-Cutover Cleanup · Wipe Operational Test Data (Formula-Safe)
                   </h3>
                   <span className="text-[11px] font-medium text-amber-800">
-                    Preserves RFP_Request Formulas · Migrated_Bills_2025 &amp; LUT_Accnts Protected
+                    Preserves RFP_Request Formulas · Migrated_Bills_2026 &amp; LUT_Accnts Protected
                   </span>
                 </div>
                 <p className="mt-1 text-xs text-slate-700">
@@ -1000,7 +1000,7 @@ export function LegacyMigrationPanel({
                   headers and preserves every formula cell in{' '}
                   <span className="font-mono">RFP_Request</span>. Never alters{' '}
                   <span className="font-mono">For_Process</span>,{' '}
-                  <span className="font-mono">Migrated_Bills_2025</span> data rows,{' '}
+                  <span className="font-mono">Migrated_Bills_2026</span> data rows,{' '}
                   <span className="font-mono">LUT_*</span>, or <span className="font-mono">Users</span>.
                 </p>
               </div>

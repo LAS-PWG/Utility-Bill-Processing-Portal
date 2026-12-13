@@ -30,7 +30,10 @@
   OPERATIONAL_BILLING_TABS,
   OnlinePaymentOverride,
   OnlinePaymentRecord,
+  OnlineReplenishmentRecord,
   PayMethodLookupEntry,
+  PrfInboundBridgeSnapshot,
+  PrfInboundPaidRow,
   RfpBatchGroup,
   RfpFormatTemplate,
   RfpRecord,
@@ -52,6 +55,8 @@
   TransitoryPromoteResult,
   TransitorySandboxSnapshot,
   TransitoryStageResult,
+  TwoLevelRfpCheckLine,
+  TwoLevelRfpCheckResult,
   WipeOperationalTestDataResult,
   WipeableTestTab,
   isAdvancePaymentType,
@@ -962,8 +967,9 @@ async function readAllOperationalTabs(
     OPERATIONAL_BILLING_TABS.SOA,
     OPERATIONAL_BILLING_TABS.RFP_REQUEST,
     OPERATIONAL_BILLING_TABS.CV_OR,
-    OPERATIONAL_BILLING_TABS.MIGRATED_BILLS_2025,
+    OPERATIONAL_BILLING_TABS.MIGRATED_BILLS_2026,
     OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
+    OPERATIONAL_BILLING_TABS.ONLINE_REPLENISHMENT,
     OPERATIONAL_BILLING_TABS.IR_SITE_SUB,
     OPERATIONAL_BILLING_TABS.LUT_ACCNTS,
     OPERATIONAL_BILLING_TABS.LUT_ACCNT_USAGE,
@@ -1005,11 +1011,12 @@ async function readAllOperationalTabs(
   try {
     batch = await fetchBatch(requestedNames);
   } catch {
-    // Retry without optional/not-yet-created tabs (LUT_Billers, Online_Payment)
+    // Retry without optional/not-yet-created tabs (LUT_Billers, Online_Payment, Online_Replenishment)
     requestedNames = sheetNames.filter(
       (n) =>
         n !== OPERATIONAL_BILLING_TABS.LUT_BILLERS &&
-        n !== OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT
+        n !== OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT &&
+        n !== OPERATIONAL_BILLING_TABS.ONLINE_REPLENISHMENT
     );
     onlineTabMissingInOAuth = true;
     batch = await fetchBatch(requestedNames);
@@ -1108,8 +1115,9 @@ function buildBillingSnapshotFromTabs(
   const soaTab = tabs[OPERATIONAL_BILLING_TABS.SOA];
   const rfpTab = tabs[OPERATIONAL_BILLING_TABS.RFP_REQUEST];
   const cvOrTab = tabs[OPERATIONAL_BILLING_TABS.CV_OR];
-  const migratedTab = tabs[OPERATIONAL_BILLING_TABS.MIGRATED_BILLS_2025];
+  const migratedTab = tabs[OPERATIONAL_BILLING_TABS.MIGRATED_BILLS_2026];
   const onlinePaymentTab = tabs[OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT];
+  const onlineReplenishmentTab = tabs[OPERATIONAL_BILLING_TABS.ONLINE_REPLENISHMENT];
   const irSiteSubTab = tabs[OPERATIONAL_BILLING_TABS.IR_SITE_SUB];
   const lutAccntsTab = tabs[OPERATIONAL_BILLING_TABS.LUT_ACCNTS];
   const lutAccntUsageTab = tabs[OPERATIONAL_BILLING_TABS.LUT_ACCNT_USAGE];
@@ -1420,7 +1428,7 @@ function buildBillingSnapshotFromTabs(
     }
   }
 
-  // 3. Parse RFP_Request (full records + batch grouping) and Migrated_Bills_2025
+  // 3. Parse RFP_Request (full records + batch grouping) and Migrated_Bills_2026
   const duplicateIndex = new Map<string, DuplicateMatch[]>();
   const rfpSoaIdMap = new Map<string, RfpRecord>(); // normalized SOA ID -> active RfpRecord
   const rfpComboMap = new Map<string, RfpRecord>(); // duplicateKey -> active RfpRecord
@@ -1692,7 +1700,7 @@ function buildBillingSnapshotFromTabs(
         /cancel/i.test(migrationStatus) ||
         /cancel/i.test(status);
       const isDuplicateSuperseded = /duplicate_superseded/i.test(migrationStatus);
-      const isPromotedToLive = /migrated_to_live|promoted_to_live/i.test(migrationStatus);
+      const isPromotedToLive = /migrated_to_live|promoted_to_live|closed_in_old_db/i.test(migrationStatus);
 
       const legacyRow = getCellByAliases(row, hIdx, ['Legacy Row']);
       const feeAllocationMode = getCellByAliases(row, hIdx, ['Fee Allocation Mode']);
@@ -1770,7 +1778,7 @@ function buildBillingSnapshotFromTabs(
         const key = buildDuplicateKey(accountNo, year, month, type);
         if (key) {
           addDuplicateToIndex(duplicateIndex, key, {
-            source: 'Migrated_Bills_2025',
+            source: 'Migrated_Bills_2026',
             referenceId: refId,
             rowIndex: row.rowIndex,
             accountNo: extractBaseAccountNo(accountNo),
@@ -2821,6 +2829,75 @@ function buildBillingSnapshotFromTabs(
     }
   }
 
+  // Parse Online_Replenishment (A:Q, keyed by Developer-RFPNo)
+  const onlineReplenishmentRows: OnlineReplenishmentRecord[] = [];
+  if (
+    onlineReplenishmentTab &&
+    !onlineReplenishmentTab.missing &&
+    onlineReplenishmentTab.rows.length > 0
+  ) {
+    const repIdx = buildHeaderIndex(onlineReplenishmentTab.headers);
+    for (const row of onlineReplenishmentTab.rows) {
+      const rfpKey =
+        getCellByAliases(row, repIdx, ['RfpKey', 'RFP Key', 'CV Helper', 'RFPHelper']) ||
+        (row.values[0] || '').trim();
+      if (!rfpKey) continue;
+      const coveredRaw =
+        getCellByAliases(row, repIdx, ['CoveredLines', 'Covered Lines']) ||
+        (row.values[5] || '').trim();
+      onlineReplenishmentRows.push({
+        rowIndex: row.rowIndex,
+        rfpKey,
+        developer: getCellByAliases(row, repIdx, ['Developer']) || (row.values[1] || '').trim(),
+        rfpNo: getCellByAliases(row, repIdx, ['RFP No', 'RFP No.']) || (row.values[2] || '').trim(),
+        rfpDate: parseSheetDateToIso(
+          getCellByAliases(row, repIdx, ['RFP Date']) || (row.values[3] || '').trim()
+        ),
+        accountCount:
+          Number(getCellByAliases(row, repIdx, ['AccountCount']) || (row.values[4] || '0')) || 0,
+        coveredLines: coveredRaw
+          ? coveredRaw
+              .split('|')
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : [],
+        rfpTotalAmount:
+          parseMoneyNumber(
+            getCellByAliases(row, repIdx, ['RfpTotalAmount']) || (row.values[6] || '')
+          ) ?? 0,
+        onlinePaidPrincipal:
+          parseMoneyNumber(
+            getCellByAliases(row, repIdx, ['OnlinePaidPrincipal']) || (row.values[7] || '')
+          ) ?? 0,
+        onlinePaidFees:
+          parseMoneyNumber(
+            getCellByAliases(row, repIdx, ['OnlinePaidFees']) || (row.values[8] || '')
+          ) ?? 0,
+        varianceAmount:
+          parseMoneyNumber(
+            getCellByAliases(row, repIdx, ['VarianceAmount']) || (row.values[9] || '')
+          ) ?? 0,
+        checkStatus:
+          getCellByAliases(row, repIdx, ['CheckStatus']) || (row.values[10] || '').trim(),
+        replenishmentStatus:
+          getCellByAliases(row, repIdx, ['ReplenishmentStatus']) ||
+          (row.values[11] || '').trim() ||
+          'For Replenishment',
+        dateReplenished: parseSheetDateToIso(
+          getCellByAliases(row, repIdx, ['DateReplenished', 'Date Received']) ||
+            (row.values[12] || '').trim()
+        ),
+        expectedDate: parseSheetDateToIso(
+          getCellByAliases(row, repIdx, ['ExpectedDate', 'Expected Date']) ||
+            (row.values[13] || '').trim()
+        ),
+        syncSource: getCellByAliases(row, repIdx, ['SyncSource']) || (row.values[14] || '').trim(),
+        remarks: getCellByAliases(row, repIdx, ['Remarks']) || (row.values[15] || '').trim(),
+        updatedAt: getCellByAliases(row, repIdx, ['UpdatedAt']) || (row.values[16] || '').trim(),
+      });
+    }
+  }
+
   return {
     forProcessAll,
     forProcessQueue,
@@ -2830,6 +2907,7 @@ function buildBillingSnapshotFromTabs(
     soaHeaders,
     onlinePaymentRows,
     onlinePaymentHeaders,
+    onlineReplenishmentRows,
     onlinePaymentTabMissing,
     onlinePaymentHeadersEmpty,
     rfpAll,
@@ -3141,7 +3219,9 @@ function buildOnlinePaymentRecordPayload(
 ): Record<string, string | number> {
   const today = new Date();
   const todayFormatted = `${today.getMonth() + 1}/${today.getDate()}/${today.getFullYear()}`;
-  const yearNum = Number(normalizeYearValue(soa.year));
+  const effectiveYearStr = override?.targetYear?.trim() || soa.year;
+  const effectiveMonthStr = normalizeMonthName(override?.targetMonth?.trim() || soa.month);
+  const yearNum = Number(normalizeYearValue(effectiveYearStr));
   const effectiveDueDate = override?.dueDate !== undefined ? override.dueDate : soa.dueDate;
   const effectiveAmountBeforeDue =
     override?.amountBeforeDue !== undefined ? override.amountBeforeDue : soa.amountBeforeDue;
@@ -3160,10 +3240,10 @@ function buildOnlinePaymentRecordPayload(
     { aliases: ['Type', 'Transaction Type', 'SOA Type', 'Bill Type'], value: soa.type },
     {
       aliases: ['Year', 'Billing Year'],
-      value: Number.isFinite(yearNum) && yearNum >= 2000 ? yearNum : soa.year,
+      value: Number.isFinite(yearNum) && yearNum >= 2000 ? yearNum : effectiveYearStr,
     },
-    { aliases: ['Month', 'Billing Month'], value: normalizeMonthName(soa.month) },
-    { aliases: ['Period', 'Billing Period'], value: `${normalizeMonthName(soa.month)} ${soa.year}`.trim() },
+    { aliases: ['Month', 'Billing Month'], value: effectiveMonthStr },
+    { aliases: ['Period', 'Billing Period'], value: `${effectiveMonthStr} ${effectiveYearStr}`.trim() },
     { aliases: ['Account No', 'Account_No', 'AccountNo', 'Account Number'], value: soa.accountNo },
     { aliases: ['Payee', 'Biller', 'Utility', 'Provider', 'Vendor', 'Merchant'], value: soa.payee },
     { aliases: ['Developer', 'Company', 'Entity'], value: soa.developer },
@@ -4798,7 +4878,7 @@ function monthIndexFromName(month: string): number {
 }
 
 /**
- * Builds a chronological historical ledger for an account (combining Migrated_Bills_2025,
+ * Builds a chronological historical ledger for an account (combining Migrated_Bills_2026,
  * RFP_Request, SOA, Online_Payment, and CV_OR) for both the half-letter printable RFP
  * attachment and the full Reports â†’ Account Ledger Report.
  */
@@ -4841,7 +4921,7 @@ export function buildAccountHistoricalLedger(
 
   const rowsByPeriodKey = new Map<string, AccountLedgerRow>();
 
-  // 1. Seed from Migrated_Bills_2025 (flat historical archive with embedded CV & OR)
+  // 1. Seed from Migrated_Bills_2026 (flat historical archive with embedded CV & OR)
   //    Skip rows already promoted to live tables so live SOA/RFP rows are the sole source of truth without double-counting.
   for (const mig of snapshot.migratedAll || []) {
     if (!linkedNormKeys.has(normalizeAccountKey(mig.accountNo))) continue;
@@ -4858,7 +4938,7 @@ export function buildAccountHistoricalLedger(
     const key = `mig-${yr}-${String(mo).padStart(2, '0')}-${mig.type.toLowerCase()}-${mig.rfpNo || mig.referenceId}-${mig.rowIndex}`;
     rowsByPeriodKey.set(key, {
       id: `mig-${mig.rowIndex}`,
-      source: 'Migrated_Bills_2025',
+      source: 'Migrated_Bills_2026',
       year: mig.year || '2026',
       month: mig.month || 'â€”',
       sortKey: yr * 100 + mo,
@@ -5286,7 +5366,7 @@ export async function runLegacyMigrationDryRun(
 
 /**
  * Stage 4 (Atomic Commit with Auto-Rollback): Promotes verified _Stage_Migrated_Bills
- * into Migrated_Bills_2025. Automatically rolls back partial writes on error.
+ * into Migrated_Bills_2026. Automatically rolls back partial writes on error.
  */
 export async function commitLegacyMigration(
   dbConfig: DatabaseConfig,
@@ -5314,7 +5394,7 @@ export async function commitLegacyMigration(
 
 
 /**
- * SAFEGUARD (Isolated Emergency Wipe): Clears ALL rows strictly in Migrated_Bills_2025
+ * SAFEGUARD (Isolated Emergency Wipe): Clears ALL rows strictly in Migrated_Bills_2026
  * (+ optional temporary staging tabs) without deleting the tab or touching live data.
  */
 export async function clearMigratedArchiveSafe(
@@ -5424,7 +5504,7 @@ function buildSuggestedCutoverSoaId(rec: MigratedBillRecord): string {
 }
 
 /**
- * Classifies Migrated_Bills_2025 records into the 3 open transitory cutover buckets
+ * Classifies Migrated_Bills_2026 records into the 3 open transitory cutover buckets
  * (plus already-promoted rows) while skipping Cancelled and Duplicate_Superseded records.
  */
 export function classifyMigratedForCutover(
@@ -6251,4 +6331,619 @@ export async function clearAccountMigrationStage(
     },
     60000
   );
+}
+
+/* ==================== BIDIRECTIONAL PRF COMPATIBILITY ADAPTER (v1.10.0) ==================== */
+
+export function buildPrfHelperKey(month: string, year: string, accountNo: string): string {
+  const m = normalizeMonthName(month);
+  const y = normalizeYearValue(year);
+  const acc = extractBaseAccountNo(accountNo);
+  if (!m || !y || !acc) return '';
+  return `${m}_${y}_${acc}`;
+}
+
+export function buildPrfRfpKey(developer: string, rfpNo: string): string {
+  const dev = (developer || '').trim().toUpperCase();
+  const rfp = (rfpNo || '').trim();
+  if (!dev || !rfp) return '';
+  return `${dev}-${rfp}`;
+}
+
+/**
+ * Builds the 26-column flat `PRF_Outbound_Feed` matrix matching `1M321Iz...!IR_RFPReq` (A:Z)
+ * so `PRF Schedule` updates itself automatically via IMPORTRANGE.
+ * Preserves Col W (CV Date) blank until CV is released so `Liquidation Extract` picks up
+ * RFPs immediately (replenishment is often credited before CV release).
+ *
+ * OVERLAP PROTECTION (`excludeMigratedToLive`, default true):
+ * While `PRF Schedule` uses VSTACK(POWER WATER BILLS, PRF_Outbound_Feed) during parallel cutover,
+ * any 2026 row promoted from `Migrated_Bills_2026` still lives in `POWER WATER BILLS!RFP_Request`.
+ * Excluding promoted rows from `PRF_Outbound_Feed` guarantees ZERO duplicate rows in `PRF Schedule`.
+ */
+export function buildPrfOutboundFeedPayload(
+  snapshot: BillingWorkspaceSnapshot,
+  options?: { excludeMigratedToLive?: boolean }
+): { rows: Array<Record<string, string>>; excludedMigratedCount: number } {
+  const excludeMigrated = options?.excludeMigratedToLive !== false;
+
+  const promotedHelperKeys = new Set<string>();
+  const promotedSoaIds = new Set<string>();
+  if (excludeMigrated) {
+    for (const m of snapshot.migratedAll || []) {
+      if (!m.isPromotedToLive) continue;
+      const h = buildPrfHelperKey(m.month, m.year, m.accountNo).toLowerCase();
+      if (h) promotedHelperKeys.add(h);
+      const linkedAccs = snapshot.accountEquivalenceMap?.get(normalizeAccountKey(m.accountNo));
+      if (linkedAccs) {
+        for (const alt of linkedAccs) {
+          const altH = buildPrfHelperKey(m.month, m.year, alt).toLowerCase();
+          if (altH) promotedHelperKeys.add(altH);
+        }
+      }
+      const soaMatch = (m.migrationNotes || '').match(/SOA\s+([A-Z0-9_-]+)/i);
+      if (soaMatch && soaMatch[1]) {
+        promotedSoaIds.add(soaMatch[1].trim().toLowerCase());
+      }
+    }
+  }
+
+  let excludedMigratedCount = 0;
+
+  const soaById = new Map<string, SoaRecord>();
+  for (const s of snapshot.soaAll || []) {
+    if (s.soaId) soaById.set(s.soaId.trim().toLowerCase(), s);
+  }
+  const lookupByNormAcc = new Map<string, AccountLookupEntry>();
+  for (const l of snapshot.accountLookups || []) {
+    lookupByNormAcc.set(normalizeAccountKey(l.accountNo), l);
+  }
+  const activeRfpBySoaId = new Map<string, RfpRecord>();
+  const activeRfpByHelper = new Map<string, RfpRecord>();
+  for (const r of snapshot.rfpAll || []) {
+    if (r.requestId) {
+      const k = r.requestId.trim().toLowerCase();
+      if (!activeRfpBySoaId.has(k) || !r.isCancelled) activeRfpBySoaId.set(k, r);
+    }
+    const h = buildPrfHelperKey(r.month, r.year, r.accountNo).toLowerCase();
+    if (h && (!activeRfpByHelper.has(h) || !r.isCancelled)) activeRfpByHelper.set(h, r);
+  }
+
+  const out: Array<Record<string, string>> = [];
+  const emittedHelpers = new Set<string>();
+
+  // 1. Emit all active Online_Payment rows (excluding Moved to Cheque)
+  for (const op of snapshot.onlinePaymentRows || []) {
+    if (isMovedToChequeStatus(op.status)) continue;
+    const soa = op.soaId ? soaById.get(op.soaId.trim().toLowerCase()) : undefined;
+    const accNo = extractBaseAccountNo(op.accountNo);
+    const month = normalizeMonthName(op.month || soa?.month || '');
+    const year = normalizeYearValue(op.year || soa?.year || '');
+    const helper = buildPrfHelperKey(month, year, accNo);
+    if (!helper) continue;
+
+    if (
+      excludeMigrated &&
+      (promotedHelperKeys.has(helper.toLowerCase()) ||
+        (op.soaId && promotedSoaIds.has(op.soaId.trim().toLowerCase())))
+    ) {
+      excludedMigratedCount++;
+      emittedHelpers.add(helper.toLowerCase());
+      continue;
+    }
+
+    const rfp =
+      (op.soaId ? activeRfpBySoaId.get(op.soaId.trim().toLowerCase()) : undefined) ||
+      activeRfpByHelper.get(helper.toLowerCase());
+    const lookup = lookupByNormAcc.get(normalizeAccountKey(accNo));
+    const dev = (rfp?.developer || op.developer || soa?.developer || lookup?.developer || '').trim().toUpperCase();
+    const rfpNo = rfp?.rfpNo || '';
+    const isCancelled = Boolean(rfp?.isCancelled);
+    const cvHelper = rfpNo && dev ? buildPrfRfpKey(dev, rfpNo) : '';
+
+    emittedHelpers.add(helper.toLowerCase());
+    out.push({
+      'Account Number': accNo,
+      Year: year,
+      Month: month,
+      Helper: helper,
+      'Account Status': lookup?.status || 'ACTIVE',
+      Site: rfp?.site || soa?.site || lookup?.site || '',
+      Developer: dev,
+      Type: lookup?.group || rfp?.transactionType || soa?.type || 'Company Use Electricity',
+      'Date Submitted': formatIsoDateForSheet(soa?.dateSubmitted || rfp?.submitted || ''),
+      Link: op.link || soa?.link || rfp?.link || '',
+      View: 'FALSE',
+      'Date From': formatIsoDateForSheet(soa?.from || rfp?.dateFrom || ''),
+      'Date To': formatIsoDateForSheet(soa?.to || rfp?.dateTo || ''),
+      'Due Date': formatIsoDateForSheet(op.dueDate || soa?.dueDate || rfp?.dueDate || ''),
+      Consumption: soa?.consumption || rfp?.consumption || '',
+      'Pay Type': 'PRF',
+      'RFP No': rfpNo,
+      'RFP Date': formatIsoDateForSheet(rfp?.rfpDate || ''),
+      'RFP Amount': (rfp && !isCancelled ? rfp.rfpAmount : '') || op.totalDue || soa?.totalDue || '',
+      'RFP Status': isCancelled ? 'CANCELLED' : rfp?.rfpStatus || '',
+      'RFP Cancel': isCancelled ? 'Cancel' : '',
+      'CV Helper': cvHelper,
+      'CV Date': formatIsoDateForSheet(rfp?.cvDate || ''),
+      'Payment Date': formatIsoDateForSheet(rfp?.paymentDate || ''),
+      'Expected PRF Replenish': rfp?.expectedEbanking || '',
+      Duplicate_Checker: '',
+    });
+  }
+
+  // 2. Also include any Online Liquidation RFP_Request rows not already emitted from Online_Payment
+  for (const rfp of snapshot.rfpAll || []) {
+    if (!rfp.isOnlineLiquidation) continue;
+    const accNo = extractBaseAccountNo(rfp.accountNo);
+    const month = normalizeMonthName(rfp.month);
+    const year = normalizeYearValue(rfp.year);
+    const helper = buildPrfHelperKey(month, year, accNo);
+    if (!helper || emittedHelpers.has(helper.toLowerCase())) continue;
+
+    if (
+      excludeMigrated &&
+      (promotedHelperKeys.has(helper.toLowerCase()) ||
+        (rfp.requestId && promotedSoaIds.has(rfp.requestId.trim().toLowerCase())))
+    ) {
+      excludedMigratedCount++;
+      emittedHelpers.add(helper.toLowerCase());
+      continue;
+    }
+
+    emittedHelpers.add(helper.toLowerCase());
+
+    const lookup = lookupByNormAcc.get(normalizeAccountKey(accNo));
+    const dev = (rfp.developer || lookup?.developer || '').trim().toUpperCase();
+    const cvHelper = rfp.rfpNo && dev ? buildPrfRfpKey(dev, rfp.rfpNo) : '';
+
+    out.push({
+      'Account Number': accNo,
+      Year: year,
+      Month: month,
+      Helper: helper,
+      'Account Status': lookup?.status || rfp.accountStatus || 'ACTIVE',
+      Site: rfp.site || lookup?.site || '',
+      Developer: dev,
+      Type: lookup?.group || rfp.transactionType || 'Company Use Electricity',
+      'Date Submitted': formatIsoDateForSheet(rfp.submitted || ''),
+      Link: rfp.link || '',
+      View: 'FALSE',
+      'Date From': formatIsoDateForSheet(rfp.dateFrom || ''),
+      'Date To': formatIsoDateForSheet(rfp.dateTo || ''),
+      'Due Date': formatIsoDateForSheet(rfp.dueDate || ''),
+      Consumption: rfp.consumption || '',
+      'Pay Type': 'PRF',
+      'RFP No': rfp.rfpNo || '',
+      'RFP Date': formatIsoDateForSheet(rfp.rfpDate || ''),
+      'RFP Amount': rfp.rfpAmount || '',
+      'RFP Status': rfp.isCancelled ? 'CANCELLED' : rfp.rfpStatus || '',
+      'RFP Cancel': rfp.isCancelled ? 'Cancel' : '',
+      'CV Helper': cvHelper,
+      'CV Date': formatIsoDateForSheet(rfp.cvDate || ''),
+      'Payment Date': formatIsoDateForSheet(rfp.paymentDate || ''),
+      'Expected PRF Replenish': rfp.expectedEbanking || '',
+      Duplicate_Checker: '',
+    });
+  }
+
+  return { rows: out, excludedMigratedCount };
+}
+
+export function buildPrfOutboundFeedRows(
+  snapshot: BillingWorkspaceSnapshot,
+  options?: { excludeMigratedToLive?: boolean }
+): Array<Record<string, string>> {
+  return buildPrfOutboundFeedPayload(snapshot, options).rows;
+}
+
+/**
+ * Two-Level RFP & Liquidation Verification:
+ *   Level 1: Verifies every (AccountNo [AccntID-aware], Month, Year) line in the RFP was paid online.
+ *   Level 2: Verifies Sum(Online Paid Principal + Tx/Transfer Fees) matches RFP Total per Developer-RFPNo.
+ *   Also handles independent Replenishment-before-CV status & RFP Cancellation Unwind alerts.
+ */
+export function evaluateTwoLevelRfpVerification(
+  group: RfpBatchGroup,
+  snapshot: BillingWorkspaceSnapshot,
+  inbound: PrfInboundBridgeSnapshot | null
+): TwoLevelRfpCheckResult {
+  const dev = (group.developer || '').trim().toUpperCase();
+  const rfpKey = buildPrfRfpKey(dev, group.rfpNo);
+
+  // Index external paid rows by normalized Month_Year_AccountNo (and also AccntID-linked equivalents)
+  const paidByNormHelper = new Map<string, PrfInboundPaidRow>();
+  if (inbound) {
+    for (const pr of inbound.paidRows) {
+      const m = normalizeMonthName(pr.month);
+      const y = normalizeYearValue(pr.year);
+      const accNorm = normalizeAccountKey(pr.accountNo);
+      if (m && y && accNorm) {
+        const key = `${m.toLowerCase()}|${y}|${accNorm}`;
+        if (!paidByNormHelper.has(key) || pr.paymentDate) {
+          paidByNormHelper.set(key, pr);
+        }
+      }
+    }
+  }
+
+  const lines: TwoLevelRfpCheckLine[] = [];
+  let rfpTotalAmount = 0;
+  let onlinePaidPrincipal = 0;
+  let onlinePaidFees = 0;
+  let unpaidLinesCount = 0;
+
+  for (const row of group.rows) {
+    const accNo = extractBaseAccountNo(row.accountNo);
+    const m = normalizeMonthName(row.month);
+    const y = normalizeYearValue(row.year);
+    const helperKey = buildPrfHelperKey(m, y, accNo);
+    const rfpAmt = parseMoneyNumber(row.rfpAmount) ?? 0;
+    rfpTotalAmount += rfpAmt;
+
+    // AccntID-aware lookup across linked account numbers
+    const accNorm = normalizeAccountKey(accNo);
+    const linkedNorms =
+      (accNorm && snapshot.accountEquivalenceMap?.get(accNorm)) ||
+      (accNorm ? new Set<string>([accNorm]) : new Set<string>());
+    let matched: PrfInboundPaidRow | null = null;
+    for (const nk of linkedNorms) {
+      const hit = paidByNormHelper.get(`${m.toLowerCase()}|${y}|${nk}`);
+      if (hit) {
+        matched = hit;
+        break;
+      }
+    }
+
+    const isPaidOnline = Boolean(matched && matched.paymentDate.trim());
+    if (!isPaidOnline) unpaidLinesCount += 1;
+
+    const paidPrincipal = matched ? parseMoneyNumber(matched.amount) ?? 0 : 0;
+    const txFee = matched ? parseMoneyNumber(matched.transactionFee) ?? 0 : 0;
+    const trFee = matched ? parseMoneyNumber(matched.transferFees) ?? 0 : 0;
+    const paidFees = txFee + trFee;
+
+    onlinePaidPrincipal += paidPrincipal;
+    onlinePaidFees += paidFees;
+
+    lines.push({
+      accountNo: accNo,
+      month: m,
+      year: y,
+      helperKey,
+      rfpAmount: rfpAmt,
+      matchedPaidRow: matched,
+      onlinePaidPrincipal: paidPrincipal,
+      onlinePaidFees: paidFees,
+      isPaidOnline,
+      lineVariance: Number((rfpAmt - (paidPrincipal + paidFees)).toFixed(2)),
+    });
+  }
+
+  const varianceAmount = Number((rfpTotalAmount - (onlinePaidPrincipal + onlinePaidFees)).toFixed(2));
+  const checkStatus: TwoLevelRfpCheckResult['checkStatus'] = group.isCancelled
+    ? 'CANCELLED'
+    : unpaidLinesCount > 0
+    ? 'UNPAID_LINE'
+    : Math.abs(varianceAmount) >= 0.01
+    ? 'VARIANCE'
+    : 'VERIFIED';
+
+  const externalLiquidation =
+    inbound?.liquidationRows.find((l) => l.rfpKey.trim().toUpperCase() === rfpKey.toUpperCase()) ||
+    null;
+  const portalReplenishment =
+    snapshot.onlineReplenishmentRows.find(
+      (r) => r.rfpKey.trim().toUpperCase() === rfpKey.toUpperCase()
+    ) || null;
+
+  const effectiveDateReplenished =
+    portalReplenishment?.dateReplenished ||
+    parseSheetDateToIso(externalLiquidation?.dateReceived || '') ||
+    '';
+  const effectiveExpectedDate =
+    portalReplenishment?.expectedDate ||
+    parseSheetDateToIso(externalLiquidation?.expectedDate || '') ||
+    '';
+
+  let effectiveReplenishmentStatus: TwoLevelRfpCheckResult['effectiveReplenishmentStatus'] =
+    'For Replenishment';
+  if (group.isCancelled) {
+    effectiveReplenishmentStatus = effectiveDateReplenished
+      ? 'Alert (Cancelled After Replenished)'
+      : 'Cancelled (RFP Voided)';
+  } else if (effectiveDateReplenished || portalReplenishment?.replenishmentStatus === 'Replenished') {
+    effectiveReplenishmentStatus = 'Replenished';
+  }
+
+  const cvReleased = Boolean(group.cvNumber || group.cvDate);
+
+  return {
+    rfpKey,
+    developer: dev,
+    rfpNo: group.rfpNo,
+    rfpDate: group.rfpDate,
+    isCancelled: group.isCancelled,
+    cvReleased,
+    cvNo: group.cvNumber || '',
+    cvDate: group.cvDate || '',
+    lines,
+    unpaidLinesCount,
+    rfpTotalAmount: Number(rfpTotalAmount.toFixed(2)),
+    onlinePaidPrincipal: Number(onlinePaidPrincipal.toFixed(2)),
+    onlinePaidFees: Number(onlinePaidFees.toFixed(2)),
+    varianceAmount,
+    checkStatus,
+    externalLiquidation,
+    portalReplenishment,
+    effectiveReplenishmentStatus,
+    effectiveDateReplenished,
+    effectiveExpectedDate,
+  };
+}
+
+export async function fetchPrfInboundBridge(
+  dbConfig: DatabaseConfig
+): Promise<PrfInboundBridgeSnapshot> {
+  if (!dbConfig.appsScriptUrl) {
+    throw new Error('Reading external PRF Schedule requires the deployed Apps Script URL (v2.9.0+).');
+  }
+  return appsScriptPost<PrfInboundBridgeSnapshot>(
+    dbConfig.appsScriptUrl,
+    {
+      action: 'opsReadPrfInboundBridge',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+    },
+    90000
+  );
+}
+
+export async function syncPrfOutboundFeed(
+  dbConfig: DatabaseConfig,
+  snapshot: BillingWorkspaceSnapshot,
+  actor?: { username?: string; role?: string },
+  options?: { excludeMigratedToLive?: boolean }
+): Promise<{
+  synced: boolean;
+  sheetName: string;
+  rowCount: number;
+  excludedMigratedCount: number;
+  syncedAt: string;
+}> {
+  if (!dbConfig.appsScriptUrl) {
+    throw new Error('Syncing PRF_Outbound_Feed requires the deployed Apps Script URL (v2.9.0+).');
+  }
+  const { rows, excludedMigratedCount } = buildPrfOutboundFeedPayload(snapshot, options);
+  const res = await appsScriptPost<{ synced: boolean; sheetName: string; rowCount: number; syncedAt: string }>(
+    dbConfig.appsScriptUrl,
+    {
+      action: 'opsSyncPrfOutboundFeed',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+      rows,
+      auditMeta: buildAuditMeta({
+        actorUsername: actor?.username || 'user',
+        actorRole: actor?.role || '',
+        moduleSource: 'PRF Outbound Compatibility Feed',
+      }),
+    },
+    90000
+  );
+  return { ...res, excludedMigratedCount };
+}
+
+export interface OldDbCloseoutItem {
+  migrated: MigratedBillRecord;
+  isClosedInOldDb: boolean;
+  liveSoa: SoaRecord | null;
+  liveOnline: OnlinePaymentRecord | null;
+  liveRfp: RfpRecord | null;
+  liveCvOrs: CvOrRecord[];
+  liveReplenishment: OnlineReplenishmentRecord | null;
+  liveStage: string;
+  changedFields: string[];
+  hasNewChanges: boolean;
+}
+
+/**
+ * Builds the dedicated Old DB Closeout checklist: every promoted row from `Migrated_Bills_2026`
+ * (`Migrated_To_Live` or `Closed_In_Old_DB`) matched against live 2027 `SOA`, `Online_Payment`,
+ * `RFP_Request`, `CV_OR`, and `Online_Replenishment`, listing exact fields changed in 2027 so
+ * the user can easily locate and update the old `POWER WATER BILLS` workbook.
+ */
+export function buildOldDbCloseoutRows(snapshot: BillingWorkspaceSnapshot): OldDbCloseoutItem[] {
+  const promoted = (snapshot.migratedAll || []).filter((m) => m.isPromotedToLive);
+  if (promoted.length === 0) return [];
+
+  const soaById = new Map<string, SoaRecord>();
+  const soaByKey = new Map<string, SoaRecord>();
+  for (const s of snapshot.soaAll || []) {
+    if (s.soaId) soaById.set(s.soaId.trim().toLowerCase(), s);
+    const k = buildPrfHelperKey(s.month, s.year, s.accountNo).toLowerCase();
+    if (k && (!soaByKey.has(k) || !s.isCancelled)) soaByKey.set(k, s);
+  }
+
+  const onlineBySoaId = new Map<string, OnlinePaymentRecord>();
+  const onlineByKey = new Map<string, OnlinePaymentRecord>();
+  for (const op of snapshot.onlinePaymentRows || []) {
+    if (op.soaId) onlineBySoaId.set(op.soaId.trim().toLowerCase(), op);
+    const k = buildPrfHelperKey(op.month, op.year, op.accountNo).toLowerCase();
+    if (k) onlineByKey.set(k, op);
+  }
+
+  const rfpBySoaId = new Map<string, RfpRecord>();
+  const rfpByKey = new Map<string, RfpRecord>();
+  for (const r of snapshot.rfpAll || []) {
+    if (r.requestId) {
+      const k = r.requestId.trim().toLowerCase();
+      if (!rfpBySoaId.has(k) || !r.isCancelled) rfpBySoaId.set(k, r);
+    }
+    const k = buildPrfHelperKey(r.month, r.year, r.accountNo).toLowerCase();
+    if (k && (!rfpByKey.has(k) || !r.isCancelled)) rfpByKey.set(k, r);
+  }
+
+  const cvOrByRfpKey = new Map<string, CvOrRecord[]>();
+  for (const c of snapshot.cvOrAll || []) {
+    const k = buildPrfRfpKey(c.developer, c.rfpNo).toLowerCase();
+    if (!k) continue;
+    const arr = cvOrByRfpKey.get(k) || [];
+    arr.push(c);
+    cvOrByRfpKey.set(k, arr);
+  }
+
+  const repByRfpKey = new Map<string, OnlineReplenishmentRecord>();
+  for (const rep of snapshot.onlineReplenishmentRows || []) {
+    if (rep.rfpKey) repByRfpKey.set(rep.rfpKey.trim().toLowerCase(), rep);
+  }
+
+  const norm = (v?: string) => (v || '').trim().toLowerCase();
+
+  return promoted.map((m) => {
+    const isClosedInOldDb = /closed_in_old_db/i.test(m.migrationStatus || '');
+    const helperKey = buildPrfHelperKey(m.month, m.year, m.accountNo).toLowerCase();
+    const soaMatch = (m.migrationNotes || '').match(/SOA\s+([A-Z0-9_-]+)/i);
+    const stampedSoaId = soaMatch && soaMatch[1] ? soaMatch[1].trim().toLowerCase() : '';
+
+    const liveSoa =
+      (stampedSoaId ? soaById.get(stampedSoaId) : undefined) ||
+      (helperKey ? soaByKey.get(helperKey) : undefined) ||
+      null;
+    const liveOnline =
+      (liveSoa?.soaId ? onlineBySoaId.get(liveSoa.soaId.trim().toLowerCase()) : undefined) ||
+      (helperKey ? onlineByKey.get(helperKey) : undefined) ||
+      null;
+    const liveRfp =
+      (liveSoa?.soaId ? rfpBySoaId.get(liveSoa.soaId.trim().toLowerCase()) : undefined) ||
+      (helperKey ? rfpByKey.get(helperKey) : undefined) ||
+      null;
+
+    const liveRfpKey = liveRfp
+      ? buildPrfRfpKey(liveRfp.developer || m.developer, liveRfp.rfpNo).toLowerCase()
+      : '';
+    const liveCvOrs = liveRfpKey ? cvOrByRfpKey.get(liveRfpKey) || [] : [];
+    const liveReplenishment = liveRfpKey ? repByRfpKey.get(liveRfpKey) || null : null;
+
+    const changedFields: string[] = [];
+    if (liveRfp?.rfpNo && norm(liveRfp.rfpNo) !== norm(m.rfpNo)) {
+      changedFields.push(`RFP No: ${m.rfpNo || '—'} → ${liveRfp.rfpNo}`);
+    }
+    if (liveRfp?.rfpDate && norm(liveRfp.rfpDate) !== norm(m.rfpDate)) {
+      changedFields.push(`RFP Date: ${liveRfp.rfpDate}`);
+    }
+    if (liveRfp?.payType && norm(liveRfp.payType) !== norm(m.payType)) {
+      changedFields.push(`Pay Type: ${m.payType || '—'} → ${liveRfp.payType}`);
+    }
+    if (liveRfp?.rfpAmount && norm(liveRfp.rfpAmount) !== norm(m.rfpAmount || m.amount)) {
+      changedFields.push(`RFP Amt: ${liveRfp.rfpAmount}`);
+    }
+    if (liveRfp?.isCancelled && !m.isCancelled) {
+      changedFields.push('RFP Cancelled');
+    }
+    if (liveRfp?.cvNumber && norm(liveRfp.cvNumber) !== norm(m.cvNo)) {
+      changedFields.push(`CV No: ${m.cvNo || '—'} → ${liveRfp.cvNumber}`);
+    }
+    if (liveRfp?.cvDate && norm(liveRfp.cvDate) !== norm(m.cvDate)) {
+      changedFields.push(`CV Date: ${liveRfp.cvDate}`);
+    }
+    if (liveRfp?.paymentDate && norm(liveRfp.paymentDate) !== norm(m.paymentDate)) {
+      changedFields.push(`Payment Date: ${liveRfp.paymentDate}`);
+    }
+    if (liveCvOrs.length > (m.orCount || 0)) {
+      changedFields.push(`OR/Receipts: ${liveCvOrs.length} encoded`);
+    }
+    if (liveReplenishment?.replenishmentStatus === 'Replenished') {
+      changedFields.push(`Replenished (${liveReplenishment.dateReplenished || 'Tagged'})`);
+    }
+    if (
+      liveOnline &&
+      !(m.payType || '').toLowerCase().includes('prf') &&
+      !(m.payType || '').toLowerCase().includes('online')
+    ) {
+      changedFields.push(`Moved to Online Pay (${liveOnline.status || 'Queued'})`);
+    }
+    if (liveSoa && norm(liveSoa.totalDue) !== norm(m.amount) && !liveRfp?.rfpAmount) {
+      changedFields.push(`SOA Total: ${m.amount || '—'} → ${liveSoa.totalDue}`);
+    }
+
+    let liveStage = 'Promoted (SOA)';
+    if (liveRfp?.isCancelled) liveStage = 'RFP Cancelled';
+    else if (liveReplenishment?.replenishmentStatus === 'Replenished') liveStage = 'Replenished';
+    else if (liveCvOrs.length > 0) liveStage = 'Paid (OR Encoded)';
+    else if (liveRfp?.cvNumber) liveStage = 'CV Released';
+    else if (liveRfp?.rfpNo) liveStage = 'RFP Created';
+    else if (liveOnline) liveStage = `Online (${liveOnline.status || 'Queued'})`;
+
+    return {
+      migrated: m,
+      isClosedInOldDb,
+      liveSoa,
+      liveOnline,
+      liveRfp,
+      liveCvOrs,
+      liveReplenishment,
+      liveStage,
+      changedFields,
+      hasNewChanges: changedFields.length > 0,
+    };
+  });
+}
+
+export async function setMigratedCloseoutStatus(
+  dbConfig: DatabaseConfig,
+  rowIndexes: number[],
+  status: 'Closed_In_Old_DB' | 'Migrated_To_Live',
+  actor?: { username?: string; role?: string },
+  note?: string
+): Promise<{ updatedCount: number; status: string; rowIndexes: number[] }> {
+  if (!dbConfig.appsScriptUrl) {
+    throw new Error('Updating Old DB Closeout status requires the deployed Apps Script URL (v2.9.1+).');
+  }
+  const res = await appsScriptPost<{ updatedCount: number; status: string; rowIndexes: number[] }>(
+    dbConfig.appsScriptUrl,
+    {
+      action: 'opsSetMigratedCloseoutStatus',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+      rowIndexes,
+      status,
+      note: note || '',
+      auditMeta: buildAuditMeta({
+        actorUsername: actor?.username || 'user',
+        actorRole: actor?.role || '',
+        moduleSource: '2026 Cutover · Old DB Closeout',
+      }),
+    },
+    60000
+  );
+  invalidateBillingSnapshotCache();
+  return res;
+}
+
+export async function upsertOnlineReplenishment(
+  dbConfig: DatabaseConfig,
+  items: Array<Record<string, string | number>>,
+  actor?: { username?: string; role?: string }
+): Promise<{ upsertedCount: number; insertedCount: number; updatedCount: number; syncedAt: string }> {
+  if (!dbConfig.appsScriptUrl) {
+    throw new Error('Updating Online_Replenishment requires the deployed Apps Script URL (v2.9.0+).');
+  }
+  const res = await appsScriptPost<{
+    upsertedCount: number;
+    insertedCount: number;
+    updatedCount: number;
+    syncedAt: string;
+  }>(
+    dbConfig.appsScriptUrl,
+    {
+      action: 'opsUpsertOnlineReplenishment',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+      items,
+      auditMeta: buildAuditMeta({
+        actorUsername: actor?.username || 'user',
+        actorRole: actor?.role || '',
+        moduleSource: 'Online Replenishment',
+      }),
+    },
+    60000
+  );
+  invalidateBillingSnapshotCache();
+  return res;
 }

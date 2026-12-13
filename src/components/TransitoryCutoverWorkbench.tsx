@@ -16,12 +16,15 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
+  buildOldDbCloseoutRows,
   buildTransitoryCutoverPayloads,
   classifyMigratedForCutover,
   clearTransitorySandbox,
   fetchBillingWorkspaceSnapshot,
   fetchTransitorySandbox,
+  OldDbCloseoutItem,
   promoteTransitoryToLive,
+  setMigratedCloseoutStatus,
   stageTransitorySandbox,
 } from '../services/billingService';
 import { DatabaseConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID } from '../services/sheetsDatabase';
@@ -97,6 +100,9 @@ export function TransitoryCutoverWorkbench({
   const [rfpMissingFilter, setRfpMissingFilter] = useState<RfpMissingSubFilter>('all');
   const [groupRfpMode, setGroupRfpMode] = useState(true);
   const [prfOnlineStatus, setPrfOnlineStatus] = useState<'Paid' | 'Pending'>('Paid');
+  const [closeoutFilter, setCloseoutFilter] = useState<'pending' | 'changed' | 'closed' | 'all'>('pending');
+  const [closeoutSearch, setCloseoutSearch] = useState('');
+  const [updatingCloseoutRow, setUpdatingCloseoutRow] = useState<number | null>(null);
 
   // Shared table filters
   const [searchQuery, setSearchQuery] = useState('');
@@ -105,8 +111,147 @@ export function TransitoryCutoverWorkbench({
   const [monthFilter, setMonthFilter] = useState('all');
   const [page, setPage] = useState(1);
 
-  // Selected migrated rowIndex values (1-based row in Migrated_Bills_2025)
+  // Selected migrated rowIndex values (1-based row in Migrated_Bills_2026)
   const [selectedRows, setSelectedRows] = useState<Set<number>>(new Set());
+
+  const closeoutRows = useMemo<OldDbCloseoutItem[]>(() => {
+    if (!snapshot) return [];
+    return buildOldDbCloseoutRows(snapshot);
+  }, [snapshot]);
+
+  const closeoutCounts = useMemo(() => {
+    let pending = 0;
+    let changed = 0;
+    let closed = 0;
+    for (const item of closeoutRows) {
+      if (item.isClosedInOldDb) closed++;
+      else pending++;
+      if (item.hasNewChanges && !item.isClosedInOldDb) changed++;
+    }
+    return { total: closeoutRows.length, pending, changed, closed };
+  }, [closeoutRows]);
+
+  const filteredCloseoutRows = useMemo(() => {
+    const q = closeoutSearch.trim().toLowerCase();
+    return closeoutRows.filter((item) => {
+      if (closeoutFilter === 'pending' && item.isClosedInOldDb) return false;
+      if (closeoutFilter === 'changed' && (!item.hasNewChanges || item.isClosedInOldDb)) return false;
+      if (closeoutFilter === 'closed' && !item.isClosedInOldDb) return false;
+      if (!q) return true;
+      const m = item.migrated;
+      const hay = [
+        String(m.legacyRow || ''),
+        String(m.rowIndex),
+        m.accountNo,
+        m.biller,
+        m.site,
+        m.developer,
+        m.month,
+        m.year,
+        m.rfpNo,
+        m.cvNo,
+        item.liveRfp?.rfpNo || '',
+        item.liveRfp?.cvNumber || '',
+        item.liveStage,
+        ...item.changedFields,
+      ]
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }, [closeoutRows, closeoutFilter, closeoutSearch]);
+
+  const handleToggleCloseoutStatus = async (item: OldDbCloseoutItem) => {
+    const nextStatus = item.isClosedInOldDb ? 'Migrated_To_Live' : 'Closed_In_Old_DB';
+    setUpdatingCloseoutRow(item.migrated.rowIndex);
+    setErrorMsg(null);
+    try {
+      await setMigratedCloseoutStatus(
+        dbConfig,
+        [item.migrated.rowIndex],
+        nextStatus,
+        { username: currentUser.username, role: currentUser.accessLevel },
+        item.liveStage
+      );
+      setStatusBanner({
+        tone: 'success',
+        title:
+          nextStatus === 'Closed_In_Old_DB'
+            ? `Marked Old DB Row #${item.migrated.legacyRow || item.migrated.rowIndex} as Closed in Old DB`
+            : `Reopened Old DB Row #${item.migrated.legacyRow || item.migrated.rowIndex} for Closeout`,
+        detail: `${item.migrated.accountNo} (${item.migrated.month} ${item.migrated.year}) updated in Migrated_Bills_2026.`,
+      });
+      await loadWorkspaceAndSandbox(true);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to update Old DB Closeout status.');
+    } finally {
+      setUpdatingCloseoutRow(null);
+    }
+  };
+
+  const handleExportCloseoutCsv = () => {
+    const headers = [
+      'Old DB Row #',
+      'Migrated_Bills_2026 Row #',
+      'Account No',
+      'Period',
+      'Biller',
+      'Site',
+      'Developer',
+      'Legacy Amount',
+      'Legacy RFP No',
+      'Legacy CV No',
+      '2027 Live Stage',
+      'What Changed in 2027 Portal',
+      'New RFP No',
+      'New RFP Date',
+      'New RFP Amount',
+      'New Pay Type',
+      'New CV No',
+      'New CV Date',
+      'New OR Count',
+      'Replenished Date',
+      'Old DB Closeout Status',
+    ];
+    const csvRows = [
+      headers.map(escapeCsvCell).join(','),
+      ...filteredCloseoutRows.map((item) => {
+        const m = item.migrated;
+        return [
+          m.legacyRow || '',
+          m.rowIndex,
+          m.accountNo,
+          `${m.month} ${m.year}`.trim(),
+          m.biller,
+          m.site,
+          m.developer,
+          m.amount,
+          m.rfpNo,
+          m.cvNo,
+          item.liveStage,
+          item.changedFields.join(' ; ') || 'No new changes yet',
+          item.liveRfp?.rfpNo || '',
+          item.liveRfp?.rfpDate || '',
+          item.liveRfp?.rfpAmount || '',
+          item.liveRfp?.payType || item.liveOnline?.payType || '',
+          item.liveRfp?.cvNumber || '',
+          item.liveRfp?.cvDate || '',
+          item.liveCvOrs.length,
+          item.liveReplenishment?.dateReplenished || '',
+          item.isClosedInOldDb ? 'Closed in Old DB' : 'Pending Old DB Update',
+        ]
+          .map(escapeCsvCell)
+          .join(',');
+      }),
+    ];
+    const blob = new Blob([csvRows.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `old-db-closeout-checklist-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const operationalUrl = `https://docs.google.com/spreadsheets/d/${DEFAULT_OPERATIONAL_SPREADSHEET_ID}/edit`;
 
@@ -451,12 +596,12 @@ export function TransitoryCutoverWorkbench({
     onRequestConfirm({
       title: `Stage ${selectedEligibleItems.length} Record(s) to Separate Test Sandbox`,
       description:
-        'Writes mapped records strictly into temporary isolated test tabs (_Transitory_SOA, _Transitory_Online_Payment, _Transitory_RFP_Request). Zero changes are made to live operational sheets or Migrated_Bills_2025.',
+        'Writes mapped records strictly into temporary isolated test tabs (_Transitory_SOA, _Transitory_Online_Payment, _Transitory_RFP_Request). Zero changes are made to live operational sheets or Migrated_Bills_2026.',
       details: [
         `Selected Records: ${selectedEligibleItems.length} (Total ${formatPeso(selectedTotalAmount)})`,
         `Breakdown: No RFP (${byBucket.no_rfp}) · PRF without RFP (${byBucket.prf_no_rfp}) · RFP without CV/OR (${byBucket.rfp_no_cv_or})`,
         `PRF Online Status Setting: ${prfOnlineStatus}`,
-        'Live SOA / Online_Payment / RFP_Request / Migrated_Bills_2025: 100% Untouched',
+        'Live SOA / Online_Payment / RFP_Request / Migrated_Bills_2026: 100% Untouched',
       ],
       confirmLabel: 'Stage to Sandbox (Test Only)',
       tone: 'primary',
@@ -502,7 +647,7 @@ export function TransitoryCutoverWorkbench({
     });
   };
 
-  // PERMANENT PROMOTION TO LIVE TABLES + TAGGING IN Migrated_Bills_2025
+  // PERMANENT PROMOTION TO LIVE TABLES + TAGGING IN Migrated_Bills_2026
   const executePermanentPromotion = (itemsToPromote: TransitoryCutoverItem[], sourceLabel: string) => {
     if (!snapshot || !canMutate || itemsToPromote.length === 0) return;
 
@@ -517,11 +662,11 @@ export function TransitoryCutoverWorkbench({
     onRequestConfirm({
       title: `Permanently Migrate ${itemsToPromote.length} Record(s) to Live Portal Tables`,
       description:
-        'Appends mapped records into live SOA, Online_Payment, and/or RFP_Request (preserving all formulas) and permanently tags the source rows in Migrated_Bills_2025 as "Migrated_To_Live" so they will never double-count in ledgers or duplicate checks.',
+        'Appends mapped records into live SOA, Online_Payment, and/or RFP_Request (preserving all formulas) and permanently tags the source rows in Migrated_Bills_2026 as "Migrated_To_Live" so they will never double-count in ledgers or duplicate checks.',
       details: [
         `Source: ${sourceLabel} (${itemsToPromote.length} records · ${formatPeso(totalAmt)})`,
         `Live Targets: SOA (+${soaCount}) · Online_Payment (+${onlineCount}) · RFP_Request (+${rfpCount})`,
-        'Migrated_Bills_2025 Tagging: Migration Status -> Migrated_To_Live (+ audit stamp in Migration Notes)',
+        'Migrated_Bills_2026 Tagging: Migration Status -> Migrated_To_Live (+ audit stamp in Migration Notes)',
         'Sandbox Cleanup: Promoted rows automatically removed from _Transitory_* test sheets',
       ],
       confirmLabel: 'Migrate Permanently to Live',
@@ -552,7 +697,7 @@ export function TransitoryCutoverWorkbench({
           setStatusBanner({
             tone: 'success',
             title: `Permanently migrated ${res.promotedCount} record(s) to live tables`,
-            detail: `Batch ${res.batchId} · Live SOA: +${res.countsByTab.soa}, Online_Payment: +${res.countsByTab.onlinePayment}, RFP_Request: +${res.countsByTab.rfp}. Source rows tagged Migrated_To_Live in Migrated_Bills_2025.`,
+            detail: `Batch ${res.batchId} · Live SOA: +${res.countsByTab.soa}, Online_Payment: +${res.countsByTab.onlinePayment}, RFP_Request: +${res.countsByTab.rfp}. Source rows tagged Migrated_To_Live in Migrated_Bills_2026.`,
           });
         } catch (err) {
           setErrorMsg(err instanceof Error ? err.message : 'Permanent promotion failed.');
@@ -582,7 +727,7 @@ export function TransitoryCutoverWorkbench({
     onRequestConfirm({
       title: `Remove Migrated Row #${migRow} from Sandbox`,
       description:
-        'Removes this test record from all _Transitory_* sandbox tabs. Live sheets and Migrated_Bills_2025 are not affected.',
+        'Removes this test record from all _Transitory_* sandbox tabs. Live sheets and Migrated_Bills_2026 are not affected.',
       confirmLabel: 'Remove from Sandbox',
       tone: 'danger',
       onConfirm: async () => {
@@ -612,7 +757,7 @@ export function TransitoryCutoverWorkbench({
         ? 'Delete Temporary _Transitory_* Sandbox Tabs'
         : 'Clear All Rows in Separate Sandbox Tabs',
       description: deleteTabs
-        ? 'Deletes the temporary _Transitory_SOA, _Transitory_Online_Payment, and _Transitory_RFP_Request tabs from the spreadsheet. Live operational tabs and Migrated_Bills_2025 are strictly untouched.'
+        ? 'Deletes the temporary _Transitory_SOA, _Transitory_Online_Payment, and _Transitory_RFP_Request tabs from the spreadsheet. Live operational tabs and Migrated_Bills_2026 are strictly untouched.'
         : 'Empties all staged test rows from _Transitory_SOA, _Transitory_Online_Payment, and _Transitory_RFP_Request while keeping headers ready for new test batches.',
       confirmLabel: deleteTabs ? 'Delete Sandbox Tabs' : 'Clear Sandbox Data',
       tone: 'danger',
@@ -631,7 +776,7 @@ export function TransitoryCutoverWorkbench({
             title: deleteTabs
               ? `Deleted temporary sandbox tabs (${res.affectedTabs.join(', ') || 'none'})`
               : `Cleared ${res.removedRowsTotal} staged test row(s) from sandbox`,
-            detail: 'Live operational tables and Migrated_Bills_2025 remain completely untouched.',
+            detail: 'Live operational tables and Migrated_Bills_2026 remain completely untouched.',
           });
         } catch (err) {
           setErrorMsg(err instanceof Error ? err.message : 'Failed to clear sandbox.');
@@ -718,7 +863,7 @@ export function TransitoryCutoverWorkbench({
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
             <span>Temporary Transitory Cutover</span>
             <span aria-hidden="true">·</span>
-            <span className="font-mono">Source: Migrated_Bills_2025</span>
+            <span className="font-mono">Source: Migrated_Bills_2026</span>
             <span aria-hidden="true">·</span>
             <span>Separate Sandbox Testing + Permanent Live Tagging</span>
           </div>
@@ -730,7 +875,7 @@ export function TransitoryCutoverWorkbench({
             CV or OR. Stage batches into separate <span className="font-mono">_Transitory_*</span>{' '}
             test sheets first, then promote verified batches permanently into live tables (tagged{' '}
             <span className="font-mono">Migrated_To_Live</span> in{' '}
-            <span className="font-mono">Migrated_Bills_2025</span>).
+            <span className="font-mono">Migrated_Bills_2026</span>).
           </p>
         </div>
 
@@ -886,12 +1031,15 @@ export function TransitoryCutoverWorkbench({
               : 'border-slate-200 bg-white hover:bg-slate-50'
           }`}
         >
-          <p className="text-xs font-medium text-slate-500">Promoted to Live</p>
+          <p className="text-xs font-medium text-slate-500">Old DB Closeout</p>
           <p className="mt-1 font-mono text-xl font-bold text-emerald-700 tabular-nums">
-            {buckets.promoted.length.toLocaleString()}
+            {closeoutCounts.pending.toLocaleString()}
+            <span className="ml-1.5 text-xs font-normal text-slate-500">
+              / {closeoutCounts.total.toLocaleString()}
+            </span>
           </p>
           <p className="mt-1 font-mono text-xs text-slate-600 tabular-nums">
-            Tagged Migrated_To_Live
+            {closeoutCounts.changed} changed · {closeoutCounts.closed} closed
           </p>
         </button>
       </section>
@@ -907,7 +1055,7 @@ export function TransitoryCutoverWorkbench({
                 ['prf_no_rfp', `b. PRF without RFP (${buckets.prfNoRfp.length})`],
                 ['rfp_no_cv_or', `c. RFP without CV/OR (${buckets.rfpNoCvOr.length})`],
                 ['sandbox', `Test Sandbox (${sandbox?.counts.uniqueMigratedRows ?? 0})`],
-                ['promoted', `Promoted (${buckets.promoted.length})`],
+                ['promoted', `Old DB Closeout (${closeoutCounts.pending} open)`],
               ] as Array<[CutoverViewTab, string]>
             ).map(([key, label]) => (
               <button
@@ -958,7 +1106,7 @@ export function TransitoryCutoverWorkbench({
         {loading ? (
           <div className="flex items-center justify-center gap-3 px-6 py-20 text-sm text-slate-500">
             <Loader2 className="h-4 w-4 animate-spin text-slate-600" />
-            Loading Migrated_Bills_2025 records and transitory sandbox…
+            Loading Migrated_Bills_2026 records and transitory sandbox…
           </div>
         ) : activeTab === 'sandbox' ? (
           /* ===================== SANDBOX TEST DATA VIEW ===================== */
@@ -975,7 +1123,7 @@ export function TransitoryCutoverWorkbench({
                   <span className="font-mono">Online_Payment</span> /{' '}
                   <span className="font-mono">RFP_Request</span> and permanently tags{' '}
                   <span className="font-mono">Migrated_To_Live</span> in{' '}
-                  <span className="font-mono">Migrated_Bills_2025</span>.
+                  <span className="font-mono">Migrated_Bills_2026</span>.
                 </p>
               </div>
 
@@ -1144,6 +1292,187 @@ export function TransitoryCutoverWorkbench({
               </div>
             )}
           </div>
+        ) : activeTab === 'promoted' ? (
+          /* ===================== OLD DB CLOSEOUT CHECKLIST VIEW ===================== */
+          <div className="p-5 space-y-4">
+            <div className="flex flex-col justify-between gap-3 border-b border-slate-200 pb-4 lg:flex-row lg:items-center">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">
+                  Old DB Closeout Tracker (`POWER WATER BILLS` Manual Update List)
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-600">
+                  Lists every promoted 2026 bill from <span className="font-mono">Migrated_Bills_2026</span> alongside
+                  every new RFP, CV, OR/Receipt, Cancellation, or Replenishment recorded in the 2027 Portal so you can
+                  easily locate the exact row in the old database and mark it closed once updated.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={filteredCloseoutRows.length === 0}
+                onClick={handleExportCloseoutCsv}
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Export Closeout CSV ({filteredCloseoutRows.length})
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    ['pending', `Pending Old DB Update (${closeoutCounts.pending})`],
+                    ['changed', `Has New 2027 Changes (${closeoutCounts.changed})`],
+                    ['closed', `Closed in Old DB (${closeoutCounts.closed})`],
+                    ['all', `All Promoted (${closeoutCounts.total})`],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setCloseoutFilter(key)}
+                    className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                      closeoutFilter === key
+                        ? 'bg-blue-700 text-white'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div className="relative min-w-[240px] flex-1 max-w-sm">
+                <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={closeoutSearch}
+                  onChange={(e) => setCloseoutSearch(e.target.value)}
+                  placeholder="Filter by Old Row #, Account, Biller, RFP, CV…"
+                  className="w-full rounded-md border border-slate-300 bg-white py-1.5 pr-3 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {filteredCloseoutRows.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 px-6 py-12 text-center text-xs text-slate-500">
+                No promoted 2026 rows match this Old DB Closeout filter.
+              </div>
+            ) : (
+              <div className="overflow-x-auto rounded-lg border border-slate-200">
+                <table className="min-w-full divide-y divide-slate-200 text-xs">
+                  <thead className="bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    <tr>
+                      <th className="px-3 py-2.5 text-left">Old DB Row</th>
+                      <th className="px-3 py-2.5 text-left">Account / Period</th>
+                      <th className="px-3 py-2.5 text-left">Biller / Site / Dev</th>
+                      <th className="px-3 py-2.5 text-left">Old DB Snapshot</th>
+                      <th className="px-3 py-2.5 text-left">2027 Stage &amp; What Changed</th>
+                      <th className="px-3 py-2.5 text-right">Old DB Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 bg-white">
+                    {filteredCloseoutRows.map((item) => {
+                      const m = item.migrated;
+                      const isSaving = updatingCloseoutRow === m.rowIndex;
+                      return (
+                        <tr
+                          key={m.rowIndex}
+                          className={item.isClosedInOldDb ? 'bg-slate-50/70 opacity-80' : 'hover:bg-slate-50/60'}
+                        >
+                          <td className="px-3 py-2.5 align-top font-mono whitespace-nowrap">
+                            <div className="font-semibold text-slate-900">
+                              Old Row #{m.legacyRow || '—'}
+                            </div>
+                            <div className="text-[11px] text-slate-400">
+                              Mig #{m.rowIndex}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2.5 align-top whitespace-nowrap">
+                            <div className="font-mono font-semibold text-slate-900">{m.accountNo}</div>
+                            <div className="text-[11px] text-slate-600">
+                              {m.month} {m.year} · {m.type || 'Bills'}
+                            </div>
+                          </td>
+                          <td className="max-w-[220px] px-3 py-2.5 align-top">
+                            <div className="truncate font-medium text-slate-800">{m.biller || '—'}</div>
+                            <div className="truncate text-[11px] text-slate-500">
+                              {m.site || '—'} · <span className="font-semibold">{m.developer || '—'}</span>
+                            </div>
+                          </td>
+                          <td className="px-3 py-2.5 align-top whitespace-nowrap text-[11px] text-slate-600">
+                            <div>Amt: <span className="font-mono">{formatPeso(parseAmountNum(m.amount))}</span></div>
+                            <div>RFP: <span className="font-mono">{m.rfpNo || 'None'}</span></div>
+                            <div>CV: <span className="font-mono">{m.cvNo || 'None'}</span> · {m.payType || '—'}</div>
+                          </td>
+                          <td className="px-3 py-2.5 align-top">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                                  item.liveStage === 'RFP Cancelled'
+                                    ? 'bg-red-100 text-red-700'
+                                    : item.hasNewChanges
+                                      ? 'bg-amber-100 text-amber-800'
+                                      : 'bg-slate-100 text-slate-700'
+                                }`}
+                              >
+                                {item.liveStage}
+                              </span>
+                            </div>
+                            {item.changedFields.length > 0 ? (
+                              <div className="mt-1.5 flex flex-wrap gap-1">
+                                {item.changedFields.map((chg, idx) => (
+                                  <span
+                                    key={idx}
+                                    className="inline-flex rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 font-mono text-[10px] text-blue-900"
+                                  >
+                                    {chg}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : (
+                              <div className="mt-1 text-[11px] text-slate-400">
+                                Promoted only — no new RFP/CV/OR changes yet
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-3 py-2.5 align-top text-right whitespace-nowrap">
+                            {item.isClosedInOldDb ? (
+                              <div className="inline-flex flex-col items-end gap-1">
+                                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                                  <CheckCircle2 className="h-3 w-3" />
+                                  Closed in Old DB
+                                </span>
+                                {canMutate && (
+                                  <button
+                                    type="button"
+                                    disabled={isSaving}
+                                    onClick={() => void handleToggleCloseoutStatus(item)}
+                                    className="text-[11px] font-medium text-slate-500 underline hover:text-slate-800 disabled:opacity-50"
+                                  >
+                                    {isSaving ? 'Saving…' : 'Reopen'}
+                                  </button>
+                                )}
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={!canMutate || isSaving}
+                                onClick={() => void handleToggleCloseoutStatus(item)}
+                                className="inline-flex items-center gap-1 rounded-md bg-emerald-700 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                              >
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                {isSaving ? 'Saving…' : 'Mark Closed in Old DB'}
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         ) : (
           /* ===================== OPEN BUCKETS & PROMOTED LIST VIEW ===================== */
           <div>
@@ -1232,8 +1561,7 @@ export function TransitoryCutoverWorkbench({
               </div>
 
               {/* Batch Action Strip (for slow controlled integration) */}
-              {activeTab !== 'promoted' && (
-                <div className="flex flex-col justify-between gap-3 border-t border-slate-200/80 pt-3 lg:flex-row lg:items-center">
+              <div className="flex flex-col justify-between gap-3 border-t border-slate-200/80 pt-3 lg:flex-row lg:items-center">
                   <div className="flex flex-wrap items-center gap-2 text-xs">
                     <span className="font-medium text-slate-700 tabular-nums">
                       Selected: {selectedEligibleItems.length.toLocaleString()} row(s) ·{' '}
@@ -1305,7 +1633,6 @@ export function TransitoryCutoverWorkbench({
                     </button>
                   </div>
                 </div>
-              )}
             </div>
 
             {/* Table Content */}
@@ -1422,11 +1749,9 @@ export function TransitoryCutoverWorkbench({
                 <table className="min-w-full border-collapse text-left text-xs">
                   <thead className="bg-slate-50 text-[11px] font-semibold text-slate-600">
                     <tr>
-                      {activeTab !== 'promoted' && (
-                        <th className="w-10 border-b border-slate-200 px-3 py-2.5 text-center">
-                          Sel
-                        </th>
-                      )}
+                      <th className="w-10 border-b border-slate-200 px-3 py-2.5 text-center">
+                        Sel
+                      </th>
                       <th className="border-b border-slate-200 px-3 py-2.5">Row</th>
                       <th className="border-b border-slate-200 px-3 py-2.5">Account No</th>
                       <th className="border-b border-slate-200 px-3 py-2.5">Biller / Site</th>
@@ -1435,9 +1760,7 @@ export function TransitoryCutoverWorkbench({
                       <th className="border-b border-slate-200 px-3 py-2.5 text-right">Amount</th>
                       <th className="border-b border-slate-200 px-3 py-2.5">Pay Type</th>
                       <th className="border-b border-slate-200 px-3 py-2.5">RFP / CV / OR</th>
-                      <th className="border-b border-slate-200 px-3 py-2.5">
-                        {activeTab === 'promoted' ? 'Migration Trail' : 'Target & Sandbox'}
-                      </th>
+                      <th className="border-b border-slate-200 px-3 py-2.5">Target &amp; Sandbox</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -1452,17 +1775,15 @@ export function TransitoryCutoverWorkbench({
                           key={r.rowIndex}
                           className={`hover:bg-slate-50 ${isChecked ? 'bg-blue-50/40' : ''}`}
                         >
-                          {activeTab !== 'promoted' && (
-                            <td className="px-3 py-2.5 text-center">
-                              <input
-                                type="checkbox"
-                                checked={isChecked}
-                                onChange={() => toggleRowSelection(r.rowIndex)}
-                                aria-label={`Select migrated row ${r.rowIndex}`}
-                                className="h-3.5 w-3.5 rounded border-slate-300 text-blue-700"
-                              />
-                            </td>
-                          )}
+                          <td className="px-3 py-2.5 text-center">
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() => toggleRowSelection(r.rowIndex)}
+                              aria-label={`Select migrated row ${r.rowIndex}`}
+                              className="h-3.5 w-3.5 rounded border-slate-300 text-blue-700"
+                            />
+                          </td>
                           <td className="px-3 py-2.5 font-mono text-slate-500 tabular-nums whitespace-nowrap">
                             #{r.rowIndex}
                           </td>
@@ -1511,27 +1832,16 @@ export function TransitoryCutoverWorkbench({
                             </div>
                           </td>
                           <td className="max-w-[260px] px-3 py-2.5">
-                            {activeTab === 'promoted' ? (
-                              <div className="text-[11px] text-emerald-800">
-                                <span className="font-semibold">Migrated_To_Live</span>
-                                {r.migrationNotes && (
-                                  <p className="mt-0.5 line-clamp-2 text-slate-600">
-                                    {r.migrationNotes}
-                                  </p>
-                                )}
-                              </div>
-                            ) : (
-                              <div className="text-[11px]">
-                                <span className="font-medium text-slate-700">
-                                  → {it.targetLabel}
+                            <div className="text-[11px]">
+                              <span className="font-medium text-slate-700">
+                                → {it.targetLabel}
+                              </span>
+                              {isStaged && (
+                                <span className="ml-1.5 font-semibold text-blue-700">
+                                  · In Sandbox
                                 </span>
-                                {isStaged && (
-                                  <span className="ml-1.5 font-semibold text-blue-700">
-                                    · In Sandbox
-                                  </span>
-                                )}
-                              </div>
-                            )}
+                              )}
+                            </div>
                           </td>
                         </tr>
                       );

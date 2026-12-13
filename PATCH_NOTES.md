@@ -4,7 +4,7 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 
 ---
 
-## Planned Roadmap (3 Remaining Tracked Features)
+## Planned Roadmap (2 Remaining Tracked Features)
 
 1. **Operations Overview KPI Dashboard & Live TopBar Badges *(Parked — Medium Priority)***
    - **Scope:** Upgrade `BlankWelcomeView` into an actionable **Operations Overview** featuring 4 clickable pipeline stage KPI cards (`For Process`, `SOA Ready`, `Online & Cheque`, `RFP & CV Releasing`) plus a **Priority Upcoming Due Dates** table.
@@ -12,20 +12,71 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 2. **Phase 3+ Remaining Portal Modules — Meter Reading Validation & Tariff Computation *(Planned — Normal Priority)***
    - **Meter Reading Validation (`meter_validation`):** Validate current vs. previous meter readings, flag abnormal consumption spikes or missing readings against historical baselines, and cross-check billed kWh / cubic meters.
    - **Tariff & Rate Computation (`tariff_computation`):** Calculate expected charges from provider tariff schedules and `LUT_Accnts!Modifier` service rates to highlight billing variances before SOA approval.
-3. **PRF Tagging Back to Database *(Future Consideration — Low Priority)***
-   - **Scope:** Tag PRF (Payment Return / Fund Return) details back to the database after `Paid & Liquidated` online CV release, evaluating integration with the existing external online-payment fund-return monitoring workflow (currently kept separate per user instruction).
 
+*(Completed in `v1.10.0`: Former Plan #3 — **PRF Online Payment Bidirectional Compatibility Adapter (`PRF_Outbound_Feed`, `Online_Replenishment`, Inbound Read-Only Sync, Latest Attachment Review, Multi-Month Consolidation & 2-Level RFP Verification)** — keeping `PRF Schedule` (`1M321Iz...`) strictly untouched/read-only.)*
 *(Completed in `v1.9.0`: Former Plan #2 — **Account Management (`LUT_Accnts`, `LUT_AccntUsage`, `LUT_AccntStatus`) & Biller Management (`LUT_Billers`)** — effective-dated master registries with permanent `AccntID`, unified cross-account history linking, adaptive billing cadence, and 4-stage migration wizard from `POWER WATER BILLS`.)*
 *(Completed in `v1.8.4`: Former Plan #2 — **Pull Migrated Bills History (`Migrated_Bills_2025`)** — 4,941 flat historical rows committed live from `POWER WATER BILLS` and active in Reports & Ledgers.)*
 
 ## Monitored Temporary / Non-Primary Code Registry (4 Active Items — Tracked for Future Removal)
 
-These non-primary-flow migration and cutover tools are intentionally kept for now and tracked here for clean removal once 2026 cutover is fully finalized:
+These non-primary-flow migration and cutover tools are intentionally kept for now and tracked here for clean removal once 2026 cutover is complete:
 
 1. **Legacy 2026 Historical Migration Engine (`Migrated_Bills_2025`):** `src/components/LegacyMigrationPanel.tsx` + `billingService.ts` legacy ETL methods + `Code.gs` (`inspectLegacySource_`, `runLegacyMigrationDryRun_`, `commitLegacyMigration_`, `clearMigratedArchiveSafe_`). *Note: `Migrated_Bills_2025` sheet & Reports/Ledger reads stay permanently; only the migration wizard/engine is tracked for removal.*
 2. **Account & Biller Migration Wizard (`LUT_*`):** `src/components/AccountMigrationPanel.tsx` + `billingService.ts` account migration methods + `Code.gs` (`inspectAccountMigration_`, `stageAccountMigration_`, `commitAccountMigration_`, `clearAccountMigrationStage_`).
 3. **2026 Cutover Transitory Workbench (`_Transitory_*`):** `src/components/TransitoryCutoverWorkbench.tsx` + TopBar `2026 Cutover` route + `billingService.ts` transitory methods + `Code.gs` (`readTransitorySandbox_`, `stageTransitorySandbox_`, `clearTransitorySandbox_`, `promoteTransitoryToLive_`).
 4. **Pre-Cutover Formula-Safe Operational Test Data Wipe (`WIPE TEST DATA`):** Inside `LegacyMigrationPanel.tsx` + `billingService.ts` + `Code.gs` (`wipeOperationalTestDataSafe_`).
+
+*(Removed in `v1.10.0`: Former Monitored Item #5 — temporary `opsInspectPrfWorkbook` / `inspectPrfTaggingWorkbook_` read-only schema analyzer removed from `Code.gs v2.9.0` now that PRF adapter implementation is complete.)*
+
+### Verified Live Sheet Formula (`PRF Schedule!IR_RFPReq!A1` — Active `2026-12-13`)
+- Connected live with zero `#N/A` errors; after closing out the old 2026 DB, remove the first `IMPORTRANGE` to cut over solely to `Utility Bill V2027!PRF_Outbound_Feed!A:Z`:
+  ```excel
+  =QUERY(
+    VSTACK(
+      IMPORTRANGE("1gXmyP3pctlwR75ry9-x3bTwpGqRNZDQ5TK_pAtenYsc", "RFP_Request!A1:Z"),
+      IMPORTRANGE("1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc", "PRF_Outbound_Feed!A2:Z")
+    ),
+    "where Col1 is not null", 1
+  )
+  ```
+
+---
+
+## v1.10.1 — 2026-12-13
+
+### Improved — `Migrated_Bills_2026` Rename, Zero-Overlap `PRF_Outbound_Feed` & Dedicated Old DB Closeout Tracker (`Code.gs v2.9.1`)
+- **Archive Tab Renamed (`Migrated_Bills_2025` → `Migrated_Bills_2026`):**
+  - Renamed all code, UI, and script references to **`Migrated_Bills_2026`** to reflect that only 2026 historical bills were migrated (no 2025 data).
+  - Added graceful fallback in `Code.gs` (`v2.9.1`) so reads and closeout updates automatically fall back to `Migrated_Bills_2025` until you rename the tab in `Utility Bill V2027` (zero downtime).
+- **Overlap-Free `PRF_Outbound_Feed` (`src/services/billingService.ts`, `OnlinePaymentWorkbench.tsx`, `OnlineReplenishmentPanel.tsx`):**
+  - `buildPrfOutboundFeedPayload` now defaults to **`excludeMigratedToLive: true` (`Fresh 2027 Only`)**, automatically excluding promoted 2026 rows (`Migrated_To_Live` / `Closed_In_Old_DB`, AccntID-aware + stamped SOA ID) from `PRF_Outbound_Feed`.
+  - Guarantees **zero duplicate rows** when `PRF Schedule` uses `VSTACK(POWER WATER BILLS, PRF_Outbound_Feed)` during parallel cutover, with an optional **`Fresh 2027 Only (No Overlap)`** checkbox on **RFP & CV → Replenishment** and exact excluded counts shown in sync notices.
+- **Dedicated `Old DB Closeout` Tracker (`src/components/TransitoryCutoverWorkbench.tsx`, `src/services/billingService.ts`, `Code.gs v2.9.1`):**
+  - Upgraded the 5th tab of **`2026 Cutover`** into **`Old DB Closeout`** (`buildOldDbCloseoutRows` + `opsSetMigratedCloseoutStatus`).
+  - Lists every promoted 2026 row with its **exact Old DB Row #**, Account No, Period, Biller/Site/Developer, and **Old DB Snapshot** side-by-side with **2027 Live Stage & Exact Changed Fields** (`RFP No`, `RFP Date`, `Pay Type`, `RFP Amt`, `CV No`, `CV Date`, `OR/Receipts`, `Replenished`, `RFP Cancelled`).
+  - Includes filter pills (`Pending Old DB Update`, `Has New 2027 Changes`, `Closed in Old DB`, `All Promoted`), search, **`Export Closeout CSV`**, and one-click **`Mark Closed in Old DB`** / **`Reopen`** (`Closed_In_Old_DB` ↔ `Migrated_To_Live`, audited in `Audit_Change_Log` and kept excluded from double-counting).
+
+---
+
+## v1.10.0 — 2026-12-13
+
+### Added — Bidirectional Compatibility Adapter for `PRF Schedule` (`Code.gs v2.9.0`)
+- **Strict Zero-Write Isolation on External `PRF Schedule` (`1M321Iz_6KMhUMzGKlWAu8fvIPeH3um3i3oH61SbA1bI`):**
+  - The external `PRF Schedule` workbook is **never modified**; all inbound reads are strictly read-only, and all outbound/replenishment persistence lives inside `Utility Bill V2027` (`1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc`).
+- **Apps Script Backend (`scripts/google-apps-script/Code.gs` v2.9.0):**
+  - Removed temporary Monitored Item #5 (`opsInspectPrfWorkbook` / `inspectPrfTaggingWorkbook_`).
+  - Added **`opsReadPrfInboundBridge`** (strictly read-only on `1M321Iz...`): reads `PRF To Pay V2`, `For RFP V2` (capturing `Amount`, `Transaction Fee`, `Transfer Fees`, `Total`, `Channel`, `Source Fund`, `Date Paid`), and `Liquidation V2` (`Date Received` replenishment tagging).
+  - Added **`opsSyncPrfOutboundFeed`**: materializes **`PRF_Outbound_Feed`** (`A:Z`, 26 columns) in `Utility Bill V2027` matching `IR_RFPReq` column-for-column (`Col D = Helper {Month}_{Year}_{AccountNo}`, `Col P = "PRF"`, `Col U = "Cancel"`, `Col V = CV Helper {Developer}-{RFP No}`, `Col W = CV Date` kept blank until CV release so replenishment credited before CV release stays visible). Allows `PRF Schedule` to self-update via `IMPORTRANGE`.
+  - Added **`opsUpsertOnlineReplenishment`**: persists replenishment & 2-level RFP verification records in **`Online_Replenishment`** (`A:Q`, 17 columns) keyed by `Developer-RFPNo`, auto-creating the tab, invalidating caches, and logging to `Audit_Change_Log`.
+- **Online Pay Latest Attachment Review & Multi-Month Consolidation (`src/components/OnlinePaymentWorkbench.tsx`, `src/types/billing.ts`, `src/services/billingService.ts`):**
+  - **Latest Actual Bill Scan Auto-Resolver:** Opening **Inspect / Override** automatically resolves and previews the **latest actual bill scan** across all linked filed requests (`SOA` + `For_Process`) for that `AccntID`, with a clickable **Filed Scans** switcher strip.
+  - **1-Click Multi-Month Consolidation & Single-Scan Multi-Month Override:** Added **Consolidate N Unpaid Months (Latest Due)** (summing unpaid `Total Due`, adopting the latest billing month & latest Due Date) plus manual **Target Billing Month / Year** and **`CoveredPeriods`** overrides for single multi-month scans (2, 3, or 4+ months) filed under an earlier month — all non-destructive to the original `SOA` row.
+  - Added **`Sync PRF (Read-Only)`** and **`Sync Outbound Feed`** controls in the Online Pay toolbar.
+- **Two-Level RFP Verification & Independent Replenishment Tracking (`src/components/OnlineReplenishmentPanel.tsx`, `src/components/RfpDisbursementWorkbench.tsx`):**
+  - Added **`Replenishment`** tab under **RFP & CV** with filter pills (`All`, `For Replenishment`, `Replenished`, `Variances / Unpaid Lines`).
+  - **Level 1 (`Month_Year_AccountNo`, AccntID-aware):** Expandable line-by-line audit confirming every account + billing period in the RFP was actually paid online, showing `Principal`, `Tx + Transfer Fees`, `Paid Date`, `Channel`, and read-only `Source Fund`.
+  - **Level 2 (Totals):** Compares `Sum(Online Paid Principal + Tx/Transfer Fees)` vs. `RFP Total Amount` per `Developer-RFPNo` and flags variances.
+  - **Independent CV vs. Replenishment & Cancel Unwind:** Tracks **CV Status** (`Awaiting CV` / `CV Released`) independently of **Replenishment Status** (`For Replenishment` / `Replenished` / `Cancelled (RFP Voided)` / `Alert (Cancelled After Replenished)`), supporting replenishment credited *before* CV release and surfacing explicit unwind alerts if a replenished RFP is later cancelled.
 
 ---
 

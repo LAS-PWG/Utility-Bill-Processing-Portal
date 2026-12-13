@@ -263,7 +263,7 @@ export function ReportsView({ currentUser, dbConfig, initialAccountNo }: Reports
     return map;
   }, [snapshot]);
 
-  // Build consolidated master account directory from LUT_Accnts + SOA + RFP_Request + Online_Payment + Migrated_Bills_2025
+  // Build consolidated master account directory from LUT_Accnts + SOA + RFP_Request + Online_Payment + Migrated_Bills_2026
   const allAccounts = useMemo<AccountDirectoryItem[]>(() => {
     if (!snapshot) return [];
 
@@ -403,7 +403,7 @@ export function ReportsView({ currentUser, dbConfig, initialAccountNo }: Reports
       if (op.year) acc.years.add(op.year);
     }
 
-    // 5. Enrich from Migrated_Bills_2025
+    // 5. Enrich from Migrated_Bills_2026
     for (const mig of snapshot.migratedAll || []) {
       const acc = ensureAccount(mig.accountNo, {
         developer: mig.developer,

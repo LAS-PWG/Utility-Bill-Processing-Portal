@@ -2,8 +2,9 @@ export const OPERATIONAL_BILLING_TABS = {
   FOR_PROCESS: 'For_Process',
   SOA: 'SOA',
   RFP_REQUEST: 'RFP_Request',
-  MIGRATED_BILLS_2025: 'Migrated_Bills_2025',
+  MIGRATED_BILLS_2026: 'Migrated_Bills_2026',
   ONLINE_PAYMENT: 'Online_Payment',
+  ONLINE_REPLENISHMENT: 'Online_Replenishment',
   CV_OR: 'CV_OR',
   IR_SITE_SUB: 'IR_SiteSub',
   LUT_ACCNTS: 'LUT_Accnts',
@@ -97,7 +98,7 @@ export const DEFAULT_ONLINE_PAYMENT_HEADERS = [
   'Added By',
 ] as const;
 
-export type DuplicateSourceTab = 'RFP_Request' | 'Migrated_Bills_2025' | 'SOA';
+export type DuplicateSourceTab = 'RFP_Request' | 'Migrated_Bills_2026' | 'SOA';
 
 export interface DuplicateMatch {
   source: DuplicateSourceTab;
@@ -266,6 +267,9 @@ export interface OnlinePaymentOverride {
   amountBeforeDue?: string;
   payType?: string;
   status?: string;
+  targetMonth?: string; // Override target billing month (e.g. single multi-month scan filed under earlier month)
+  targetYear?: string;
+  coveredPeriods?: string[]; // All covered billing periods (e.g. ["September 2026", "October 2026", "November 2026"])
 }
 
 export interface RfpRecord {
@@ -381,7 +385,7 @@ export interface RfpBatchGroup {
 
 export interface AccountLedgerRow {
   id: string;
-  source: 'Migrated_Bills_2025' | 'SOA' | 'RFP_Request';
+  source: 'Migrated_Bills_2026' | 'SOA' | 'RFP_Request';
   year: string;
   month: string;
   sortKey: number;
@@ -585,7 +589,7 @@ export interface MasterAccountRecord {
   snapshots: MasterAccountSnapshotRow[]; // newest first
   usageHistory: AccountUsageEntry[]; // newest first
   statusHistory: AccountStatusEntry[]; // newest first
-  // Adaptive cadence computed from actual submitted bills (SOA / For_Process / Migrated_Bills_2025)
+  // Adaptive cadence computed from actual submitted bills (SOA / For_Process / Migrated_Bills_2026)
   adaptiveDueDay: number | null;
   adaptiveLastBillPeriod: string;
   adaptiveBillCount: number;
@@ -682,6 +686,7 @@ export interface BillingWorkspaceSnapshot {
   soaHeaders: string[];
   onlinePaymentRows: OnlinePaymentRecord[];
   onlinePaymentHeaders: string[];
+  onlineReplenishmentRows: OnlineReplenishmentRecord[];
   onlinePaymentTabMissing: boolean;
   onlinePaymentHeadersEmpty: boolean;
   rfpAll: RfpRecord[];
@@ -1059,4 +1064,119 @@ export interface AccountMigrationCommitResult {
 export interface AccountMigrationClearStageResult {
   cleared: boolean;
   removedTabs: string[];
+}
+
+/* ==================== BIDIRECTIONAL PRF COMPATIBILITY ADAPTER (v1.10.0) ==================== */
+
+export interface OnlineReplenishmentRecord {
+  rowIndex: number;
+  rfpKey: string; // Developer-RFPNo
+  developer: string;
+  rfpNo: string;
+  rfpDate: string;
+  accountCount: number;
+  coveredLines: string[]; // Month_Year_AccountNo
+  rfpTotalAmount: number;
+  onlinePaidPrincipal: number;
+  onlinePaidFees: number;
+  varianceAmount: number;
+  checkStatus: 'VERIFIED' | 'VARIANCE' | 'UNPAID_LINE' | 'MISSING_LINE' | 'CANCELLED' | string;
+  replenishmentStatus:
+    | 'For Replenishment'
+    | 'Replenished'
+    | 'Cancelled (RFP Voided)'
+    | 'Alert (Cancelled After Replenished)'
+    | string;
+  dateReplenished: string;
+  expectedDate: string;
+  syncSource: string;
+  remarks: string;
+  updatedAt: string;
+}
+
+export interface PrfInboundPaidRow {
+  helper: string; // Month_Year_AccountNo
+  month: string;
+  year: string;
+  accountNo: string;
+  payee: string;
+  amount: string;
+  dueDate: string;
+  paymentDate: string;
+  remarks: string;
+  userEmail: string;
+  transactionFee: string;
+  transferFees: string;
+  developer: string;
+  channel: string;
+  sourceFund: string;
+  totalWithFees: string;
+  rfpNo: string;
+  rfpDate: string;
+  forRfpStatus: string;
+}
+
+export interface PrfInboundLiquidationRow {
+  rfpKey: string; // Developer-RFPNo
+  rfpNo: string;
+  rfpDate: string;
+  amount: string;
+  expectedDate: string;
+  dateReceived: string;
+  remarks: string;
+  userEmail: string;
+}
+
+export interface PrfInboundBridgeSnapshot {
+  loadedAt: string;
+  sourceSpreadsheetId: string;
+  sourceTitle: string;
+  counts: {
+    toPayTotal: number;
+    paidOnlineCount: number;
+    liquidationTotal: number;
+    replenishedCount: number;
+  };
+  paidRows: PrfInboundPaidRow[];
+  liquidationRows: PrfInboundLiquidationRow[];
+}
+
+export interface TwoLevelRfpCheckLine {
+  accountNo: string;
+  month: string;
+  year: string;
+  helperKey: string; // Month_Year_AccountNo
+  rfpAmount: number;
+  matchedPaidRow: PrfInboundPaidRow | null;
+  onlinePaidPrincipal: number;
+  onlinePaidFees: number;
+  isPaidOnline: boolean;
+  lineVariance: number;
+}
+
+export interface TwoLevelRfpCheckResult {
+  rfpKey: string; // Developer-RFPNo
+  developer: string;
+  rfpNo: string;
+  rfpDate: string;
+  isCancelled: boolean;
+  cvReleased: boolean;
+  cvNo: string;
+  cvDate: string;
+  lines: TwoLevelRfpCheckLine[];
+  unpaidLinesCount: number;
+  rfpTotalAmount: number;
+  onlinePaidPrincipal: number;
+  onlinePaidFees: number;
+  varianceAmount: number;
+  checkStatus: 'VERIFIED' | 'VARIANCE' | 'UNPAID_LINE' | 'CANCELLED';
+  externalLiquidation: PrfInboundLiquidationRow | null;
+  portalReplenishment: OnlineReplenishmentRecord | null;
+  effectiveReplenishmentStatus:
+    | 'For Replenishment'
+    | 'Replenished'
+    | 'Cancelled (RFP Voided)'
+    | 'Alert (Cancelled After Replenished)';
+  effectiveDateReplenished: string;
+  effectiveExpectedDate: string;
 }

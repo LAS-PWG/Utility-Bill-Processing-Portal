@@ -381,7 +381,7 @@ export function SoaProcessingWorkbench({
     [snapshot]
   );
 
-  // Live duplicate check against RFP_Request, Migrated_Bills_2025, and active SOA rows
+  // Live duplicate check against RFP_Request, Migrated_Bills_2026, and active SOA rows
   const liveDuplicateMatches = useMemo(() => {
     if (selection.mode === 'none') return [];
     const excludeRow =
@@ -534,7 +534,7 @@ export function SoaProcessingWorkbench({
         ? `WARNING: Duplicate key (${form.accountNo} · ${form.year} · ${form.month} · ${form.type}) found in ${liveDuplicateMatches
             .map((m) => `${m.source} (${m.referenceId})`)
             .join(', ')}.`
-        : 'Duplicate check passed (no match in RFP_Request, Migrated_Bills_2025, or active SOA).';
+        : 'Duplicate check passed (no match in RFP_Request, Migrated_Bills_2026, or active SOA).';
 
     onRequestConfirm({
       title: isForProcess ? `Transfer ${form.soaId} to SOA` : `Add Manual SOA ${form.soaId}`,
@@ -1020,7 +1020,7 @@ export function SoaProcessingWorkbench({
                   <div className="px-4 py-10 text-center text-xs text-slate-500">
                     {q
                       ? 'No duplicates match your search.'
-                      : 'No duplicate matches in RFP_Request, Migrated_Bills_2025, or SOA.'}
+                      : 'No duplicate matches in RFP_Request, Migrated_Bills_2026, or SOA.'}
                   </div>
                 ) : (
                   filteredDuplicates.map((item) => {

@@ -28,6 +28,8 @@ import {
   DEFAULT_ONLINE_PAYMENT_HEADERS,
   OnlinePaymentOverride,
   OnlinePaymentRecord,
+  PrfInboundBridgeSnapshot,
+  SOA_MONTH_OPTIONS,
   SoaRecord,
 } from '../types/billing';
 import { ConfirmDialogState, PortalUser } from '../types/portal';
@@ -35,16 +37,19 @@ import {
   appendOnlinePaymentRecords,
   buildDuplicateKey,
   fetchBillingWorkspaceSnapshot,
+  fetchPrfInboundBridge,
   formatPesoDisplay,
   getCachedBillingSnapshot,
   isMovedToChequeStatus,
   isOnlinePayMethod,
   moveOnlinePaymentToCheque,
+  normalizeAccountKey,
   parseMoneyNumber,
   parseMoneyString,
   parseSheetDateToIso,
   patchSnapshotAfterAppendOnlinePayments,
   patchSnapshotAfterUpdateOnlinePayment,
+  syncPrfOutboundFeed,
   updateOnlinePaymentRecord,
 } from '../services/billingService';
 import { DatabaseConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID } from '../services/sheetsDatabase';
@@ -169,7 +174,7 @@ export function OnlinePaymentWorkbench({
   const [showAlreadyAdded, setShowAlreadyAdded] = useState(false);
   const [selectedRowKeys, setSelectedRowKeys] = useState<Set<string>>(() => new Set());
 
-  // Inspect detail popup modal before posting (supports pre-posting overrides)
+  // Inspect detail popup modal before posting (supports pre-posting overrides, latest attachment & multi-month coverage)
   const [inspectedSoa, setInspectedSoa] = useState<SoaRecord | null>(null);
   const [inspectOverrides, setInspectOverrides] = useState<OnlineEditFormValues>({
     totalDue: '',
@@ -178,8 +183,17 @@ export function OnlinePaymentWorkbench({
     payType: 'Online',
     status: 'Pending',
   });
+  const [inspectTargetMonth, setInspectTargetMonth] = useState('');
+  const [inspectTargetYear, setInspectTargetYear] = useState('');
+  const [inspectCoveredPeriods, setInspectCoveredPeriods] = useState('');
+  const [inspectSelectedAttachmentIdx, setInspectSelectedAttachmentIdx] = useState(0);
   const [inspectError, setInspectError] = useState<string | null>(null);
   const [copiedHeaders, setCopiedHeaders] = useState(false);
+
+  // Bidirectional PRF Compatibility Adapter state (Outbound Feed + Read-Only Inbound Bridge)
+  const [prfInbound, setPrfInbound] = useState<PrfInboundBridgeSnapshot | null>(null);
+  const [isLoadingPrfInbound, setIsLoadingPrfInbound] = useState(false);
+  const [isSyncingPrfOutbound, setIsSyncingPrfOutbound] = useState(false);
 
   // Post-posting edit modal for existing Online_Payment rows
   const [editingOnlineRow, setEditingOnlineRow] = useState<OnlinePaymentRecord | null>(null);
@@ -208,7 +222,164 @@ export function OnlinePaymentWorkbench({
       payType: record.recommendedPayType || 'Online',
       status: 'Pending',
     });
+    setInspectTargetMonth(record.month || '');
+    setInspectTargetYear(record.year || '');
+    setInspectCoveredPeriods([record.month, record.year].filter(Boolean).join(' '));
+    setInspectSelectedAttachmentIdx(0); // Index 0 = Latest actual attachment across all filed requests
     setInspectError(null);
+  };
+
+  // Collect all filed attachments & un-RFP'd SOAs for the inspected account (AccntID-aware, newest first)
+  const inspectedAccountContext = useMemo(() => {
+    if (!inspectedSoa || !snapshot) {
+      return { attachments: [] as Array<{ id: string; label: string; link: string; dateSubmitted: string; isLatest: boolean }>, siblingUnpaidSoas: [] as SoaRecord[] };
+    }
+    const normAcc = normalizeAccountKey(inspectedSoa.accountNo);
+    const linkedNorms =
+      (normAcc && snapshot.accountEquivalenceMap?.get(normAcc)) ||
+      (normAcc ? new Set<string>([normAcc]) : new Set<string>());
+
+    const siblingUnpaidSoas = snapshot.soaWithoutRfp.filter(
+      (s) => !s.isCancelled && linkedNorms.has(normalizeAccountKey(s.accountNo))
+    );
+
+    const monthIdx = (m: string) => {
+      const idx = SOA_MONTH_OPTIONS.findIndex((opt) => opt.toLowerCase() === (m || '').trim().toLowerCase());
+      return idx >= 0 ? idx + 1 : 0;
+    };
+
+    const rawAttachments: Array<{
+      id: string;
+      label: string;
+      link: string;
+      dateSubmitted: string;
+      dueDate: string;
+      periodSort: number;
+    }> = [];
+    const seenLinks = new Set<string>();
+
+    for (const s of snapshot.soaAll) {
+      if (s.isCancelled || !s.link?.trim()) continue;
+      if (!linkedNorms.has(normalizeAccountKey(s.accountNo))) continue;
+      const cleanLink = s.link.trim();
+      if (seenLinks.has(cleanLink)) continue;
+      seenLinks.add(cleanLink);
+      rawAttachments.push({
+        id: `soa-${s.rowIndex}`,
+        label: [s.month, s.year].filter(Boolean).join(' ') || s.soaId,
+        link: cleanLink,
+        dateSubmitted: parseSheetDateToIso(s.dateSubmitted || '') || '',
+        dueDate: parseSheetDateToIso(s.dueDate || '') || '',
+        periodSort: (Number(s.year) || 0) * 100 + monthIdx(s.month),
+      });
+    }
+    for (const fp of snapshot.forProcessAll) {
+      if (!fp.driveLink?.trim()) continue;
+      if (!linkedNorms.has(normalizeAccountKey(fp.accountNo))) continue;
+      const cleanLink = fp.driveLink.trim();
+      if (seenLinks.has(cleanLink)) continue;
+      seenLinks.add(cleanLink);
+      rawAttachments.push({
+        id: `fp-${fp.rowIndex}`,
+        label: `${[fp.inferredMonth, fp.inferredYear].filter(Boolean).join(' ') || fp.requestId} (Filed)`,
+        link: cleanLink,
+        dateSubmitted: parseSheetDateToIso(fp.dateSubmitted || '') || '',
+        dueDate: parseSheetDateToIso(fp.prefillDueDate || '') || '',
+        periodSort: (Number(fp.inferredYear) || 0) * 100 + monthIdx(fp.inferredMonth),
+      });
+    }
+
+    rawAttachments.sort((a, b) => {
+      const subCmp = b.dateSubmitted.localeCompare(a.dateSubmitted);
+      if (subCmp !== 0) return subCmp;
+      const dueCmp = b.dueDate.localeCompare(a.dueDate);
+      if (dueCmp !== 0) return dueCmp;
+      return b.periodSort - a.periodSort;
+    });
+
+    const attachments = rawAttachments.map((item, idx) => ({
+      id: item.id,
+      label: item.label,
+      link: item.link,
+      dateSubmitted: item.dateSubmitted,
+      isLatest: idx === 0,
+    }));
+
+    return { attachments, siblingUnpaidSoas };
+  }, [inspectedSoa, snapshot]);
+
+  const handleConsolidateMultiMonth = () => {
+    const siblings = inspectedAccountContext.siblingUnpaidSoas;
+    if (siblings.length < 2) return;
+    const monthIdx = (m: string) => {
+      const idx = SOA_MONTH_OPTIONS.findIndex((opt) => opt.toLowerCase() === (m || '').trim().toLowerCase());
+      return idx >= 0 ? idx + 1 : 0;
+    };
+    const sortedByPeriod = [...siblings].sort((a, b) => {
+      const aScore = (Number(a.year) || 0) * 100 + monthIdx(a.month);
+      const bScore = (Number(b.year) || 0) * 100 + monthIdx(b.month);
+      return aScore - bScore;
+    });
+    const latest = sortedByPeriod[sortedByPeriod.length - 1];
+    const latestDue = siblings
+      .map((s) => parseSheetDateToIso(s.dueDate || '') || '')
+      .filter(Boolean)
+      .sort()
+      .pop() || '';
+    const sumTotal = siblings.reduce((acc, s) => acc + (parseMoneyNumber(s.totalDue) ?? 0), 0);
+
+    setInspectTargetMonth(latest.month || '');
+    setInspectTargetYear(latest.year || '');
+    setInspectCoveredPeriods(
+      sortedByPeriod.map((s) => [s.month, s.year].filter(Boolean).join(' ')).join(', ')
+    );
+    setInspectOverrides((prev) => ({
+      ...prev,
+      totalDue: sumTotal.toFixed(2),
+      dueDate: latestDue || prev.dueDate,
+    }));
+  };
+
+  const handleSyncOutboundFeed = async () => {
+    if (!snapshot) return;
+    setIsSyncingPrfOutbound(true);
+    try {
+      const res = await syncPrfOutboundFeed(
+        dbConfig,
+        snapshot,
+        {
+          username: currentUser.username,
+          role: currentUser.accessLevel,
+        },
+        { excludeMigratedToLive: true }
+      );
+      const excludedNote =
+        res.excludedMigratedCount > 0
+          ? ` (${res.excludedMigratedCount} promoted 2026 row(s) excluded to prevent PRF Schedule overlap)`
+          : '';
+      setStatusNotice(
+        `Synced ${res.rowCount} fresh row(s) to ${res.sheetName}${excludedNote} — PRF Schedule can now self-update via IMPORTRANGE.`
+      );
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Failed to sync PRF_Outbound_Feed.');
+    } finally {
+      setIsSyncingPrfOutbound(false);
+    }
+  };
+
+  const handleFetchPrfInbound = async () => {
+    setIsLoadingPrfInbound(true);
+    try {
+      const res = await fetchPrfInboundBridge(dbConfig);
+      setPrfInbound(res);
+      setStatusNotice(
+        `Read-only PRF Schedule sync complete: ${res.counts.paidOnlineCount} paid online rows & ${res.counts.replenishedCount} replenished RFPs.`
+      );
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Failed to read PRF Schedule (requires Code.gs v2.9.0+).');
+    } finally {
+      setIsLoadingPrfInbound(false);
+    }
   };
 
   const openEditOnlineModal = (row: OnlinePaymentRecord) => {
@@ -571,6 +742,12 @@ export function OnlinePaymentWorkbench({
         ? parseMoneyString(inspectOverrides.amountBeforeDue)
         : '',
       payType: inspectOverrides.payType.trim() || inspectedSoa.recommendedPayType || 'Online',
+      targetMonth: inspectTargetMonth.trim() || inspectedSoa.month,
+      targetYear: inspectTargetYear.trim() || inspectedSoa.year,
+      coveredPeriods: inspectCoveredPeriods
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
     };
 
     requestAddRecordsToOnlinePayment([inspectedSoa], {
@@ -1271,8 +1448,9 @@ export function OnlinePaymentWorkbench({
           className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-slate-200 bg-white"
         >
           <div className="flex flex-col gap-2.5 border-b border-slate-200 bg-slate-50 px-5 py-3 shrink-0">
-            <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
-              <div className="flex items-start gap-2.5 min-w-0">
+            {/* Row 1: Title & Primary Sync/Export Actions */}
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+              <div className="flex items-start gap-2.5 min-w-[200px]">
                 {isLeftPaneCollapsed && (
                   <button
                     type="button"
@@ -1284,15 +1462,17 @@ export function OnlinePaymentWorkbench({
                   </button>
                 )}
                 <div className="min-w-0">
-                  <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                    <h2 className="text-sm font-semibold text-slate-900">Online Payment List</h2>
-                    <span className="font-mono text-xs text-slate-500 tabular-nums">
+                  <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                    <h2 className="text-sm font-semibold text-slate-900 whitespace-nowrap">
+                      Online Payment List
+                    </h2>
+                    <span className="font-mono text-xs text-slate-500 tabular-nums whitespace-nowrap">
                       {sortedOnlineRows.length} row{sortedOnlineRows.length === 1 ? '' : 's'}
                     </span>
                     {onlineListTotalAmount > 0 && (
                       <>
                         <span className="text-slate-300" aria-hidden="true">·</span>
-                        <span className="font-mono text-xs font-semibold text-slate-900 tabular-nums">
+                        <span className="font-mono text-xs font-semibold text-slate-900 tabular-nums whitespace-nowrap">
                           Total {formatPesoDisplay(onlineListTotalAmount.toFixed(2))}
                         </span>
                       </>
@@ -1305,7 +1485,80 @@ export function OnlinePaymentWorkbench({
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleFetchPrfInbound()}
+                  disabled={isLoadingPrfInbound}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-40 whitespace-nowrap shrink-0"
+                  title="Read-only check against PRF Schedule (1M321Iz...bI) for Paid Online status, Channel, Source Fund & Fees"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${isLoadingPrfInbound ? 'animate-spin' : ''}`} />
+                  {prfInbound ? `PRF Sync (${prfInbound.counts.paidOnlineCount} Paid)` : 'Sync PRF (Read-Only)'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleSyncOutboundFeed()}
+                  disabled={isSyncingPrfOutbound || !snapshot}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:opacity-40 whitespace-nowrap shrink-0"
+                  title="Updates PRF_Outbound_Feed (26-col IR_RFPReq schema) in Utility Bill V2027 so PRF Schedule updates itself via IMPORTRANGE"
+                >
+                  <ArrowRightLeft className={`h-3.5 w-3.5 ${isSyncingPrfOutbound ? 'animate-spin' : ''}`} />
+                  Sync Outbound Feed
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleExportOnlineCsv}
+                  disabled={sortedOnlineRows.length === 0}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-40 whitespace-nowrap shrink-0"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Export CSV
+                </button>
+              </div>
+            </div>
+
+            {/* Row 2: Quick Filters (Left) + Temp Sort & Search (Right) */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-slate-200/70 pt-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setRightQuickFilter('all')}
+                  className={`rounded border px-2 py-0.5 text-[11px] font-medium transition-colors tabular-nums whitespace-nowrap ${
+                    rightQuickFilter === 'all'
+                      ? 'border-blue-700 bg-blue-700 text-white'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  All ({rightFilterCounts.total})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRightQuickFilter('urgent')}
+                  className={`rounded border px-2 py-0.5 text-[11px] font-medium transition-colors tabular-nums whitespace-nowrap ${
+                    rightQuickFilter === 'urgent'
+                      ? 'border-slate-900 bg-slate-900 text-white'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  Due ≤ 3d / Overdue ({rightFilterCounts.urgent})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRightQuickFilter('overridden')}
+                  className={`rounded border px-2 py-0.5 text-[11px] font-medium transition-colors tabular-nums whitespace-nowrap ${
+                    rightQuickFilter === 'overridden'
+                      ? 'border-slate-900 bg-slate-900 text-white'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  Overridden ({rightFilterCounts.overridden})
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
                 {/* Temporary In-Memory Sorter */}
                 <div className="flex items-center gap-1.5">
                   <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap">
@@ -1318,7 +1571,7 @@ export function OnlinePaymentWorkbench({
                       setTempSortKey(e.target.value);
                       setTempSortDir('asc');
                     }}
-                    className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-800 focus:border-blue-700 focus:outline-none"
+                    className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-blue-700 focus:outline-none"
                   >
                     <option value="">Sheet Order (Default)</option>
                     {visibleRightHeaders.map((header) => (
@@ -1334,7 +1587,7 @@ export function OnlinePaymentWorkbench({
                         onClick={() => setTempSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
                         title="Toggle temporary sort direction"
                         aria-label="Toggle temporary sort direction"
-                        className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap"
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap"
                       >
                         {tempSortDir === 'asc' ? (
                           <ArrowUp className="h-3.5 w-3.5 text-blue-700" />
@@ -1351,7 +1604,7 @@ export function OnlinePaymentWorkbench({
                         }}
                         title="Reset temporary sort"
                         aria-label="Reset temporary sort"
-                        className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 whitespace-nowrap"
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 whitespace-nowrap"
                       >
                         <RotateCcw className="h-3 w-3" />
                       </button>
@@ -1359,7 +1612,7 @@ export function OnlinePaymentWorkbench({
                   )}
                 </div>
 
-                <div className="relative w-full sm:w-56 shrink-0">
+                <div className="relative w-full sm:w-56">
                   <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
                   <input
                     type="text"
@@ -1367,7 +1620,7 @@ export function OnlinePaymentWorkbench({
                     onChange={(e) => setRightSearch(e.target.value)}
                     placeholder="Filter Online_Payment rows..."
                     aria-label="Filter Online_Payment rows"
-                    className="w-full rounded-md border border-slate-300 bg-white py-1.5 pr-8 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                    className="w-full rounded-md border border-slate-300 bg-white py-1 pr-8 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
                   />
                   {rightSearch && (
                     <button
@@ -1380,54 +1633,7 @@ export function OnlinePaymentWorkbench({
                     </button>
                   )}
                 </div>
-
-                <button
-                  type="button"
-                  onClick={handleExportOnlineCsv}
-                  disabled={sortedOnlineRows.length === 0}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-40 whitespace-nowrap shrink-0"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  Export CSV
-                </button>
               </div>
-            </div>
-
-            {/* Quick Urgency & Override Filter Pills */}
-            <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-200/70 pt-2">
-              <button
-                type="button"
-                onClick={() => setRightQuickFilter('all')}
-                className={`rounded border px-2 py-0.5 text-[11px] font-medium transition-colors tabular-nums whitespace-nowrap ${
-                  rightQuickFilter === 'all'
-                    ? 'border-blue-700 bg-blue-700 text-white'
-                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                All ({rightFilterCounts.total})
-              </button>
-              <button
-                type="button"
-                onClick={() => setRightQuickFilter('urgent')}
-                className={`rounded border px-2 py-0.5 text-[11px] font-medium transition-colors tabular-nums whitespace-nowrap ${
-                  rightQuickFilter === 'urgent'
-                    ? 'border-slate-900 bg-slate-900 text-white'
-                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                Due ≤ 3d / Overdue ({rightFilterCounts.urgent})
-              </button>
-              <button
-                type="button"
-                onClick={() => setRightQuickFilter('overridden')}
-                className={`rounded border px-2 py-0.5 text-[11px] font-medium transition-colors tabular-nums whitespace-nowrap ${
-                  rightQuickFilter === 'overridden'
-                    ? 'border-slate-900 bg-slate-900 text-white'
-                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                Overridden ({rightFilterCounts.overridden})
-              </button>
             </div>
           </div>
 
@@ -1957,6 +2163,53 @@ export function OnlinePaymentWorkbench({
                           className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
                         />
                       </div>
+
+                      {/* Multi-Month Coverage & Target Billing Month/Year Override (handles misfiled earlier-month scans & 3+ month spans) */}
+                      <div className="sm:col-span-2 rounded-lg border border-blue-200/80 bg-blue-50/60 p-2.5 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-blue-900">
+                            Target Period &amp; Multi-Month Coverage (PRF Helper)
+                          </span>
+                          {inspectedAccountContext.siblingUnpaidSoas.length >= 2 && (
+                            <button
+                              type="button"
+                              onClick={handleConsolidateMultiMonth}
+                              className="rounded border border-blue-600 bg-blue-700 px-2 py-0.5 text-[10.5px] font-semibold text-white hover:bg-blue-800"
+                            >
+                              Consolidate {inspectedAccountContext.siblingUnpaidSoas.length} Unpaid Months (Latest Due)
+                            </button>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <select
+                            value={inspectTargetMonth}
+                            onChange={(e) => setInspectTargetMonth(e.target.value)}
+                            aria-label="Target Billing Month"
+                            className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900"
+                          >
+                            {SOA_MONTH_OPTIONS.map((m) => (
+                              <option key={m} value={m}>
+                                {m}
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            type="text"
+                            value={inspectTargetYear}
+                            onChange={(e) => setInspectTargetYear(e.target.value)}
+                            placeholder="Year (e.g., 2026)"
+                            aria-label="Target Billing Year"
+                            className="rounded-md border border-slate-300 bg-white px-2 py-1 font-mono text-xs text-slate-900"
+                          />
+                        </div>
+                        <input
+                          type="text"
+                          value={inspectCoveredPeriods}
+                          onChange={(e) => setInspectCoveredPeriods(e.target.value)}
+                          placeholder="Covered months (e.g., September 2026, October 2026, November 2026)"
+                          className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-800"
+                        />
+                      </div>
                     </div>
                   </div>
                 )}
@@ -2106,13 +2359,48 @@ export function OnlinePaymentWorkbench({
                 </div>
               </div>
 
-              {/* Right Column: Scanned Bill Viewer */}
-              <div className="min-h-[340px] min-w-0 bg-slate-50">
-                <ScannedBillViewer
-                  link={inspectedSoa.link}
-                  title={`${inspectedSoa.accountNo} — ${inspectedSoa.payee || inspectedSoa.type}`}
-                  subtitle={`${inspectedSoa.month} ${inspectedSoa.year} · ${inspectedSoa.soaId}`}
-                />
+              {/* Right Column: Latest Actual Attachment Viewer + Filed Scans Switcher */}
+              <div className="min-h-[340px] min-w-0 bg-slate-50 flex flex-col">
+                {inspectedAccountContext.attachments.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 bg-white px-3 py-2 text-[11px]">
+                    <span className="font-semibold text-slate-600 mr-1">
+                      Filed Scans ({inspectedAccountContext.attachments.length}):
+                    </span>
+                    {inspectedAccountContext.attachments.map((att, idx) => (
+                      <button
+                        key={att.id}
+                        type="button"
+                        onClick={() => setInspectSelectedAttachmentIdx(idx)}
+                        className={`rounded-full border px-2 py-0.5 font-medium transition-colors ${
+                          inspectSelectedAttachmentIdx === idx
+                            ? 'border-blue-700 bg-blue-700 text-white'
+                            : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        {att.label}
+                        {att.isLatest ? ' (Latest)' : ''}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <div className="flex-1 min-h-[300px]">
+                  <ScannedBillViewer
+                    link={
+                      inspectedAccountContext.attachments[inspectSelectedAttachmentIdx]?.link ||
+                      inspectedSoa.link
+                    }
+                    title={`${inspectedSoa.accountNo} — ${inspectedSoa.payee || inspectedSoa.type}`}
+                    subtitle={
+                      inspectedAccountContext.attachments[inspectSelectedAttachmentIdx]
+                        ? `${inspectedAccountContext.attachments[inspectSelectedAttachmentIdx].label}${
+                            inspectedAccountContext.attachments[inspectSelectedAttachmentIdx].isLatest
+                              ? ' · Latest Filed Attachment'
+                              : ''
+                          }`
+                        : `${inspectedSoa.month} ${inspectedSoa.year} · ${inspectedSoa.soaId}`
+                    }
+                  />
+                </div>
               </div>
             </div>
 
