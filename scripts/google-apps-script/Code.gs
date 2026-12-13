@@ -1,5 +1,5 @@
 /**
- * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.9.5)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.10.0)
  *
  * Single Web App deployment serving THREE strictly isolated Google Spreadsheets:
  *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
@@ -488,7 +488,7 @@ function doGet(e) {
       ok: true,
       data: {
         service: 'Utility Bills Processing Portal Unified Sheets Bridge',
-        version: '2.9.5',
+        version: '2.10.0',
         userDbSpreadsheetId: USER_DB_SPREADSHEET_ID,
         billingDbSpreadsheetId: BILLING_DB_SPREADSHEET_ID,
         auditLogSpreadsheetId: AUDIT_LOG_SPREADSHEET_ID,
@@ -6272,7 +6272,11 @@ function syncPrfOutboundFeed_(billingSs, body, auditMeta) {
   for (var i = 0; i < rows.length; i++) {
     var obj = rows[i] || {};
     var arr = PRF_OUTBOUND_FEED_HEADERS.map(function (h) {
-      return obj[h] !== undefined && obj[h] !== null ? String(obj[h]) : '';
+      var val = obj[h] !== undefined && obj[h] !== null ? String(obj[h]).trim() : '';
+      if (h === 'Link' && /^https?:\/\//i.test(val)) {
+        return '=HYPERLINK("' + val.replace(/"/g, '""') + '", "View")';
+      }
+      return val;
     });
     matrix.push(arr);
   }

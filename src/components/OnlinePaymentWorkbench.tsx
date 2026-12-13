@@ -35,6 +35,7 @@ import {
 import { ConfirmDialogState, PortalUser } from '../types/portal';
 import {
   appendOnlinePaymentRecords,
+  autoSyncPrfOutboundFeedSilent,
   buildDuplicateKey,
   fetchBillingWorkspaceSnapshot,
   isMigratedSoaId,
@@ -69,6 +70,7 @@ interface OnlinePaymentWorkbenchProps {
   dbConfig: DatabaseConfig;
   canQueue?: boolean;
   canSyncPrf?: boolean;
+  initialSearch?: string;
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
 }
 
@@ -162,6 +164,7 @@ export function OnlinePaymentWorkbench({
   dbConfig,
   canQueue = true,
   canSyncPrf = true,
+  initialSearch,
   onRequestConfirm,
 }: OnlinePaymentWorkbenchProps) {
   const [snapshot, setSnapshot] = useState<BillingWorkspaceSnapshot | null>(() =>
@@ -174,8 +177,9 @@ export function OnlinePaymentWorkbench({
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
   // Left pane filters & multi-selection (auto-filtered to Online by default)
-  const [leftSearch, setLeftSearch] = useState('');
+  const [leftSearch, setLeftSearch] = useState(initialSearch || '');
   const [payTypeFilter, setPayTypeFilter] = useState<string>(FILTER_ONLINE);
+  const [originFilter, setOriginFilter] = useState<'all' | 'fresh' | 'migrated'>('all');
   const [showAlreadyAdded, setShowAlreadyAdded] = useState(false);
   const [selectedRowKeys, setSelectedRowKeys] = useState<Set<string>>(() => new Set());
 
@@ -713,6 +717,10 @@ export function OnlinePaymentWorkbench({
             overridesByRowIndex
           );
           setSnapshot(next);
+          autoSyncPrfOutboundFeedSilent(dbConfig, next, {
+            username: currentUser.username,
+            role: currentUser.accessLevel,
+          });
           setSelectedRowKeys(new Set());
           setInspectedSoa((prev) => {
             if (!prev) return null;
@@ -817,6 +825,10 @@ export function OnlinePaymentWorkbench({
             DEFAULT_OPERATIONAL_SPREADSHEET_ID
           );
           setSnapshot(next);
+          autoSyncPrfOutboundFeedSilent(dbConfig, next, {
+            username: currentUser.username,
+            role: currentUser.accessLevel,
+          });
           setEditingOnlineRow(null);
           setEditOnlineError(null);
         } else {
@@ -859,6 +871,10 @@ export function OnlinePaymentWorkbench({
             DEFAULT_OPERATIONAL_SPREADSHEET_ID
           );
           setSnapshot(next);
+          autoSyncPrfOutboundFeedSilent(dbConfig, next, {
+            username: currentUser.username,
+            role: currentUser.accessLevel,
+          });
         } else {
           await loadWorkspace(true);
         }
@@ -909,6 +925,8 @@ export function OnlinePaymentWorkbench({
   const filteredOnlineRows = useMemo(() => {
     const rows = snapshot?.onlinePaymentRows || [];
     return rows.filter((row) => {
+      if (originFilter === 'migrated' && !isMigratedSoaId(row.soaId)) return false;
+      if (originFilter === 'fresh' && isMigratedSoaId(row.soaId)) return false;
       if (rightQuickFilter === 'urgent' && !rowIsUrgent(row)) return false;
       if (rightQuickFilter === 'overridden' && !rowHasOverride(row)) return false;
       if (!rightQuery) return true;
@@ -916,7 +934,7 @@ export function OnlinePaymentWorkbench({
         (val || '').toLowerCase().includes(rightQuery)
       );
     });
-  }, [snapshot, rightQuickFilter, rightQuery, rowIsUrgent, rowHasOverride]);
+  }, [snapshot, originFilter, rightQuickFilter, rightQuery, rowIsUrgent, rowHasOverride]);
 
   const onlineListTotalAmount = useMemo(() => {
     return filteredOnlineRows.reduce((sum, row) => {
@@ -1565,6 +1583,27 @@ export function OnlinePaymentWorkbench({
                 >
                   Overridden ({rightFilterCounts.overridden})
                 </button>
+                <span className="mx-0.5 h-3.5 w-px bg-slate-300" aria-hidden="true" />
+                {(
+                  [
+                    ['all', 'All Origins'],
+                    ['fresh', 'Fresh 2027'],
+                    ['migrated', 'Migrated'],
+                  ] as const
+                ).map(([k, lbl]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => setOriginFilter(k)}
+                    className={`rounded border px-2 py-0.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                      originFilter === k
+                        ? 'border-indigo-600 bg-indigo-600 text-white'
+                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -1831,28 +1870,32 @@ export function OnlinePaymentWorkbench({
                           );
                         })}
                         <td className="sticky right-0 z-10 bg-white px-3.5 py-2.5 text-right shadow-[-1px_0_0_0_rgba(241,245,249,1)] group-hover:bg-slate-50 whitespace-nowrap">
-                          <div className="inline-flex items-center justify-end gap-1.5">
-                            {!isMovedToChequeStatus(row.status) &&
-                              !/liquidated|cancel/i.test(row.status || '') && (
-                                <button
-                                  type="button"
-                                  onClick={() => requestMoveOnlineRowToCheque(row)}
-                                  title="Move this online payment back to Regular Cheque processing"
-                                  className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:border-amber-500 hover:text-amber-800"
-                                >
-                                  <ArrowRightLeft className="h-3 w-3" />
-                                  Switch to Cheque
-                                </button>
-                              )}
-                            <button
-                              type="button"
-                              onClick={() => openEditOnlineModal(row)}
-                              className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-800 transition-colors hover:border-blue-700 hover:text-blue-700"
-                            >
-                              <Pencil className="h-3 w-3" />
-                              Edit
-                            </button>
-                          </div>
+                          {canQueue ? (
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              {!isMovedToChequeStatus(row.status) &&
+                                !/liquidated|cancel/i.test(row.status || '') && (
+                                  <button
+                                    type="button"
+                                    onClick={() => requestMoveOnlineRowToCheque(row)}
+                                    title="Move this online payment back to Regular Cheque processing"
+                                    className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:border-amber-500 hover:text-amber-800"
+                                  >
+                                    <ArrowRightLeft className="h-3 w-3" />
+                                    Switch to Cheque
+                                  </button>
+                                )}
+                              <button
+                                type="button"
+                                onClick={() => openEditOnlineModal(row)}
+                                className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-800 transition-colors hover:border-blue-700 hover:text-blue-700"
+                              >
+                                <Pencil className="h-3 w-3" />
+                                Edit
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-[11px] text-slate-400">View only</span>
+                          )}
                         </td>
                       </tr>
                     );

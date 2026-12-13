@@ -3,9 +3,9 @@
 > **Purpose:** Keep this file synced to GitHub so **Antigravity** can immediately read the current architecture, spreadsheet boundaries, verified operational schemas, authentication rules, completed milestones, and pending handoff tasks from Google AI Studio without re-discovering context.
 
 - **Project Name:** Utility Bills Processing Portal
-- **Current Version:** `v1.12.0` (Operations Overview KPI Dashboard, Pipeline Aging [SOA · Online Pay · RFP] & Live TopBar Queue Badges on top of `v1.11.0` 28-Permission Granular RBAC)
+- **Current Version:** `v1.13.0` (`Code.gs v2.10.0` — Audit Remediation: Clickable `PRF_Outbound_Feed` `View` Links, Cheque Outbound Rows, Auto-Sync, User-List-Only Login, RBAC Write Guards, Live Snapshot Bus Badges, Deep-Links, Batch Old DB Closeout, Fresh/Migrated Pills & Optional Cheque Fields)
 - **Last Updated (Antigravity):** `2026-12-13`
-- **Frontend Stack:** React 19 + TypeScript + Vite 8 + Tailwind CSS v4 + Firebase Auth (Google OAuth)
+- **Frontend Stack:** React 19 + TypeScript + Vite 8 + Tailwind CSS v4 (Apps Script Bridge · User-List-Only Login)
 - **GitHub Sync & Hosting Status:** Live on GitHub Pages (`https://las-pwg.github.io/Utility-Bill-Processing-Portal/`)
 
 ---
@@ -27,9 +27,8 @@
 - **Legacy 2026 Source Workbook (STRICTLY READ-ONLY):** `1gXmyP3pctlwR75ry9-x3bTwpGqRNZDQ5TK_pAtenYsc`
   - **Tabs Inspected:** `RFP_Request`, `CV_OR`, `Data base` (monthly reconciliation checksum only; `LUT_Accnts` migration explicitly excluded)
   - **Unified Apps Script Bridge:** `scripts/google-apps-script/Code.gs` (`v2.7.1`, same `VITE_APPS_SCRIPT_URL` `/exec` endpoint) with 3-spreadsheet strict isolation, Formula-Safe Operational Test Data Wipe (`opsWipeOperationalTestData`, requires `"WIPE TEST DATA"`, verified live), Transitory Cutover Separate Test Sandbox (`opsReadTransitorySandbox`, `opsStageTransitorySandbox`, `opsClearTransitorySandbox`) & Permanent Live Promotion + Source Tagging (`opsPromoteTransitoryToLive` tagging `Migrated_Bills_2025` `Migration Status = "Migrated_To_Live"`), Read-Only Legacy 2026 Source Discovery (`opsInspectLegacySource`), Stage 2 Dry-Run Staging (`opsRunLegacyMigrationDryRun`), Stage 4 Atomic Commit (`opsCommitLegacyMigration`), Isolated Emergency Wipe Safeguard (`opsClearMigratedArchive`), atomic single-lock `opsMultiWrite`, 2×–3× faster blank-link skip on `readOperationalSheet_`, batched 300s lookup `ScriptCache`, row-identity verification, safe additive header sync, read-only tab guards, and conflict-checked audit revert.
-- **Connection Modes Supported:**
-  1. `apps_script` *(Default when `VITE_APPS_SCRIPT_URL` is configured)*: Unified `Code.gs` v2.7.1 serving User DB (`syncAll` + CRUD), Operational Billing DB (`ops*` actions + legacy migration/transitory cutover/safeguards), and Dedicated Change Log DB (`audit*` actions) under one `/exec` URL.
-  2. `sheets_oauth`: Direct Google Sheets API v4 using `values:batchGet` (unbounded `!A1:AZ`) and Firebase Auth (`https://www.googleapis.com/auth/spreadsheets`, in-memory token cache).
+- **Connection Mode Supported:**
+  1. `apps_script` *(Exclusive active mode as of `v1.13.0`)*: Unified `Code.gs v2.10.0` serving User DB (`syncAll` + CRUD, User-List-Only login), Operational Billing DB (`ops*` actions + `PRF_Outbound_Feed` clickable `=HYPERLINK` sync + legacy migration/transitory cutover/safeguards), and Dedicated Change Log DB (`audit*` actions) under one `/exec` URL. Google Sign-In / `firebase/auth` removed in `v1.13.0` (`P2`).
 
 ### Verified Live Operational Schemas (`Utility Bill V2027`)
 

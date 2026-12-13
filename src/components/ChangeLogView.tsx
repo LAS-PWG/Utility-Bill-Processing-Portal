@@ -514,9 +514,9 @@ export const ChangeLogView: React.FC<ChangeLogViewProps> = ({
       <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
         <div className="overflow-x-auto max-h-[65vh]">
           <table className="w-full text-left border-collapse text-xs">
-            <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-600 uppercase tracking-wider">
+            <thead className="sticky top-0 z-20 bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-600 uppercase tracking-wider">
               <tr>
-                <th className="px-3 py-2.5 whitespace-nowrap">Timestamp</th>
+                <th className="sticky left-0 z-30 bg-slate-50 px-3 py-2.5 shadow-[1px_0_0_0_rgba(226,232,240,1)] whitespace-nowrap">Timestamp</th>
                 <th className="px-3 py-2.5 whitespace-nowrap">User</th>
                 <th className="px-3 py-2.5 whitespace-nowrap">Sheet / Module</th>
                 <th className="px-3 py-2.5 whitespace-nowrap">Action</th>
@@ -549,7 +549,7 @@ export const ChangeLogView: React.FC<ChangeLogViewProps> = ({
                         isReverted ? 'opacity-70' : ''
                       }`}
                     >
-                      <td className="px-3 py-2 whitespace-nowrap font-mono text-[11px] text-slate-700 tabular-nums">
+                      <td className="sticky left-0 z-10 bg-white px-3 py-2 shadow-[1px_0_0_0_rgba(241,245,249,1)] whitespace-nowrap font-mono text-[11px] text-slate-700 tabular-nums">
                         {formatTimestamp(entry.timestamp)}
                       </td>
                       <td className="px-3 py-2 whitespace-nowrap">

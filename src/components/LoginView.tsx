@@ -15,7 +15,6 @@ import { AccessLevel, ConfirmDialogState, ConnectionMode, PortalUser, Spreadshee
 import { DatabaseConfig } from '../services/sheetsDatabase';
 import { VISUAL_THEMES, VisualThemeId } from '../themes/themeRegistry';
 import { PASSWORD_POLICY_MODE, hashPassword, validatePasswordStrength, verifyPassword } from '../utils/crypto';
-import { GoogleSignInButton } from './GoogleSignInButton';
 import { PortalLogo } from './PortalLogo';
 
 interface LoginViewProps {
@@ -528,60 +527,12 @@ export function LoginView({
                 <div className="mt-3 space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[11px] font-medium text-slate-600">Mode</span>
-                    <div className="inline-flex rounded-md border border-slate-200 bg-slate-100 p-0.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedMode('sheets_oauth');
-                          if (dbConfig.mode !== 'sheets_oauth') {
-                            void onSwitchMode('sheets_oauth');
-                          }
-                        }}
-                        className={`rounded px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
-                          selectedMode === 'sheets_oauth'
-                            ? 'bg-white text-slate-900 shadow-xs'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        Google Sheets
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedMode('apps_script')}
-                        className={`rounded px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
-                          selectedMode === 'apps_script'
-                            ? 'bg-white text-slate-900 shadow-xs'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        Apps Script URL
-                      </button>
-                    </div>
+                    <span className="rounded bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
+                      Apps Script Bridge (User List)
+                    </span>
                   </div>
 
-                  {selectedMode === 'sheets_oauth' ? (
-                    googleConnected ? (
-                      <div className="flex items-center justify-between gap-3 text-xs">
-                        <span className="truncate text-slate-600">
-                          {googleAccountEmail || 'Google account connected'}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => void onGoogleDisconnect()}
-                          className="font-medium text-slate-500 hover:text-slate-900 hover:underline whitespace-nowrap shrink-0"
-                        >
-                          Disconnect
-                        </button>
-                      </div>
-                    ) : (
-                      <GoogleSignInButton
-                        onClick={() => void onGoogleConnect()}
-                        disabled={isConnecting}
-                        label={isConnecting ? 'Connecting to Google...' : 'Sign in with Google'}
-                        fullWidth
-                      />
-                    )
-                  ) : dbConfig.mode === 'apps_script' && dbConfig.appsScriptUrl && !editingScriptUrl ? (
+                  {dbConfig.mode === 'apps_script' && dbConfig.appsScriptUrl && !editingScriptUrl ? (
                     <div className="flex items-center justify-between gap-3 text-xs">
                       <span className="truncate text-emerald-700 font-medium">
                         Apps Script endpoint active

@@ -1,5 +1,4 @@
 import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
-import { User } from 'firebase/auth';
 import {
   INITIAL_ACCESS_LEVEL_DEFAULTS,
   isValidAccessLevel,
@@ -17,7 +16,6 @@ import {
   UserStatus,
 } from './types/portal';
 import { PortalRoute } from './types/navigation';
-import { googleLogout, googleSignIn, initAuth } from './services/googleAuth';
 import {
   DatabaseConfig,
   createUserInSheet,
@@ -35,6 +33,7 @@ import {
   loadInitialVisualTheme,
 } from './themes/themeRegistry';
 import { BillingWorkspaceSnapshot } from './types/billing';
+import { subscribeBillingSnapshotUpdates } from './utils/snapshotBus';
 import { ConfirmModal } from './components/ConfirmModal';
 import { LoginView } from './components/LoginView';
 import { PasswordChangeView } from './components/PasswordChangeView';
@@ -232,9 +231,13 @@ function loadPersistedPortalRoute(): PortalRoute {
 
 export default function App() {
   const [dbConfig, setDbConfig] = useState<DatabaseConfig>(() => getInitialDatabaseConfig());
-  const [googleUser, setGoogleUser] = useState<User | null>(null);
-  const [googleConnected, setGoogleConnected] = useState(false);
-  const [isConnecting, setIsConnecting] = useState(false);
+  const googleConnected = false;
+  const isConnecting = false;
+  const [routeIntent, setRouteIntent] = useState<{
+    route: PortalRoute;
+    tab?: string;
+    search?: string;
+  } | null>(null);
 
   const [users, setUsers] = useState<PortalUser[]>([]);
   const [defaultsMap, setDefaultsMap] = useState<AccessLevelDefaultsMap>(
@@ -376,20 +379,10 @@ export default function App() {
     }
   }, []);
 
-  // Initialize Firebase Auth listener on mount
+  // Subscribe to snapshot updates from ANY workbench (zero network cost) to keep TopBar badges live (RW3)
   useEffect(() => {
-    const unsubscribe = initAuth(
-      (user) => {
-        setGoogleUser(user);
-        setGoogleConnected(true);
-      },
-      () => {
-        setGoogleUser(null);
-        setGoogleConnected(false);
-      }
-    );
-    return () => unsubscribe();
-  }, []);
+    return subscribeBillingSnapshotUpdates(handleOverviewSnapshotLoaded);
+  }, [handleOverviewSnapshotLoaded]);
 
   // Auto-load directory when Apps Script mode is active (single deduplicated sync)
   useEffect(() => {
@@ -399,45 +392,15 @@ export default function App() {
   }, [dbConfig, loadDirectoryData]);
 
   const handleGoogleConnect = async () => {
-    setIsConnecting(true);
-    setConnectionError(null);
-    try {
-      const result = await googleSignIn();
-      setGoogleUser(result.user);
-      setGoogleConnected(true);
-      const nextConfig: DatabaseConfig = { ...dbConfig, mode: 'sheets_oauth' };
-      setDbConfig(nextConfig);
-      await loadDirectoryData(nextConfig);
-    } catch (err) {
-      setConnectionError(
-        err instanceof Error ? err.message : 'Google sign-in was cancelled or failed.'
-      );
-    } finally {
-      setIsConnecting(false);
-    }
+    setConnectionError('Google Sign-In is disabled. Sign in with your portal username and password.');
   };
 
   const handleConnectGoogleReadOnly = async () => {
-    setIsConnecting(true);
-    try {
-      const result = await googleSignIn();
-      setGoogleUser(result.user);
-      setGoogleConnected(true);
-    } finally {
-      setIsConnecting(false);
-    }
+    setConnectionError('Google Sign-In is disabled. Portal uses the Apps Script Bridge.');
   };
 
   const handleGoogleDisconnect = async () => {
-    await googleLogout();
-    clearPersistedPortalSession();
-    setGoogleUser(null);
-    setGoogleConnected(false);
-    setUsers([]);
-    setInspection(null);
-    setActiveUser(null);
-    setPendingPasswordRotationUser(null);
-    setActiveRoute('welcome');
+    // Google Sign-In disabled
   };
 
   const handleSwitchMode = async (mode: ConnectionMode, appsScriptUrl?: string) => {
@@ -549,7 +512,7 @@ export default function App() {
         <LoginView
           dbConfig={dbConfig}
           googleConnected={googleConnected}
-          googleAccountEmail={googleUser?.email || null}
+          googleAccountEmail={null}
           isConnecting={isConnecting}
           isLoadingUsers={isLoadingData}
           users={users}
@@ -684,7 +647,10 @@ export default function App() {
           user={activeUser}
           defaultsMap={defaultsMap}
           dbConfig={dbConfig}
-          onNavigate={setActiveRoute}
+          onNavigate={(route, intent) => {
+            setRouteIntent(intent ? { route, ...intent } : null);
+            setActiveRoute(route);
+          }}
           onSnapshotLoaded={handleOverviewSnapshotLoaded}
         />
       )}
@@ -693,6 +659,7 @@ export default function App() {
         <SoaProcessingWorkbench
           currentUser={activeUser}
           dbConfig={dbConfig}
+          canEdit={canEditSoa}
           onRequestConfirm={setConfirmDialog}
         />
       )}
@@ -702,6 +669,7 @@ export default function App() {
           currentUser={activeUser}
           dbConfig={dbConfig}
           canEdit={canEditSoaDirectory}
+          initialSearch={routeIntent?.route === 'soa_directory' ? routeIntent.search : undefined}
           onRequestConfirm={setConfirmDialog}
         />
       )}
@@ -712,6 +680,7 @@ export default function App() {
           dbConfig={dbConfig}
           canQueue={canQueueOnlinePay}
           canSyncPrf={canSyncOnlinePrf}
+          initialSearch={routeIntent?.route === 'online_payment' ? routeIntent.search : undefined}
           onRequestConfirm={setConfirmDialog}
         />
       )}
@@ -721,6 +690,8 @@ export default function App() {
           currentUser={activeUser}
           dbConfig={dbConfig}
           onRequestConfirm={setConfirmDialog}
+          initialTab={routeIntent?.route === 'rfp_disbursement' ? routeIntent.tab : undefined}
+          initialSearch={routeIntent?.route === 'rfp_disbursement' ? routeIntent.search : undefined}
           canViewCreate={canViewCreateRfp || canCreateRfp}
           canCreateRfp={canCreateRfp}
           canViewCv={canViewCvReleases || canRecordCv || canCancelRfp}
@@ -787,7 +758,7 @@ export default function App() {
           inspection={inspection}
           isLoading={isLoadingData}
           googleConnected={googleConnected}
-          googleAccountEmail={googleUser?.email || null}
+          googleAccountEmail={null}
           isConnectingGoogle={isConnecting}
           onConnectGoogleReadOnly={handleConnectGoogleReadOnly}
           onRefresh={() => loadDirectoryData(dbConfig)}

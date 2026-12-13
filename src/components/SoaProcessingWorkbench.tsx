@@ -51,6 +51,7 @@ import { ToastBanner } from './ToastBanner';
 interface SoaProcessingWorkbenchProps {
   currentUser: PortalUser;
   dbConfig: DatabaseConfig;
+  canEdit?: boolean;
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
 }
 
@@ -161,6 +162,7 @@ function buildFormFromSoaRecord(record: SoaRecord): SoaFormValues {
 export function SoaProcessingWorkbench({
   currentUser,
   dbConfig,
+  canEdit = true,
   onRequestConfirm,
 }: SoaProcessingWorkbenchProps) {
   const [snapshot, setSnapshot] = useState<BillingWorkspaceSnapshot | null>(() =>
@@ -783,14 +785,16 @@ export function SoaProcessingWorkbench({
             Sync
           </button>
 
-          <button
-            type="button"
-            onClick={handleStartManualSoa}
-            className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0"
-          >
-            <FilePlus2 className="h-3.5 w-3.5" />
-            Encode Paper Bill
-          </button>
+          {canEdit && (
+            <button
+              type="button"
+              onClick={handleStartManualSoa}
+              className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0"
+            >
+              <FilePlus2 className="h-3.5 w-3.5" />
+              Encode Paper Bill
+            </button>
+          )}
         </div>
       </header>
 
@@ -2138,7 +2142,7 @@ export function SoaProcessingWorkbench({
                           <span className="hidden font-mono text-[11px] text-slate-400 sm:inline">
                             Ctrl+Enter
                           </span>
-                          {selection.mode === 'for_process' && (
+                          {canEdit && selection.mode === 'for_process' && (
                             <button
                               type="button"
                               onClick={handleSubmitTransferOrManual}
@@ -2150,7 +2154,7 @@ export function SoaProcessingWorkbench({
                               <ArrowRight className="h-3.5 w-3.5" />
                             </button>
                           )}
-                          {selection.mode === 'manual' && (
+                          {canEdit && selection.mode === 'manual' && (
                             <button
                               type="button"
                               onClick={handleSubmitTransferOrManual}
@@ -2160,7 +2164,7 @@ export function SoaProcessingWorkbench({
                               Add to SOA
                             </button>
                           )}
-                          {selection.mode === 'encoded_soa' && (
+                          {canEdit && selection.mode === 'encoded_soa' && (
                             <button
                               type="button"
                               onClick={handleSaveSoaUpdate}
@@ -2169,6 +2173,11 @@ export function SoaProcessingWorkbench({
                               <Save className="h-3.5 w-3.5" />
                               Save Update
                             </button>
+                          )}
+                          {!canEdit && (
+                            <span className="rounded bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-500">
+                              View Only
+                            </span>
                           )}
                         </div>
                       </div>

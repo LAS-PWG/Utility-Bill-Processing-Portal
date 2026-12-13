@@ -35,6 +35,7 @@ import {
 import { ConfirmDialogState, PortalUser } from '../types/portal';
 import {
   appendSoaRecord,
+  autoSyncPrfOutboundFeedSilent,
   cancelRfpBatch,
   createRfpBatch,
   encodeCvOrReceipts,
@@ -73,6 +74,8 @@ interface RfpDisbursementWorkbenchProps {
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
   initialSnapshot?: BillingWorkspaceSnapshot | null;
   onSnapshotUpdated?: (snapshot: BillingWorkspaceSnapshot) => void;
+  initialTab?: string;
+  initialSearch?: string;
   canViewCreate?: boolean;
   canCreateRfp?: boolean;
   canViewCv?: boolean;
@@ -213,6 +216,8 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   onRequestConfirm,
   initialSnapshot,
   onSnapshotUpdated,
+  initialTab,
+  initialSearch,
   canViewCreate = true,
   canCreateRfp = true,
   canViewCv = true,
@@ -233,6 +238,10 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<WorkbenchTab>(() => {
+    if (initialTab === 'replenishment' && canViewReplenishment) return 'replenishment';
+    if (initialTab === 'releasing' && canViewCv) return 'releasing';
+    if (initialTab === 'or_register' && canAccessOr) return 'or_register';
+    if (initialTab === 'cancelled_history' && canViewCancelled) return 'cancelled_history';
     if (canViewCreate) return 'create';
     if (canViewCv) return 'releasing';
     if (canAccessOr) return 'or_register';
@@ -242,7 +251,8 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
 
   // --- TAB 1: CREATE RFP STATE ---
   const [createSource, setCreateSource] = useState<CreateSource>('soa_regular');
-  const [sourceSearch, setSourceSearch] = useState('');
+  const [sourceSearch, setSourceSearch] = useState(initialSearch || '');
+  const [sourceOriginFilter, setSourceOriginFilter] = useState<'all' | 'fresh' | 'migrated'>('all');
   const [onlinePaidOnly, setOnlinePaidOnly] = useState(false);
   const [selectedLines, setSelectedLines] = useState<CreateRfpLineInput[]>([]);
   // 3-part RFP Number: YYYY (current year) - MM (current 2-digit month) - NNNNNNN (7-digit sequence, starts blank)
@@ -322,6 +332,8 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   const [cvNumber, setCvNumber] = useState('');
   const [cvDate, setCvDate] = useState(() => todayIsoDate());
   const [cvDateReceived, setCvDateReceived] = useState(() => todayIsoDate());
+  const [chequeNoInput, setChequeNoInput] = useState('');
+  const [chequeDateInput, setChequeDateInput] = useState('');
 
   // Encode OR / Receipts Modal
   const [orModalGroup, setOrModalGroup] = useState<RfpBatchGroup | null>(null);
@@ -399,6 +411,8 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         if (soa.isCancelled || soa.hasRfp || soa.isInOnlinePayment || !soa.requiresDisbursement) {
           return false;
         }
+        if (sourceOriginFilter === 'migrated' && !isMigratedSoaId(soa.soaId)) return false;
+        if (sourceOriginFilter === 'fresh' && isMigratedSoaId(soa.soaId)) return false;
         if (!q) return true;
         return (
           soa.soaId.toLowerCase().includes(q) ||
@@ -415,7 +429,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           { developer: b.developer, payee: b.payee, accountNo: b.accountNo }
         )
       );
-  }, [snapshot, sourceSearch]);
+  }, [snapshot, sourceSearch, sourceOriginFilter]);
 
   // Lookup map of active RFP SOA IDs so we don't offer already-RFP'd Online Payments
   const activeRfpSoaIds = useMemo(() => {
@@ -448,6 +462,8 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         if (stLow.includes('liquidat') || stLow.includes('rfp created')) return false;
         if (op.soaId && activeRfpSoaIds.has(op.soaId.trim().toLowerCase())) return false;
         if (onlinePaidOnly && !isPaidOnlineStatus(op.status)) return false;
+        if (sourceOriginFilter === 'migrated' && !isMigratedSoaId(op.soaId)) return false;
+        if (sourceOriginFilter === 'fresh' && isMigratedSoaId(op.soaId)) return false;
         if (!q) return true;
         return (
           op.soaId.toLowerCase().includes(q) ||
@@ -474,7 +490,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           }
         );
       });
-  }, [snapshot, sourceSearch, activeRfpSoaIds, onlinePaidOnly, soaByIdMap]);
+  }, [snapshot, sourceSearch, sourceOriginFilter, activeRfpSoaIds, onlinePaidOnly, soaByIdMap]);
 
   const selectedKeySet = useMemo(
     () =>
@@ -1168,6 +1184,10 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           });
           setSnapshot(fresh);
           onSnapshotUpdated?.(fresh);
+          autoSyncPrfOutboundFeedSilent(dbConfig, fresh, {
+            username: currentUser.username,
+            role: currentUser.accessLevel,
+          });
           setActiveTab('releasing');
 
           const newlyCreatedGroup = fresh.rfpGroups.find(
@@ -1196,6 +1216,8 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     setCvNumber(group.cvNumber || '');
     setCvDate(group.cvDate || todayIsoDate());
     setCvDateReceived(group.cvReceivedDate || todayIsoDate());
+    setChequeNoInput('');
+    setChequeDateInput('');
   };
 
   const requestCvReleaseConfirm = () => {
@@ -1242,7 +1264,12 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
               selectedDate,
               selectedDateReceived,
               snapshot,
-              currentUser.username
+              currentUser.username,
+              undefined,
+              {
+                chequeNo: chequeNoInput.trim() || undefined,
+                chequeDate: chequeDateInput || undefined,
+              }
             );
           }
           setCvModalGroup(null);
@@ -1252,6 +1279,10 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           });
           setSnapshot(fresh);
           onSnapshotUpdated?.(fresh);
+          autoSyncPrfOutboundFeedSilent(dbConfig, fresh, {
+            username: currentUser.username,
+            role: currentUser.accessLevel,
+          });
 
           setStatusNotice(
             targetGroup.isOnlineLiquidation
@@ -1397,6 +1428,10 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           });
           setSnapshot(fresh);
           onSnapshotUpdated?.(fresh);
+          autoSyncPrfOutboundFeedSilent(dbConfig, fresh, {
+            username: currentUser.username,
+            role: currentUser.accessLevel,
+          });
           setStatusNotice(
             `Cancelled RFP ${targetGroup.rfpNo}. Archived in Cancelled RFPs, returned ${targetGroup.accountCount} SOA(s) to Without RFP${
               onlineRestoreSummary ? `, and restored ${onlineRestoreSummary}` : ''
@@ -1724,7 +1759,29 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
               </div>
             </div>
 
-            <div className="p-3 border-b border-slate-200 flex items-center gap-2">
+            <div className="p-3 border-b border-slate-200 flex flex-wrap items-center gap-2">
+              <div className="inline-flex items-center gap-1">
+                {(
+                  [
+                    ['all', 'All'],
+                    ['fresh', 'Fresh 2027'],
+                    ['migrated', 'Migrated'],
+                  ] as const
+                ).map(([k, lbl]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => setSourceOriginFilter(k)}
+                    className={`rounded border px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                      sourceOriginFilter === k
+                        ? 'border-indigo-600 bg-indigo-600 text-white'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
               <div className="relative flex-1">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
@@ -3215,6 +3272,34 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                   />
                 </div>
               </div>
+
+              {!cvModalGroup.isOnlineLiquidation && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 border-t border-slate-100">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Cheque No <span className="font-normal text-slate-400">(optional)</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={chequeNoInput}
+                      onChange={(e) => setChequeNoInput(e.target.value)}
+                      placeholder="e.g. CHK-0001234"
+                      className="w-full px-3 py-2 rounded-md border border-slate-300 font-mono text-xs focus:outline-none focus:border-blue-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Cheque Date <span className="font-normal text-slate-400">(optional)</span>
+                    </label>
+                    <NumericDateInput
+                      value={chequeDateInput}
+                      onChange={setChequeDateInput}
+                      placeholder="MM-DD-YYYY"
+                      className="w-full px-3 py-2 rounded-md border border-slate-300 font-mono text-xs tabular-nums focus:outline-none focus:border-blue-600"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">

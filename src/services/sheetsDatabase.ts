@@ -21,7 +21,9 @@ import {
 } from '../types/portal';
 import { AuditWriteMeta } from '../types/audit';
 import { buildAuditMeta } from './auditLogService';
-import { getAccessToken } from './googleAuth';
+async function getAccessToken(): Promise<string> {
+  throw new Error('Google Sign-In OAuth mode is disabled. Use the Apps Script Bridge.');
+}
 
 const SHEETS_API_BASE = 'https://sheets.googleapis.com/v4/spreadsheets';
 

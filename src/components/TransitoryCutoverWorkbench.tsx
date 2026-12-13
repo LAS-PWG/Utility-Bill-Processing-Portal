@@ -106,6 +106,7 @@ export function TransitoryCutoverWorkbench({
   const [prfOnlineStatus, setPrfOnlineStatus] = useState<'Paid' | 'Pending'>('Paid');
   const [closeoutFilter, setCloseoutFilter] = useState<'pending' | 'changed' | 'completed' | 'closed' | 'all'>('pending');
   const [closeoutSearch, setCloseoutSearch] = useState('');
+  const [selectedCloseoutRows, setSelectedCloseoutRows] = useState<Set<number>>(() => new Set());
   const [updatingCloseoutRow, setUpdatingCloseoutRow] = useState<number | null>(null);
 
   // Shared table filters
@@ -143,34 +144,67 @@ export function TransitoryCutoverWorkbench({
 
   const filteredCloseoutRows = useMemo(() => {
     const q = closeoutSearch.trim().toLowerCase();
-    return closeoutRows.filter((item) => {
-      if (closeoutFilter === 'pending' && item.isClosedInOldDb) return false;
-      if (closeoutFilter === 'changed' && (!item.hasNewChanges || item.isClosedInOldDb)) return false;
-      if (closeoutFilter === 'completed' && (!item.isCompletedTransaction || item.isClosedInOldDb)) return false;
-      if (closeoutFilter === 'closed' && !item.isClosedInOldDb) return false;
-      if (!q) return true;
-      const m = item.migrated;
-      const hay = [
-        String(m.legacyRow || ''),
-        String(m.rowIndex),
-        m.accountNo,
-        m.biller,
-        m.site,
-        m.developer,
-        m.month,
-        m.year,
-        m.rfpNo,
-        m.cvNo,
-        item.liveRfp?.rfpNo || '',
-        item.liveRfp?.cvNumber || '',
-        item.liveStage,
-        ...item.changedFields,
-      ]
-        .join(' ')
-        .toLowerCase();
-      return hay.includes(q);
-    });
+    return closeoutRows
+      .filter((item) => {
+        if (closeoutFilter === 'pending' && item.isClosedInOldDb) return false;
+        if (closeoutFilter === 'changed' && (!item.hasNewChanges || item.isClosedInOldDb)) return false;
+        if (closeoutFilter === 'completed' && (!item.isCompletedTransaction || item.isClosedInOldDb)) return false;
+        if (closeoutFilter === 'closed' && !item.isClosedInOldDb) return false;
+        if (!q) return true;
+        const m = item.migrated;
+        const hay = [
+          String(m.legacyRow || ''),
+          String(m.rowIndex),
+          m.accountNo,
+          m.biller,
+          m.site,
+          m.developer,
+          m.month,
+          m.year,
+          m.rfpNo,
+          m.cvNo,
+          item.liveRfp?.rfpNo || '',
+          item.liveRfp?.cvNumber || '',
+          item.liveStage,
+          ...item.changedFields,
+        ]
+          .join(' ')
+          .toLowerCase();
+        return hay.includes(q);
+      })
+      .sort((a, b) => {
+        const ra = Number(a.migrated.legacyRow) || a.migrated.rowIndex;
+        const rb = Number(b.migrated.legacyRow) || b.migrated.rowIndex;
+        return ra - rb;
+      });
   }, [closeoutRows, closeoutFilter, closeoutSearch]);
+
+  const handleBatchMarkClosedInOldDb = async () => {
+    const rowIds = Array.from(selectedCloseoutRows);
+    if (rowIds.length === 0) return;
+    setUpdatingCloseoutRow(-1);
+    setErrorMsg(null);
+    try {
+      const res = await setMigratedCloseoutStatus(
+        dbConfig,
+        rowIds,
+        'Closed_In_Old_DB',
+        { username: currentUser.username, role: currentUser.accessLevel },
+        'Batch Old DB Closeout'
+      );
+      setSelectedCloseoutRows(new Set());
+      setStatusBanner({
+        tone: 'success',
+        title: `Marked ${res.updatedCount} row(s) as Closed in Old DB`,
+        detail: 'Updated Migration Status to Closed_In_Old_DB in Migrated_Bills_2026.',
+      });
+      await loadWorkspaceAndSandbox(true);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to batch-close rows in Old DB.');
+    } finally {
+      setUpdatingCloseoutRow(null);
+    }
+  };
 
   const handleToggleCloseoutStatus = async (item: OldDbCloseoutItem) => {
     const nextStatus = item.isClosedInOldDb ? 'Migrated_To_Live' : 'Closed_In_Old_DB';
@@ -1397,15 +1431,28 @@ export function TransitoryCutoverWorkbench({
                   easily locate the exact row in the old database and mark it closed once updated.
                 </p>
               </div>
-              <button
-                type="button"
-                disabled={filteredCloseoutRows.length === 0}
-                onClick={handleExportCloseoutCsv}
-                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
-              >
-                <Download className="h-3.5 w-3.5" />
-                Export Closeout CSV ({filteredCloseoutRows.length})
-              </button>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {canMutate && selectedCloseoutRows.size > 0 && (
+                  <button
+                    type="button"
+                    disabled={updatingCloseoutRow !== null}
+                    onClick={() => void handleBatchMarkClosedInOldDb()}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Mark Selected Closed ({selectedCloseoutRows.size})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={filteredCloseoutRows.length === 0}
+                  onClick={handleExportCloseoutCsv}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Export Closeout CSV ({filteredCloseoutRows.length})
+                </button>
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -1452,9 +1499,35 @@ export function TransitoryCutoverWorkbench({
             ) : (
               <div className="overflow-x-auto rounded-lg border border-slate-200">
                 <table className="min-w-full divide-y divide-slate-200 text-xs">
-                  <thead className="bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  <thead className="sticky top-0 z-10 bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                     <tr>
-                      <th className="px-3 py-2.5 text-left">Old DB Row</th>
+                      <th className="w-9 px-3 py-2.5 text-center">
+                        <input
+                          type="checkbox"
+                          aria-label="Select all open closeout rows"
+                          checked={
+                            filteredCloseoutRows.some((r) => !r.isClosedInOldDb) &&
+                            filteredCloseoutRows
+                              .filter((r) => !r.isClosedInOldDb)
+                              .every((r) => selectedCloseoutRows.has(r.migrated.rowIndex))
+                          }
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setSelectedCloseoutRows(
+                                new Set(
+                                  filteredCloseoutRows
+                                    .filter((r) => !r.isClosedInOldDb)
+                                    .map((r) => r.migrated.rowIndex)
+                                )
+                              );
+                            } else {
+                              setSelectedCloseoutRows(new Set());
+                            }
+                          }}
+                          className="h-3.5 w-3.5 rounded border-slate-300 accent-emerald-700"
+                        />
+                      </th>
+                      <th className="px-3 py-2.5 text-left">Old DB Row ↑</th>
                       <th className="px-3 py-2.5 text-left">Account / Period</th>
                       <th className="px-3 py-2.5 text-left">Biller / Site / Dev</th>
                       <th className="px-3 py-2.5 text-left">Old DB Snapshot</th>
@@ -1465,12 +1538,30 @@ export function TransitoryCutoverWorkbench({
                   <tbody className="divide-y divide-slate-100 bg-white">
                     {filteredCloseoutRows.map((item) => {
                       const m = item.migrated;
-                      const isSaving = updatingCloseoutRow === m.rowIndex;
+                      const isSaving = updatingCloseoutRow === m.rowIndex || updatingCloseoutRow === -1;
                       return (
                         <tr
                           key={m.rowIndex}
                           className={item.isClosedInOldDb ? 'bg-slate-50/70 opacity-80' : 'hover:bg-slate-50/60'}
                         >
+                          <td className="px-3 py-2.5 align-top text-center">
+                            {!item.isClosedInOldDb && (
+                              <input
+                                type="checkbox"
+                                aria-label={`Select Old DB Row ${m.legacyRow || m.rowIndex}`}
+                                checked={selectedCloseoutRows.has(m.rowIndex)}
+                                onChange={(e) => {
+                                  setSelectedCloseoutRows((prev) => {
+                                    const next = new Set(prev);
+                                    if (e.target.checked) next.add(m.rowIndex);
+                                    else next.delete(m.rowIndex);
+                                    return next;
+                                  });
+                                }}
+                                className="h-3.5 w-3.5 rounded border-slate-300 accent-emerald-700"
+                              />
+                            )}
+                          </td>
                           <td className="px-3 py-2.5 align-top font-mono whitespace-nowrap">
                             <div className="font-semibold text-slate-900">
                               Old Row #{m.legacyRow || '—'}

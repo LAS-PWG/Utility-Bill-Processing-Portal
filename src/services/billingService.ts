@@ -63,7 +63,11 @@
   isCancelledSoaType,
 } from '../types/billing';
 import { buildAuditMeta } from './auditLogService';
-import { getAccessToken } from './googleAuth';
+import { emitBillingSnapshotUpdate } from '../utils/snapshotBus';
+
+async function getAccessToken(): Promise<string> {
+  throw new Error('Google Sign-In OAuth mode is disabled. Use the Apps Script Bridge.');
+}
 import { DatabaseConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID } from './sheetsDatabase';
 
 const SHEETS_API_BASE = 'https://sheets.googleapis.com/v4/spreadsheets';
@@ -910,6 +914,23 @@ export function getCachedBillingSnapshot(
   return null;
 }
 
+type BillingSnapshotListener = (snapshot: BillingWorkspaceSnapshot) => void;
+const billingSnapshotListeners = new Set<BillingSnapshotListener>();
+
+export function subscribeBillingSnapshot(listener: BillingSnapshotListener): () => void {
+  billingSnapshotListeners.add(listener);
+  if (cachedSnapshotValue) {
+    try {
+      listener(cachedSnapshotValue);
+    } catch {
+      // ignore listener errors
+    }
+  }
+  return () => {
+    billingSnapshotListeners.delete(listener);
+  };
+}
+
 function storeBillingSnapshotCache(
   dbConfig: DatabaseConfig,
   spreadsheetId: string,
@@ -918,6 +939,14 @@ function storeBillingSnapshotCache(
   cachedSnapshotKey = buildSnapshotCacheKey(dbConfig, spreadsheetId);
   cachedSnapshotValue = snapshot;
   cachedSnapshotAt = Date.now();
+  for (const listener of billingSnapshotListeners) {
+    try {
+      listener(snapshot);
+    } catch {
+      // ignore listener errors
+    }
+  }
+  emitBillingSnapshotUpdate(snapshot);
   return snapshot;
 }
 
@@ -4426,13 +4455,22 @@ export async function releaseCvAndCheque(
   dateReceived: string,
   snapshot: BillingWorkspaceSnapshot,
   actorUsername: string,
-  spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID
+  spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+  chequeMeta?: { chequeNo?: string; chequeDate?: string }
 ): Promise<void> {
   const baseHeaders =
     snapshot.rfpHeaders && snapshot.rfpHeaders.length > 0
       ? snapshot.rfpHeaders
       : Array.from(DEFAULT_RFP_HEADERS);
-  const rfpHeaders = ensureDateReceivedHeader(baseHeaders);
+  let rfpHeaders = ensureDateReceivedHeader(baseHeaders);
+  const cleanChequeNo = (chequeMeta?.chequeNo || '').trim();
+  const cleanChequeDate = chequeMeta?.chequeDate ? formatIsoDateForSheet(chequeMeta.chequeDate) : '';
+  if (cleanChequeNo && !rfpHeaders.some((h) => h.trim().toLowerCase() === 'cheque no')) {
+    rfpHeaders = [...rfpHeaders, 'Cheque No'];
+  }
+  if (cleanChequeDate && !rfpHeaders.some((h) => h.trim().toLowerCase() === 'cheque date')) {
+    rfpHeaders = [...rfpHeaders, 'Cheque Date'];
+  }
   const cvDateFormatted = formatIsoDateForSheet(cvDate) || todaySheetDate();
   const dateReceivedFormatted = formatIsoDateForSheet(dateReceived) || cvDateFormatted;
 
@@ -4444,6 +4482,8 @@ export async function releaseCvAndCheque(
       value: dateReceivedFormatted,
     },
     { aliases: ['RFP Status', 'Status'], value: 'Cheque Released' },
+    ...(cleanChequeNo ? [{ aliases: ['Cheque No', 'Check No'], value: cleanChequeNo }] : []),
+    ...(cleanChequeDate ? [{ aliases: ['Cheque Date', 'Check Date'], value: cleanChequeDate }] : []),
   ]);
 
   if (dbConfig.mode === 'apps_script' && dbConfig.appsScriptUrl) {
@@ -6514,9 +6554,9 @@ export function buildPrfOutboundFeedPayload(
     });
   }
 
-  // 2. Also include any Online Liquidation RFP_Request rows not already emitted from Online_Payment
+  // 2. Also include ALL RFP_Request rows (Online Liquidation AND Cheque) not already emitted from Online_Payment
+  //    PRF Schedule filters Col P = "PRF" so Cheque rows are ignored there while Bill Sub WebApp Requests gets all RFPs.
   for (const rfp of snapshot.rfpAll || []) {
-    if (!rfp.isOnlineLiquidation) continue;
     const accNo = extractBaseAccountNo(rfp.accountNo);
     const month = normalizeMonthName(rfp.month);
     const year = normalizeYearValue(rfp.year);
@@ -6555,7 +6595,7 @@ export function buildPrfOutboundFeedPayload(
       'Date To': formatIsoDateForSheet(rfp.dateTo || ''),
       'Due Date': formatIsoDateForSheet(rfp.dueDate || ''),
       Consumption: rfp.consumption || '',
-      'Pay Type': 'PRF',
+      'Pay Type': rfp.isOnlineLiquidation ? 'PRF' : (rfp.payType || 'Cheque'),
       'RFP No': rfp.rfpNo || '',
       'RFP Date': formatIsoDateForSheet(rfp.rfpDate || ''),
       'RFP Amount': rfp.rfpAmount || '',
@@ -6771,6 +6811,21 @@ export async function syncPrfOutboundFeed(
     90000
   );
   return { ...res, excludedMigratedCount };
+}
+
+/**
+ * Non-blocking background auto-sync for PRF_Outbound_Feed (Fresh 2027 Only = true).
+ * Never throws so primary Online Pay / RFP / CV writes are never blocked.
+ */
+export function autoSyncPrfOutboundFeedSilent(
+  dbConfig: DatabaseConfig,
+  snapshot: BillingWorkspaceSnapshot | null | undefined,
+  actor?: { username?: string; role?: string }
+): void {
+  if (!dbConfig.appsScriptUrl || !snapshot) return;
+  void syncPrfOutboundFeed(dbConfig, snapshot, actor, { excludeMigratedToLive: true }).catch(() => {
+    // Silent background sync — user still has manual Sync Outbound Feed button
+  });
 }
 
 export function isMigratedSoaId(id?: string): boolean {

@@ -56,6 +56,7 @@ interface SoaDirectoryViewProps {
   currentUser: PortalUser;
   dbConfig: DatabaseConfig;
   canEdit: boolean;
+  initialSearch?: string;
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
 }
 
@@ -162,6 +163,7 @@ export function SoaDirectoryView({
   currentUser,
   dbConfig,
   canEdit,
+  initialSearch,
   onRequestConfirm,
 }: SoaDirectoryViewProps) {
   const [snapshot, setSnapshot] = useState<BillingWorkspaceSnapshot | null>(() =>
@@ -174,8 +176,9 @@ export function SoaDirectoryView({
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
   // Search & filter controls
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchQuery, setSearchQuery] = useState(initialSearch || '');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [originFilter, setOriginFilter] = useState<'all' | 'fresh' | 'migrated'>('all');
   const [yearFilter, setYearFilter] = useState('');
   const [monthFilter, setMonthFilter] = useState('');
   const [typeFilter, setTypeFilter] = useState('');
@@ -311,6 +314,7 @@ export function SoaDirectoryView({
   const hasActiveFilters = Boolean(
     searchQuery.trim() ||
       statusFilter !== 'all' ||
+      originFilter !== 'all' ||
       yearFilter ||
       monthFilter ||
       typeFilter ||
@@ -321,6 +325,7 @@ export function SoaDirectoryView({
   const resetFilters = () => {
     setSearchQuery('');
     setStatusFilter('all');
+    setOriginFilter('all');
     setYearFilter('');
     setMonthFilter('');
     setTypeFilter('');
@@ -331,6 +336,8 @@ export function SoaDirectoryView({
   const filteredRecords = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const filtered = soaAll.filter((r) => {
+      if (originFilter === 'migrated' && !isMigratedSoaId(r.soaId)) return false;
+      if (originFilter === 'fresh' && isMigratedSoaId(r.soaId)) return false;
       if (statusFilter === 'active' && r.isCancelled) return false;
       if (
         statusFilter === 'urgent' &&
@@ -417,6 +424,7 @@ export function SoaDirectoryView({
     soaAll,
     searchQuery,
     statusFilter,
+    originFilter,
     yearFilter,
     monthFilter,
     typeFilter,
@@ -993,6 +1001,28 @@ export function SoaDirectoryView({
                 }`}
               >
                 {pill.label}
+              </button>
+            ))}
+
+            <span className="mx-1 h-4 w-px bg-slate-200" aria-hidden="true" />
+            {(
+              [
+                ['all', 'All Origins'],
+                ['fresh', 'Fresh 2027'],
+                ['migrated', 'Migrated'],
+              ] as const
+            ).map(([k, lbl]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setOriginFilter(k)}
+                className={`rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  originFilter === k
+                    ? 'border-indigo-600 bg-indigo-600 text-white'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                {lbl}
               </button>
             ))}
           </div>

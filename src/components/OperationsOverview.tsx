@@ -37,7 +37,7 @@ interface OperationsOverviewProps {
   user: PortalUser;
   defaultsMap: AccessLevelDefaultsMap;
   dbConfig: DatabaseConfig;
-  onNavigate: (route: PortalRoute) => void;
+  onNavigate: (route: PortalRoute, intent?: { tab?: string; search?: string }) => void;
   onSnapshotLoaded?: (snapshot: BillingWorkspaceSnapshot) => void;
 }
 
@@ -680,7 +680,7 @@ export function OperationsOverview({
         {canAccessReplenishment && (
           <button
             type="button"
-            onClick={() => onNavigate('rfp_disbursement')}
+            onClick={() => onNavigate('rfp_disbursement', { tab: 'replenishment' })}
             className="rounded-xl border border-slate-200 bg-white p-4 text-left transition-colors hover:border-blue-400 hover:bg-slate-50/50"
           >
             <div className="flex items-center justify-between text-xs font-medium text-slate-500">
@@ -940,7 +940,7 @@ export function OperationsOverview({
                         <td className="px-3.5 py-2.5 text-right whitespace-nowrap">
                           <button
                             type="button"
-                            onClick={() => onNavigate(targetRoute)}
+                            onClick={() => onNavigate(targetRoute, { search: s.accountNo })}
                             className="text-xs font-semibold text-blue-700 hover:underline"
                           >
                             Open →

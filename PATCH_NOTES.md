@@ -41,6 +41,32 @@ These non-primary-flow migration and cutover tools are intentionally kept for no
 
 ---
 
+## v1.13.0 — 2026-12-13
+
+### Added & Improved — System Audit Remediation, User-List-Only Login & Workflow Optimizations (`Code.gs v2.10.0`)
+- **Cross-Workbook Links & Outbound Feed (`L1`, `L2`, `W1`):**
+  - **`Code.gs v2.10.0` (`syncPrfOutboundFeed_`):** Writes clickable `=HYPERLINK(url, "View")` formulas into `PRF_Outbound_Feed` Column J (`Link`) so downstream sheets (`PRF Schedule!IR_RFPReq` and `Bill Sub WebApp Requests!IR_RFPReq`) receive live clickable blue `View` links via bare `IMPORTRANGE` (`L1`).
+  - **Unified Outbound Feed (`L2`):** `buildPrfOutboundFeedPayload` now includes **Cheque `RFP_Request` rows** (`Pay Type = "Cheque"`) alongside Online Payment rows so `PRF_Outbound_Feed` serves both `PRF Schedule` (filters `Pay Type = "PRF"`) and `Bill Sub WebApp Requests` (Cheque + Online) without duplicating rows.
+  - **Background Auto-Sync (`W1`):** Non-blocking `autoSyncPrfOutboundFeedSilent` (`Fresh 2027 Only` ON) automatically refreshes `PRF_Outbound_Feed` in the background after **Online Pay** posting, **Create RFP**, **Cancel RFP**, and **Record CV** releases.
+- **Read/Write Guardrails & Zero-Cost Live Badges (`RW1`, `RW2`, `RW3`):**
+  - **Bill Intake Edit Guard (`RW1`):** Wired `canEdit={canEditSoa}` into `SoaProcessingWorkbench` so `Bill Intake · View`-only users cannot save/encode bills or open `Encode Paper Bill`.
+  - **Online Pay Row Action Guard (`RW2`):** Guarded row-level **Edit** and **Switch to Cheque** buttons in `OnlinePaymentWorkbench` with `canQueue`.
+  - **Zero-Cost Live TopBar Badges (`RW3`):** Added lightweight in-memory pub/sub (`src/utils/snapshotBus.ts`) wired into `storeBillingSnapshotCache` so `TopBar` queue badges (`Bill Intake`, `Online Pay`, `RFP & CV`) update immediately after any mutation across all tabs with zero extra network calls.
+- **Performance & Table Scrolling (`P2`, `P3`):**
+  - **User-List-Only Login (`P2`):** Removed Google Sign-In (`GoogleSignInButton.tsx`, `googleAuth.ts`) and `firebase/auth` from the Portal. Login is now strictly via the **`Users` sheet (Apps Script Bridge)**, shrinking the initial entry bundle (`dist/assets/index-*.js`) by **~143 kB** (`455 kB` → `311.67 kB`, `93.59 kB` gzip).
+  - **Pinned Table Headers & First Columns (`P3`):** Pinned sticky `<thead>` and first `Timestamp` column in `ChangeLogView.tsx` and sticky `<thead>` in `TransitoryCutoverWorkbench.tsx` (joining already-pinned `SoaDirectoryView` & `OnlinePaymentWorkbench`).
+- **Workflow UX Improvements (`W2`, `W3`, `W4`, `W5`):**
+  - **Overview Deep-Links (`W2`):** Clicking the `Replenishment` KPI card opens `RFP & CV` directly on the `Replenishment` tab; clicking `Open →` on any Priority Due Dates row pre-fills that exact `Account No` in the target workbench.
+  - **Old DB Closeout Batch Actions (`W3`):** Sorted `Old DB Closeout` by `Old DB Row #` ascending and added row checkboxes + **`Mark Selected Closed (N)`** batch button.
+  - **`Fresh 2027` vs `Migrated` Filter Pills (`W4`):** Added 1-click `All` / `Fresh 2027` / `Migrated` origin filter pills to `SOA List`, `Online Pay`, and `Create RFP`.
+  - **Optional Cheque No & Cheque Date (`W5`):** Added optional `Cheque No` and `Cheque Date` fields inside the `Record CV & Cheque` modal (`releaseCvAndCheque` safely appends headers on `RFP_Request` when filled).
+- **Parked / Planned for Later (Audit Items Not Implemented Yet):**
+  - `P1` (Separate session cache for `Migrated_Bills_2026` — only if performance issues arise later).
+  - `P4` (Subset tab reads for `Accounts` / `Change Log`).
+  - `W6` (Post-cutover removal of the 4 monitored temporary migration/cutover modules).
+
+---
+
 ## v1.12.0 — 2026-12-13
 
 ### Added — Operations Overview KPI Dashboard, Pipeline Aging (SOA · Online Pay · RFP) & Live TopBar Queue Badges

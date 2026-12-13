@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.12.0",
+  "version": "1.13.0",
   "syncedFrom": "Antigravity",
   "lastUpdated": "2026-12-13",
-  "status": "phase_3d_operations_overview_aging_and_topbar_badges_v1_12_0",
+  "status": "phase_3e_audit_remediation_user_list_only_and_workflow_optimizations_v1_13_0",
   "branding": {
     "favicon": "public/favicon.svg",
     "logoComponent": "src/components/PortalLogo.tsx",
@@ -54,7 +54,7 @@
           ]
         }
       },
-      "connectionModes": ["apps_script", "sheets_oauth"]
+      "connectionModes": ["apps_script"]
     },
     "operationalBillingDb": {
       "provider": "Google Sheets",
