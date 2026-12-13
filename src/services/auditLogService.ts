@@ -148,19 +148,39 @@ export async function revertChangeLogEntry(
   });
 }
 
+export interface PruneAuditLogsOptions {
+  mode?: 'retention' | 'date_range' | 'all';
+  retentionDays?: number;
+  fromDate?: string;
+  toDate?: string;
+  confirmPhrase?: string;
+  actorRole?: string;
+  spreadsheetId?: string;
+}
+
 export async function pruneChangeLogsNow(
   dbConfig: DatabaseConfig,
-  retentionDays = 14,
+  retentionDaysOrOpts: number | PruneAuditLogsOptions = 14,
   spreadsheetId = DEFAULT_AUDIT_LOG_SPREADSHEET_ID
 ): Promise<AuditPruneResult> {
   if (dbConfig.mode !== 'apps_script' || !dbConfig.appsScriptUrl) {
-    throw new Error('Pruning Change Logs requires Apps Script Bridge mode (Code.gs v2.4.0).');
+    throw new Error('Pruning Change Logs requires Apps Script Bridge mode (Code.gs v2.9.3).');
   }
+
+  const opts: PruneAuditLogsOptions =
+    typeof retentionDaysOrOpts === 'number'
+      ? { mode: 'retention', retentionDays: retentionDaysOrOpts, spreadsheetId }
+      : { spreadsheetId, ...retentionDaysOrOpts };
 
   return auditAppsScriptPost<AuditPruneResult>(dbConfig.appsScriptUrl, {
     action: 'auditPruneLogs',
-    spreadsheetId,
-    retentionDays,
+    spreadsheetId: opts.spreadsheetId || spreadsheetId,
+    mode: opts.mode || 'retention',
+    retentionDays: opts.retentionDays ?? 14,
+    fromDate: opts.fromDate || '',
+    toDate: opts.toDate || '',
+    confirmPhrase: opts.confirmPhrase || '',
+    actorRole: opts.actorRole || '',
   });
 }
 

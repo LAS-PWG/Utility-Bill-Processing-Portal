@@ -42,6 +42,17 @@ These non-primary-flow migration and cutover tools are intentionally kept for no
 
 ---
 
+## v1.10.3 — 2026-12-13
+
+### Added — Administrator-Only Activity Log `Prune All` & `Prune Date Range` with 2-Step Confirmation (`Code.gs v2.9.3`)
+- **Apps Script (`scripts/google-apps-script/Code.gs` v2.9.3):**
+  - Extended `auditPruneLogs` (`pruneAuditLogsAdvanced_`) to support **`mode: 'all'`** (requires `actorRole === 'administrator'` + `confirmPhrase === 'PRUNE ALL'`) and **`mode: 'date_range'`** (requires `actorRole === 'administrator'` + `confirmPhrase === 'PRUNE RANGE'` + inclusive `fromDate`/`toDate` `YYYY-MM-DD`, deleting matching contiguous ranges bottom-up while preserving Row 1 headers), alongside existing `mode: 'retention'` (`>14d`).
+- **Activity Log UI (`src/components/ChangeLogView.tsx`, `src/services/auditLogService.ts`):**
+  - Restricted strictly to **`Administrator`** access (`canPrune`).
+  - Added a dedicated **2-Step Prune Activity Logs** modal (**Step 1:** pick `Prune Date Range (MM-DD-YYYY)`, `Prune All Logs`, or `Expired (>14d)` → **Step 2 Final Confirmation:** explicit warning + required typed phrase `PRUNE RANGE` / `PRUNE ALL` / `PRUNE EXPIRED` before executing).
+
+---
+
 ## v1.10.2 — 2026-12-13
 
 ### Added — Live `Migrated` Badges, `Completed (CV/OR)` Indicator & 1-Click Formula-Safe Rollback (`Code.gs v2.9.2`)

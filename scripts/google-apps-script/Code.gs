@@ -1,5 +1,5 @@
 /**
- * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.9.2)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.9.3)
  *
  * Single Web App deployment serving THREE strictly isolated Google Spreadsheets:
  *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
@@ -488,7 +488,7 @@ function doGet(e) {
       ok: true,
       data: {
         service: 'Utility Bills Processing Portal Unified Sheets Bridge',
-        version: '2.9.2',
+        version: '2.9.3',
         userDbSpreadsheetId: USER_DB_SPREADSHEET_ID,
         billingDbSpreadsheetId: BILLING_DB_SPREADSHEET_ID,
         auditLogSpreadsheetId: AUDIT_LOG_SPREADSHEET_ID,
@@ -1374,6 +1374,28 @@ function handleAuditAction_(auditSs, action, body) {
     }
 
     case 'auditPruneLogs': {
+      var pruneMode = String(body.mode || 'retention').trim().toLowerCase();
+      if (pruneMode === 'all' || pruneMode === 'date_range') {
+        var actorRole = String(body.actorRole || '').trim().toLowerCase();
+        if (actorRole !== 'administrator') {
+          throw new Error('Prune All and Prune Date Range are restricted to Administrator access only.');
+        }
+        var phrase = String(body.confirmPhrase || '').trim().toUpperCase();
+        if (pruneMode === 'all' && phrase !== 'PRUNE ALL') {
+          throw new Error('Prune All requires confirmation phrase "PRUNE ALL".');
+        }
+        if (pruneMode === 'date_range' && phrase !== 'PRUNE RANGE') {
+          throw new Error('Prune Date Range requires confirmation phrase "PRUNE RANGE".');
+        }
+        return jsonResponse_({
+          ok: true,
+          data: pruneAuditLogsAdvanced_(auditSs, {
+            mode: pruneMode,
+            fromDate: String(body.fromDate || '').trim(),
+            toDate: String(body.toDate || '').trim()
+          })
+        });
+      }
       var retention = clampRetentionDays_(body.retentionDays || DEFAULT_AUDIT_RETENTION_DAYS);
       return jsonResponse_({
         ok: true,
@@ -1509,6 +1531,86 @@ function pruneAuditLogsInternal_(auditSs, retentionDays) {
     prunedCount: expiredPrefixCount,
     remainingCount: remaining,
     retentionDays: retentionDays,
+    prunedAt: new Date().toISOString()
+  };
+}
+
+/**
+ * Admin-only Audit Log Prune (v2.9.3):
+ * Supports `mode: 'all'` (deletes all data rows 2..lastRow) and `mode: 'date_range'`
+ * (deletes rows whose timestamp falls within inclusive [fromDate, toDate] YYYY-MM-DD in Asia/Manila).
+ * Always preserves Row 1 headers.
+ */
+function pruneAuditLogsAdvanced_(auditSs, opts) {
+  var sheet = ensureAuditLogSheet_(auditSs);
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) {
+    return {
+      prunedCount: 0,
+      remainingCount: 0,
+      retentionDays: 0,
+      mode: opts.mode,
+      prunedAt: new Date().toISOString()
+    };
+  }
+
+  if (opts.mode === 'all') {
+    var totalToDelete = lastRow - 1;
+    safeDeleteRows_(sheet, 2, totalToDelete);
+    SpreadsheetApp.flush();
+    return {
+      prunedCount: totalToDelete,
+      remainingCount: Math.max(0, sheet.getLastRow() - 1),
+      retentionDays: 0,
+      mode: 'all',
+      prunedAt: new Date().toISOString()
+    };
+  }
+
+  // mode === 'date_range'
+  var fromIso = String(opts.fromDate || '').trim();
+  var toIso = String(opts.toDate || '').trim();
+  if (!fromIso && !toIso) {
+    throw new Error('Provide at least a From Date or To Date for Prune Date Range.');
+  }
+  var tz = Session.getScriptTimeZone() || 'Asia/Manila';
+  var timestamps = sheet.getRange(2, 2, lastRow - 1, 1).getDisplayValues();
+  var matchingRows = [];
+  for (var i = 0; i < timestamps.length; i++) {
+    var rawTs = String(timestamps[i][0] || '').trim();
+    if (!rawTs) continue;
+    var ms = Date.parse(rawTs);
+    if (isNaN(ms)) continue;
+    var rowIso = Utilities.formatDate(new Date(ms), tz, 'yyyy-MM-dd');
+    if (fromIso && rowIso < fromIso) continue;
+    if (toIso && rowIso > toIso) continue;
+    matchingRows.push(i + 2);
+  }
+
+  // Delete contiguous ranges bottom-up for speed
+  var deleted = 0;
+  var idx = matchingRows.length - 1;
+  while (idx >= 0) {
+    var rangeEnd = matchingRows[idx];
+    var rangeStart = rangeEnd;
+    while (idx > 0 && matchingRows[idx - 1] === rangeStart - 1) {
+      idx--;
+      rangeStart = matchingRows[idx];
+    }
+    var count = rangeEnd - rangeStart + 1;
+    safeDeleteRows_(sheet, rangeStart, count);
+    deleted += count;
+    idx--;
+  }
+
+  SpreadsheetApp.flush();
+  return {
+    prunedCount: deleted,
+    remainingCount: Math.max(0, sheet.getLastRow() - 1),
+    retentionDays: 0,
+    mode: 'date_range',
+    fromDate: fromIso,
+    toDate: toIso,
     prunedAt: new Date().toISOString()
   };
 }

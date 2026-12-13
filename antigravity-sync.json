@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.10.2",
+  "version": "1.10.3",
   "syncedFrom": "Antigravity",
   "lastUpdated": "2026-12-13",
-  "status": "phase_3b_migrated_badges_and_formula_safe_rollback_v1_10_2",
+  "status": "phase_3b_admin_activity_log_prune_all_and_range_v1_10_3",
   "branding": {
     "favicon": "public/favicon.svg",
     "logoComponent": "src/components/PortalLogo.tsx",
@@ -469,6 +469,7 @@
   },
   "plannedFeaturesCount": 2,
   "completedMajorFeatures": [
+    "Administrator-Only Activity Log Prune All & Prune Date Range (MM-DD-YYYY) with 2-Step Typed-Phrase Confirmation Guardrail (v1.10.3 / Code.gs v2.9.3)",
     "Live Migrated Badges (SOA List, Online Pay, RFP & CV), Completed (CV/OR) Indicator & 1-Click Formula-Safe Rollback to Cutover (opsRollbackPromotedMigrated) + Cutover Date Range & Exclude Sent to Sandbox filters (v1.10.2 / Code.gs v2.9.2)",
     "Migrated_Bills_2026 Archive Rename (with graceful Migrated_Bills_2025 fallback), Zero-Overlap PRF_Outbound_Feed (default Fresh 2027 Only excluding Migrated_To_Live/Closed_In_Old_DB), and Dedicated Old DB Closeout Tracker in 2026 Cutover with Old DB Row #, exact 2027 field diff pills, CSV export & Mark Closed in Old DB toggle (v1.10.1 / Code.gs v2.9.1)",
     "Bidirectional Compatibility Adapter for PRF Schedule (v1.10.0 / Code.gs v2.9.0): strictly read-only inbound sync from 1M321Iz... (PRF To Pay V2, For RFP V2 principal+fees+channel+Source Fund, Liquidation V2 Date Received), PRF_Outbound_Feed (A:Z matching IR_RFPReq for IMPORTRANGE self-update), Online_Replenishment (A:Q keyed by Developer-RFPNo), Online Pay Latest Actual Attachment auto-resolver + multi-month consolidation/overrides, and RFP & CV Replenishment tab with 2-level RFP verification + independent CV vs. Replenishment + cancel unwind alerts",

@@ -27,6 +27,7 @@ import {
 import { invalidateBillingSnapshotCache } from '../services/billingService';
 import { DatabaseConfig } from '../services/sheetsDatabase';
 import { ToastBanner } from './ToastBanner';
+import { NumericDateInput } from './NumericDateInput';
 
 interface ChangeLogViewProps {
   currentUser: PortalUser;
@@ -81,6 +82,14 @@ export const ChangeLogView: React.FC<ChangeLogViewProps> = ({
   const [inspectedEntry, setInspectedEntry] = useState<AuditLogEntry | null>(null);
   const [revertReason, setRevertReason] = useState('');
   const [reverting, setReverting] = useState(false);
+  const [pruneModalOpen, setPruneModalOpen] = useState(false);
+  const [pruneStep, setPruneStep] = useState<1 | 2>(1);
+  const [pruneMode, setPruneMode] = useState<'retention' | 'date_range' | 'all'>('date_range');
+  const [pruneFromDate, setPruneFromDate] = useState('');
+  const [pruneToDate, setPruneToDate] = useState('');
+  const [prunePhrase, setPrunePhrase] = useState('');
+  const [pruning, setPruning] = useState(false);
+  const [pruneLocalError, setPruneLocalError] = useState<string | null>(null);
   const [conflictState, setConflictState] = useState<AuditRevertResult | null>(null);
 
   const canRevert =
@@ -245,26 +254,70 @@ export const ChangeLogView: React.FC<ChangeLogViewProps> = ({
     });
   };
 
-  const requestPruneConfirm = () => {
-    onRequestConfirm({
-      title: 'Prune Expired Change Logs (> 14 Days)',
-      description:
-        'Delete Audit_Change_Log entries older than 14 days? All recent logs within the 14-day rolling window will be preserved.',
-      details: [
-        `Spreadsheet: ${DEFAULT_AUDIT_LOG_SPREADSHEET_ID} / Audit_Change_Log`,
-        'Retention Policy: Keep newest 14 days of user change traffic',
-      ],
-      confirmLabel: 'Prune Expired Logs',
-      tone: 'danger',
-      onConfirm: async () => {
-        setError(null);
-        const res = await pruneChangeLogsNow(dbConfig, 14);
-        setStatusNotice(
-          `Pruned ${res.prunedCount} expired log row(s) older than ${res.retentionDays} days (${res.remainingCount} kept).`
-        );
-        await loadLogs(windowDays);
-      },
-    });
+  const openPruneModal = () => {
+    if (!canPrune) return;
+    setPruneMode('date_range');
+    setPruneStep(1);
+    setPruneFromDate('');
+    setPruneToDate('');
+    setPrunePhrase('');
+    setPruneLocalError(null);
+    setPruneModalOpen(true);
+  };
+
+  const requiredPrunePhrase =
+    pruneMode === 'all' ? 'PRUNE ALL' : pruneMode === 'date_range' ? 'PRUNE RANGE' : 'PRUNE EXPIRED';
+
+  const handlePruneStep1Next = () => {
+    setPruneLocalError(null);
+    if (pruneMode === 'date_range') {
+      if (!pruneFromDate && !pruneToDate) {
+        setPruneLocalError('Please enter at least a From Date or To Date (MM-DD-YYYY).');
+        return;
+      }
+      if (pruneFromDate && pruneToDate && pruneFromDate > pruneToDate) {
+        setPruneLocalError('From Date cannot be later than To Date.');
+        return;
+      }
+    }
+    setPrunePhrase('');
+    setPruneStep(2);
+  };
+
+  const handleExecutePruneFinal = async () => {
+    if (!canPrune) return;
+    if (prunePhrase.trim().toUpperCase() !== requiredPrunePhrase) {
+      setPruneLocalError(`Type "${requiredPrunePhrase}" exactly to confirm.`);
+      return;
+    }
+    setPruning(true);
+    setPruneLocalError(null);
+    setError(null);
+    try {
+      const res = await pruneChangeLogsNow(dbConfig, {
+        mode: pruneMode,
+        retentionDays: 14,
+        fromDate: pruneFromDate,
+        toDate: pruneToDate,
+        confirmPhrase: requiredPrunePhrase,
+        actorRole: currentUser.accessLevel,
+      });
+      const modeDesc =
+        pruneMode === 'all'
+          ? 'all activity log rows'
+          : pruneMode === 'date_range'
+          ? `logs in range ${pruneFromDate || 'start'} to ${pruneToDate || 'latest'}`
+          : `expired log rows older than ${res.retentionDays} days`;
+      setStatusNotice(
+        `Pruned ${res.prunedCount} row(s) (${modeDesc}). ${res.remainingCount} log row(s) remaining.`
+      );
+      setPruneModalOpen(false);
+      await loadLogs(windowDays);
+    } catch (err) {
+      setPruneLocalError(err instanceof Error ? err.message : 'Failed to prune activity logs.');
+    } finally {
+      setPruning(false);
+    }
   };
 
   const canRevertInspected =
@@ -324,11 +377,12 @@ export const ChangeLogView: React.FC<ChangeLogViewProps> = ({
           {canPrune && (
             <button
               type="button"
-              onClick={requestPruneConfirm}
+              onClick={openPruneModal}
+              title="Administrator only: Prune expired (>14d), date range, or all activity logs"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-red-50 hover:text-red-700 hover:border-red-300 whitespace-nowrap"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              Prune &gt;14d
+              Prune Logs
             </button>
           )}
 
@@ -767,6 +821,203 @@ export const ChangeLogView: React.FC<ChangeLogViewProps> = ({
                       : 'Revert / Remove actions are restricted to Administrator and Sub-Administrator accounts.'}
                   </span>
                 </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Admin-Only 2-Step Prune Activity Logs Modal */}
+      {pruneModalOpen && canPrune && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Prune Activity Logs"
+        >
+          <div className="w-full max-w-lg rounded-xl border border-slate-200 bg-white shadow-xl overflow-hidden">
+            <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-3.5">
+              <div className="flex items-center gap-2">
+                <Trash2 className="h-4 w-4 text-red-600" />
+                <h2 className="text-sm font-bold text-slate-900">
+                  {pruneStep === 1
+                    ? 'Prune Activity Logs (Step 1 of 2 · Admin Only)'
+                    : 'Final Confirmation — Permanent Prune (Step 2 of 2)'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                disabled={pruning}
+                onClick={() => setPruneModalOpen(false)}
+                className="rounded p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+                aria-label="Close prune modal"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs">
+              {pruneStep === 1 ? (
+                <>
+                  <p className="text-slate-600">
+                    Permanently delete rows from <span className="font-mono font-semibold">Audit_Change_Log</span>{' '}
+                    (Row 1 headers are preserved; operational billing tables are never affected).
+                  </p>
+
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    {(
+                      [
+                        ['date_range', 'Prune Date Range', 'Delete logs within From–To dates'],
+                        ['all', 'Prune All Logs', 'Clear entire test activity history'],
+                        ['retention', 'Expired (>14d)', 'Keep newest 14 days only'],
+                      ] as const
+                    ).map(([key, title, desc]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => {
+                          setPruneMode(key);
+                          setPruneLocalError(null);
+                        }}
+                        className={`rounded-lg border p-2.5 text-left transition-colors ${
+                          pruneMode === key
+                            ? 'border-red-600 bg-red-50/70 text-red-900'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="font-semibold">{title}</div>
+                        <div className="mt-0.5 text-[11px] opacity-80">{desc}</div>
+                      </button>
+                    ))}
+                  </div>
+
+                  {pruneMode === 'date_range' && (
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
+                      <div className="font-semibold text-slate-700">
+                        Select Inclusive Date Range (MM-DD-YYYY)
+                      </div>
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                            From Date
+                          </label>
+                          <NumericDateInput
+                            value={pruneFromDate}
+                            onChange={setPruneFromDate}
+                            placeholder="MM-DD-YYYY"
+                            className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-red-600 focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                            To Date
+                          </label>
+                          <NumericDateInput
+                            value={pruneToDate}
+                            onChange={setPruneToDate}
+                            placeholder="MM-DD-YYYY"
+                            className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-red-600 focus:outline-none"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {pruneMode === 'all' && (
+                    <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-red-800 flex items-start gap-2">
+                      <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                      <div>
+                        <strong>Warning:</strong> This will delete <strong>every row</strong> in{' '}
+                        <span className="font-mono">Audit_Change_Log</span>. Deleted audit logs cannot be recovered.
+                      </div>
+                    </div>
+                  )}
+
+                  {pruneLocalError && (
+                    <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-red-700">
+                      {pruneLocalError}
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-3">
+                    <button
+                      type="button"
+                      onClick={() => setPruneModalOpen(false)}
+                      className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handlePruneStep1Next}
+                      className="rounded-md bg-red-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-red-800"
+                    >
+                      Continue to Final Confirmation →
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="rounded-lg border border-red-300 bg-red-50 p-3.5 text-red-900 space-y-1.5">
+                    <div className="flex items-center gap-2 font-bold">
+                      <AlertTriangle className="h-4 w-4 text-red-600 shrink-0" />
+                      Are you sure you want to permanently prune these logs?
+                    </div>
+                    <p className="text-[11px] leading-relaxed">
+                      Target: <span className="font-mono font-semibold">Audit_Change_Log</span> · Action:{' '}
+                      <strong>
+                        {pruneMode === 'all'
+                          ? 'DELETE ALL ACTIVITY LOGS'
+                          : pruneMode === 'date_range'
+                          ? `DELETE LOGS FROM ${pruneFromDate || 'START'} TO ${pruneToDate || 'LATEST'}`
+                          : 'DELETE EXPIRED LOGS (> 14 DAYS)'}
+                      </strong>
+                      . This action cannot be undone.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Type <span className="font-mono font-bold text-red-700">{requiredPrunePhrase}</span> to proceed:
+                    </label>
+                    <input
+                      type="text"
+                      value={prunePhrase}
+                      onChange={(e) => setPrunePhrase(e.target.value)}
+                      placeholder={requiredPrunePhrase}
+                      autoFocus
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-red-600 focus:outline-none"
+                    />
+                  </div>
+
+                  {pruneLocalError && (
+                    <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-red-700">
+                      {pruneLocalError}
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-3">
+                    <button
+                      type="button"
+                      disabled={pruning}
+                      onClick={() => {
+                        setPruneStep(1);
+                        setPruneLocalError(null);
+                      }}
+                      className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      ← Back
+                    </button>
+                    <button
+                      type="button"
+                      disabled={pruning || prunePhrase.trim().toUpperCase() !== requiredPrunePhrase}
+                      onClick={() => void handleExecutePruneFinal()}
+                      className="inline-flex items-center gap-1.5 rounded-md bg-red-700 px-4 py-1.5 text-xs font-semibold text-white hover:bg-red-800 disabled:opacity-40"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      {pruning ? 'Pruning…' : 'Confirm Permanent Prune'}
+                    </button>
+                  </div>
+                </>
               )}
             </div>
           </div>
