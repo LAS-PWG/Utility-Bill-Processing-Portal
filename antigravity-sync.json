@@ -483,10 +483,11 @@
     "Pre-Cutover Formula-Safe Operational Test Data Wipe verified live on Code.gs v2.7.1 (2026-12-11): 42 test rows cleared cleanly — SOA: 11, Online_Payment: 6, RFP_Request: 19 (formulas preserved), CV_OR: 6; Migrated_Bills_2025 (4,941 rows) & LUT_* intact"
   ],
   "confirmedPaymentFlow": {
-    "confirmedOn": "2026-12-11",
+    "confirmedOn": "2026-12-13",
     "intake": "Bills submitted from another web app, AI-read, recorded in SOA; manual encode of in-hand bills also supported",
     "cheque": ["RFP", "Cheque & CV creation and release", "Payment", "Receipt (OR) entry"],
-    "online": ["Move to other web app", "Tag Paid in other web app (already paid)", "Create RFP in this app", "CV release", "CV encoding", "Other web app confirms funds replenished"],
+    "online": ["Portal writes fresh 2027 rows to Utility Bill V2027!PRF_Outbound_Feed", "PRF Schedule (1M321Iz..., strictly read-only from Portal) pulls via IR_RFPReq!A1 QUERY(VSTACK(...))", "Separate teammate executes online payments in PRF Schedule (PRF To Pay V2 / For RFP V2)", "Portal creates Online RFP & verifies Level 1 (Month_Year_AccountNo paid) + Level 2 (Principal+Fees vs RFP Total)", "Separate teammate tags replenishment in PRF Schedule (Liquidation V2) — often credited before CV release", "Portal pulls paid/fee/replenishment updates read-only and tracks independent CV vs. Replenishment in Online_Replenishment"],
+    "futureImprovement": "Keep PRF Schedule live while separate teammates handle online payment execution and replenishment tagging; optionally bring those roles into Portal RBAC (native Mark Paid Online + Replenishment Tagger) in the future.",
     "note": "Other modules not yet fully used; do not touch, suggestions only"
   },
   "paymentFlowAuditFindings": {

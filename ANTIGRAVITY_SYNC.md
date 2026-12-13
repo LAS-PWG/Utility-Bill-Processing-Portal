@@ -167,10 +167,10 @@
 3. **2026 Cutover Transitory Workbench (`_Transitory_*`):** `TransitoryCutoverWorkbench.tsx` + TopBar `2026 Cutover` route + `billingService.ts` transitory methods + `Code.gs` (`readTransitorySandbox_`, `stageTransitorySandbox_`, `clearTransitorySandbox_`, `promoteTransitoryToLive_`).
 4. **Pre-Cutover Operational Test Data Wipe (`WIPE TEST DATA`):** Inside `LegacyMigrationPanel.tsx` + `billingService.ts` + `Code.gs` (`wipeOperationalTestDataSafe_`).
 
-### Confirmed Business Payment Flow (User-Stated, `2026-12-11`)
+### Confirmed Business Payment Flow (User-Stated, `2026-12-11` · Updated `2026-12-13`)
 - **Intake:** bills are submitted from another web app → AI-read → recorded in `SOA` (users can also encode in-hand bills manually).
 - **Cheque payment:** RFP → Cheque & CV creation/release → payment → receipt (OR) entry.
-- **Online payment:** moved to a different web app (not this one) → tagged **Paid** there when paid online (already paid) → in this app: create RFP → CV release → CV encoding → the other web app confirms funds replenished.
+- **Online payment (Multi-User Parallel Adapter):** External **`PRF Schedule`** (`1M321Iz_6KMhUMzGKlWAu8fvIPeH3um3i3oH61SbA1bI`) remains live and strictly read-only from the Portal because **separate teammates** access it to execute online payments (`PRF To Pay V2` / `For RFP V2`) and tag replenishments (`Liquidation V2`). The Portal pushes fresh 2027 rows via `Utility Bill V2027!PRF_Outbound_Feed` → `PRF Schedule!IR_RFPReq!A1` (`QUERY(VSTACK(...))`), pulls paid/fee/replenishment updates read-only via `opsReadPrfInboundBridge`, and tracks 2-level RFP checks & replenishment in `Online_Replenishment`. *(Future improvement: bring Online Payer & Replenishment Tagger teammates into Portal RBAC once ready to retire `PRF Schedule`.)*
 - Other modules are not yet fully used — do not touch; optimization suggestions only.
 
 ### Payment-Flow Audit Findings (Suggestions Only, Not Implemented)

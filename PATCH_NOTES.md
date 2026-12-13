@@ -29,7 +29,7 @@ These non-primary-flow migration and cutover tools are intentionally kept for no
 *(Removed in `v1.10.0`: Former Monitored Item #5 — temporary `opsInspectPrfWorkbook` / `inspectPrfTaggingWorkbook_` read-only schema analyzer removed from `Code.gs v2.9.0` now that PRF adapter implementation is complete.)*
 
 ### Verified Live Sheet Formula (`PRF Schedule!IR_RFPReq!A1` — Active `2026-12-13`)
-- Connected live with zero `#N/A` errors; after closing out the old 2026 DB, remove the first `IMPORTRANGE` to cut over solely to `Utility Bill V2027!PRF_Outbound_Feed!A:Z`:
+- Connected live with zero `#N/A` errors; `PRF Schedule` (`1M321Iz...`) intentionally remains live & strictly read-only from the Portal because separate teammates execute online payments and tag replenishments there *(future improvement: optional Portal RBAC migration for Online Payer & Replenishment Tagger roles)*. After closing out the old 2026 DB, remove the first `IMPORTRANGE` to cut over solely to `Utility Bill V2027!PRF_Outbound_Feed!A:Z`:
   ```excel
   =QUERY(
     VSTACK(
