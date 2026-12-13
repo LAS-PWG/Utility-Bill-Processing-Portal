@@ -4,14 +4,13 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 
 ---
 
-## Planned Roadmap (2 Remaining Tracked Features)
+## Planned Roadmap (1 Remaining Tracked Feature)
 
-1. **Operations Overview KPI Dashboard & Live TopBar Badges *(Parked — Medium Priority)***
-   - **Scope:** Upgrade `BlankWelcomeView` into an actionable **Operations Overview** featuring 4 clickable pipeline stage KPI cards (`For Process`, `SOA Ready`, `Online & Cheque`, `RFP & CV Releasing`) plus a **Priority Upcoming Due Dates** table.
-   - **Navigation Polish:** Streamline `TopBar` with live queue badge counts and move `Change Password`, theme switcher, and `Sign Out` into a compact User Profile dropdown.
-2. **Phase 3+ Remaining Portal Modules — Meter Reading Validation & Tariff Computation *(Planned — Normal Priority)***
+1. **Phase 3+ Remaining Portal Modules — Meter Reading Validation & Tariff Computation *(Planned — Normal Priority)***
    - **Meter Reading Validation (`meter_validation`):** Validate current vs. previous meter readings, flag abnormal consumption spikes or missing readings against historical baselines, and cross-check billed kWh / cubic meters.
    - **Tariff & Rate Computation (`tariff_computation`):** Calculate expected charges from provider tariff schedules and `LUT_Accnts!Modifier` service rates to highlight billing variances before SOA approval.
+
+*(Completed in `v1.12.0`: Former Plan #1 — **Operations Overview KPI Dashboard, Pipeline Aging (SOA / Online Pay / RFP) & Live TopBar Queue Badges** — zero `Code.gs` changes, reusing the cached `BillingWorkspaceSnapshot` and strictly honoring all 28 granular RBAC permissions.)*
 
 *(Completed in `v1.10.0`: Former Plan #3 — **PRF Online Payment Bidirectional Compatibility Adapter (`PRF_Outbound_Feed`, `Online_Replenishment`, Inbound Read-Only Sync, Latest Attachment Review, Multi-Month Consolidation & 2-Level RFP Verification)** — keeping `PRF Schedule` (`1M321Iz...`) strictly untouched/read-only.)*
 *(Completed in `v1.9.0`: Former Plan #2 — **Account Management (`LUT_Accnts`, `LUT_AccntUsage`, `LUT_AccntStatus`) & Biller Management (`LUT_Billers`)** — effective-dated master registries with permanent `AccntID`, unified cross-account history linking, adaptive billing cadence, and 4-stage migration wizard from `POWER WATER BILLS`.)*
@@ -39,6 +38,20 @@ These non-primary-flow migration and cutover tools are intentionally kept for no
     FILTER(allData, INDEX(allData, 0, 1) <> "")
   )
   ```
+
+---
+
+## v1.12.0 — 2026-12-13
+
+### Added — Operations Overview KPI Dashboard, Pipeline Aging (SOA · Online Pay · RFP) & Live TopBar Queue Badges
+- **New `OperationsOverview.tsx` (Replaces `BlankWelcomeView.tsx`, Zero `Code.gs` Changes):**
+  - Powered by the existing 45s cached `BillingWorkspaceSnapshot` (lazy-loaded `25.25 kB` chunk, zero extra sheet RPCs) and strictly filtered by all 28 granular `v1.11.0` RBAC permissions (no new `ModuleKey` required).
+  - **5 Clickable Pipeline KPI Cards:** `Bill Intake` (pending AI bills + warnings), `SOA Ready` (active un-RFP'd count + `₱` + overdue), `Online Pay` (queued count + `₱` + paid), `RFP & CV Open` (open RFPs + `₱` + awaiting OR), and `Replenishment` (awaiting count + `₱` + unwind alerts).
+  - **Conditional Needs Attention Strip:** Clickable alert pills for Overdue SOAs, Due ≤ 3d, Paid Online Awaiting RFP, Cheque Awaiting OR, Replenishment Cancel Alerts, and 2026 Cutover Pending Old DB Closeout.
+  - **Pipeline Aging Breakdown (`SOA Aging` · `Online Pay Aging` · `RFP Aging`):** Color-coded `0–3d`, `4–7d`, `8–14d`, and `15d+` count & `₱` buckets, stacked progress bars, and oldest-item age per queue.
+  - **Priority Upcoming Due Dates Table + Billing Pulse & My Workspaces:** Top 15 urgent un-RFP'd SOAs with `All Urgent` / `Overdue Only` / `Online` / `Cheque` filters, `Hide Migrated` toggle, `Migrated` + urgency pills, 1-click `Open →`, plus Active Unpaid `₱`, Disbursed/Liquidated `₱`, Active Accounts count, and role-filtered workspace shortcuts.
+- **Live TopBar Queue Badges (`src/components/TopBar.tsx`, `src/App.tsx`):**
+  - Displays compact live numeric pills on **`Bill Intake`**, **`Online Pay`**, and **`RFP & CV`** (hidden when `0`), synced automatically from the shared snapshot.
 
 ---
 

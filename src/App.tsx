@@ -34,13 +34,18 @@ import {
   applyVisualThemeToDocument,
   loadInitialVisualTheme,
 } from './themes/themeRegistry';
-import { BlankWelcomeView } from './components/BlankWelcomeView';
+import { BillingWorkspaceSnapshot } from './types/billing';
 import { ConfirmModal } from './components/ConfirmModal';
 import { LoginView } from './components/LoginView';
 import { PasswordChangeView } from './components/PasswordChangeView';
 import { TopBar } from './components/TopBar';
 
 // Route-level code splitting: heavy workbenches load on first visit instead of inflating the initial bundle.
+const OperationsOverview = lazy(() =>
+  import('./components/OperationsOverview').then((m) => ({
+    default: m.OperationsOverview,
+  }))
+);
 const AccountsBillersView = lazy(() =>
   import('./components/AccountsBillersView').then((m) => ({
     default: m.AccountsBillersView,
@@ -319,6 +324,22 @@ export default function App() {
 
   // Explicit confirmation modal state for every Google Sheets write
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
+  const [queueBadges, setQueueBadges] = useState<{
+    billIntake?: number;
+    onlinePay?: number;
+    rfpCv?: number;
+  }>({});
+
+  const handleOverviewSnapshotLoaded = useCallback((snap: BillingWorkspaceSnapshot) => {
+    const billIntake = (snap.forProcessQueue || []).length;
+    const onlinePay = (snap.onlinePaymentRows || []).filter(
+      (op) => !/moved\s*to\s*cheque|rfp|liquidat|cancel/i.test(op.status || '')
+    ).length;
+    const rfpCv = (snap.rfpGroups || []).filter(
+      (g) => !g.isCancelled && (g.stage === 'Pending CV' || g.stage === 'Cheque Released')
+    ).length;
+    setQueueBadges({ billIntake, onlinePay, rfpCv });
+  }, []);
 
   const loadDirectoryData = useCallback(async (config: DatabaseConfig) => {
     setIsLoadingData(true);
@@ -648,6 +669,7 @@ export default function App() {
         canAccessAccounts={canAccessAccounts}
         canAccessChangeLog={canAccessChangeLog}
         canAccessAdmin={canAccessAdmin}
+        queueBadges={queueBadges}
         theme={theme}
         onToggleTheme={toggleTheme}
         visualTheme={visualTheme}
@@ -656,15 +678,17 @@ export default function App() {
         onSignOut={handlePortalSignOut}
       />
 
+      <Suspense fallback={<RouteLoadingFallback />}>
       {resolvedRoute === 'welcome' && (
-        <BlankWelcomeView
+        <OperationsOverview
           user={activeUser}
           defaultsMap={defaultsMap}
+          dbConfig={dbConfig}
           onNavigate={setActiveRoute}
+          onSnapshotLoaded={handleOverviewSnapshotLoaded}
         />
       )}
 
-      <Suspense fallback={<RouteLoadingFallback />}>
       {resolvedRoute === 'soa_processing' && canAccessSoa && (
         <SoaProcessingWorkbench
           currentUser={activeUser}

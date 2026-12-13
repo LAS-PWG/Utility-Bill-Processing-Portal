@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.11.0",
+  "version": "1.12.0",
   "syncedFrom": "Antigravity",
   "lastUpdated": "2026-12-13",
-  "status": "phase_3c_granular_action_level_rbac_and_group_presets_v1_11_0",
+  "status": "phase_3d_operations_overview_aging_and_topbar_badges_v1_12_0",
   "branding": {
     "favicon": "public/favicon.svg",
     "logoComponent": "src/components/PortalLogo.tsx",
@@ -467,8 +467,9 @@
     "alwaysUpdateReportsAndSyncFiles": true,
     "standingPasswordPolicyTrigger": "remove temporary and placeholder"
   },
-  "plannedFeaturesCount": 2,
+  "plannedFeaturesCount": 1,
   "completedMajorFeatures": [
+    "Operations Overview KPI Dashboard (5 role-filtered pipeline cards, conditional Needs Attention strip, 3-queue Pipeline Aging Breakdown [SOA/Online/RFP 0-3d/4-7d/8-14d/15d+], Priority Upcoming Due Dates table, Billing Pulse & My Workspaces) + Live TopBar Queue Badges (v1.12.0, zero Code.gs changes)",
     "Granular Action-Level RBAC (28 Permissions across 6 Tab Groups: separate View/Reprint vs Create/Record/Cancel/Sync/Manage/Revert) + 1-Click All / View Only / Level Base / Remove All Group Quick-Preset Bars in User Editor & Role Defaults (v1.11.0 / Code.gs v2.9.5)",
     "Complete 12-Module RBAC Registry (added soa_directory, online_replenishment, reports, legacy_cutover; marked account_ledger live) & Strict Per-Module Enforcement in App.tsx & RfpDisbursementWorkbench.tsx (v1.10.4 / Code.gs v2.9.4)",
     "Administrator-Only Activity Log Prune All & Prune Date Range (MM-DD-YYYY) with 2-Step Typed-Phrase Confirmation Guardrail (v1.10.3 / Code.gs v2.9.3)",
@@ -528,14 +529,13 @@
   "plannedFeatures": {
     "1_operationsOverviewAndTopBar": {
       "id": 1,
-      "title": "Operations Overview KPI Dashboard & Live TopBar Badges",
-      "status": "parked",
-      "priority": "medium",
-      "purpose": "Convert BlankWelcomeView into an actionable Operations Overview with 4 clickable pipeline stage KPI cards (For Process, SOA Ready, Online & Cheque, RFP & CV Releasing) plus a Priority Upcoming Due Dates table, and streamline TopBar with live queue badge counts and a compact User Profile dropdown (moving Change Password, theme toggle, and Sign Out inside).",
+      "title": "Operations Overview KPI Dashboard, Pipeline Aging & Live TopBar Badges",
+      "status": "completed_v1_12_0",
+      "priority": "high",
+      "purpose": "Implemented in v1.12.0 (zero Code.gs changes): replaced BlankWelcomeView with lazy-loaded OperationsOverview.tsx (5 role-filtered pipeline KPI cards, Needs Attention strip, SOA/Online/RFP Pipeline Aging Breakdown across 0-3d/4-7d/8-14d/15d+, Priority Upcoming Due Dates table with Hide Migrated toggle, Billing Pulse & My Workspaces) and live TopBar queue badges on Bill Intake, Online Pay, and RFP & CV.",
       "details": [
-        "4 clickable pipeline KPI cards summarizing live billing queue counts and overdue alerts",
-        "Priority Upcoming Due Dates action table sorted by urgency",
-        "Streamlined TopBar with live queue count badges and compact User Profile menu"
+        "OperationsOverview.tsx: 25.25 kB lazy chunk powered by cached BillingWorkspaceSnapshot",
+        "TopBar.tsx & App.tsx: live numeric queue badges updated automatically from shared snapshot"
       ]
     },
     "2_accountManagementLutAccnts": {
@@ -613,8 +613,7 @@
     "Post-Cutover Reminder (Later): Once all old 2026 bills are closed in POWER WATER BILLS, remove the first IMPORTRANGE from PRF Schedule!IR_RFPReq!A1 so it reads solely from Utility Bill V2027!PRF_Outbound_Feed!A:Z."
   ],
   "nextMilestones": [
-    "1. Build Parked UX Proposal: Operations Overview KPI dashboard + TopBar live queue badges & Account dropdown",
-    "2. Build Phase 3+ Modules (Meter Reading Validation & Tariff Computation)",
+    "1. Build Phase 3+ Modules (Meter Reading Validation & Tariff Computation)",
     "Future Cleanup: Remove remaining 4 monitored temporary migration/cutover items once 2026 cutover is complete"
   ]
 }

@@ -31,6 +31,11 @@ interface TopBarProps {
   canAccessAccounts: boolean;
   canAccessChangeLog: boolean;
   canAccessAdmin: boolean;
+  queueBadges?: {
+    billIntake?: number;
+    onlinePay?: number;
+    rfpCv?: number;
+  };
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
   visualTheme: VisualThemeId;
@@ -67,6 +72,7 @@ export function TopBar({
   canAccessAccounts,
   canAccessChangeLog,
   canAccessAdmin,
+  queueBadges,
   theme,
   onToggleTheme,
   visualTheme,
@@ -97,11 +103,31 @@ export function TopBar({
     };
   }, [openMenu]);
 
-  const allPrimaryItems: Array<{ route: PortalRoute; label: string; visible: boolean }> = [
-    { route: 'soa_processing', label: 'Bill Intake', visible: canAccessSoa },
+  const allPrimaryItems: Array<{
+    route: PortalRoute;
+    label: string;
+    visible: boolean;
+    badge?: number;
+  }> = [
+    {
+      route: 'soa_processing',
+      label: 'Bill Intake',
+      visible: canAccessSoa,
+      badge: queueBadges?.billIntake,
+    },
     { route: 'soa_directory', label: 'SOA List', visible: canAccessSoaDirectory },
-    { route: 'online_payment', label: 'Online Pay', visible: canAccessOnlinePayment },
-    { route: 'rfp_disbursement', label: 'RFP & CV', visible: canAccessRfp },
+    {
+      route: 'online_payment',
+      label: 'Online Pay',
+      visible: canAccessOnlinePayment,
+      badge: queueBadges?.onlinePay,
+    },
+    {
+      route: 'rfp_disbursement',
+      label: 'RFP & CV',
+      visible: canAccessRfp,
+      badge: queueBadges?.rfpCv,
+    },
     { route: 'reports', label: 'Reports', visible: canAccessReports },
     { route: 'accounts_billers', label: 'Accounts', visible: canAccessAccounts },
   ];
@@ -180,7 +206,20 @@ export function TopBar({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                {item.label}
+                <span className="inline-flex items-center gap-1.5">
+                  <span>{item.label}</span>
+                  {typeof item.badge === 'number' && item.badge > 0 && (
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums ${
+                        isActive
+                          ? 'bg-blue-700 text-white'
+                          : 'bg-slate-100 text-slate-700'
+                      }`}
+                    >
+                      {item.badge > 99 ? '99+' : item.badge}
+                    </span>
+                  )}
+                </span>
                 {isActive && (
                   <span
                     className="absolute right-0 bottom-0 left-0 h-0.5 bg-blue-700"
@@ -497,7 +536,20 @@ export function TopBar({
                       : 'text-slate-700 hover:bg-slate-50'
                   }`}
                 >
-                  {item.label}
+                  <span className="inline-flex items-center gap-1.5">
+                  <span>{item.label}</span>
+                  {typeof item.badge === 'number' && item.badge > 0 && (
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums ${
+                        isActive
+                          ? 'bg-blue-700 text-white'
+                          : 'bg-slate-100 text-slate-700'
+                      }`}
+                    >
+                      {item.badge > 99 ? '99+' : item.badge}
+                    </span>
+                  )}
+                </span>
                 </button>
               );
             })}
