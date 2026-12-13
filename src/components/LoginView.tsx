@@ -1,7 +1,5 @@
 import { FormEvent, useState } from 'react';
 import {
-  ChevronDown,
-  ChevronUp,
   Eye,
   EyeOff,
   KeyRound,
@@ -68,12 +66,10 @@ export function LoginView({
   const [authError, setAuthError] = useState<string | null>(null);
   const [isVerifying, setIsVerifying] = useState(false);
 
-  const [selectedMode, setSelectedMode] = useState<ConnectionMode>(dbConfig.mode);
   const isEnvAppsScript = Boolean(
     (import.meta.env.VITE_APPS_SCRIPT_URL || '').trim() &&
       dbConfig.appsScriptUrl === (import.meta.env.VITE_APPS_SCRIPT_URL || '').trim()
   );
-  const [editingScriptUrl, setEditingScriptUrl] = useState(!dbConfig.appsScriptUrl);
   const [scriptUrlInput, setScriptUrlInput] = useState(
     isEnvAppsScript ? '' : dbConfig.appsScriptUrl
   );
@@ -90,8 +86,6 @@ export function LoginView({
   const isDatabaseReady =
     (dbConfig.mode === 'sheets_oauth' && googleConnected) ||
     (dbConfig.mode === 'apps_script' && Boolean(dbConfig.appsScriptUrl));
-
-  const [showConnectionSettings, setShowConnectionSettings] = useState(!isDatabaseReady);
 
   const needsInitialSetup =
     isDatabaseReady &&
@@ -110,7 +104,6 @@ export function LoginView({
       return;
     }
     await onSwitchMode('apps_script', trimmed);
-    setEditingScriptUrl(false);
   };
 
   const handlePortalLogin = async (e: FormEvent) => {
@@ -237,9 +230,6 @@ export function LoginView({
       },
     });
   };
-
-  const connectionExpanded =
-    showConnectionSettings || !isDatabaseReady || Boolean(connectionError);
 
   return (
     <div className="flex min-h-screen flex-col justify-between bg-slate-50">
@@ -507,76 +497,32 @@ export function LoginView({
                       <RefreshCw className={`h-3.5 w-3.5 ${isLoadingUsers ? 'animate-spin' : ''}`} />
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => setShowConnectionSettings((prev) => !prev)}
-                    aria-expanded={connectionExpanded}
-                    className="inline-flex items-center gap-1 rounded px-1.5 py-1 font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800"
-                  >
-                    <span>{connectionExpanded ? 'Hide' : 'Connection'}</span>
-                    {connectionExpanded ? (
-                      <ChevronUp className="h-3.5 w-3.5" />
-                    ) : (
-                      <ChevronDown className="h-3.5 w-3.5" />
-                    )}
-                  </button>
                 </div>
               </div>
 
-              {connectionExpanded && (
+              {(!isDatabaseReady || Boolean(connectionError)) && (
                 <div className="mt-3 space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-3.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[11px] font-medium text-slate-600">Mode</span>
-                    <span className="rounded bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
-                      Apps Script Bridge (User List)
-                    </span>
-                  </div>
-
-                  {dbConfig.mode === 'apps_script' && dbConfig.appsScriptUrl && !editingScriptUrl ? (
-                    <div className="flex items-center justify-between gap-3 text-xs">
-                      <span className="truncate text-emerald-700 font-medium">
-                        Apps Script endpoint active
-                      </span>
+                  <form onSubmit={handleConnectAppsScript} className="space-y-2.5">
+                    <input
+                      id="apps-script-url"
+                      type="url"
+                      aria-label="Google Apps Script Web App URL"
+                      value={scriptUrlInput}
+                      onChange={(e) => setScriptUrlInput(e.target.value)}
+                      placeholder="https://script.google.com/macros/s/.../exec"
+                      className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                    />
+                    {scriptUrlError && <p className="text-xs text-red-700">{scriptUrlError}</p>}
+                    <div className="flex items-center justify-end gap-2">
                       <button
-                        type="button"
-                        onClick={() => setEditingScriptUrl(true)}
-                        className="font-medium text-slate-500 hover:text-slate-900 hover:underline whitespace-nowrap shrink-0"
+                        type="submit"
+                        disabled={isLoadingUsers}
+                        className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800"
                       >
-                        Change URL
+                        {isLoadingUsers ? 'Connecting...' : 'Reconnect'}
                       </button>
                     </div>
-                  ) : (
-                    <form onSubmit={handleConnectAppsScript} className="space-y-2.5">
-                      <input
-                        id="apps-script-url"
-                        type="url"
-                        aria-label="Google Apps Script Web App URL"
-                        value={scriptUrlInput}
-                        onChange={(e) => setScriptUrlInput(e.target.value)}
-                        placeholder="https://script.google.com/macros/s/.../exec"
-                        className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
-                      />
-                      {scriptUrlError && <p className="text-xs text-red-700">{scriptUrlError}</p>}
-                      <div className="flex items-center justify-end gap-2">
-                        {dbConfig.appsScriptUrl && (
-                          <button
-                            type="button"
-                            onClick={() => setEditingScriptUrl(false)}
-                            className="text-xs font-medium text-slate-500 hover:text-slate-900"
-                          >
-                            Cancel
-                          </button>
-                        )}
-                        <button
-                          type="submit"
-                          disabled={isLoadingUsers}
-                          className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800"
-                        >
-                          {isLoadingUsers ? 'Connecting...' : 'Connect'}
-                        </button>
-                      </div>
-                    </form>
-                  )}
+                  </form>
 
                   {connectionError && (
                     <div

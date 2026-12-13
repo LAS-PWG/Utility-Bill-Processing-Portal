@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.13.0",
+  "version": "1.14.0",
   "syncedFrom": "Antigravity",
   "lastUpdated": "2026-12-13",
-  "status": "phase_3e_audit_remediation_user_list_only_and_workflow_optimizations_v1_13_0",
+  "status": "phase_3f_cv_report_matrix_and_clean_login_v1_14_0",
   "branding": {
     "favicon": "public/favicon.svg",
     "logoComponent": "src/components/PortalLogo.tsx",

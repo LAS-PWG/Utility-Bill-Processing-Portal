@@ -258,6 +258,7 @@ export default function App() {
     loadPersistedPortalSession() ? loadPersistedPortalRoute() : 'welcome'
   );
   const [reportFocusAccountNo, setReportFocusAccountNo] = useState<string>('');
+  const [activeReportTab, setActiveReportTab] = useState<'account_ledger' | 'cv_report'>('account_ledger');
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -585,7 +586,9 @@ export default function App() {
     canViewCancelledRfps;
 
   // 4. Reports & Directories
-  const canAccessReports = userHasModule(activeUser, defaultsMap, ModuleKey.Reports);
+  const canViewAccountLedgerReport = userHasModule(activeUser, defaultsMap, ModuleKey.Reports);
+  const canViewCvReport = userHasModule(activeUser, defaultsMap, ModuleKey.CvReport);
+  const canAccessReports = canViewAccountLedgerReport || canViewCvReport;
   const canViewAccountsDir = userHasModule(activeUser, defaultsMap, ModuleKey.AccountLedger);
   const canEditAccounts =
     !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.AccountsManage);
@@ -629,6 +632,13 @@ export default function App() {
         canAccessRfp={canAccessRfp}
         canAccessLegacyCutover={canAccessLegacyCutover}
         canAccessReports={canAccessReports}
+        canViewAccountLedger={canViewAccountLedgerReport}
+        canViewCvReport={canViewCvReport}
+        activeReportTab={activeReportTab}
+        onSelectReport={(tab) => {
+          setActiveReportTab(tab);
+          setActiveRoute('reports');
+        }}
         canAccessAccounts={canAccessAccounts}
         canAccessChangeLog={canAccessChangeLog}
         canAccessAdmin={canAccessAdmin}
@@ -718,6 +728,10 @@ export default function App() {
           currentUser={activeUser}
           dbConfig={dbConfig}
           initialAccountNo={reportFocusAccountNo}
+          initialReport={activeReportTab}
+          onReportChange={setActiveReportTab}
+          canViewAccountLedger={canViewAccountLedgerReport}
+          canViewCvReport={canViewCvReport}
         />
       )}
 
@@ -732,6 +746,7 @@ export default function App() {
           canOpenAdminMigration={activeUser.accessLevel === AccessLevel.Administrator}
           onOpenAccountLedger={(accountNo) => {
             setReportFocusAccountNo(accountNo);
+            setActiveReportTab('account_ledger');
             setActiveRoute('reports');
           }}
           onOpenAdminMigration={() => setActiveRoute('admin')}

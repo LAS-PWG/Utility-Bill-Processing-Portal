@@ -41,6 +41,23 @@ These non-primary-flow migration and cutover tools are intentionally kept for no
 
 ---
 
+## v1.14.0 — 2026-12-13
+
+### Added — Streetlights-Only CV Report Matrix, Reports TopBar Dropdown, `cv_report` RBAC Permission & Clean Login Card
+- **New `CV Report` (`src/components/CvReportPanel.tsx`, integrated into `ReportsView.tsx`, Zero `Code.gs` Changes):**
+  - **Intelligent Streetlights-Only Scoping:** Automatically detects all Streetlight accounts by cross-checking `LUT_Accnts` (`SME Type`, `Group`, `Service Rate`, `Used For`) plus `RFP_Request` and `Migrated_Bills_2026` billing history across all linked account numbers.
+  - **Period Range Prompt Before Generating:** Prompts the user to select **From Month/Year** to **To Month/Year** (up to 36 months per run) before building the matrix.
+  - **10 Fixed Left Master Columns (Single Sticky Header + Pinned `Account ID` & `Account Number`):** `Account ID` (permanent `AccntID`), `Account Number`, `Account Number Alt`, `Company Name` (full Developer name), `Type` (`POWER`/`WATER`), `Project Code` (Site code), `Service Rate`, `Account Status`, `Active Date`, and `Inactive Date`.
+  - **5 Repeating Columns per Month + Snap-to-Cycle Bar:** `{Month}_{Year}` (`{Month}_{Year}_{AccountNumber}`), `RFP Amount`, `RFP No`, `CV No`, and `CV Date` — unified across live `RFP_Request`, `CV_OR`, and non-promoted `Migrated_Bills_2026` rows, with clickable month pills + `Prev Cycle` / `Next Cycle` horizontal snapping and 1-click UTF-8 BOM **Export CSV**.
+- **`Reports` Dropdown & Fixed Tab Labels (`src/components/TopBar.tsx`):**
+  - Converted **`Reports`** into a TopBar dropdown (`Account Ledger`, `CV Report`) matching **`Tools`**, keeping both **`Reports`** and **`Tools`** fixed to their original tab names when active.
+- **Granular RBAC Permission (`cv_report`, 29 Total Permissions):**
+  - Added `ModuleKey.CvReport` (`CV Report · Generate & Export`) under `4. Reports & Directories` so `Account Ledger` (`reports`) and `CV Report` (`cv_report`) can be granted or revoked independently.
+- **Login Screen Cleanup (`src/components/LoginView.tsx`):**
+  - Removed the unused `Mode: Apps Script Bridge (User List)` / `Hide` / `Change URL` panel from the connected login card, leaving a clean single-line `Directory connected` indicator with refresh button.
+
+---
+
 ## v1.13.0 — 2026-12-13
 
 ### Added & Improved — System Audit Remediation, User-List-Only Login & Workflow Optimizations (`Code.gs v2.10.0`)

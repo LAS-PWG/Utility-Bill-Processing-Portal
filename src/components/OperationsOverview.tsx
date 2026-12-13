@@ -164,7 +164,7 @@ export function OperationsOverview({
     ModuleKey.OnlineReplenishmentTag
   );
   const canAccessRfp = canAccessRfpCore || canAccessReplenishment;
-  const canAccessReports = hasAny(ModuleKey.Reports);
+  const canAccessReports = hasAny(ModuleKey.Reports, ModuleKey.CvReport);
   const canAccessAccounts = hasAny(
     ModuleKey.AccountLedger,
     ModuleKey.AccountsManage,

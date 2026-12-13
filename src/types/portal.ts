@@ -28,6 +28,7 @@ export enum ModuleKey {
   RfpCancelledView = 'rfp_cancelled_view',
   // 4. Reports & Directories
   Reports = 'reports',
+  CvReport = 'cv_report',
   AccountLedger = 'account_ledger',
   AccountsManage = 'accounts_manage',
   BillersView = 'billers_view',

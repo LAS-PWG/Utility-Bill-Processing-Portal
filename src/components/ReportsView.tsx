@@ -28,14 +28,19 @@ import {
 } from '../services/billingService';
 import { DatabaseConfig } from '../services/sheetsDatabase';
 import { formatDisplayDate } from '../utils/billingUi';
+import { CvReportPanel } from './CvReportPanel';
 
 interface ReportsViewProps {
   currentUser: PortalUser;
   dbConfig: DatabaseConfig;
   initialAccountNo?: string;
+  initialReport?: ReportTabKey;
+  onReportChange?: (tab: ReportTabKey) => void;
+  canViewAccountLedger?: boolean;
+  canViewCvReport?: boolean;
 }
 
-type ReportTabKey = 'account_ledger';
+type ReportTabKey = 'account_ledger' | 'cv_report';
 
 interface AccountDirectoryItem {
   accountKey: string;
@@ -201,8 +206,40 @@ function escapeCsvCell(val: string | number | undefined): string {
   return str;
 }
 
-export function ReportsView({ currentUser, dbConfig, initialAccountNo }: ReportsViewProps) {
-  const [activeReport] = useState<ReportTabKey>('account_ledger');
+export function ReportsView({
+  currentUser,
+  dbConfig,
+  initialAccountNo,
+  initialReport,
+  onReportChange,
+  canViewAccountLedger = true,
+  canViewCvReport = true,
+}: ReportsViewProps) {
+  const [activeReport, setActiveReport] = useState<ReportTabKey>(() => {
+    if (initialReport === 'cv_report' && canViewCvReport) return 'cv_report';
+    if (initialReport === 'account_ledger' && canViewAccountLedger) return 'account_ledger';
+    return canViewAccountLedger ? 'account_ledger' : 'cv_report';
+  });
+
+  useEffect(() => {
+    if (initialReport === 'cv_report' && canViewCvReport) {
+      setActiveReport('cv_report');
+    } else if (initialReport === 'account_ledger' && canViewAccountLedger) {
+      setActiveReport('account_ledger');
+    }
+  }, [initialReport, canViewAccountLedger, canViewCvReport]);
+
+  const handleSelectReportTab = (tab: ReportTabKey) => {
+    setActiveReport(tab);
+    onReportChange?.(tab);
+  };
+
+  const resolvedReport: ReportTabKey =
+    activeReport === 'cv_report' && canViewCvReport
+      ? 'cv_report'
+      : canViewAccountLedger
+        ? 'account_ledger'
+        : 'cv_report';
   const [snapshot, setSnapshot] = useState<BillingWorkspaceSnapshot | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -855,7 +892,7 @@ export function ReportsView({ currentUser, dbConfig, initialAccountNo }: Reports
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
             <span>Reports</span>
             <span aria-hidden="true">·</span>
-            <span>Account Historical Ledger</span>
+            <span>{resolvedReport === 'cv_report' ? 'CV Report' : 'Account Historical Ledger'}</span>
             <span aria-hidden="true">·</span>
             <span className="tabular-nums">{allAccounts.length} registered accounts</span>
             {snapshot?.loadedAt && (
@@ -871,21 +908,44 @@ export function ReportsView({ currentUser, dbConfig, initialAccountNo }: Reports
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* Segmented report selector (extensible for future reports) */}
+          {/* Segmented report selector */}
           <div
             role="tablist"
             aria-label="Report types"
             className="flex items-center gap-1 rounded-lg bg-slate-100 p-1"
           >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeReport === 'account_ledger'}
-              className="inline-flex items-center gap-1.5 rounded-md bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 shadow-sm whitespace-nowrap shrink-0"
-            >
-              <FileSpreadsheet className="h-3.5 w-3.5 text-blue-700" />
-              Account Ledger
-            </button>
+            {canViewAccountLedger && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={resolvedReport === 'account_ledger'}
+                onClick={() => handleSelectReportTab('account_ledger')}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  resolvedReport === 'account_ledger'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5 text-blue-700" />
+                Account Ledger
+              </button>
+            )}
+            {canViewCvReport && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={resolvedReport === 'cv_report'}
+                onClick={() => handleSelectReportTab('cv_report')}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  resolvedReport === 'cv_report'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-700" />
+                CV Report
+              </button>
+            )}
           </div>
 
           <button
@@ -898,25 +958,29 @@ export function ReportsView({ currentUser, dbConfig, initialAccountNo }: Reports
             Refresh
           </button>
 
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            disabled={!selectedAccount}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
-          >
-            <Download className="h-3.5 w-3.5" />
-            Export CSV
-          </button>
+          {resolvedReport === 'account_ledger' && (
+            <>
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                disabled={!selectedAccount}
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Export CSV
+              </button>
 
-          <button
-            type="button"
-            onClick={handlePrintLedger}
-            disabled={!selectedAccount}
-            className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap shrink-0"
-          >
-            <Printer className="h-3.5 w-3.5" />
-            Print Ledger
-          </button>
+              <button
+                type="button"
+                onClick={handlePrintLedger}
+                disabled={!selectedAccount}
+                className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                <Printer className="h-3.5 w-3.5" />
+                Print Ledger
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -934,7 +998,11 @@ export function ReportsView({ currentUser, dbConfig, initialAccountNo }: Reports
         </div>
       )}
 
-      {/* ==================== 2-PANE WORKSPACE: SMALL LEFT ACCOUNTS PANEL + RIGHT LEDGER REPORT ==================== */}
+      {/* ==================== CV REPORT VIEW ==================== */}
+      {resolvedReport === 'cv_report' ? (
+        <CvReportPanel snapshot={snapshot} isLoading={isLoading} />
+      ) : (
+      /* ==================== 2-PANE WORKSPACE: SMALL LEFT ACCOUNTS PANEL + RIGHT LEDGER REPORT ==================== */
       <div className="flex flex-col gap-5 lg:flex-row lg:items-start">
         {/* SMALL LEFT PANEL: ALL ACCOUNTS WITH SMART SEARCH & CLEAR SEARCH (SCREEN ONLY) */}
         <aside className="rfp-print-hide w-full shrink-0 rounded-lg border border-slate-200 bg-white lg:sticky lg:top-20 lg:w-[296px] xl:w-[324px] flex flex-col max-h-[calc(100vh-7rem)] overflow-hidden">
@@ -1838,6 +1906,7 @@ export function ReportsView({ currentUser, dbConfig, initialAccountNo }: Reports
           )}
         </section>
       </div>
+      )}
     </main>
   );
 }
