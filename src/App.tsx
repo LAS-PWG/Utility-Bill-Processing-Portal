@@ -558,30 +558,24 @@ export default function App() {
     );
   }
 
+  // Strict per-module access checks (every feature honors Role Defaults & per-user overrides)
   const canAccessAdmin = userHasModule(activeUser, defaultsMap, ModuleKey.AdminUsers);
   const canAccessSoa = userHasModule(activeUser, defaultsMap, ModuleKey.BillsIntake);
-  const canAccessOnlinePayment =
-    canAccessSoa || userHasModule(activeUser, defaultsMap, ModuleKey.PaymentBatching);
-  const canAccessRfp =
-    canAccessSoa ||
-    canAccessOnlinePayment ||
-    userHasModule(activeUser, defaultsMap, ModuleKey.InvoiceApproval);
-  const canAccessChangeLog =
-    canAccessAdmin || userHasModule(activeUser, defaultsMap, ModuleKey.AuditReports);
-  const canAccessSoaDirectory =
-    canAccessSoa ||
-    canAccessOnlinePayment ||
-    canAccessRfp ||
-    userHasModule(activeUser, defaultsMap, ModuleKey.AuditReports);
-  const canAccessReports =
-    canAccessSoaDirectory ||
-    canAccessChangeLog ||
-    userHasModule(activeUser, defaultsMap, ModuleKey.AccountLedger);
-  const canAccessAccounts =
-    canAccessAdmin || userHasModule(activeUser, defaultsMap, ModuleKey.AccountLedger);
+  const canAccessSoaDirectory = userHasModule(activeUser, defaultsMap, ModuleKey.SoaDirectory);
+  const canAccessOnlinePayment = userHasModule(activeUser, defaultsMap, ModuleKey.PaymentBatching);
+  const canAccessRfpDisbursement = userHasModule(activeUser, defaultsMap, ModuleKey.InvoiceApproval);
+  const canAccessOnlineReplenishment = userHasModule(
+    activeUser,
+    defaultsMap,
+    ModuleKey.OnlineReplenishment
+  );
+  const canAccessRfp = canAccessRfpDisbursement || canAccessOnlineReplenishment;
+  const canAccessReports = userHasModule(activeUser, defaultsMap, ModuleKey.Reports);
+  const canAccessAccounts = userHasModule(activeUser, defaultsMap, ModuleKey.AccountLedger);
   const canEditAccounts =
     canAccessAccounts && activeUser.accessLevel !== AccessLevel.Viewer;
-  const canAccessLegacyCutover = canAccessAdmin || canAccessRfp || canAccessSoa;
+  const canAccessLegacyCutover = userHasModule(activeUser, defaultsMap, ModuleKey.LegacyCutover);
+  const canAccessChangeLog = userHasModule(activeUser, defaultsMap, ModuleKey.AuditReports);
   const canEditSoa = canAccessSoa && activeUser.accessLevel !== AccessLevel.Viewer;
 
   // Guard module routes strictly by effective module access
@@ -659,6 +653,8 @@ export default function App() {
           currentUser={activeUser}
           dbConfig={dbConfig}
           onRequestConfirm={setConfirmDialog}
+          canAccessDisbursement={canAccessRfpDisbursement}
+          canAccessReplenishment={canAccessOnlineReplenishment}
         />
       )}
 

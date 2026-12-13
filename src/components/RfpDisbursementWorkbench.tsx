@@ -73,6 +73,8 @@ interface RfpDisbursementWorkbenchProps {
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
   initialSnapshot?: BillingWorkspaceSnapshot | null;
   onSnapshotUpdated?: (snapshot: BillingWorkspaceSnapshot) => void;
+  canAccessDisbursement?: boolean;
+  canAccessReplenishment?: boolean;
 }
 
 type WorkbenchTab = 'create' | 'releasing' | 'or_register' | 'replenishment' | 'cancelled_history';
@@ -203,6 +205,8 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   onRequestConfirm,
   initialSnapshot,
   onSnapshotUpdated,
+  canAccessDisbursement = true,
+  canAccessReplenishment = true,
 }) => {
   const [snapshot, setSnapshot] = useState<BillingWorkspaceSnapshot | null>(
     () => initialSnapshot || getCachedBillingSnapshot(dbConfig)
@@ -212,7 +216,9 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   const [error, setError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<WorkbenchTab>('create');
+  const [activeTab, setActiveTab] = useState<WorkbenchTab>(() =>
+    canAccessDisbursement ? 'create' : 'replenishment'
+  );
 
   // --- TAB 1: CREATE RFP STATE ---
   const [createSource, setCreateSource] = useState<CreateSource>('soa_regular');
@@ -1503,61 +1509,69 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex items-center rounded-md border border-slate-200 bg-white p-0.5 text-xs">
-            <button
-              type="button"
-              onClick={() => setActiveTab('create')}
-              className={`px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
-                activeTab === 'create'
-                  ? 'bg-blue-700 text-white'
-                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-              }`}
-            >
-              Create RFP
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('releasing')}
-              className={`px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
-                activeTab === 'releasing'
-                  ? 'bg-blue-700 text-white'
-                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-              }`}
-            >
-              CV &amp; Releases ({activeRfpGroups.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('or_register')}
-              className={`px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
-                activeTab === 'or_register'
-                  ? 'bg-blue-700 text-white'
-                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-              }`}
-            >
-              Receipts (OR) ({snapshot?.cvOrAll.length ?? 0})
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('replenishment')}
-              className={`px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
-                activeTab === 'replenishment'
-                  ? 'bg-blue-700 text-white'
-                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-              }`}
-            >
-              Replenishment ({snapshot?.onlineReplenishmentRows.length ?? 0})
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('cancelled_history')}
-              className={`px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
-                activeTab === 'cancelled_history'
-                  ? 'bg-red-700 text-white'
-                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-              }`}
-            >
-              Cancelled ({cancelledRfpGroups.length})
-            </button>
+            {canAccessDisbursement && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('create')}
+                  className={`px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
+                    activeTab === 'create'
+                      ? 'bg-blue-700 text-white'
+                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                  }`}
+                >
+                  Create RFP
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('releasing')}
+                  className={`px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
+                    activeTab === 'releasing'
+                      ? 'bg-blue-700 text-white'
+                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                  }`}
+                >
+                  CV &amp; Releases ({activeRfpGroups.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('or_register')}
+                  className={`px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
+                    activeTab === 'or_register'
+                      ? 'bg-blue-700 text-white'
+                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                  }`}
+                >
+                  Receipts (OR) ({snapshot?.cvOrAll.length ?? 0})
+                </button>
+              </>
+            )}
+            {canAccessReplenishment && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('replenishment')}
+                className={`px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
+                  activeTab === 'replenishment'
+                    ? 'bg-blue-700 text-white'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                Replenishment ({snapshot?.onlineReplenishmentRows.length ?? 0})
+              </button>
+            )}
+            {canAccessDisbursement && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('cancelled_history')}
+                className={`px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
+                  activeTab === 'cancelled_history'
+                    ? 'bg-red-700 text-white'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                Cancelled ({cancelledRfpGroups.length})
+              </button>
+            )}
           </div>
 
           <button

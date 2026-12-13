@@ -120,8 +120,9 @@ export function isValidStoredHash(value: string): boolean {
 }
 
 /**
- * Production Password Policy:
- * 'strict' enforces 8+ characters with uppercase, lowercase, number, and symbol.
+ * Permanent Production Password Policy:
+ * Requires 8+ characters with both uppercase and lowercase letters.
+ * Numbers and special symbols are optional (allowed, not required).
  */
 export const PASSWORD_POLICY_MODE: 'testing' | 'strict' = 'strict';
 
@@ -172,9 +173,7 @@ export function validatePasswordStrength(password: string): PasswordValidationRe
   const valid =
     checks.minLength &&
     checks.hasUppercase &&
-    checks.hasLowercase &&
-    checks.hasNumber &&
-    checks.hasSymbol;
+    checks.hasLowercase;
 
   if (!checks.minLength) {
     return { valid, checks, message: 'Password must be at least 8 characters long.' };
@@ -182,27 +181,20 @@ export function validatePasswordStrength(password: string): PasswordValidationRe
   if (!checks.hasUppercase || !checks.hasLowercase) {
     return { valid, checks, message: 'Include both uppercase and lowercase letters.' };
   }
-  if (!checks.hasNumber) {
-    return { valid, checks, message: 'Include at least one numeric digit.' };
-  }
-  if (!checks.hasSymbol) {
-    return { valid, checks, message: 'Include at least one special symbol (!@#$%).' };
-  }
 
-  return { valid: true, checks, message: 'Meets portal password security policy.' };
+  return { valid: true, checks, message: 'Meets portal password policy.' };
 }
 
 /**
  * Generates a cryptographically random temporary default password.
  */
 export function generateTemporaryPassword(
-  length = PASSWORD_POLICY_MODE === 'testing' ? 6 : 12
+  length = PASSWORD_POLICY_MODE === 'testing' ? 6 : 10
 ): string {
   const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
   const lower = 'abcdefghijkmnopqrstuvwxyz';
   const digits = '23456789';
-  const symbols = '!@#$%&*';
-  const all = PASSWORD_POLICY_MODE === 'testing' ? lower + digits : upper + lower + digits + symbols;
+  const all = PASSWORD_POLICY_MODE === 'testing' ? lower + digits : upper + lower + digits;
 
   const pick = (charset: string): string => {
     const buf = new Uint32Array(1);
@@ -213,7 +205,7 @@ export function generateTemporaryPassword(
   const chars =
     PASSWORD_POLICY_MODE === 'testing'
       ? [pick(lower), pick(digits)]
-      : [pick(upper), pick(lower), pick(digits), pick(symbols)];
+      : [pick(upper), pick(lower)];
   while (chars.length < length) {
     chars.push(pick(all));
   }

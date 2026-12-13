@@ -8,13 +8,17 @@ export enum AccessLevel {
 
 export enum ModuleKey {
   BillsIntake = 'bills_intake',
-  MeterValidation = 'meter_validation',
-  TariffComputation = 'tariff_computation',
-  InvoiceApproval = 'invoice_approval',
+  SoaDirectory = 'soa_directory',
   PaymentBatching = 'payment_batching',
+  InvoiceApproval = 'invoice_approval',
+  OnlineReplenishment = 'online_replenishment',
+  Reports = 'reports',
   AccountLedger = 'account_ledger',
+  LegacyCutover = 'legacy_cutover',
   AuditReports = 'audit_reports',
   AdminUsers = 'admin_users',
+  MeterValidation = 'meter_validation',
+  TariffComputation = 'tariff_computation',
 }
 
 export enum UserStatus {
@@ -27,6 +31,12 @@ export type ConnectionMode = 'sheets_oauth' | 'apps_script';
 export interface PortalModuleDefinition {
   key: ModuleKey;
   label: string;
+  tabGroup:
+    | '1. Billing Pipeline'
+    | '2. Reports & Directories'
+    | '3. Tools & Admin'
+    | '4. Upcoming Modules';
+  stepBadge: string;
   category: 'Operations' | 'Finance' | 'Oversight' | 'Administration';
   description: string;
   availableNow: boolean;

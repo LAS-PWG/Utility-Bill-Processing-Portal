@@ -40,15 +40,109 @@ export const DEFAULTS_SHEET_HEADERS = [
 export const PORTAL_MODULES: PortalModuleDefinition[] = [
   {
     key: ModuleKey.BillsIntake,
-    label: 'SOA Processing',
+    label: 'Bill Intake (SOA Processing)',
+    tabGroup: '1. Billing Pipeline',
+    stepBadge: 'Step 1 · Bill Intake',
     category: 'Operations',
     description:
       'Review For_Process submissions, detect RFP/Migrated duplicates, and encode or update SOA records.',
     availableNow: true,
   },
   {
+    key: ModuleKey.SoaDirectory,
+    label: 'SOA List (Directory)',
+    tabGroup: '1. Billing Pipeline',
+    stepBadge: 'Step 2 · SOA List',
+    category: 'Operations',
+    description:
+      'Search, filter, export, and edit encoded SOA records with live disbursement lifecycle status.',
+    availableNow: true,
+  },
+  {
+    key: ModuleKey.PaymentBatching,
+    label: 'Online Pay (PRF Queue)',
+    tabGroup: '1. Billing Pipeline',
+    stepBadge: 'Step 3 · Online Pay',
+    category: 'Finance',
+    description:
+      'Review latest bill scans, consolidate multi-month bills, queue Online_Payment batches, and sync PRF_Outbound_Feed.',
+    availableNow: true,
+  },
+  {
+    key: ModuleKey.InvoiceApproval,
+    label: 'RFP & CV Disbursement',
+    tabGroup: '1. Billing Pipeline',
+    stepBadge: 'Step 4a · RFP & CV',
+    category: 'Finance',
+    description:
+      'Create single or multi-account RFPs (Regular SOA, Manual SOA, or Online Liquidation), release CV/Cheques, encode ORs in CV_OR, and print smart packets.',
+    availableNow: true,
+  },
+  {
+    key: ModuleKey.OnlineReplenishment,
+    label: 'Online Replenishment (PRF)',
+    tabGroup: '1. Billing Pipeline',
+    stepBadge: 'Step 4b · Replenishment',
+    category: 'Finance',
+    description:
+      'Run 2-level online RFP verification against PRF Schedule (read-only) and tag fund replenishments independently of CV release.',
+    availableNow: true,
+  },
+  {
+    key: ModuleKey.Reports,
+    label: 'Reports & Account Ledgers',
+    tabGroup: '2. Reports & Directories',
+    stepBadge: 'Tab 5 · Reports',
+    category: 'Oversight',
+    description:
+      'View and print 12-month Account Historical Ledgers (with Advance/Credit balances, RFP/CV/OR breakdowns) and export CSVs.',
+    availableNow: true,
+  },
+  {
+    key: ModuleKey.AccountLedger,
+    label: 'Accounts & Billers Directory',
+    tabGroup: '2. Reports & Directories',
+    stepBadge: 'Tab 6 · Accounts',
+    category: 'Operations',
+    description:
+      'Manage effective-dated accounts (LUT_Accnts, LUT_AccntUsage, LUT_AccntStatus) and biller master directory (LUT_Billers).',
+    availableNow: true,
+  },
+  {
+    key: ModuleKey.LegacyCutover,
+    label: '2026 Cutover & Old DB Closeout',
+    tabGroup: '3. Tools & Admin',
+    stepBadge: 'Tools · Cutover',
+    category: 'Administration',
+    description:
+      'Promote in-flight 2026 Migrated_Bills_2026 rows to live, track Old DB Closeout changes, and run formula-safe rollbacks.',
+    availableNow: true,
+  },
+  {
+    key: ModuleKey.AuditReports,
+    label: 'Activity Log & Revert',
+    tabGroup: '3. Tools & Admin',
+    stepBadge: 'Tools · Activity Log',
+    category: 'Oversight',
+    description:
+      'Inspect 7–14 day user change activity across all tabs with before/after diffs, safe conflict-checked revert, and Admin-only prune.',
+    availableNow: true,
+  },
+  {
+    key: ModuleKey.AdminUsers,
+    label: 'Admin Console',
+    tabGroup: '3. Tools & Admin',
+    stepBadge: 'Tools · Admin',
+    category: 'Administration',
+    description:
+      'Manage user accounts, password resets, role default modules, per-user overrides, migrations, and Apps Script tools.',
+    availableNow: true,
+  },
+  {
     key: ModuleKey.MeterValidation,
     label: 'Meter & Usage Validation',
+    tabGroup: '4. Upcoming Modules',
+    stepBadge: 'Upcoming',
     category: 'Operations',
     description: 'Verify meter readings, consumption thresholds, and anomaly flags.',
     availableNow: false,
@@ -56,47 +150,11 @@ export const PORTAL_MODULES: PortalModuleDefinition[] = [
   {
     key: ModuleKey.TariffComputation,
     label: 'Rate & Tariff Computation',
+    tabGroup: '4. Upcoming Modules',
+    stepBadge: 'Upcoming',
     category: 'Finance',
     description: 'Validate tiered utility rates, surcharges, and tax schedules.',
     availableNow: false,
-  },
-  {
-    key: ModuleKey.InvoiceApproval,
-    label: 'RFP & CV Disbursement',
-    category: 'Finance',
-    description:
-      'Create single or multi-account RFPs (Regular SOA, Manual SOA, or Online Liquidation), release CV/Cheques, encode ORs in CV_OR, and print half-letter ledgers.',
-    availableNow: true,
-  },
-  {
-    key: ModuleKey.PaymentBatching,
-    label: 'Online Payment',
-    category: 'Finance',
-    description:
-      'Filter un-RFP’d SOAs by suggested payment method (LUT_Dropdown H:I) and queue batches into Online_Payment.',
-    availableNow: true,
-  },
-  {
-    key: ModuleKey.AccountLedger,
-    label: 'Utility Accounts & Meters',
-    category: 'Operations',
-    description: 'Maintain facility meters, provider accounts, and cost centers.',
-    availableNow: false,
-  },
-  {
-    key: ModuleKey.AuditReports,
-    label: 'Site-Wide Change Log',
-    category: 'Oversight',
-    description:
-      'Inspect 7–14 day user change activity across all tabs with before/after diffs and safe conflict-checked revert.',
-    availableNow: true,
-  },
-  {
-    key: ModuleKey.AdminUsers,
-    label: 'Admin Dashboard',
-    category: 'Administration',
-    description: 'Manage user accounts, password resets, access levels, and module overrides.',
-    availableNow: true,
   },
 ];
 
@@ -170,29 +228,45 @@ export const INITIAL_ACCESS_LEVEL_DEFAULTS: AccessLevelDefaultsMap = {
   [AccessLevel.Administrator]: [...ALL_MODULE_KEYS],
   [AccessLevel.SubAdministrator]: [
     ModuleKey.BillsIntake,
-    ModuleKey.MeterValidation,
-    ModuleKey.TariffComputation,
+    ModuleKey.SoaDirectory,
+    ModuleKey.PaymentBatching,
     ModuleKey.InvoiceApproval,
+    ModuleKey.OnlineReplenishment,
+    ModuleKey.Reports,
     ModuleKey.AccountLedger,
+    ModuleKey.LegacyCutover,
     ModuleKey.AuditReports,
     ModuleKey.AdminUsers,
+    ModuleKey.MeterValidation,
+    ModuleKey.TariffComputation,
   ],
   [AccessLevel.Supervisor]: [
     ModuleKey.BillsIntake,
-    ModuleKey.MeterValidation,
-    ModuleKey.TariffComputation,
-    ModuleKey.InvoiceApproval,
+    ModuleKey.SoaDirectory,
     ModuleKey.PaymentBatching,
+    ModuleKey.InvoiceApproval,
+    ModuleKey.OnlineReplenishment,
+    ModuleKey.Reports,
     ModuleKey.AccountLedger,
     ModuleKey.AuditReports,
+    ModuleKey.MeterValidation,
+    ModuleKey.TariffComputation,
   ],
   [AccessLevel.Processor]: [
     ModuleKey.BillsIntake,
+    ModuleKey.SoaDirectory,
+    ModuleKey.PaymentBatching,
+    ModuleKey.Reports,
+    ModuleKey.AccountLedger,
     ModuleKey.MeterValidation,
     ModuleKey.TariffComputation,
-    ModuleKey.AccountLedger,
   ],
-  [AccessLevel.Viewer]: [ModuleKey.AccountLedger, ModuleKey.AuditReports],
+  [AccessLevel.Viewer]: [
+    ModuleKey.SoaDirectory,
+    ModuleKey.Reports,
+    ModuleKey.AccountLedger,
+    ModuleKey.AuditReports,
+  ],
 };
 
 export function isValidAccessLevel(value: string): value is AccessLevel {
@@ -227,7 +301,13 @@ export function computeEffectiveModules(
   user: Pick<PortalUser, 'accessLevel' | 'addedModules' | 'removedModules'>,
   defaultsMap: AccessLevelDefaultsMap
 ): EffectiveModuleState[] {
-  const defaultSet = new Set<ModuleKey>(defaultsMap[user.accessLevel] || []);
+  // Administrator always inherits all registered modules by default (including newly introduced
+  // modules not yet saved to an older AccessLevelDefaults sheet row) unless explicitly removed.
+  const baseDefaults =
+    user.accessLevel === AccessLevel.Administrator
+      ? Array.from(new Set([...ALL_MODULE_KEYS, ...(defaultsMap[user.accessLevel] || [])]))
+      : defaultsMap[user.accessLevel] || [];
+  const defaultSet = new Set<ModuleKey>(baseDefaults);
   const addedSet = new Set<ModuleKey>(user.addedModules || []);
   const removedSet = new Set<ModuleKey>(user.removedModules || []);
 

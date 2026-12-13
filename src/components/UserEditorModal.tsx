@@ -422,8 +422,10 @@ export function UserEditorModal({
                 )}
               </div>
 
-              <div className="mt-3 divide-y divide-slate-100 rounded-md border border-slate-200">
-                {PORTAL_MODULES.map((mod) => {
+              <div className="mt-3 divide-y divide-slate-100 rounded-md border border-slate-200 overflow-hidden">
+                {PORTAL_MODULES.map((mod, idx) => {
+                  const showGroupHeader =
+                    idx === 0 || PORTAL_MODULES[idx - 1].tabGroup !== mod.tabGroup;
                   const state = effectiveModules.find((e) => e.key === mod.key);
                   const granted = state?.granted ?? false;
                   const source = state?.source ?? 'none';
@@ -431,36 +433,42 @@ export function UserEditorModal({
                     editingUser?.userId === currentActor.userId && mod.key === ModuleKey.AdminUsers;
 
                   return (
-                    <div
-                      key={mod.key}
-                      className="flex items-center justify-between gap-4 px-4 py-3 hover:bg-slate-50/70"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-sm font-medium text-slate-900">{mod.label}</span>
-                          <span className="text-xs text-slate-400" aria-hidden="true">·</span>
-                          <span
-                            className={`text-xs font-medium ${
-                              source === 'added'
-                                ? 'text-blue-700'
-                                : source === 'removed'
-                                  ? 'text-red-700'
-                                  : source === 'default'
-                                    ? 'text-emerald-700'
-                                    : 'text-slate-400'
-                            }`}
-                          >
-                            {source === 'added'
-                              ? 'Manually added'
-                              : source === 'removed'
-                                ? 'Manually removed'
-                                : source === 'default'
-                                  ? 'Level default'
-                                  : 'Not assigned'}
-                          </span>
+                    <div key={mod.key}>
+                      {showGroupHeader && (
+                        <div className="bg-slate-100/80 px-4 py-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-600 border-b border-slate-200/70">
+                          {mod.tabGroup}
                         </div>
-                        <p className="mt-0.5 text-xs text-slate-500">{mod.description}</p>
-                      </div>
+                      )}
+                      <div className="flex items-center justify-between gap-4 px-4 py-3 hover:bg-slate-50/70">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600">
+                              {mod.stepBadge}
+                            </span>
+                            <span className="text-sm font-medium text-slate-900">{mod.label}</span>
+                            <span className="text-xs text-slate-400" aria-hidden="true">·</span>
+                            <span
+                              className={`text-xs font-medium ${
+                                source === 'added'
+                                  ? 'text-blue-700'
+                                  : source === 'removed'
+                                    ? 'text-red-700'
+                                    : source === 'default'
+                                      ? 'text-emerald-700'
+                                      : 'text-slate-400'
+                              }`}
+                            >
+                              {source === 'added'
+                                ? 'Manually added'
+                                : source === 'removed'
+                                  ? 'Manually removed'
+                                  : source === 'default'
+                                    ? 'Level default'
+                                    : 'Not assigned'}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 text-xs text-slate-500">{mod.description}</p>
+                        </div>
 
                       <button
                         type="button"
@@ -481,6 +489,7 @@ export function UserEditorModal({
                           }`}
                         />
                       </button>
+                      </div>
                     </div>
                   );
                 })}

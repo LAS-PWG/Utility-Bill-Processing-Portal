@@ -124,8 +124,6 @@ export function PasswordChangeView({
           { label: 'At least 8 characters', met: strength.checks.minLength },
           { label: 'Uppercase letter (A–Z)', met: strength.checks.hasUppercase },
           { label: 'Lowercase letter (a–z)', met: strength.checks.hasLowercase },
-          { label: 'Numeric digit (0–9)', met: strength.checks.hasNumber },
-          { label: 'Special character (!@#$%)', met: strength.checks.hasSymbol },
         ];
 
   const formContent = (

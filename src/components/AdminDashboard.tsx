@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   ArrowRightLeft,
@@ -936,16 +936,33 @@ export function AdminDashboard({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {PORTAL_MODULES.map((mod) => (
-                      <tr key={mod.key} className="hover:bg-slate-50/60">
-                        <td className="px-4 py-3">
-                          <div className="font-medium text-slate-900">{mod.label}</div>
-                          <div className="mt-0.5 text-xs text-slate-500">
-                            {mod.category}
-                            <span className="mx-1.5" aria-hidden="true">·</span>
-                            {mod.description}
-                          </div>
-                        </td>
+                    {PORTAL_MODULES.map((mod, idx) => {
+                      const showGroupHeader =
+                        idx === 0 || PORTAL_MODULES[idx - 1].tabGroup !== mod.tabGroup;
+                      return (
+                        <Fragment key={mod.key}>
+                          {showGroupHeader && (
+                            <tr className="bg-slate-100/80">
+                              <td
+                                colSpan={ACCESS_LEVELS.length + 1}
+                                className="px-4 py-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-600"
+                              >
+                                {mod.tabGroup}
+                              </td>
+                            </tr>
+                          )}
+                          <tr className="hover:bg-slate-50/60">
+                            <td className="px-4 py-3">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600">
+                                  {mod.stepBadge}
+                                </span>
+                                <span className="font-medium text-slate-900">{mod.label}</span>
+                              </div>
+                              <div className="mt-0.5 text-xs text-slate-500">
+                                {mod.description}
+                              </div>
+                            </td>
                         {ACCESS_LEVELS.map((lvl) => {
                           const checked = (effectiveDraftDefaults[lvl.level] || []).includes(
                             mod.key
@@ -967,8 +984,10 @@ export function AdminDashboard({
                             </td>
                           );
                         })}
-                      </tr>
-                    ))}
+                            </tr>
+                          </Fragment>
+                        );
+                      })}
                   </tbody>
                 </table>
               </div>

@@ -1,5 +1,5 @@
 /**
- * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.9.3)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.9.4)
  *
  * Single Web App deployment serving THREE strictly isolated Google Spreadsheets:
  *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
@@ -281,11 +281,11 @@ var AUDIT_LOG_HEADERS = [
 var REDACTED_HASH_MARKER = '[REDACTED_HASH]';
 
 var INITIAL_DEFAULTS = [
-  ['administrator', 'bills_intake,meter_validation,tariff_computation,invoice_approval,payment_batching,account_ledger,audit_reports,admin_users'],
-  ['sub_administrator', 'bills_intake,meter_validation,tariff_computation,invoice_approval,account_ledger,audit_reports,admin_users'],
-  ['supervisor', 'bills_intake,meter_validation,tariff_computation,invoice_approval,payment_batching,account_ledger,audit_reports'],
-  ['processor', 'bills_intake,meter_validation,tariff_computation,account_ledger'],
-  ['viewer', 'account_ledger,audit_reports']
+  ['administrator', 'bills_intake,soa_directory,payment_batching,invoice_approval,online_replenishment,reports,account_ledger,legacy_cutover,audit_reports,admin_users,meter_validation,tariff_computation'],
+  ['sub_administrator', 'bills_intake,soa_directory,payment_batching,invoice_approval,online_replenishment,reports,account_ledger,legacy_cutover,audit_reports,admin_users,meter_validation,tariff_computation'],
+  ['supervisor', 'bills_intake,soa_directory,payment_batching,invoice_approval,online_replenishment,reports,account_ledger,audit_reports,meter_validation,tariff_computation'],
+  ['processor', 'bills_intake,soa_directory,payment_batching,reports,account_ledger,meter_validation,tariff_computation'],
+  ['viewer', 'soa_directory,reports,account_ledger,audit_reports']
 ];
 
 var READ_ONLY_ACTIONS = {
@@ -488,7 +488,7 @@ function doGet(e) {
       ok: true,
       data: {
         service: 'Utility Bills Processing Portal Unified Sheets Bridge',
-        version: '2.9.3',
+        version: '2.9.4',
         userDbSpreadsheetId: USER_DB_SPREADSHEET_ID,
         billingDbSpreadsheetId: BILLING_DB_SPREADSHEET_ID,
         auditLogSpreadsheetId: AUDIT_LOG_SPREADSHEET_ID,

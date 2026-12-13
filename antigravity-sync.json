@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.10.3",
+  "version": "1.10.4",
   "syncedFrom": "Antigravity",
   "lastUpdated": "2026-12-13",
-  "status": "phase_3b_admin_activity_log_prune_all_and_range_v1_10_3",
+  "status": "phase_3b_complete_12_module_rbac_enforcement_v1_10_4",
   "branding": {
     "favicon": "public/favicon.svg",
     "logoComponent": "src/components/PortalLogo.tsx",
@@ -469,6 +469,7 @@
   },
   "plannedFeaturesCount": 2,
   "completedMajorFeatures": [
+    "Complete 12-Module RBAC Registry (added soa_directory, online_replenishment, reports, legacy_cutover; marked account_ledger live) & Strict Per-Module Enforcement in App.tsx & RfpDisbursementWorkbench.tsx (v1.10.4 / Code.gs v2.9.4)",
     "Administrator-Only Activity Log Prune All & Prune Date Range (MM-DD-YYYY) with 2-Step Typed-Phrase Confirmation Guardrail (v1.10.3 / Code.gs v2.9.3)",
     "Live Migrated Badges (SOA List, Online Pay, RFP & CV), Completed (CV/OR) Indicator & 1-Click Formula-Safe Rollback to Cutover (opsRollbackPromotedMigrated) + Cutover Date Range & Exclude Sent to Sandbox filters (v1.10.2 / Code.gs v2.9.2)",
     "Migrated_Bills_2026 Archive Rename (with graceful Migrated_Bills_2025 fallback), Zero-Overlap PRF_Outbound_Feed (default Fresh 2027 Only excluding Migrated_To_Live/Closed_In_Old_DB), and Dedicated Old DB Closeout Tracker in 2026 Cutover with Old DB Row #, exact 2027 field diff pills, CSV export & Mark Closed in Old DB toggle (v1.10.1 / Code.gs v2.9.1)",
@@ -607,6 +608,8 @@
     }
   ],
   "pendingUserActions": [
+    "In Admin Console -> Role Defaults, review the 4 new module checkboxes (SOA List, Online Replenishment, Reports, 2026 Cutover) for SubAdministrator/Supervisor/Processor/Viewer and click Save Role Defaults so existing AccessLevelDefaults rows in Google Sheets include them (Administrators automatically inherit all 12).",
+    "Optional: Republish Code.gs (v2.9.4) only if you ever re-initialize AccessLevelDefaults from scratch (existing Role Defaults save works on v2.9.3 too).",
     "Post-Cutover Reminder (Later): Once all old 2026 bills are closed in POWER WATER BILLS, remove the first IMPORTRANGE from PRF Schedule!IR_RFPReq!A1 so it reads solely from Utility Bill V2027!PRF_Outbound_Feed!A:Z."
   ],
   "nextMilestones": [

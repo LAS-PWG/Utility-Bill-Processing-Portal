@@ -42,6 +42,21 @@ These non-primary-flow migration and cutover tools are intentionally kept for no
 
 ---
 
+## v1.10.4 — 2026-12-13
+
+### Improved — Complete RBAC Module Registry (12 Modules) & Strict Per-Module Access Enforcement (`Code.gs v2.9.4`)
+- **Added 4 Missing Dedicated `ModuleKey`s (`src/types/portal.ts`, `src/config/modules.ts`, `Code.gs v2.9.4`):**
+  - **`soa_directory`** (`SOA List (Directory)`)
+  - **`online_replenishment`** (`Online Replenishment (PRF)`) — independently gates the **RFP & CV → Replenishment** tab (allowing a dedicated Replenishment user without full RFP disbursement access).
+  - **`reports`** (`Reports & Account Ledgers`)
+  - **`legacy_cutover`** (`2026 Cutover & Old DB Closeout`) — restricted by default to `Administrator` & `SubAdministrator` instead of being exposed to all `Processor` users.
+- **Activated `account_ledger` (`Accounts & Billers Directory`):** Marked `availableNow: true` in `PORTAL_MODULES` with updated description reflecting `LUT_Accnts`, `LUT_AccntUsage`, `LUT_AccntStatus`, and `LUT_Billers`.
+- **Strict Per-Module Enforcement (`src/App.tsx`, `src/components/RfpDisbursementWorkbench.tsx`):**
+  - Removed permissive `||` cascading between `bills_intake`, `payment_batching`, `invoice_approval`, `soa_directory`, `reports`, and `legacy_cutover` so Admin **Role Defaults** and **per-user Added/Removed overrides** are strictly enforced.
+  - Added Administrator auto-inheritance safeguard in `computeEffectiveModules()` so Administrators never lose access to newly introduced modules before saving updated `AccessLevelDefaults`.
+
+---
+
 ## v1.10.3 — 2026-12-13
 
 ### Added — Administrator-Only Activity Log `Prune All` & `Prune Date Range` with 2-Step Confirmation (`Code.gs v2.9.3`)
