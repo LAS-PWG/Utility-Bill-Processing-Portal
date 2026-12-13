@@ -39,6 +39,7 @@ import {
   createRfpBatch,
   encodeCvOrReceipts,
   fetchBillingWorkspaceSnapshot,
+  isMigratedSoaId,
   formatPesoDisplay,
   generateManualSoaId,
   getCachedBillingSnapshot,
@@ -1787,8 +1788,16 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                               <div className="text-[11px] text-slate-600">{soa.payee || '—'}</div>
                             </td>
                             <td className="px-2.5 py-2">
-                              <div className="font-mono font-semibold text-slate-900">
-                                {soa.accountNo || '—'}
+                              <div className="inline-flex items-center gap-1.5 font-mono font-semibold text-slate-900">
+                                <span>{soa.accountNo || '—'}</span>
+                                {isMigratedSoaId(soa.soaId) && (
+                                  <span
+                                    title="Promoted from Migrated_Bills_2026"
+                                    className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-indigo-700"
+                                  >
+                                    Migrated
+                                  </span>
+                                )}
                               </div>
                               <div className="text-[10px] font-mono text-slate-500">
                                 {soa.soaId} · {soa.site || 'No Site'}
@@ -1890,8 +1899,16 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                               <div className="text-[11px] text-slate-600">{rowPayee || '—'}</div>
                             </td>
                             <td className="px-2.5 py-2">
-                              <div className="font-mono font-semibold text-slate-900">
-                                {op.accountNo || '—'}
+                              <div className="inline-flex items-center gap-1.5 font-mono font-semibold text-slate-900">
+                                <span>{op.accountNo || '—'}</span>
+                                {isMigratedSoaId(op.soaId) && (
+                                  <span
+                                    title="Promoted from Migrated_Bills_2026"
+                                    className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-indigo-700"
+                                  >
+                                    Migrated
+                                  </span>
+                                )}
                               </div>
                               <div className="text-[10px] font-mono text-slate-500">
                                 {op.soaId || `Row #${op.rowIndex}`}
@@ -2422,8 +2439,16 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                               </button>
                             </td>
                             <td className="px-3 py-2.5 whitespace-nowrap">
-                              <div className="font-mono font-bold text-slate-900">
-                                {group.rfpNo}
+                              <div className="inline-flex items-center gap-1.5 font-mono font-bold text-slate-900">
+                                <span>{group.rfpNo}</span>
+                                {group.rows.some((r) => isMigratedSoaId(r.requestId)) && (
+                                  <span
+                                    title="Contains row(s) promoted from Migrated_Bills_2026"
+                                    className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-indigo-700"
+                                  >
+                                    Migrated
+                                  </span>
+                                )}
                               </div>
                               <div className="text-[10px] font-mono text-slate-500">
                                 {formatDisplayDate(group.rfpDate) || '—'} · {group.accountCount} acct

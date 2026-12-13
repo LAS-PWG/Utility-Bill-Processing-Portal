@@ -28,6 +28,7 @@ import { ConfirmDialogState, PortalUser } from '../types/portal';
 import {
   cancelSoaRecord,
   fetchBillingWorkspaceSnapshot,
+  isMigratedSoaId,
   findDuplicatesForForm,
   formatPesoDisplay,
   getCachedBillingSnapshot,
@@ -1099,7 +1100,17 @@ export function SoaDirectoryView({
                     }`}
                   >
                     <td className="sticky left-0 z-10 bg-white px-3.5 py-2.5 font-mono font-semibold text-slate-900 shadow-[1px_0_0_0_rgba(241,245,249,1)] group-hover:bg-slate-50 whitespace-nowrap">
-                      {record.accountNo || '—'}
+                      <div className="inline-flex items-center gap-1.5">
+                        <span>{record.accountNo || '—'}</span>
+                        {isMigratedSoaId(record.soaId) && (
+                          <span
+                            title="Promoted from Migrated_Bills_2026 (rollback available in 2026 Cutover)"
+                            className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-indigo-700"
+                          >
+                            Migrated
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="px-3.5 py-2.5 text-slate-700 tabular-nums whitespace-nowrap">
                       {[record.month, record.year].filter(Boolean).join(' ') || '—'}

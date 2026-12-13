@@ -1,5 +1,5 @@
 /**
- * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.9.1)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.9.2)
  *
  * Single Web App deployment serving THREE strictly isolated Google Spreadsheets:
  *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
@@ -488,7 +488,7 @@ function doGet(e) {
       ok: true,
       data: {
         service: 'Utility Bills Processing Portal Unified Sheets Bridge',
-        version: '2.9.1',
+        version: '2.9.2',
         userDbSpreadsheetId: USER_DB_SPREADSHEET_ID,
         billingDbSpreadsheetId: BILLING_DB_SPREADSHEET_ID,
         auditLogSpreadsheetId: AUDIT_LOG_SPREADSHEET_ID,
@@ -1270,6 +1270,11 @@ function handleBillingAction_(ss, action, body) {
     case 'opsSetMigratedCloseoutStatus': {
       var closeoutRes = setMigratedCloseoutStatus_(ss, body, auditMeta);
       return jsonResponse_({ ok: true, data: closeoutRes });
+    }
+
+    case 'opsRollbackPromotedMigrated': {
+      var rollbackRes = rollbackPromotedMigrated_(ss, body, auditMeta);
+      return jsonResponse_({ ok: true, data: rollbackRes });
     }
 
     case 'opsStageAccountMigration': {
@@ -6377,6 +6382,229 @@ function setMigratedCloseoutStatus_(billingSs, body, auditMeta) {
   };
   if (warnAudit) res.auditWarning = warnAudit;
   return res;
+}
+
+/**
+ * Formula-Safe Rollback of Promoted Migrated Rows (v2.9.2):
+ * Reverses promoted MIG-* rows from live SOA, Online_Payment, RFP_Request (formula-safe),
+ * and orphaned CV_OR rows, and resets Migrated_Bills_2026!Migration Status back to "Migrated"
+ * so they can be cleanly re-processed from 2026 Cutover.
+ */
+function rollbackPromotedMigrated_(billingSs, body, auditMeta) {
+  var migSheet = findSheetCaseInsensitive_(billingSs, MIGRATED_ARCHIVE_SHEET) ||
+    findSheetCaseInsensitive_(billingSs, LEGACY_MIGRATED_ARCHIVE_ALIAS);
+  if (!migSheet) {
+    throw new Error('Sheet tab not found: ' + MIGRATED_ARCHIVE_SHEET);
+  }
+  var items = Array.isArray(body && body.items) ? body.items : [];
+  if (items.length === 0) {
+    throw new Error('No promoted rows provided for rollback.');
+  }
+
+  var soaIdSet = {};
+  var targetMigRows = {};
+  for (var i = 0; i < items.length; i++) {
+    var it = items[i] || {};
+    var rIdx = Number(it.migratedRowIndex);
+    var sid = String(it.soaId || '').trim().toLowerCase();
+    if (rIdx >= 2) targetMigRows[rIdx] = true;
+    if (sid && sid.indexOf('mig-') === 0) soaIdSet[sid] = true;
+  }
+
+  var removedCounts = { soa: 0, onlinePayment: 0, rfp: 0, cvOr: 0, migratedReset: 0 };
+
+  // Helper to delete matching rows bottom-up in non-formula operational tabs (SOA, Online_Payment)
+  function deleteMatchingByHeader_(tabName, headerNames) {
+    var sh = findSheetCaseInsensitive_(billingSs, tabName);
+    if (!sh) return 0;
+    var lr = sh.getLastRow();
+    var lc = sh.getLastColumn();
+    if (lr < 2 || lc < 1) return 0;
+    var hdrs = sh.getRange(1, 1, 1, lc).getDisplayValues()[0];
+    var colIdx = -1;
+    for (var c = 0; c < hdrs.length; c++) {
+      var h = String(hdrs[c] || '').trim().toLowerCase();
+      if (headerNames.indexOf(h) !== -1) {
+        colIdx = c;
+        break;
+      }
+    }
+    if (colIdx < 0) return 0;
+    var vals = sh.getRange(2, colIdx + 1, lr - 1, 1).getDisplayValues();
+    var rowsToDel = [];
+    for (var r = 0; r < vals.length; r++) {
+      var v = String(vals[r][0] || '').trim().toLowerCase();
+      if (v && soaIdSet[v]) {
+        rowsToDel.push(r + 2);
+      }
+    }
+    for (var d = rowsToDel.length - 1; d >= 0; d--) {
+      sh.deleteRow(rowsToDel[d]);
+    }
+    if (rowsToDel.length > 0) invalidateCachedTabPayload_(billingSs.getId(), tabName);
+    return rowsToDel.length;
+  }
+
+  removedCounts.soa = deleteMatchingByHeader_('SOA', ['soa id', 'request id']);
+  removedCounts.onlinePayment = deleteMatchingByHeader_('Online_Payment', ['soa id', 'request id']);
+
+  // Formula-safe clearing on RFP_Request (NEVER delete rows; preserve all drag-down formulas!)
+  var affectedRfpKeys = {};
+  var remainingRfpKeys = {};
+  var rfpSheet = findSheetCaseInsensitive_(billingSs, 'RFP_Request');
+  if (rfpSheet && rfpSheet.getLastRow() >= 2 && rfpSheet.getLastColumn() >= 1) {
+    var rfpLr = rfpSheet.getLastRow();
+    var rfpLc = rfpSheet.getLastColumn();
+    var rfpEffLr = findEffectiveLastDataRow_(rfpSheet, rfpLr, rfpLc);
+    var rfpHdrs = rfpSheet.getRange(1, 1, 1, rfpLc).getDisplayValues()[0];
+    var reqIdCol = -1;
+    var devCol = -1;
+    var rfpNoCol = -1;
+    for (var rc = 0; rc < rfpHdrs.length; rc++) {
+      var rh = String(rfpHdrs[rc] || '').trim().toLowerCase();
+      if (rh === 'request id' || rh === 'soa id') reqIdCol = rc;
+      if (rh === 'developer') devCol = rc;
+      if (rh === 'rfp no') rfpNoCol = rc;
+    }
+    if (reqIdCol >= 0 && rfpEffLr >= 2) {
+      var rfpRange = rfpSheet.getRange(2, 1, rfpEffLr - 1, rfpLc);
+      var rfpDisp = rfpRange.getDisplayValues();
+      var rfpFormulas = rfpRange.getFormulas();
+      var rfpRowIndexesToClear = [];
+      for (var rr = 0; rr < rfpDisp.length; rr++) {
+        var rid = String(rfpDisp[rr][reqIdCol] || '').trim().toLowerCase();
+        var rKey = (devCol >= 0 && rfpNoCol >= 0)
+          ? (String(rfpDisp[rr][devCol] || '').trim().toUpperCase() + '|' + String(rfpDisp[rr][rfpNoCol] || '').trim())
+          : '';
+        if (rid && soaIdSet[rid]) {
+          rfpRowIndexesToClear.push(rr);
+          if (rKey && rKey !== '|') affectedRfpKeys[rKey] = true;
+        } else if (rKey && rKey !== '|') {
+          remainingRfpKeys[rKey] = true;
+        }
+      }
+      for (var k = 0; k < rfpRowIndexesToClear.length; k++) {
+        var rowOffset = rfpRowIndexesToClear[k];
+        var sheetRow = rowOffset + 2;
+        var rowVals = rfpSheet.getRange(sheetRow, 1, 1, rfpLc).getValues()[0];
+        var rowForms = rfpFormulas[rowOffset];
+        for (var col = 0; col < rfpLc; col++) {
+          if (!rowForms[col]) {
+            rowVals[col] = '';
+          } else {
+            rowVals[col] = rowForms[col];
+          }
+        }
+        rfpSheet.getRange(sheetRow, 1, 1, rfpLc).setValues([rowVals]);
+        removedCounts.rfp++;
+      }
+      if (removedCounts.rfp > 0) invalidateCachedTabPayload_(billingSs.getId(), 'RFP_Request');
+    }
+  }
+
+  // Clean orphaned CV_OR rows only if no remaining RFP_Request row references that Developer|RFP No
+  var orphanRfpKeys = {};
+  var hasOrphanKeys = false;
+  for (var ak in affectedRfpKeys) {
+    if (affectedRfpKeys.hasOwnProperty(ak) && !remainingRfpKeys[ak]) {
+      orphanRfpKeys[ak] = true;
+      hasOrphanKeys = true;
+    }
+  }
+  if (hasOrphanKeys) {
+    var cvSheet = findSheetCaseInsensitive_(billingSs, 'CV_OR');
+    if (cvSheet && cvSheet.getLastRow() >= 2 && cvSheet.getLastColumn() >= 2) {
+      var cvLr = cvSheet.getLastRow();
+      var cvLc = cvSheet.getLastColumn();
+      var cvHdrs = cvSheet.getRange(1, 1, 1, cvLc).getDisplayValues()[0];
+      var cDev = -1;
+      var cRfp = -1;
+      for (var cc = 0; cc < cvHdrs.length; cc++) {
+        var ch = String(cvHdrs[cc] || '').trim().toLowerCase();
+        if (ch === 'developer') cDev = cc;
+        if (ch === 'rfp no') cRfp = cc;
+      }
+      if (cDev >= 0 && cRfp >= 0) {
+        var cvVals = cvSheet.getRange(2, 1, cvLr - 1, cvLc).getDisplayValues();
+        var cvRowsDel = [];
+        for (var cr = 0; cr < cvVals.length; cr++) {
+          var ck = String(cvVals[cr][cDev] || '').trim().toUpperCase() + '|' + String(cvVals[cr][cRfp] || '').trim();
+          if (orphanRfpKeys[ck]) cvRowsDel.push(cr + 2);
+        }
+        for (var cd = cvRowsDel.length - 1; cd >= 0; cd--) {
+          cvSheet.deleteRow(cvRowsDel[cd]);
+          removedCounts.cvOr++;
+        }
+        if (removedCounts.cvOr > 0) invalidateCachedTabPayload_(billingSs.getId(), 'CV_OR');
+      }
+    }
+  }
+
+  // Reset Migrated_Bills_2026!Migration Status -> "Migrated" and stamp Migration Notes
+  var mLr = migSheet.getLastRow();
+  var mLc = migSheet.getLastColumn();
+  if (mLr >= 2 && mLc >= 2) {
+    var mHdrs = migSheet.getRange(1, 1, 1, mLc).getDisplayValues()[0];
+    var mStatusCol = -1;
+    var mNotesCol = -1;
+    for (var mc = 0; mc < mHdrs.length; mc++) {
+      var mh = String(mHdrs[mc] || '').trim().toLowerCase();
+      if (mh === 'migration status') mStatusCol = mc + 1;
+      if (mh === 'migration notes') mNotesCol = mc + 1;
+    }
+    if (mStatusCol >= 1) {
+      var mStatusRange = migSheet.getRange(2, mStatusCol, mLr - 1, 1);
+      var mStatusVals = mStatusRange.getDisplayValues();
+      var mNotesRange = mNotesCol >= 1 ? migSheet.getRange(2, mNotesCol, mLr - 1, 1) : null;
+      var mNotesVals = mNotesRange ? mNotesRange.getDisplayValues() : null;
+      var actorName = String((auditMeta && auditMeta.actorUsername) || 'portal_user');
+      var todayIso = Utilities.formatDate(new Date(), Session.getScriptTimeZone() || 'Asia/Manila', 'yyyy-MM-dd');
+      var reasonText = String(body && body.reason ? body.reason : '').trim();
+
+      for (var mrKey in targetMigRows) {
+        if (!targetMigRows.hasOwnProperty(mrKey)) continue;
+        var mr = Number(mrKey);
+        if (mr < 2 || mr > mLr) continue;
+        var mOff = mr - 2;
+        mStatusVals[mOff][0] = 'Migrated';
+        if (mNotesVals) {
+          var prevN = String(mNotesVals[mOff][0] || '').trim();
+          var rStamp = 'Rolled back to Cutover on ' + todayIso + ' by ' + actorName +
+            (reasonText ? (' (' + reasonText + ')') : '');
+          mNotesVals[mOff][0] = prevN ? (prevN + ' | ' + rStamp) : rStamp;
+        }
+        removedCounts.migratedReset++;
+      }
+      if (removedCounts.migratedReset > 0) {
+        mStatusRange.setValues(mStatusVals);
+        if (mNotesRange && mNotesVals) mNotesRange.setValues(mNotesVals);
+        invalidateCachedTabPayload_(billingSs.getId(), MIGRATED_ARCHIVE_SHEET);
+        invalidateCachedTabPayload_(billingSs.getId(), LEGACY_MIGRATED_ARCHIVE_ALIAS);
+      }
+    }
+  }
+
+  SpreadsheetApp.flush();
+
+  var warnAudit = appendAuditLogsSafe_([
+    buildAuditEntry_({
+      auditMeta: auditMeta || {},
+      dbScope: 'billing_db',
+      sheetName: migSheet.getName(),
+      actionType: 'REVERT',
+      recordKey: 'ROLLBACK-' + removedCounts.migratedReset,
+      targetRowIndex: 2,
+      summary: 'Rolled back ' + removedCounts.migratedReset + ' promoted 2026 row(s) to Cutover (SOA: -' +
+        removedCounts.soa + ', Online_Payment: -' + removedCounts.onlinePayment + ', RFP_Request: -' +
+        removedCounts.rfp + ' [formula-safe], CV_OR: -' + removedCounts.cvOr + ').',
+      beforeObj: { count: items.length },
+      afterObj: removedCounts
+    })
+  ]);
+
+  var out = { rolledBack: true, counts: removedCounts };
+  if (warnAudit) out.auditWarning = warnAudit;
+  return out;
 }
 
 function jsonResponse_(payload) {

@@ -31,14 +31,28 @@ These non-primary-flow migration and cutover tools are intentionally kept for no
 ### Verified Live Sheet Formula (`PRF Schedule!IR_RFPReq!A1` — Active `2026-12-13`)
 - Connected live with zero `#N/A` errors; `PRF Schedule` (`1M321Iz...`) intentionally remains live & strictly read-only from the Portal because separate teammates execute online payments and tag replenishments there *(future improvement: optional Portal RBAC migration for Online Payer & Replenishment Tagger roles)*. After closing out the old 2026 DB, remove the first `IMPORTRANGE` to cut over solely to `Utility Bill V2027!PRF_Outbound_Feed!A:Z`:
   ```excel
-  =QUERY(
-    VSTACK(
+  =LET(
+    allData, VSTACK(
       IMPORTRANGE("1gXmyP3pctlwR75ry9-x3bTwpGqRNZDQ5TK_pAtenYsc", "RFP_Request!A1:Z"),
       IMPORTRANGE("1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc", "PRF_Outbound_Feed!A2:Z")
     ),
-    "where Col1 is not null", 1
+    FILTER(allData, INDEX(allData, 0, 1) <> "")
   )
   ```
+
+---
+
+## v1.10.2 — 2026-12-13
+
+### Added — Live `Migrated` Badges, `Completed (CV/OR)` Indicator & 1-Click Formula-Safe Rollback (`Code.gs v2.9.2`)
+- **Apps Script Formula-Safe Rollback (`scripts/google-apps-script/Code.gs` v2.9.2):**
+  - Added **`opsRollbackPromotedMigrated`** (`rollbackPromotedMigrated_`): cleanly reverses any promoted `MIG-*` row from live **`SOA`** and **`Online_Payment`**, **formula-safely clears** non-formula cells on **`RFP_Request`** (keeping all drag-down formulas intact), cleans orphaned **`CV_OR`** rows only if no other live RFP row references them, resets **`Migrated_Bills_2026!Migration Status`** back to **`Migrated`** (stamping `Migration Notes`), invalidates caches, and writes an `Audit_Change_Log` entry.
+- **Visual `Migrated` Badges Across Live Workbenches (`SoaDirectoryView.tsx`, `OnlinePaymentWorkbench.tsx`, `RfpDisbursementWorkbench.tsx`, `billingService.ts`):**
+  - Added `isMigratedSoaId()` (`/^MIG-/i`) and rendered a crisp indigo **`Migrated`** badge on promoted 2026 rows across **SOA List**, **Online Pay**, **Create RFP** (Regular & Online), and **CV & Releases** so migrated bills can be processed normally while staying visually distinct from fresh 2027 intake.
+- **`Completed (CV/OR)` Indicator & Fallback Rollback (`TransitoryCutoverWorkbench.tsx`):**
+  - Added **`Completed (CV/OR)`** green indicator badge & filter pill in **`2026 Cutover → Old DB Closeout`** when CV, OR, or Replenishment is completed (while preserving manual promotion & Old DB Closeout control).
+  - Added **`Rollback to Cutover`** fallback button with confirmation guardrail (explicitly warning if CV/OR is already recorded).
+  - Also includes the **`2026 Cutover`** Date Range filter (`Due Date` / `RFP Date` / `Date Submitted`, `MM-DD-YYYY`) and **`Exclude Sent to Sandbox`** toggle.
 
 ---
 

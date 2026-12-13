@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.10.1",
+  "version": "1.10.2",
   "syncedFrom": "Antigravity",
   "lastUpdated": "2026-12-13",
-  "status": "phase_3b_prf_adapter_overlap_fix_and_old_db_closeout_v1_10_1",
+  "status": "phase_3b_migrated_badges_and_formula_safe_rollback_v1_10_2",
   "branding": {
     "favicon": "public/favicon.svg",
     "logoComponent": "src/components/PortalLogo.tsx",
@@ -469,6 +469,7 @@
   },
   "plannedFeaturesCount": 2,
   "completedMajorFeatures": [
+    "Live Migrated Badges (SOA List, Online Pay, RFP & CV), Completed (CV/OR) Indicator & 1-Click Formula-Safe Rollback to Cutover (opsRollbackPromotedMigrated) + Cutover Date Range & Exclude Sent to Sandbox filters (v1.10.2 / Code.gs v2.9.2)",
     "Migrated_Bills_2026 Archive Rename (with graceful Migrated_Bills_2025 fallback), Zero-Overlap PRF_Outbound_Feed (default Fresh 2027 Only excluding Migrated_To_Live/Closed_In_Old_DB), and Dedicated Old DB Closeout Tracker in 2026 Cutover with Old DB Row #, exact 2027 field diff pills, CSV export & Mark Closed in Old DB toggle (v1.10.1 / Code.gs v2.9.1)",
     "Bidirectional Compatibility Adapter for PRF Schedule (v1.10.0 / Code.gs v2.9.0): strictly read-only inbound sync from 1M321Iz... (PRF To Pay V2, For RFP V2 principal+fees+channel+Source Fund, Liquidation V2 Date Received), PRF_Outbound_Feed (A:Z matching IR_RFPReq for IMPORTRANGE self-update), Online_Replenishment (A:Q keyed by Developer-RFPNo), Online Pay Latest Actual Attachment auto-resolver + multi-month consolidation/overrides, and RFP & CV Replenishment tab with 2-level RFP verification + independent CV vs. Replenishment + cancel unwind alerts",
     "Codebase Audit Cleanup #5-#10, Strict Password Policy Restored, 82% Admin Bundle Reduction (618 kB -> 108 kB) & Monitored Temporary Code Registry (v1.9.1 / Code.gs v2.8.6)",
@@ -486,7 +487,7 @@
     "confirmedOn": "2026-12-13",
     "intake": "Bills submitted from another web app, AI-read, recorded in SOA; manual encode of in-hand bills also supported",
     "cheque": ["RFP", "Cheque & CV creation and release", "Payment", "Receipt (OR) entry"],
-    "online": ["Portal writes fresh 2027 rows to Utility Bill V2027!PRF_Outbound_Feed", "PRF Schedule (1M321Iz..., strictly read-only from Portal) pulls via IR_RFPReq!A1 QUERY(VSTACK(...))", "Separate teammate executes online payments in PRF Schedule (PRF To Pay V2 / For RFP V2)", "Portal creates Online RFP & verifies Level 1 (Month_Year_AccountNo paid) + Level 2 (Principal+Fees vs RFP Total)", "Separate teammate tags replenishment in PRF Schedule (Liquidation V2) — often credited before CV release", "Portal pulls paid/fee/replenishment updates read-only and tracks independent CV vs. Replenishment in Online_Replenishment"],
+    "online": ["Portal writes fresh 2027 rows to Utility Bill V2027!PRF_Outbound_Feed", "PRF Schedule (1M321Iz..., strictly read-only from Portal) pulls via IR_RFPReq!A1 LET+VSTACK+FILTER (preserves mixed text & numeric Account Numbers)", "Separate teammate executes online payments in PRF Schedule (PRF To Pay V2 / For RFP V2)", "Portal creates Online RFP & verifies Level 1 (Month_Year_AccountNo paid) + Level 2 (Principal+Fees vs RFP Total)", "Separate teammate tags replenishment in PRF Schedule (Liquidation V2) — often credited before CV release", "Portal pulls paid/fee/replenishment updates read-only and tracks independent CV vs. Replenishment in Online_Replenishment"],
     "futureImprovement": "Keep PRF Schedule live while separate teammates handle online payment execution and replenishment tagging; optionally bring those roles into Portal RBAC (native Mark Paid Online + Replenishment Tagger) in the future.",
     "note": "Other modules not yet fully used; do not touch, suggestions only"
   },

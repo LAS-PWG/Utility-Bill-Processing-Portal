@@ -6731,9 +6731,14 @@ export async function syncPrfOutboundFeed(
   return { ...res, excludedMigratedCount };
 }
 
+export function isMigratedSoaId(id?: string): boolean {
+  return /^MIG-/i.test((id || '').trim());
+}
+
 export interface OldDbCloseoutItem {
   migrated: MigratedBillRecord;
   isClosedInOldDb: boolean;
+  isCompletedTransaction: boolean;
   liveSoa: SoaRecord | null;
   liveOnline: OnlinePaymentRecord | null;
   liveRfp: RfpRecord | null;
@@ -6872,9 +6877,18 @@ export function buildOldDbCloseoutRows(snapshot: BillingWorkspaceSnapshot): OldD
     else if (liveRfp?.rfpNo) liveStage = 'RFP Created';
     else if (liveOnline) liveStage = `Online (${liveOnline.status || 'Queued'})`;
 
+    const isCompletedTransaction =
+      !liveRfp?.isCancelled &&
+      Boolean(
+        liveReplenishment?.replenishmentStatus === 'Replenished' ||
+          liveCvOrs.length > 0 ||
+          liveRfp?.cvNumber
+      );
+
     return {
       migrated: m,
       isClosedInOldDb,
+      isCompletedTransaction,
       liveSoa,
       liveOnline,
       liveRfp,
@@ -6912,6 +6926,52 @@ export async function setMigratedCloseoutStatus(
       }),
     },
     60000
+  );
+  invalidateBillingSnapshotCache();
+  return res;
+}
+
+export async function rollbackPromotedMigrated(
+  dbConfig: DatabaseConfig,
+  items: Array<{ migratedRowIndex: number; soaId: string }>,
+  actor?: { username?: string; role?: string },
+  reason?: string
+): Promise<{
+  rolledBack: boolean;
+  counts: {
+    soa: number;
+    onlinePayment: number;
+    rfp: number;
+    cvOr: number;
+    migratedReset: number;
+  };
+}> {
+  if (!dbConfig.appsScriptUrl) {
+    throw new Error('Rolling back promoted migrated rows requires the deployed Apps Script URL (v2.9.2+).');
+  }
+  const res = await appsScriptPost<{
+    rolledBack: boolean;
+    counts: {
+      soa: number;
+      onlinePayment: number;
+      rfp: number;
+      cvOr: number;
+      migratedReset: number;
+    };
+  }>(
+    dbConfig.appsScriptUrl,
+    {
+      action: 'opsRollbackPromotedMigrated',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+      items,
+      reason: reason || '',
+      auditMeta: buildAuditMeta({
+        actorUsername: actor?.username || 'user',
+        actorRole: actor?.role || '',
+        moduleSource: '2026 Cutover · Rollback Promotion',
+      }),
+    },
+    90000
   );
   invalidateBillingSnapshotCache();
   return res;

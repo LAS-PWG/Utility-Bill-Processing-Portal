@@ -37,6 +37,7 @@ import {
   appendOnlinePaymentRecords,
   buildDuplicateKey,
   fetchBillingWorkspaceSnapshot,
+  isMigratedSoaId,
   fetchPrfInboundBridge,
   formatPesoDisplay,
   getCachedBillingSnapshot,
@@ -1785,6 +1786,14 @@ export function OnlinePaymentWorkbench({
                               {isFirstAccountCol ? (
                                 <div className="flex items-center gap-1.5">
                                   <span>{rawVal || '—'}</span>
+                                  {isMigratedSoaId(row.soaId) && (
+                                    <span
+                                      title="Promoted from Migrated_Bills_2026 (rollback available in 2026 Cutover)"
+                                      className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-indigo-700"
+                                    >
+                                      Migrated
+                                    </span>
+                                  )}
                                   {hasAnyOverride && (
                                     <span
                                       title={`Overridden from SOA (Due: ${formatDisplayDate(origSoa?.dueDate) || '—'}, Total: ${formatPesoDisplay(origSoa?.totalDue)})`}

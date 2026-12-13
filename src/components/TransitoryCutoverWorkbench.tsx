@@ -11,6 +11,7 @@ import {
   Layers,
   Loader2,
   RefreshCw,
+  RotateCcw,
   Search,
   Send,
   Trash2,
@@ -25,6 +26,7 @@ import {
   OldDbCloseoutItem,
   parseSheetDateToIso,
   promoteTransitoryToLive,
+  rollbackPromotedMigrated,
   setMigratedCloseoutStatus,
   stageTransitorySandbox,
 } from '../services/billingService';
@@ -102,7 +104,7 @@ export function TransitoryCutoverWorkbench({
   const [rfpMissingFilter, setRfpMissingFilter] = useState<RfpMissingSubFilter>('all');
   const [groupRfpMode, setGroupRfpMode] = useState(true);
   const [prfOnlineStatus, setPrfOnlineStatus] = useState<'Paid' | 'Pending'>('Paid');
-  const [closeoutFilter, setCloseoutFilter] = useState<'pending' | 'changed' | 'closed' | 'all'>('pending');
+  const [closeoutFilter, setCloseoutFilter] = useState<'pending' | 'changed' | 'completed' | 'closed' | 'all'>('pending');
   const [closeoutSearch, setCloseoutSearch] = useState('');
   const [updatingCloseoutRow, setUpdatingCloseoutRow] = useState<number | null>(null);
 
@@ -128,13 +130,15 @@ export function TransitoryCutoverWorkbench({
   const closeoutCounts = useMemo(() => {
     let pending = 0;
     let changed = 0;
+    let completed = 0;
     let closed = 0;
     for (const item of closeoutRows) {
       if (item.isClosedInOldDb) closed++;
       else pending++;
       if (item.hasNewChanges && !item.isClosedInOldDb) changed++;
+      if (item.isCompletedTransaction && !item.isClosedInOldDb) completed++;
     }
-    return { total: closeoutRows.length, pending, changed, closed };
+    return { total: closeoutRows.length, pending, changed, completed, closed };
   }, [closeoutRows]);
 
   const filteredCloseoutRows = useMemo(() => {
@@ -142,6 +146,7 @@ export function TransitoryCutoverWorkbench({
     return closeoutRows.filter((item) => {
       if (closeoutFilter === 'pending' && item.isClosedInOldDb) return false;
       if (closeoutFilter === 'changed' && (!item.hasNewChanges || item.isClosedInOldDb)) return false;
+      if (closeoutFilter === 'completed' && (!item.isCompletedTransaction || item.isClosedInOldDb)) return false;
       if (closeoutFilter === 'closed' && !item.isClosedInOldDb) return false;
       if (!q) return true;
       const m = item.migrated;
@@ -193,6 +198,51 @@ export function TransitoryCutoverWorkbench({
     } finally {
       setUpdatingCloseoutRow(null);
     }
+  };
+
+  const handleRequestRollbackPromoted = (item: OldDbCloseoutItem) => {
+    const m = item.migrated;
+    const soaMatch = (m.migrationNotes || '').match(/SOA\s+([A-Z0-9_-]+)/i);
+    const resolvedSoaId = item.liveSoa?.soaId || (soaMatch && soaMatch[1]) || `MIG-2026-R${m.rowIndex}`;
+    const hasCompletedWarning = item.isCompletedTransaction;
+
+    onRequestConfirm({
+      title: hasCompletedWarning
+        ? `Rollback Completed Row #${m.legacyRow || m.rowIndex}?`
+        : `Rollback Promoted Row #${m.legacyRow || m.rowIndex} to Cutover`,
+      description: hasCompletedWarning
+        ? `WARNING: This migrated row already has completed disbursement data (${item.liveStage}). Rolling back will remove ${resolvedSoaId} from live SOA / Online_Payment, formula-safely clear its RFP_Request row (and orphaned CV_OR rows), and reset Migrated_Bills_2026 back to "Migrated".`
+        : `Reverses promotion of ${resolvedSoaId} (${m.accountNo} · ${m.month} ${m.year}): removes it from live SOA / Online_Payment, formula-safely clears any RFP_Request row, and returns it to 2026 Cutover ("Migrated") for clean re-processing.`,
+      tone: 'danger',
+      confirmLabel: 'Rollback to Cutover',
+      details: [
+        `Old DB Row: #${m.legacyRow || '—'} · Migrated_Bills_2026 Row #${m.rowIndex}`,
+        `Live SOA ID: ${resolvedSoaId} · Current Stage: ${item.liveStage}`,
+        'RFP_Request Formulas: 100% preserved (non-formula cells cleared only)',
+      ],
+      onConfirm: async () => {
+        setUpdatingCloseoutRow(m.rowIndex);
+        setErrorMsg(null);
+        try {
+          const res = await rollbackPromotedMigrated(
+            dbConfig,
+            [{ migratedRowIndex: m.rowIndex, soaId: resolvedSoaId }],
+            { username: currentUser.username, role: currentUser.accessLevel },
+            `User rollback from ${item.liveStage}`
+          );
+          setStatusBanner({
+            tone: 'info',
+            title: `Rolled back Old DB Row #${m.legacyRow || m.rowIndex} to 2026 Cutover`,
+            detail: `Removed SOA: ${res.counts.soa}, Online_Payment: ${res.counts.onlinePayment}, RFP_Request: ${res.counts.rfp} (formula-safe), CV_OR: ${res.counts.cvOr}. Row is back in open Cutover buckets.`,
+          });
+          await loadWorkspaceAndSandbox(true);
+        } catch (err) {
+          setErrorMsg(err instanceof Error ? err.message : 'Failed to roll back promoted row.');
+        } finally {
+          setUpdatingCloseoutRow(null);
+        }
+      },
+    });
   };
 
   const handleExportCloseoutCsv = () => {
@@ -1363,6 +1413,7 @@ export function TransitoryCutoverWorkbench({
                 {(
                   [
                     ['pending', `Pending Old DB Update (${closeoutCounts.pending})`],
+                    ['completed', `Completed CV/OR (${closeoutCounts.completed})`],
                     ['changed', `Has New 2027 Changes (${closeoutCounts.changed})`],
                     ['closed', `Closed in Old DB (${closeoutCounts.closed})`],
                     ['all', `All Promoted (${closeoutCounts.total})`],
@@ -1451,13 +1502,24 @@ export function TransitoryCutoverWorkbench({
                                 className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${
                                   item.liveStage === 'RFP Cancelled'
                                     ? 'bg-red-100 text-red-700'
-                                    : item.hasNewChanges
-                                      ? 'bg-amber-100 text-amber-800'
-                                      : 'bg-slate-100 text-slate-700'
+                                    : item.isCompletedTransaction
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : item.hasNewChanges
+                                        ? 'bg-amber-100 text-amber-800'
+                                        : 'bg-slate-100 text-slate-700'
                                 }`}
                               >
                                 {item.liveStage}
                               </span>
+                              {item.isCompletedTransaction && (
+                                <span
+                                  title="CV / OR / Replenishment completed — clean indicator ready for Old DB Closeout"
+                                  className="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800"
+                                >
+                                  <CheckCircle2 className="h-3 w-3" />
+                                  Completed (CV/OR)
+                                </span>
+                              )}
                             </div>
                             {item.changedFields.length > 0 ? (
                               <div className="mt-1.5 flex flex-wrap gap-1">
@@ -1495,15 +1557,29 @@ export function TransitoryCutoverWorkbench({
                                 )}
                               </div>
                             ) : (
-                              <button
-                                type="button"
-                                disabled={!canMutate || isSaving}
-                                onClick={() => void handleToggleCloseoutStatus(item)}
-                                className="inline-flex items-center gap-1 rounded-md bg-emerald-700 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
-                              >
-                                <CheckCircle2 className="h-3.5 w-3.5" />
-                                {isSaving ? 'Saving…' : 'Mark Closed in Old DB'}
-                              </button>
+                              <div className="inline-flex flex-col items-end gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={!canMutate || isSaving}
+                                  onClick={() => void handleToggleCloseoutStatus(item)}
+                                  className="inline-flex items-center gap-1 rounded-md bg-emerald-700 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                                >
+                                  <CheckCircle2 className="h-3.5 w-3.5" />
+                                  {isSaving ? 'Saving…' : 'Mark Closed in Old DB'}
+                                </button>
+                                {canMutate && (
+                                  <button
+                                    type="button"
+                                    disabled={isSaving}
+                                    onClick={() => handleRequestRollbackPromoted(item)}
+                                    title="Fallback: remove this MIG-* row from live tables (formula-safe) and return it to 2026 Cutover"
+                                    className="inline-flex items-center gap-1 rounded border border-red-200 bg-red-50 px-2 py-0.5 text-[10px] font-medium text-red-700 hover:bg-red-100 disabled:opacity-50"
+                                  >
+                                    <RotateCcw className="h-3 w-3" />
+                                    Rollback to Cutover
+                                  </button>
+                                )}
+                              </div>
                             )}
                           </td>
                         </tr>
