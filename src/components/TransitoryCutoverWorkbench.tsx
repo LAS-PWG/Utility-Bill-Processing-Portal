@@ -23,10 +23,12 @@ import {
   fetchBillingWorkspaceSnapshot,
   fetchTransitorySandbox,
   OldDbCloseoutItem,
+  parseSheetDateToIso,
   promoteTransitoryToLive,
   setMigratedCloseoutStatus,
   stageTransitorySandbox,
 } from '../services/billingService';
+import { NumericDateInput } from './NumericDateInput';
 import { DatabaseConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID } from '../services/sheetsDatabase';
 import {
   BillingWorkspaceSnapshot,
@@ -109,6 +111,10 @@ export function TransitoryCutoverWorkbench({
   const [developerFilter, setDeveloperFilter] = useState('all');
   const [billerFilter, setBillerFilter] = useState('all');
   const [monthFilter, setMonthFilter] = useState('all');
+  const [excludeStagedInSandbox, setExcludeStagedInSandbox] = useState(false);
+  const [dateFilterField, setDateFilterField] = useState<'dueDate' | 'rfpDate' | 'dateSubmitted'>('dueDate');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
   const [page, setPage] = useState(1);
 
   // Selected migrated rowIndex values (1-based row in Migrated_Bills_2026)
@@ -307,7 +313,19 @@ export function TransitoryCutoverWorkbench({
   // Reset pagination when filters/tabs change
   useEffect(() => {
     setPage(1);
-  }, [activeTab, searchQuery, developerFilter, billerFilter, monthFilter, rfpMissingFilter, groupRfpMode]);
+  }, [
+    activeTab,
+    searchQuery,
+    developerFilter,
+    billerFilter,
+    monthFilter,
+    excludeStagedInSandbox,
+    dateFilterField,
+    dateFrom,
+    dateTo,
+    rfpMissingFilter,
+    groupRfpMode,
+  ]);
 
   const classifiedAll = useMemo(
     () => classifyMigratedForCutover(snapshot?.migratedAll || []),
@@ -387,13 +405,31 @@ export function TransitoryCutoverWorkbench({
     };
   }, [currentBucketItems]);
 
+  const stagedInCurrentBucketCount = useMemo(
+    () => currentBucketItems.filter((it) => stagedMigRowSet.has(it.record.rowIndex)).length,
+    [currentBucketItems, stagedMigRowSet]
+  );
+
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return currentBucketItems.filter((it) => {
       const r = it.record;
+      if (excludeStagedInSandbox && stagedMigRowSet.has(r.rowIndex)) return false;
       if (developerFilter !== 'all' && r.developer !== developerFilter) return false;
       if (billerFilter !== 'all' && r.biller !== billerFilter) return false;
       if (monthFilter !== 'all' && r.month !== monthFilter) return false;
+      if (dateFrom || dateTo) {
+        const rawDate =
+          dateFilterField === 'rfpDate'
+            ? r.rfpDate
+            : dateFilterField === 'dateSubmitted'
+              ? r.dateSubmitted
+              : r.dueDate;
+        const isoDate = parseSheetDateToIso(rawDate || '');
+        if (!isoDate) return false;
+        if (dateFrom && isoDate < dateFrom) return false;
+        if (dateTo && isoDate > dateTo) return false;
+      }
       if (activeTab === 'rfp_no_cv_or') {
         if (rfpMissingFilter === 'both' && !(it.missingCv && it.missingOr)) return false;
         if (rfpMissingFilter === 'missing_or_only' && !(it.hasCv && it.missingOr)) return false;
@@ -423,9 +459,14 @@ export function TransitoryCutoverWorkbench({
     });
   }, [
     currentBucketItems,
+    excludeStagedInSandbox,
+    stagedMigRowSet,
     developerFilter,
     billerFilter,
     monthFilter,
+    dateFilterField,
+    dateFrom,
+    dateTo,
     activeTab,
     rfpMissingFilter,
     searchQuery,
@@ -1558,6 +1599,73 @@ export function TransitoryCutoverWorkbench({
                     </button>
                   </>
                 )}
+              </div>
+
+              {/* Date Range & Exclude-Staged Filter Strip */}
+              <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-slate-200/70 pt-2.5">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-medium text-slate-600 whitespace-nowrap">Date Filter:</span>
+                  <select
+                    aria-label="Date filter field"
+                    value={dateFilterField}
+                    onChange={(e) =>
+                      setDateFilterField(e.target.value as 'dueDate' | 'rfpDate' | 'dateSubmitted')
+                    }
+                    className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800"
+                  >
+                    <option value="dueDate">Due Date</option>
+                    <option value="rfpDate">RFP Date</option>
+                    <option value="dateSubmitted">Date Submitted</option>
+                  </select>
+                  <div className="w-32">
+                    <NumericDateInput
+                      value={dateFrom}
+                      onChange={setDateFrom}
+                      placeholder="From MM-DD-YYYY"
+                      aria-label="Filter date from"
+                      className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
+                    />
+                  </div>
+                  <span className="text-slate-400">to</span>
+                  <div className="w-32">
+                    <NumericDateInput
+                      value={dateTo}
+                      onChange={setDateTo}
+                      placeholder="To MM-DD-YYYY"
+                      aria-label="Filter date to"
+                      className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
+                    />
+                  </div>
+                  {(dateFrom || dateTo) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDateFrom('');
+                        setDateTo('');
+                      }}
+                      className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100"
+                    >
+                      Clear Dates
+                    </button>
+                  )}
+                </div>
+
+                <label className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 cursor-pointer select-none hover:bg-slate-50">
+                  <input
+                    type="checkbox"
+                    checked={excludeStagedInSandbox}
+                    onChange={(e) => setExcludeStagedInSandbox(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+                  />
+                  <span>
+                    Exclude Sent to Sandbox
+                    {stagedInCurrentBucketCount > 0 && (
+                      <span className="ml-1 font-mono text-[11px] text-blue-700">
+                        ({stagedInCurrentBucketCount})
+                      </span>
+                    )}
+                  </span>
+                </label>
               </div>
 
               {/* Batch Action Strip (for slow controlled integration) */}
