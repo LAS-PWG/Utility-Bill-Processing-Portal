@@ -61,6 +61,7 @@ import {
   WipeableTestTab,
   isAdvancePaymentType,
   isCancelledSoaType,
+  isNonBillConnectedSoaType,
 } from '../types/billing';
 import { buildAuditMeta } from './auditLogService';
 import { emitBillingSnapshotUpdate } from '../utils/snapshotBus';
@@ -5228,14 +5229,14 @@ export function buildAccountHistoricalLedger(
       id: `mig-${mig.rowIndex}`,
       source: 'Migrated_Bills_2026',
       year: mig.year || '2026',
-      month: mig.month || 'â€”',
+      month: mig.month || '—',
       sortKey: yr * 100 + mo,
-      periodLabel: `${mig.month || 'â€”'} ${mig.year || ''}`.trim(),
+      periodLabel: `${mig.month || '—'} ${mig.year || ''}`.trim(),
       cycleFrom: mig.dateFrom || '',
       cycleTo: mig.dateTo || '',
       dueDate: mig.dueDate || '',
       siteSubDate: mig.dateSubmitted || '',
-      consumption: mig.consumption || 'â€”',
+      consumption: mig.consumption || '—',
       amount: migAmount,
       currentCharge: migAmount,
       arrearAmount: '',
@@ -5243,9 +5244,9 @@ export function buildAccountHistoricalLedger(
       advanceDeposit: migTreatment.advanceDepositAmount,
       advanceApplied: migTreatment.advanceApplied,
       creditRemaining: migTreatment.creditRemaining,
-      rfpNo: mig.rfpNo || 'â€”',
+      rfpNo: mig.rfpNo || '—',
       rfpDate: mig.rfpDate || '',
-      cvNo: mig.cvNo || 'â€”',
+      cvNo: mig.cvNo || '—',
       cvDate: mig.cvDate || '',
       cvReceivedDate: mig.cvReceivedDate || '',
       paymentDate: mig.paymentDate || '',
@@ -5289,12 +5290,12 @@ export function buildAccountHistoricalLedger(
       year: soa.year,
       month: soa.month,
       sortKey: yr * 100 + mo,
-      periodLabel: `${soa.month || 'â€”'} ${soa.year || ''}`.trim(),
+      periodLabel: `${soa.month || '—'} ${soa.year || ''}`.trim(),
       cycleFrom: soa.from,
       cycleTo: soa.to,
       dueDate: soa.dueDate || '',
       siteSubDate: soa.dateSubmitted || '',
-      consumption: soa.consumption || 'â€”',
+      consumption: soa.consumption || '—',
       amount: soa.totalDue !== '' ? soa.totalDue : soa.currentDue,
       currentCharge: soa.currentDue,
       arrearAmount: soa.arrear,
@@ -5302,9 +5303,9 @@ export function buildAccountHistoricalLedger(
       advanceDeposit: soa.advanceDepositAmount,
       advanceApplied: soa.advanceApplied,
       creditRemaining: soa.creditRemaining,
-      rfpNo: soa.matchedRfpRef || 'â€”',
+      rfpNo: soa.matchedRfpRef || '—',
       rfpDate: '',
-      cvNo: soa.matchedCvNo || 'â€”',
+      cvNo: soa.matchedCvNo || '—',
       cvDate: '',
       paymentDate: '',
       orSummary: '',
@@ -5392,12 +5393,12 @@ export function buildAccountHistoricalLedger(
       year: rfp.year,
       month: rfp.month,
       sortKey: yr * 100 + mo,
-      periodLabel: `${rfp.month || 'â€”'} ${rfp.year || ''}`.trim(),
+      periodLabel: `${rfp.month || '—'} ${rfp.year || ''}`.trim(),
       cycleFrom: rfp.dateFrom || matchedSoa?.from || '',
       cycleTo: rfp.dateTo || matchedSoa?.to || '',
       dueDate: rfp.dueDate || matchedSoa?.dueDate || '',
       siteSubDate: rfp.submitted || matchedSoa?.dateSubmitted || '',
-      consumption: rfp.consumption || matchedSoa?.consumption || 'â€”',
+      consumption: rfp.consumption || matchedSoa?.consumption || '—',
       amount: effectiveAmount,
       currentCharge: matchedSoa?.currentDue || effectiveAmount,
       arrearAmount: matchedSoa?.arrear || '',
@@ -5405,9 +5406,9 @@ export function buildAccountHistoricalLedger(
       advanceDeposit: rfpTreatment.advanceDepositAmount,
       advanceApplied: rfpTreatment.advanceApplied,
       creditRemaining: rfpTreatment.creditRemaining,
-      rfpNo: rfp.rfpNo || 'â€”',
+      rfpNo: rfp.rfpNo || '—',
       rfpDate: rfp.rfpDate || '',
-      cvNo: rfp.cvNumber || 'â€”',
+      cvNo: rfp.cvNumber || '—',
       cvDate: rfp.cvDate || '',
       paymentDate: rfp.isCancelled ? '' : resolvedPaymentDate,
       orSummary: rfp.isCancelled ? '' : orSummary,
@@ -5448,19 +5449,29 @@ export function buildAccountHistoricalLedger(
     });
   }
 
-  // 4. Sort chronologically (Advance Deposits before same-month Bills) and compute running Advance Balance
+  // 4. Sort chronologically (Advance Deposits -> Regular Bills -> Non-Bill SOAs) and compute running Advance Balance
   const sorted = Array.from(rowsByPeriodKey.values()).sort((a, b) => {
     if (a.sortKey !== b.sortKey) return a.sortKey - b.sortKey;
-    const rankA = a.billingTreatment === 'advance_deposit' ? 0 : 1;
-    const rankB = b.billingTreatment === 'advance_deposit' ? 0 : 1;
+    const rankA =
+      a.billingTreatment === 'advance_deposit'
+        ? 0
+        : isNonBillConnectedSoaType(a.transactionType)
+        ? 2
+        : 1;
+    const rankB =
+      b.billingTreatment === 'advance_deposit'
+        ? 0
+        : isNonBillConnectedSoaType(b.transactionType)
+        ? 2
+        : 1;
     if (rankA !== rankB) return rankA - rankB;
     return a.id.localeCompare(b.id);
   });
 
   let runningBalance = 0;
   for (const row of sorted) {
-    if (row.isCancelled) {
-      row.runningAdvanceBalance = runningBalance;
+    if (row.isCancelled || isNonBillConnectedSoaType(row.transactionType)) {
+      row.runningAdvanceBalance = Number(runningBalance.toFixed(2));
       continue;
     }
     const treatment = row.billingTreatment || 'standard';

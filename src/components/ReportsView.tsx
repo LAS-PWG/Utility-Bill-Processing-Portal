@@ -16,6 +16,7 @@ import {
   BillingWorkspaceSnapshot,
   CvOrRecord,
   SOA_MONTH_OPTIONS,
+  isNonBillConnectedSoaType,
 } from '../types/billing';
 import { ArchiveManifestEntry, ArchivedBillRecord } from '../types/archive';
 import { PortalUser } from '../types/portal';
@@ -675,7 +676,18 @@ export function ReportsView({
     return fullAccountLedger.filter((r) => r.year === selectedYear);
   }, [fullAccountLedger, selectedYear]);
 
-  // Build 12-month display rows (exact Jan-Dec RFP attachment format when a single year is selected)
+  // Separate regular monthly Utility Bills / Advances from Non-Bill SOA entries (Fees, Surcharges, Penalties, etc.)
+  const billScopedRows = useMemo(
+    () => scopedLedgerRows.filter((r) => !isNonBillConnectedSoaType(r.transactionType)),
+    [scopedLedgerRows]
+  );
+
+  const nonBillScopedRows = useMemo(
+    () => scopedLedgerRows.filter((r) => isNonBillConnectedSoaType(r.transactionType)),
+    [scopedLedgerRows]
+  );
+
+  // Build 12-month display rows (exact Jan-Dec RFP attachment format for regular Utility Bills / Advances when a single year is selected)
   const displayRows = useMemo<
     Array<{
       rowKey: string;
@@ -685,7 +697,7 @@ export function ReportsView({
     }>
   >(() => {
     if (selectedYear === 'ALL') {
-      return scopedLedgerRows.map((entry) => ({
+      return billScopedRows.map((entry) => ({
         rowKey: entry.id,
         monthLabel: entry.month || '—',
         yearLabel: entry.year || '—',
@@ -701,7 +713,7 @@ export function ReportsView({
     }> = [];
 
     for (const monthName of SOA_MONTH_OPTIONS) {
-      const matches = scopedLedgerRows.filter(
+      const matches = billScopedRows.filter(
         (r) => (r.month || '').trim().toLowerCase() === monthName.toLowerCase()
       );
       if (matches.length === 0) {
@@ -725,7 +737,7 @@ export function ReportsView({
 
     // Append any rows with non-standard/blank month so nothing is ever hidden
     const knownMonths = new Set<string>(SOA_MONTH_OPTIONS.map((m) => m.toLowerCase()));
-    const extras = scopedLedgerRows.filter(
+    const extras = billScopedRows.filter(
       (r) => !knownMonths.has((r.month || '').trim().toLowerCase())
     );
     for (const entry of extras) {
@@ -738,32 +750,41 @@ export function ReportsView({
     }
 
     return rows;
-  }, [scopedLedgerRows, selectedYear]);
+  }, [billScopedRows, selectedYear]);
 
-  // Account-wide and period-scoped advance / credit summary
+  // Account-wide and period-scoped advance / credit summary (utility bills & advance deposits only)
   const accountAdvanceSummary = useMemo(
-    () => computeAccountAdvanceSummary(fullAccountLedger),
+    () =>
+      computeAccountAdvanceSummary(
+        fullAccountLedger.filter((r) => !isNonBillConnectedSoaType(r.transactionType))
+      ),
     [fullAccountLedger]
   );
 
   const scopedAdvanceSummary = useMemo(
-    () => computeAccountAdvanceSummary(scopedLedgerRows),
-    [scopedLedgerRows]
+    () => computeAccountAdvanceSummary(billScopedRows),
+    [billScopedRows]
   );
 
-  // Compute summary totals matching the RFP attachment ledger footer
+  // Compute summary totals matching the RFP attachment ledger footer (separating Regular Bills vs Non-Bill SOAs)
   const ledgerTotals = useMemo(() => {
     let totalRequested = 0;
     let totalPaid = 0;
     let totalBillAmount = 0;
+    let totalNonBillAmount = 0;
     let totalConsumption = 0;
     let lastSub = selectedAccount?.lastSubmission || '';
 
     for (const e of scopedLedgerRows) {
       if (e.isCancelled) continue;
       const amt = parseMoneyNumber(e.amount) ?? 0;
-      totalBillAmount += amt;
-      totalConsumption += parseNumericConsumption(e.consumption);
+      const isNonBill = isNonBillConnectedSoaType(e.transactionType);
+      if (isNonBill) {
+        totalNonBillAmount += amt;
+      } else {
+        totalBillAmount += amt;
+        totalConsumption += parseNumericConsumption(e.consumption);
+      }
       const stLow = (e.status || '').toLowerCase();
       const hasRfp = Boolean(e.rfpNo && e.rfpNo !== '—');
       if (hasRfp || stLow.includes('rfp') || stLow.includes('request')) {
@@ -777,10 +798,14 @@ export function ReportsView({
       }
     }
 
+    const totalCombinedAmount = totalBillAmount + totalNonBillAmount;
+
     return {
       totalRequested,
       totalPaid,
       totalBillAmount,
+      totalNonBillAmount,
+      totalCombinedAmount,
       totalConsumption,
       lastSubmission: lastSub,
       totalAdvanceDeposited: scopedAdvanceSummary.totalAdvanceDeposited,
@@ -866,6 +891,7 @@ export function ReportsView({
       'Used For',
       'Month',
       'Year',
+      'Ledger Section',
       'Transaction Type',
       'SOA ID',
       'From',
@@ -895,9 +921,12 @@ export function ReportsView({
       'Source Tab',
     ];
 
-    const csvRows = [headers.map(escapeCsvCell).join(',')];
-    for (const row of displayRows) {
-      const e = row.entry;
+    const buildCsvRow = (
+      monthLabel: string,
+      yearLabel: string,
+      sectionLabel: string,
+      e: AccountLedgerRow | null
+    ) => {
       const payMeta = e ? formatPayTypeDetail(e) : { primary: '', secondary: '' };
       const orDetails = e?.orReceipts?.length
         ? e.orReceipts
@@ -914,48 +943,62 @@ export function ReportsView({
             .join(' | ')
         : e?.orSummary || '';
 
+      return [
+        selectedAccount.accountNo,
+        resolveDeveloperDisplayName(selectedAccount.developer),
+        selectedAccount.biller || '',
+        selectedAccount.site || '',
+        selectedAccount.categoryInfo.category,
+        selectedAccount.categoryInfo.smeType,
+        selectedAccount.categoryInfo.serviceRate,
+        selectedAccount.categoryInfo.usedFor,
+        monthLabel,
+        yearLabel,
+        sectionLabel,
+        e?.transactionType || '',
+        e?.soaId || '',
+        e?.cycleFrom || '',
+        e?.cycleTo || '',
+        e?.dueDate || '',
+        e?.siteSubDate || '',
+        e && e.consumption !== '—' ? e.consumption : '',
+        e?.currentCharge || '',
+        e?.arrearAmount || '',
+        e?.amount || '',
+        e?.billingTreatment || '',
+        e && (e.advanceDeposit ?? 0) > 0 ? (e.advanceDeposit ?? 0).toFixed(2) : '',
+        e && (e.advanceApplied ?? 0) > 0 ? (e.advanceApplied ?? 0).toFixed(2) : '',
+        e ? (e.runningAdvanceBalance ?? 0).toFixed(2) : '',
+        e && e.rfpNo !== '—' ? e.rfpNo : '',
+        e?.rfpDate || '',
+        e?.rfpCategory || '',
+        payMeta.primary,
+        payMeta.secondary,
+        e && e.cvNo !== '—' ? e.cvNo : '',
+        e?.cvDate || '',
+        e?.cvReceivedDate || '',
+        e?.paymentDate || '',
+        orDetails,
+        e?.onlinePaymentStatus || '',
+        e ? normalizeLedgerStatusLabel(e.status) : '',
+        e?.source || '',
+      ]
+        .map(escapeCsvCell)
+        .join(',');
+    };
+
+    const csvRows = [headers.map(escapeCsvCell).join(',')];
+    for (const row of displayRows) {
+      csvRows.push(buildCsvRow(row.monthLabel, row.yearLabel, 'Utility Bill', row.entry));
+    }
+    for (const nb of nonBillScopedRows) {
       csvRows.push(
-        [
-          selectedAccount.accountNo,
-          resolveDeveloperDisplayName(selectedAccount.developer),
-          selectedAccount.biller || '',
-          selectedAccount.site || '',
-          selectedAccount.categoryInfo.category,
-          selectedAccount.categoryInfo.smeType,
-          selectedAccount.categoryInfo.serviceRate,
-          selectedAccount.categoryInfo.usedFor,
-          row.monthLabel,
-          row.yearLabel,
-          e?.transactionType || '',
-          e?.soaId || '',
-          e?.cycleFrom || '',
-          e?.cycleTo || '',
-          e?.dueDate || '',
-          e?.siteSubDate || '',
-          e && e.consumption !== '—' ? e.consumption : '',
-          e?.currentCharge || '',
-          e?.arrearAmount || '',
-          e?.amount || '',
-          e?.billingTreatment || '',
-          e && (e.advanceDeposit ?? 0) > 0 ? (e.advanceDeposit ?? 0).toFixed(2) : '',
-          e && (e.advanceApplied ?? 0) > 0 ? (e.advanceApplied ?? 0).toFixed(2) : '',
-          e ? (e.runningAdvanceBalance ?? 0).toFixed(2) : '',
-          e && e.rfpNo !== '—' ? e.rfpNo : '',
-          e?.rfpDate || '',
-          e?.rfpCategory || '',
-          payMeta.primary,
-          payMeta.secondary,
-          e && e.cvNo !== '—' ? e.cvNo : '',
-          e?.cvDate || '',
-          e?.cvReceivedDate || '',
-          e?.paymentDate || '',
-          orDetails,
-          e?.onlinePaymentStatus || '',
-          e ? normalizeLedgerStatusLabel(e.status) : '',
-          e?.source || '',
-        ]
-          .map(escapeCsvCell)
-          .join(',')
+        buildCsvRow(
+          nb.month || '—',
+          nb.year || (selectedYear === 'ALL' ? '—' : selectedYear),
+          'Non-Bill SOA',
+          nb
+        )
       );
     }
 
@@ -1837,6 +1880,260 @@ export function ReportsView({
                     </table>
                   </div>
 
+                  {/* SEPARATED NON-BILL SOA ENTRIES (FEES, SURCHARGES, PENALTIES & OTHER CHARGES) */}
+                  {nonBillScopedRows.length > 0 && (
+                    <div className="border border-neutral-300 bg-white">
+                      <div className="bg-neutral-100 border-b border-neutral-300 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <h3 className="text-[11px] font-bold uppercase tracking-wide text-neutral-900">
+                            Non-Bill SOA Entries (Fees, Surcharges &amp; Other Charges)
+                          </h3>
+                          <span className="border border-neutral-400 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-neutral-700 tabular-nums">
+                            {nonBillScopedRows.length}{' '}
+                            {nonBillScopedRows.length === 1 ? 'entry' : 'entries'}
+                          </span>
+                        </div>
+                        <span className="text-[11px] font-bold text-neutral-900 tabular-nums font-mono">
+                          Subtotal: {formatPeso(ledgerTotals.totalNonBillAmount, true)}
+                        </span>
+                      </div>
+
+                      <div className="overflow-x-auto">
+                        <table className="w-full border-collapse text-[10.5px]">
+                          <thead>
+                            <tr className="bg-neutral-700 text-white font-semibold">
+                              <th className="border border-neutral-600 py-1 px-1.5 text-left">
+                                Month
+                              </th>
+                              <th className="border border-neutral-600 py-1 px-1 text-center">
+                                Year
+                              </th>
+                              <th className="border border-neutral-600 py-1 px-1.5 text-left">
+                                Type
+                              </th>
+                              <th className="border border-neutral-600 py-1 px-1.5 text-left">
+                                SOA ID
+                              </th>
+                              <th className="border border-neutral-600 py-1 px-1 text-center">
+                                Due Date
+                              </th>
+                              <th className="border border-neutral-600 py-1 px-1 text-center">
+                                Site Sub Date
+                              </th>
+                              <th className="border border-neutral-600 py-1 px-1.5 text-right">
+                                Amount
+                              </th>
+                              <th className="border border-neutral-600 py-1 px-1.5 text-left">
+                                RFP No &amp; Date
+                              </th>
+                              <th className="border border-neutral-600 py-1 px-1.5 text-left">
+                                Pay Type / E-Banking
+                              </th>
+                              <th className="border border-neutral-600 py-1 px-1.5 text-left">
+                                CV No
+                              </th>
+                              <th className="border border-neutral-600 py-1 px-1.5 text-left">
+                                CV Date / Rcvd
+                              </th>
+                              <th className="border border-neutral-600 py-1 px-1 text-center">
+                                Payment Date
+                              </th>
+                              <th className="border border-neutral-600 py-1 px-1.5 text-left">
+                                OR / Receipt
+                              </th>
+                              <th className="border border-neutral-600 py-1 px-1.5 text-center">
+                                Status
+                              </th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {nonBillScopedRows.map((e, rowIdx) => {
+                              const payMeta = formatPayTypeDetail(e);
+                              const isCancelled = Boolean(e.isCancelled);
+                              const isAltRow = rowIdx % 2 === 1;
+                              const rowBgClass = isCancelled
+                                ? 'bg-red-50/40 text-neutral-500'
+                                : isAltRow
+                                ? 'report-row-alt bg-neutral-50 text-neutral-950'
+                                : 'bg-white text-neutral-950';
+                              const statusText = normalizeLedgerStatusLabel(e.status);
+                              const statusColor = isCancelled
+                                ? 'text-red-700'
+                                : statusText.includes('PAID') || statusText === 'ADV. SETTLED'
+                                ? 'text-emerald-700'
+                                : statusText.includes('CHEQUE') || statusText === 'CREDIT BAL.'
+                                ? 'text-blue-700'
+                                : statusText.includes('REQUESTED')
+                                ? 'text-amber-700'
+                                : statusText === 'ZERO BILL'
+                                ? 'text-neutral-500'
+                                : 'text-neutral-700';
+
+                              return (
+                                <tr
+                                  key={`nonbill-${e.id}-${rowIdx}`}
+                                  className={`border-b border-neutral-300 align-top ${rowBgClass}`}
+                                >
+                                  <td className="py-1.5 px-1.5 text-left font-medium text-neutral-900 whitespace-nowrap">
+                                    <div className="inline-flex items-center gap-1">
+                                      <span>{e.month || '—'}</span>
+                                      {sanitizeExternalUrl(e.link) && (
+                                        <a
+                                          href={sanitizeExternalUrl(e.link)}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          title="Open scanned non-bill SOA"
+                                          className="rfp-print-hide text-blue-700 hover:text-blue-900"
+                                        >
+                                          <ExternalLink className="h-3 w-3" />
+                                        </a>
+                                      )}
+                                    </div>
+                                  </td>
+                                  <td className="py-1.5 px-1 text-center tabular-nums text-neutral-800 whitespace-nowrap">
+                                    {e.year || '—'}
+                                  </td>
+                                  <td className="py-1.5 px-1.5 text-left font-semibold text-neutral-900 whitespace-nowrap">
+                                    {e.transactionType || 'Fee'}
+                                  </td>
+                                  <td className="py-1.5 px-1.5 text-left font-mono text-neutral-700 whitespace-nowrap">
+                                    {e.soaId || '—'}
+                                  </td>
+                                  <td className="py-1.5 px-1 text-center tabular-nums whitespace-nowrap">
+                                    {formatLedgerDate(e.dueDate)}
+                                  </td>
+                                  <td className="py-1.5 px-1 text-center tabular-nums whitespace-nowrap">
+                                    {formatLedgerDate(e.siteSubDate)}
+                                  </td>
+                                  <td
+                                    className={`py-1.5 px-1.5 text-right tabular-nums whitespace-nowrap font-medium ${
+                                      isCancelled ? 'line-through' : ''
+                                    }`}
+                                  >
+                                    {e.amount ? formatPeso(e.amount, true) : ''}
+                                  </td>
+                                  <td className="py-1.5 px-1.5 text-left whitespace-nowrap">
+                                    {e.rfpNo && e.rfpNo !== '—' ? (
+                                      <div>
+                                        <div className="font-mono font-semibold text-neutral-900">
+                                          {e.rfpNo}
+                                        </div>
+                                        {e.rfpDate && (
+                                          <div className="text-[9.5px] text-neutral-600 tabular-nums">
+                                            {formatLedgerDate(e.rfpDate)}
+                                          </div>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      ''
+                                    )}
+                                  </td>
+                                  <td className="py-1.5 px-1.5 text-left min-w-[110px]">
+                                    {payMeta.primary ? (
+                                      <div>
+                                        <div className="font-medium text-neutral-900 whitespace-nowrap">
+                                          {payMeta.primary}
+                                        </div>
+                                        {payMeta.secondary && (
+                                          <div className="text-[9.5px] text-neutral-600 leading-tight">
+                                            {payMeta.secondary}
+                                          </div>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      ''
+                                    )}
+                                  </td>
+                                  <td className="py-1.5 px-1.5 text-left font-mono font-medium whitespace-nowrap">
+                                    {e.cvNo && e.cvNo !== '—' ? e.cvNo : ''}
+                                  </td>
+                                  <td className="py-1.5 px-1.5 text-left whitespace-nowrap tabular-nums">
+                                    {e.cvDate || e.cvReceivedDate ? (
+                                      <div>
+                                        {e.cvDate && (
+                                          <div className="text-neutral-900">
+                                            CV: {formatLedgerDate(e.cvDate)}
+                                          </div>
+                                        )}
+                                        {e.cvReceivedDate && (
+                                          <div className="text-[9.5px] text-neutral-600">
+                                            Rcvd: {formatLedgerDate(e.cvReceivedDate)}
+                                          </div>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      ''
+                                    )}
+                                  </td>
+                                  <td className="py-1.5 px-1 text-center tabular-nums whitespace-nowrap">
+                                    {formatLedgerDate(e.paymentDate)}
+                                  </td>
+                                  <td className="py-1.5 px-1.5 text-left min-w-[120px]">
+                                    {e.orReceipts && e.orReceipts.length > 0 ? (
+                                      <div className="space-y-0.5">
+                                        {e.orReceipts.map((orRec, idx) => (
+                                          <div
+                                            key={`${orRec.rowIndex}-${idx}`}
+                                            className="text-[9.5px] leading-tight text-neutral-800"
+                                          >
+                                            <span className="font-medium">
+                                              {[
+                                                orRec.receiptType,
+                                                orRec.receiptNo ? `#${orRec.receiptNo}` : '',
+                                              ]
+                                                .filter(Boolean)
+                                                .join(' ') || 'OR'}
+                                            </span>
+                                            {orRec.receiptDate && (
+                                              <span className="text-neutral-600 tabular-nums">
+                                                {' '}
+                                                · {formatLedgerDate(orRec.receiptDate)}
+                                              </span>
+                                            )}
+                                            {orRec.amount && (
+                                              <span className="text-neutral-700 tabular-nums">
+                                                {' '}
+                                                ({formatPeso(orRec.amount, true)})
+                                              </span>
+                                            )}
+                                          </div>
+                                        ))}
+                                      </div>
+                                    ) : e.orSummary ? (
+                                      <span className="text-[9.5px] text-neutral-800">
+                                        {e.orSummary}
+                                      </span>
+                                    ) : e.onlinePaymentStatus ? (
+                                      <span className="text-[9.5px] text-neutral-600">
+                                        Online: {e.onlinePaymentStatus}
+                                      </span>
+                                    ) : (
+                                      ''
+                                    )}
+                                  </td>
+                                  <td
+                                    className={`py-1.5 px-1.5 text-center font-semibold uppercase whitespace-nowrap ${statusColor}`}
+                                  >
+                                    {statusText}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                            <tr className="bg-neutral-100 font-bold text-neutral-900">
+                              <td colSpan={6} className="py-1.5 px-2 text-right uppercase">
+                                Non-Bill SOA Subtotal
+                              </td>
+                              <td className="py-1.5 px-1.5 text-right tabular-nums font-mono whitespace-nowrap">
+                                {formatPeso(ledgerTotals.totalNonBillAmount, true)}
+                              </td>
+                              <td colSpan={7} />
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+
                   {/* EXACT RFP ATTACHMENT LEDGER FOOTER TOTALS BAR */}
                   <div className="bg-neutral-800 text-white px-3 py-1.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[11px] font-bold">
                     <div className="flex items-center gap-2">
@@ -1852,11 +2149,29 @@ export function ReportsView({
                       </span>
                     </div>
                     <div className="flex items-center gap-2">
-                      <span>Total Bill Amount</span>
+                      <span>
+                        {nonBillScopedRows.length > 0 ? 'Total Bills' : 'Total Bill Amount'}
+                      </span>
                       <span className="tabular-nums font-mono">
                         {formatPeso(ledgerTotals.totalBillAmount, true)}
                       </span>
                     </div>
+                    {nonBillScopedRows.length > 0 && (
+                      <>
+                        <div className="flex items-center gap-2">
+                          <span>Non-Bill SOAs</span>
+                          <span className="tabular-nums font-mono text-amber-200">
+                            {formatPeso(ledgerTotals.totalNonBillAmount, true)}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span>Grand Total</span>
+                          <span className="tabular-nums font-mono">
+                            {formatPeso(ledgerTotals.totalCombinedAmount, true)}
+                          </span>
+                        </div>
+                      </>
+                    )}
                     <div className="flex items-center gap-2">
                       <span>Total Advances</span>
                       <span className="tabular-nums font-mono text-emerald-300">

@@ -41,6 +41,21 @@ These non-primary-flow migration and cutover tools are intentionally kept for no
 
 ---
 
+## v1.16.1 — 2026-12-13
+
+### Separated Non-Bill SOA Entries in Account Historical Ledger & Printable Ledger
+- **Reports → Account Historical Ledger (`src/components/ReportsView.tsx`):**
+  - Partitioned ledger history into regular monthly **Utility Bills & Advances** (keeping the Jan–Dec monthly billing & consumption schedule clean and uncluttered) and a dedicated **Non-Bill SOA Entries (Fees, Surcharges & Other Charges)** table directly below it (`Transfer Fee`, `Transaction Fee`, `Recon Fee`, `Membership Fee`, `Surcharge`, `Penalties`, `SD Update`, `LBC`, etc.), complete with SOA ID, RFP/CV/OR details, clickable document link, status color-coding, and a **Non-Bill SOA Subtotal** row.
+  - Updated the ledger footer totals bar to clearly break out **Total Bills**, **Non-Bill SOAs**, and **Grand Total** whenever non-bill entries exist, while keeping **Total Requested** and **Total Paid** reconciled across all active rows.
+  - Updated CSV export (`Account_Ledger_*.csv`) to include a `Ledger Section` column (`Utility Bill` vs `Non-Bill SOA`) and export both sections cleanly.
+- **RFP Printable 12-Month Account Historical Ledger (`src/components/RfpPrintableModal.tsx`):**
+  - Fixed a same-month collision where a non-bill SOA (e.g., `Transfer Fee` or `Surcharge`) in the same month as a regular `Bills` entry could overwrite or be overwritten in the 12-month Jan–Dec table.
+  - Added a dedicated compact **Non-Bill SOA Entries** sub-table (with subtotal row) beneath each account's 12-Month Utility Bills table whenever non-bill entries exist for that account/year, plus **Non-Bill SOAs** and **Grand Total** in the dark ledger footer bar.
+- **Ledger Engine Hardening (`src/services/billingService.ts`):**
+  - Updated `buildAccountHistoricalLedger` to sort same-period rows deterministically (`Advance Deposits` → `Regular Bills` → `Non-Bill SOAs`), keep non-bill SOAs from altering `runningAdvanceBalance`, and normalized legacy em-dash placeholder strings.
+
+---
+
 ## v1.16.0 — 2026-12-13
 
 ### Added — RFP Additional Fees (Auto-Create Fee SOAs), Connected Non-Bill SOA Selector, RFP Format Billed Amount/Fee Filling & Admin Sheet Links

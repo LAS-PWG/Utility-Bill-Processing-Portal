@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.16.0",
+  "version": "1.16.1",
   "syncedFrom": "AI Studio",
   "lastUpdated": "2026-12-13",
-  "status": "phase_3i_rfp_fee_soas_connected_non_bill_prompt_and_admin_sheet_links_v1_16_0",
+  "status": "phase_3j_ledger_history_separated_non_bill_soas_v1_16_1",
   "branding": {
     "favicon": "public/favicon.svg",
     "logoComponent": "src/components/PortalLogo.tsx",

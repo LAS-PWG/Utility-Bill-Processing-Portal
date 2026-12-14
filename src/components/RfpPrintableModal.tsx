@@ -1254,7 +1254,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
     return map;
   }, [snapshot.cvOrAll]);
 
-  // Build 12-month Jan-Dec ledger sheets for each account in the RFP (preserving same-month advance deposits)
+  // Build 12-month Jan-Dec ledger sheets for each account in the RFP (preserving same-month advance deposits and separating Non-Bill SOAs)
   const accountLedgers = useMemo(
     () =>
       uniqueAccounts.map((acct) => {
@@ -1264,12 +1264,24 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
           group.rfpNo,
           cvOrByRfpMap
         );
-        const advanceSummary = computeAccountAdvanceSummary(allHistory);
+        const billHistory = allHistory.filter(
+          (row) => !isNonBillConnectedSoaType(row.transactionType)
+        );
+        const advanceSummary = computeAccountAdvanceSummary(billHistory);
         const targetYear = acct.year || String(new Date().getFullYear());
 
         const byMonthList = new Map<string, Array<(typeof allHistory)[number]>>();
+        const nonBillEntries: Array<(typeof allHistory)[number]> = [];
+
         for (const row of allHistory) {
           if (row.year && row.year !== targetYear) continue;
+
+          // Keep Non-Bill SOA entries (Transfer Fee, Transaction Fee, Recon Fee, Membership Fee, Surcharge, Penalties, etc.) in their own dedicated section
+          if (isNonBillConnectedSoaType(row.transactionType)) {
+            nonBillEntries.push(row);
+            continue;
+          }
+
           const mKey = (row.month || '').trim().toLowerCase();
           if (!mKey) continue;
           const existing = byMonthList.get(mKey) || [];
@@ -1318,8 +1330,10 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
           }
         }
 
-        const subDates = twelveMonths
-          .map((m) => m.entry?.siteSubDate || '')
+        const subDates = [
+          ...twelveMonths.map((m) => m.entry?.siteSubDate || ''),
+          ...nonBillEntries.map((n) => n.siteSubDate || ''),
+        ]
           .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
           .sort();
         const lastSubmission = subDates.length > 0 ? subDates[subDates.length - 1] : '';
@@ -1327,9 +1341,10 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
         let totalRequested = 0;
         let totalPaid = 0;
         let totalBillAmount = 0;
+        let totalNonBillAmount = 0;
 
         for (const m of twelveMonths) {
-          if (!m.entry) continue;
+          if (!m.entry || m.entry.isCancelled) continue;
           const amt = parseMoneyNumber(m.entry.amount) ?? 0;
           totalBillAmount += amt;
           const stLow = (m.entry.status || '').toLowerCase();
@@ -1340,14 +1355,31 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
           }
         }
 
+        for (const nb of nonBillEntries) {
+          if (nb.isCancelled) continue;
+          const amt = parseMoneyNumber(nb.amount) ?? 0;
+          totalNonBillAmount += amt;
+          const stLow = (nb.status || '').toLowerCase();
+          if (nb.isCurrentTarget) {
+            totalRequested += amt;
+          } else if (stLow.includes('paid') || Boolean(nb.paymentDate)) {
+            totalPaid += amt;
+          }
+        }
+
+        const totalCombinedAmount = totalBillAmount + totalNonBillAmount;
+
         return {
           ...acct,
           targetYear,
           lastSubmission,
           twelveMonths,
+          nonBillEntries,
           totalRequested,
           totalPaid,
           totalBillAmount,
+          totalNonBillAmount,
+          totalCombinedAmount,
           advanceSummary,
         };
       }),
@@ -2950,6 +2982,83 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                               })}
                             </tbody>
                           </table>
+
+                          {acct.nonBillEntries.length > 0 && (
+                            <div className="mt-1.5 border border-neutral-400">
+                              <div className="bg-neutral-200 text-neutral-900 px-1.5 py-0.5 flex items-center justify-between text-[8px] font-bold uppercase tracking-wide border-b border-neutral-400">
+                                <span>Non-Bill SOA Entries (Fees, Surcharges &amp; Other Charges)</span>
+                                <span className="tabular-nums font-semibold">
+                                  {acct.nonBillEntries.length}{' '}
+                                  {acct.nonBillEntries.length === 1 ? 'entry' : 'entries'}
+                                </span>
+                              </div>
+                              <table className="w-full border-collapse text-[8px]">
+                                <thead>
+                                  <tr className="bg-neutral-700 text-white font-semibold">
+                                    <th className="py-0.5 px-1.5 text-left">Month</th>
+                                    <th className="py-0.5 px-1 text-center">Year</th>
+                                    <th className="py-0.5 px-1.5 text-left">Type</th>
+                                    <th className="py-0.5 px-1 text-center">Due Date</th>
+                                    <th className="py-0.5 px-1 text-center">Site Sub Date</th>
+                                    <th className="py-0.5 px-1 text-left">RFP No</th>
+                                    <th className="py-0.5 px-1.5 text-right">Amount</th>
+                                    <th className="py-0.5 px-1 text-center">Payment</th>
+                                    <th className="py-0.5 px-1.5 text-center">Status</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {acct.nonBillEntries.map((nb, nbIdx) => {
+                                    const isTarget = Boolean(nb.isCurrentTarget);
+                                    return (
+                                      <tr
+                                        key={`nb-${nb.id}-${nbIdx}`}
+                                        className={`border-b border-neutral-200 ${
+                                          isTarget ? 'bg-neutral-100 font-semibold' : ''
+                                        }`}
+                                      >
+                                        <td className="py-0.5 px-1.5 text-left font-medium text-neutral-900 whitespace-nowrap">
+                                          {nb.month || '—'}
+                                        </td>
+                                        <td className="py-0.5 px-1 text-center tabular-nums text-neutral-800">
+                                          {nb.year || acct.targetYear}
+                                        </td>
+                                        <td className="py-0.5 px-1.5 text-left font-medium text-neutral-900 whitespace-nowrap">
+                                          {nb.transactionType || 'Fee'}
+                                        </td>
+                                        <td className="py-0.5 px-1 text-center tabular-nums whitespace-nowrap">
+                                          {formatLedgerDate(nb.dueDate)}
+                                        </td>
+                                        <td className="py-0.5 px-1 text-center tabular-nums whitespace-nowrap">
+                                          {formatLedgerDate(nb.siteSubDate)}
+                                        </td>
+                                        <td className="py-0.5 px-1 text-left font-mono whitespace-nowrap">
+                                          {nb.rfpNo && nb.rfpNo !== '—' ? nb.rfpNo : ''}
+                                        </td>
+                                        <td className="py-0.5 px-1.5 text-right tabular-nums whitespace-nowrap">
+                                          {nb.amount ? formatPeso(nb.amount, true) : ''}
+                                        </td>
+                                        <td className="py-0.5 px-1 text-center tabular-nums whitespace-nowrap">
+                                          {formatLedgerDate(nb.paymentDate)}
+                                        </td>
+                                        <td className="py-0.5 px-1.5 text-center uppercase whitespace-nowrap font-medium">
+                                          {normalizeLedgerStatusLabel(nb.status, isTarget)}
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                  <tr className="bg-neutral-100 font-bold text-neutral-900">
+                                    <td colSpan={6} className="py-0.5 px-1.5 text-right uppercase">
+                                      Non-Bill SOA Subtotal
+                                    </td>
+                                    <td className="py-0.5 px-1.5 text-right tabular-nums whitespace-nowrap">
+                                      {formatPeso(acct.totalNonBillAmount, true)}
+                                    </td>
+                                    <td colSpan={2} />
+                                  </tr>
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
                         </div>
 
                         <div className="bg-neutral-800 text-white px-2.5 py-1 mt-1 flex flex-wrap items-center justify-between gap-2 text-[9px] font-bold">
@@ -2966,11 +3075,27 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                             </span>
                           </div>
                           <div className="flex items-center gap-2">
-                            <span>Total Bill Amount</span>
+                            <span>{acct.nonBillEntries.length > 0 ? 'Total Bills' : 'Total Bill Amount'}</span>
                             <span className="tabular-nums">
                               {formatPeso(acct.totalBillAmount, true)}
                             </span>
                           </div>
+                          {acct.nonBillEntries.length > 0 && (
+                            <>
+                              <div className="flex items-center gap-2">
+                                <span>Non-Bill SOAs</span>
+                                <span className="tabular-nums">
+                                  {formatPeso(acct.totalNonBillAmount, true)}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <span>Grand Total</span>
+                                <span className="tabular-nums">
+                                  {formatPeso(acct.totalCombinedAmount, true)}
+                                </span>
+                              </div>
+                            </>
+                          )}
                           {acct.advanceSummary.totalAdvanceDeposited > 0 && (
                             <div className="flex items-center gap-2">
                               <span>Advances</span>
