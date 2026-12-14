@@ -41,6 +41,24 @@ These non-primary-flow migration and cutover tools are intentionally kept for no
 
 ---
 
+## v1.16.0 — 2026-12-13
+
+### Added — RFP Additional Fees (Auto-Create Fee SOAs), Connected Non-Bill SOA Selector, RFP Format Billed Amount/Fee Filling & Admin Sheet Links
+- **Online SOA → RFP Additional Fees & Automatic Fee SOA Creation (`src/components/RfpDisbursementWorkbench.tsx`, `src/services/billingService.ts`, `src/types/billing.ts`):**
+  - Moving an Online Payment SOA into an RFP (`From Online Payment`) now asks inside the Receipt popup whether there are any additional fees using checkboxes + specific `₱` amount inputs for **`Transfer Fee`**, **`Transaction Fee`**, **`Recon Fee`**, **`Membership Fee`**, **`Surcharge`**, and **`Penalties`**.
+  - On RFP creation, each checked new fee is automatically created as its own separate SOA entry in the **`SOA`** sheet (using `opsMultiWrite` atomically alongside `RFP_Request`, `Online_Payment`, and `CV_OR` — zero `Code.gs` changes!) so it appears individually in **SOA List**, while also writing its linked row in **`RFP_Request`** under the same RFP No so all SOAs are properly tagged and totals match.
+- **Connected Non-Bill SOAs Prompt & Combined Total Display in RFP Creation (`src/components/RfpDisbursementWorkbench.tsx`):**
+  - Detects existing un-RFP'd non-bill SOAs (`Transfer Fee`, `Transaction Fee`, `Recon Fee`, `Membership Fee`, `Surcharge`, `Penalties`, `SD Update`, `LBC`) connected to the same Account No (including `AccntID`-linked account equivalents) and Billing Period (`Year` + `Month`).
+  - When selecting a Regular bill (or Online Payment) that has existing connected non-bill SOAs, prompts with a checkbox selector asking **which connected non-bill SOA(s) to include in the RFP**.
+  - Shows each bill + its attached fees as **one combined Total** (`Billed Amount + Fees`) in **Create RFP** (with inline breakdown tags and an `Edit Receipt & Fees` / `Edit Connected Non-Bill SOAs` toggle) while keeping every fee as its own row in **SOA List**.
+- **RFP Format Template Filling for `Billed Amount` & `Fee` (`src/components/RfpPrintableModal.tsx`):**
+  - Upgraded `renderRfpParticularsFromTemplate` to populate **`Billed Amount`**, **`Fee`** / specific fee types (`Transfer Fee`, `Transaction Fee`, `Recon Fee`, `Membership Fee`, `Surcharge`, `Penalties`), and **`Total Amount`** across both bracketed tokens (`[BILLED AMOUNT]`, `[FEE]`, `[FEES]`, `[TOTAL AMOUNT]`, contextual `[AMOUNT]`) and trailing-colon labels (`BILLED AMOUNT:`, `FEE:`, `FEES:`, `TRANSFER FEE:`, etc.), plus cleanly appending `BILLED AMOUNT:` and `FEE:` lines whenever attached fees exist on templates that omit them.
+  - Consolidated primary bill + connected fee rows sharing the same `(Account No + Year + Month)` inside **RFP Cover Slip Particulars** and **Multi-Account Summary** so each bill prints as one combined total with accurate `Billed Amount` and `Fee` breakdown (and deduplicates identical Drive attachments).
+- **Admin Console — Direct Google Sheets Links (`src/components/AdminDashboard.tsx`):**
+  - Added a **Connected Google Sheets Workbooks** directory inside **Admin Console → Workbooks & Health** with direct **Open Sheet** buttons (`target="_blank" rel="noopener noreferrer"`) and access-role badges (`Read / Write` vs. `Read-Only`) for all 6 spreadsheets used in the portal: **Operational Billing DB (`Utility Bill V2027`)**, **User & Permissions DB**, **Audit & Change Log DB**, **Historical Archive DB**, **Legacy 2026 Source (`POWER WATER BILLS`)**, and **External PRF Schedule**.
+
+---
+
 ## v1.15.4 — 2026-12-13
 
 ### Fixed — `PRF_Outbound_Feed` Writing & Auto-Sync Reliability (`Code.gs v2.11.1`)

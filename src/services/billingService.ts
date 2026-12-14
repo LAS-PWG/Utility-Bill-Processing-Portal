@@ -4023,9 +4023,39 @@ export function generateNextRfpNumber(snapshot: BillingWorkspaceSnapshot | null)
   return prefix;
 }
 
+export const PRF_SCHEDULE_SPREADSHEET_ID =
+  '1M321Iz_6KMhUMzGKlWAu8fvIPeH3um3i3oH61SbA1bI';
+
+/**
+ * Computes the total attached fee amount for a single CreateRfpLineInput.
+ */
+export function getRfpLineFeeTotal(line: {
+  attachedFees?: Array<{ amount?: string | number }>;
+}): number {
+  if (!line.attachedFees || line.attachedFees.length === 0) return 0;
+  return Number(
+    line.attachedFees
+      .reduce((sum, f) => sum + Math.max(0, parseMoneyNumber(String(f.amount ?? '')) ?? 0), 0)
+      .toFixed(2)
+  );
+}
+
+/**
+ * Computes the combined total (principal bill + attached fees) for a single CreateRfpLineInput.
+ */
+export function getRfpLineCombinedTotal(line: {
+  amount?: string | number;
+  attachedFees?: Array<{ amount?: string | number }>;
+}): number {
+  const base = parseMoneyNumber(String(line.amount ?? '')) ?? 0;
+  return Number((base + getRfpLineFeeTotal(line)).toFixed(2));
+}
+
 /**
  * Creates a single or multi-account RFP batch in `RFP_Request`.
- * If `sourceKind === 'online_liquidation'`, also updates linked `Online_Payment` rows to `RFP Created`.
+ * - If any line has `attachedFees` with `createNewSoa: true`, also auto-creates those fee SOA entries in `SOA`.
+ * - Writes each attached fee (new or existing connected non-bill SOA) as its own `RFP_Request` row under the same RFP No so SOA List marks them RFP'd and totals match Billed Amount + Fees.
+ * - If `sourceKind === 'online_liquidation'`, also updates linked `Online_Payment` rows to `RFP Created` and saves Online Receipts to `CV_OR`.
  */
 export async function createRfpBatch(
   dbConfig: DatabaseConfig,
@@ -4033,7 +4063,7 @@ export async function createRfpBatch(
   snapshot: BillingWorkspaceSnapshot,
   actorUsername: string,
   spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID
-): Promise<{ createdCount: number; startRowIndex: number }> {
+): Promise<{ createdCount: number; startRowIndex: number; createdFeeSoaCount: number }> {
   if (payload.lines.length === 0) {
     throw new Error('Select at least one SOA or Online Payment line before creating an RFP.');
   }
@@ -4042,6 +4072,10 @@ export async function createRfpBatch(
     snapshot.rfpHeaders && snapshot.rfpHeaders.length > 0
       ? snapshot.rfpHeaders
       : Array.from(DEFAULT_RFP_HEADERS);
+  const soaHeaders =
+    snapshot.soaHeaders && snapshot.soaHeaders.length > 0
+      ? snapshot.soaHeaders
+      : Array.from(SOA_SHEET_HEADERS);
 
   const isOnlineLiq = payload.sourceKind === 'online_liquidation';
   const rfpDateSheet = formatIsoDateForSheet(payload.rfpDate) || todaySheetDate();
@@ -4052,35 +4086,59 @@ export async function createRfpBatch(
   const isEbankingType = effectivePayType.toLowerCase().includes('ebanking') || effectivePayType.toLowerCase().includes('e-banking');
   const effectiveExpectedEbanking = isEbankingType ? (payload.expectedEbanking || '').trim() : '';
 
-  const records = payload.lines.map((line) => {
-    const yearNum = Number(normalizeYearValue(line.year));
+  const existingSoaIdSet = new Set<string>(
+    (snapshot.soaAll || [])
+      .map((s) => (s.soaId || '').trim().toUpperCase())
+      .filter(Boolean)
+  );
+  const newFeeSoaRecords: Array<Record<string, string | number>> = [];
+  const createdFeeSummaryList: string[] = [];
+
+  const buildRfpRowRecord = (rowInput: {
+    soaId: string;
+    accountNo: string;
+    year: string;
+    month: string;
+    transactionType: string;
+    biller: string;
+    site: string;
+    developer: string;
+    submitted: string;
+    link: string;
+    dateFrom: string;
+    dateTo: string;
+    dueDate: string;
+    consumption: string;
+    amount: string;
+  }): Record<string, string | number> => {
+    const yearNum = Number(normalizeYearValue(rowInput.year));
     return mapCanonicalFieldsToLiveHeaders(rfpHeaders, [
-      { aliases: ['Request ID', 'SOA ID', 'SOA_ID'], value: line.soaId.trim() },
-      { aliases: ['Account_No', 'Account No', 'AccountNo'], value: line.accountNo.trim() },
+      { aliases: ['Request ID', 'SOA ID', 'SOA_ID'], value: rowInput.soaId.trim() },
+      { aliases: ['Account_No', 'Account No', 'AccountNo'], value: rowInput.accountNo.trim() },
       {
         aliases: ['Year', 'Billing Year'],
-        value: Number.isFinite(yearNum) && yearNum >= 2000 ? yearNum : line.year.trim(),
+        value: Number.isFinite(yearNum) && yearNum >= 2000 ? yearNum : rowInput.year.trim(),
       },
-      { aliases: ['Month', 'Billing Month'], value: normalizeMonthName(line.month) },
-      { aliases: ['Transaction Type'], value: line.transactionType.trim() || 'Bills' },
+      { aliases: ['Month', 'Billing Month'], value: normalizeMonthName(rowInput.month) },
+      { aliases: ['Transaction Type'], value: rowInput.transactionType.trim() || 'Bills' },
       { aliases: ['Account Status'], value: 'Active' },
-      { aliases: ['Biller', 'Payee'], value: line.biller.trim() },
-      { aliases: ['Site', 'Site Code'], value: line.site.trim() },
-      { aliases: ['Developer', 'Company'], value: line.developer.trim() },
+      { aliases: ['Biller', 'Payee'], value: rowInput.biller.trim() },
+      { aliases: ['Site', 'Site Code'], value: rowInput.site.trim() },
+      { aliases: ['Developer', 'Company'], value: rowInput.developer.trim() },
       { aliases: ['Type'], value: rfpCategory },
       {
         aliases: ['Submitted', 'Date Submitted'],
-        value: formatIsoDateForSheet(line.submitted),
+        value: formatIsoDateForSheet(rowInput.submitted),
       },
-      { aliases: ['Link', 'Drive Folder Link'], value: line.link.trim() },
-      { aliases: ['Date From', 'From'], value: formatIsoDateForSheet(line.dateFrom) },
-      { aliases: ['Date To', 'To'], value: formatIsoDateForSheet(line.dateTo) },
-      { aliases: ['Due Date'], value: formatIsoDateForSheet(line.dueDate) },
-      { aliases: ['Consumption'], value: line.consumption.trim() },
+      { aliases: ['Link', 'Drive Folder Link'], value: rowInput.link.trim() },
+      { aliases: ['Date From', 'From'], value: formatIsoDateForSheet(rowInput.dateFrom) },
+      { aliases: ['Date To', 'To'], value: formatIsoDateForSheet(rowInput.dateTo) },
+      { aliases: ['Due Date'], value: formatIsoDateForSheet(rowInput.dueDate) },
+      { aliases: ['Consumption'], value: rowInput.consumption.trim() },
       { aliases: ['Pay Type', 'Payment Type'], value: effectivePayType },
       { aliases: ['RFP No', 'RFP ID'], value: payload.rfpNo.trim() },
       { aliases: ['RFP Date'], value: rfpDateSheet },
-      { aliases: ['RFP Amount', 'Amount'], value: formatOptionalNumericForSheet(line.amount) },
+      { aliases: ['RFP Amount', 'Amount'], value: formatOptionalNumericForSheet(rowInput.amount) },
       { aliases: ['RFP Cancel'], value: '' },
       { aliases: ['RFP Status', 'Status'], value: initialStatus },
       {
@@ -4088,9 +4146,92 @@ export async function createRfpBatch(
         value: effectiveExpectedEbanking,
       },
     ]);
-  });
+  };
 
-  // Resolve linked Online_Payment rows upfront so Apps Script v2.5.0 can execute both tabs atomically in 1 round trip
+  const records: Array<Record<string, string | number>> = [];
+  for (const line of payload.lines) {
+    // 1. Primary bill / SOA line
+    records.push(
+      buildRfpRowRecord({
+        soaId: line.soaId,
+        accountNo: line.accountNo,
+        year: line.year,
+        month: line.month,
+        transactionType: line.transactionType || 'Bills',
+        biller: line.biller,
+        site: line.site,
+        developer: line.developer,
+        submitted: line.submitted,
+        link: line.link,
+        dateFrom: line.dateFrom,
+        dateTo: line.dateTo,
+        dueDate: line.dueDate,
+        consumption: line.consumption,
+        amount: line.amount,
+      })
+    );
+
+    // 2. Attached fees (either newly created SOA entries from Online -> RFP, or existing connected non-bill SOAs)
+    const fees = line.attachedFees || [];
+    for (const fee of fees) {
+      const feeNum = parseMoneyNumber(fee.amount) ?? 0;
+      if (feeNum <= 0) continue;
+      const cleanFeeAmt = feeNum.toFixed(2);
+      const feeType = (fee.type || '').trim() || 'Transaction Fee';
+
+      let feeSoaId = (fee.existingSoaId || '').trim();
+      if (fee.createNewSoa || !feeSoaId) {
+        feeSoaId = generateManualSoaId(existingSoaIdSet, line.year, line.month);
+        existingSoaIdSet.add(feeSoaId.toUpperCase());
+
+        const feeSoaForm: SoaFormValues = {
+          soaId: feeSoaId,
+          type: feeType,
+          year: line.year,
+          month: normalizeMonthName(line.month),
+          accountNo: line.accountNo,
+          payee: line.biller,
+          site: line.site,
+          dateSubmitted: line.submitted || todayIsoDate(),
+          link: fee.link || line.link,
+          developer: line.developer,
+          from: fee.dateFrom || line.dateFrom,
+          to: fee.dateTo || line.dateTo,
+          dueDate: fee.dueDate || line.dueDate,
+          gracePeriod: '',
+          consumption: '',
+          arrear: '',
+          currentDue: cleanFeeAmt,
+          amountBeforeDue: cleanFeeAmt,
+          totalDue: cleanFeeAmt,
+        };
+        newFeeSoaRecords.push(buildSoaRecordPayload(feeSoaForm, soaHeaders));
+        createdFeeSummaryList.push(`${feeSoaId} (${feeType} ${formatPesoDisplay(cleanFeeAmt)})`);
+      }
+
+      records.push(
+        buildRfpRowRecord({
+          soaId: feeSoaId,
+          accountNo: line.accountNo,
+          year: line.year,
+          month: line.month,
+          transactionType: feeType,
+          biller: line.biller,
+          site: line.site,
+          developer: line.developer,
+          submitted: fee.submitted || line.submitted,
+          link: fee.link || line.link,
+          dateFrom: fee.dateFrom || line.dateFrom,
+          dateTo: fee.dateTo || line.dateTo,
+          dueDate: fee.dueDate || line.dueDate,
+          consumption: '',
+          amount: cleanFeeAmt,
+        })
+      );
+    }
+  }
+
+  // Resolve linked Online_Payment rows upfront so Apps Script v2.5.0 can execute all tabs atomically in 1 round trip
   const opRowsToUpdate: OnlinePaymentRecord[] = isOnlineLiq
     ? payload.lines
         .map((line) => {
@@ -4149,11 +4290,11 @@ export async function createRfpBatch(
             }
             if (r.amount.trim()) {
               const formattedAmt = formatPesoDisplay(r.amount);
-              if (formattedAmt !== 'â€”') metaParts.push(formattedAmt);
+              if (formattedAmt !== '—') metaParts.push(formattedAmt);
             }
             const packedReceiptType =
               metaParts.length > 0
-                ? `${parts.join(' ')} (${metaParts.join(' Â· ')})`
+                ? `${parts.join(' ')} (${metaParts.join(' · ')})`
                 : parts.join(' ');
             return mapCanonicalFieldsToLiveHeaders(cvOrHeadersForCreate, [
               { aliases: ['Developer', 'Company'], value: devName },
@@ -4183,18 +4324,23 @@ export async function createRfpBatch(
     onlineReceiptSummaryList.length > 0
       ? ` [Online Receipts: ${onlineReceiptSummaryList.join('; ')}]`
       : isOnlineLiq && payload.onlinePaymentReceiptRef?.trim()
-      ? ` [Online Paid Confirmed Â· Receipt/Ref: ${payload.onlinePaymentReceiptRef.trim()}]`
+      ? ` [Online Paid Confirmed · Receipt/Ref: ${payload.onlinePaymentReceiptRef.trim()}]`
+      : '';
+  const feeAuditSuffix =
+    createdFeeSummaryList.length > 0
+      ? ` [Auto-created Fee SOAs: ${createdFeeSummaryList.join('; ')}]`
       : '';
   const overrideAuditSuffix =
     (overrideReasons.length > 0 ? ` [Unpaid override: ${overrideReasons.join('; ')}]` : '') +
-    onlineReceiptSuffix;
+    onlineReceiptSuffix +
+    feeAuditSuffix;
 
   if (dbConfig.mode === 'apps_script' && dbConfig.appsScriptUrl) {
     const rfpAuditMeta = buildAuditMeta({
       actorUsername,
       moduleSource: 'RFP & CV Disbursement',
       recordKey: payload.rfpNo.trim(),
-      summary: `Created ${isOnlineLiq ? 'Online Liquidation' : 'Regular'} RFP ${payload.rfpNo.trim()} (${records.length} account${records.length > 1 ? 's' : ''})${overrideAuditSuffix}`,
+      summary: `Created ${isOnlineLiq ? 'Online Liquidation' : 'Regular'} RFP ${payload.rfpNo.trim()} (${payload.lines.length} bill${payload.lines.length > 1 ? 's' : ''}, ${records.length} RFP row${records.length > 1 ? 's' : ''})${overrideAuditSuffix}`,
     });
 
     const opHeaders =
@@ -4209,7 +4355,10 @@ export async function createRfpBatch(
     const urlKey = dbConfig.appsScriptUrl.trim();
     let executedAtomically = false;
 
-    if ((opRowsToUpdate.length > 0 || cvOrRecordsForCreate.length > 0) && !legacyMultiWriteUrls.has(urlKey)) {
+    if (
+      (newFeeSoaRecords.length > 0 || opRowsToUpdate.length > 0 || cvOrRecordsForCreate.length > 0) &&
+      !legacyMultiWriteUrls.has(urlKey)
+    ) {
       try {
         const multiOps: Array<Record<string, unknown>> = [
           {
@@ -4220,6 +4369,20 @@ export async function createRfpBatch(
             auditMeta: rfpAuditMeta,
           },
         ];
+        if (newFeeSoaRecords.length > 0) {
+          multiOps.push({
+            op: 'batchAppend',
+            sheetName: OPERATIONAL_BILLING_TABS.SOA,
+            records: newFeeSoaRecords,
+            headers: soaHeaders,
+            auditMeta: buildAuditMeta({
+              actorUsername,
+              moduleSource: 'RFP & CV Disbursement',
+              recordKey: payload.rfpNo.trim(),
+              summary: `Auto-created ${newFeeSoaRecords.length} fee SOA entry(ies) for RFP ${payload.rfpNo.trim()}: ${createdFeeSummaryList.join('; ')}`,
+            }),
+          });
+        }
         if (opRowsToUpdate.length > 0 && opPatch) {
           multiOps.push({
             op: 'batchUpdate',
@@ -4291,6 +4454,22 @@ export async function createRfpBatch(
       startRowIndex = res.startRowIndex ?? 2;
       createdCount = res.createdCount ?? records.length;
 
+      if (newFeeSoaRecords.length > 0) {
+        await appsScriptPost(dbConfig.appsScriptUrl, {
+          action: 'opsBatchAppendRows',
+          spreadsheetId,
+          sheetName: OPERATIONAL_BILLING_TABS.SOA,
+          records: newFeeSoaRecords,
+          headers: soaHeaders,
+          auditMeta: buildAuditMeta({
+            actorUsername,
+            moduleSource: 'RFP & CV Disbursement',
+            recordKey: payload.rfpNo.trim(),
+            summary: `Auto-created ${newFeeSoaRecords.length} fee SOA entry(ies) for RFP ${payload.rfpNo.trim()}: ${createdFeeSummaryList.join('; ')}`,
+          }),
+        });
+      }
+
       if (opRowsToUpdate.length > 0 && opPatch) {
         await appsScriptPost(dbConfig.appsScriptUrl, {
           action: 'opsBatchUpdateRows',
@@ -4344,6 +4523,20 @@ export async function createRfpBatch(
     const rangeMatch = /![A-Z]+(\d+)/i.exec(res.updates?.updatedRange || '');
     startRowIndex = rangeMatch ? Number(rangeMatch[1]) : 2;
 
+    if (newFeeSoaRecords.length > 0) {
+      const soaMatrix = newFeeSoaRecords.map((rec) => buildRowValuesFromHeaders(soaHeaders, rec));
+      const soaEndCol = indexToColumnLetter(soaHeaders.length - 1);
+      await sheetsOAuthFetch(
+        `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(
+          `'${OPERATIONAL_BILLING_TABS.SOA}'!A:${soaEndCol}`
+        )}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ values: soaMatrix }),
+        }
+      );
+    }
+
     if (opRowsToUpdate.length > 0) {
       const opHeaders =
         snapshot.onlinePaymentHeaders.length > 0
@@ -4373,7 +4566,7 @@ export async function createRfpBatch(
   }
 
   invalidateBillingSnapshotCache();
-  return { createdCount, startRowIndex };
+  return { createdCount, startRowIndex, createdFeeSoaCount: newFeeSoaRecords.length };
 }
 
 /**

@@ -28,6 +28,17 @@ export const SOA_ACTIVE_TRANSACTION_TYPES = [
   'LBC',
 ] as const;
 
+export const RFP_ADDITIONAL_FEE_TYPES = [
+  'Transfer Fee',
+  'Transaction Fee',
+  'Recon Fee',
+  'Membership Fee',
+  'Surcharge',
+  'Penalties',
+] as const;
+
+export type RfpAdditionalFeeType = (typeof RFP_ADDITIONAL_FEE_TYPES)[number];
+
 export const SOA_CANCELLED_TYPE = 'Cancel';
 
 export function isCancelledSoaType(type: string | undefined): boolean {
@@ -38,6 +49,35 @@ export function isCancelledSoaType(type: string | undefined): boolean {
 export function isAdvancePaymentType(type: string | undefined): boolean {
   const norm = (type || '').trim().toLowerCase();
   return /\badvance\b|adv\s*pay|pre-?pay/i.test(norm);
+}
+
+/**
+ * True when an SOA / RFP transaction type represents an additional fee/charge
+ * (Transfer Fee, Transaction Fee, Recon Fee, Membership Fee, Surcharge, Penalties, etc.).
+ */
+export function isRfpFeeType(type: string | undefined): boolean {
+  const norm = (type || '').trim().toLowerCase();
+  if (!norm) return false;
+  if (
+    RFP_ADDITIONAL_FEE_TYPES.some((ft) => ft.toLowerCase() === norm)
+  ) {
+    return true;
+  }
+  return /\bfee\b|surcharge|penalt|recon\b|convenience|transfer\s*charge|service\s*charge/i.test(
+    norm
+  );
+}
+
+/**
+ * True for active non-bill SOA transaction types that can be connected to a primary bill
+ * (Transfer Fee, Transaction Fee, Recon Fee, Membership Fee, Surcharge, Penalties, SD Update, LBC, etc.).
+ */
+export function isNonBillConnectedSoaType(type: string | undefined): boolean {
+  const norm = (type || '').trim().toLowerCase();
+  if (!norm) return false;
+  if (norm === 'bills' || norm === 'bill') return false;
+  if (isCancelledSoaType(norm) || isAdvancePaymentType(norm)) return false;
+  return true;
 }
 
 export const SOA_ALL_TRANSACTION_TYPES = [
@@ -447,6 +487,22 @@ export interface AccountAdvanceSummary {
   latestCreditSource: string;
 }
 
+export interface AttachedRfpFeeInput {
+  id: string;
+  type: string;
+  amount: string;
+  /** Set when linking an already-existing non-bill SOA row from the SOA tab */
+  existingSoaId?: string;
+  existingSoaRowIndex?: number;
+  /** True when checked inside Online Payment -> RFP modal so a new SOA row is created automatically */
+  createNewSoa?: boolean;
+  link?: string;
+  submitted?: string;
+  dueDate?: string;
+  dateFrom?: string;
+  dateTo?: string;
+}
+
 export interface CreateRfpLineInput {
   soaId: string;
   accountNo: string;
@@ -468,6 +524,7 @@ export interface CreateRfpLineInput {
   priorOnlineStatus?: string;
   unpaidOverrideReason?: string;
   onlineReceipt?: EncodeOrEntryInput;
+  attachedFees?: AttachedRfpFeeInput[];
 }
 
 export interface CreateRfpPayload {

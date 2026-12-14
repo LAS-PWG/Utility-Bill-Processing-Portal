@@ -21,16 +21,20 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  AttachedRfpFeeInput,
   BillingWorkspaceSnapshot,
   CreateRfpLineInput,
   EncodeOrEntryInput,
   OnlinePaymentRecord,
+  RFP_ADDITIONAL_FEE_TYPES,
+  RfpAdditionalFeeType,
   RfpBatchGroup,
   RfpFormatTemplate,
   RfpRecord,
   SOA_MONTH_OPTIONS,
   SoaFormValues,
   SoaRecord,
+  isNonBillConnectedSoaType,
 } from '../types/billing';
 import { ConfirmDialogState, PortalUser } from '../types/portal';
 import {
@@ -46,6 +50,8 @@ import {
   generateManualSoaId,
   getCachedBillingSnapshot,
   getLastPrfOutboundSyncStatus,
+  getRfpLineCombinedTotal,
+  getRfpLineFeeTotal,
   isMovedToChequeStatus,
   isPaidOnlineStatus,
   moveOnlinePaymentToCheque,
@@ -276,13 +282,28 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     String(new Date().getMonth() + 1).padStart(2, '0')
   );
   const [rfpSeq, setRfpSeq] = useState('');
-  // Online Payment Receipt popup (uses exact Receipt tab fields when adding from From Online Payment)
+  // Online Payment Receipt & Additional Fees popup (asks for Receipt + Fee checkboxes when adding from From Online Payment)
   const [onlineReceiptModal, setOnlineReceiptModal] = useState<{
     mode: 'add' | 'edit';
     op?: OnlinePaymentRecord;
     editIndex?: number;
+    billedAmount: string;
     entry: EncodeOrEntryInput;
     confirmedPaid: boolean;
+    feeChecks: Record<RfpAdditionalFeeType, { enabled: boolean; amount: string }>;
+    connectedSoas: SoaRecord[];
+    selectedConnectedSoaIds: Record<string, boolean>;
+  } | null>(null);
+  // Connected Non-Bill SOAs inclusion popup (when selecting a Regular bill that has linked non-bill SOAs in SOA List)
+  const [connectedFeesModal, setConnectedFeesModal] = useState<{
+    mode: 'add' | 'edit';
+    billSoa?: SoaRecord;
+    editIndex?: number;
+    billLabel: string;
+    billedAmount: string;
+    connectedSoas: SoaRecord[];
+    selectedIds: Record<string, boolean>;
+    replacePendingLock?: boolean;
   } | null>(null);
   const [rfpDate, setRfpDate] = useState(() => todayIsoDate());
 
@@ -622,6 +643,58 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     [selectedLines]
   );
 
+  // Set of existing non-bill SOA keys already attached as connected fees to a selected parent bill
+  const attachedExistingFeeSoaKeySet = useMemo(() => {
+    const set = new Set<string>();
+    for (const l of selectedLines) {
+      const acctNorm = normalizeAccountKey(l.accountNo);
+      for (const fee of l.attachedFees || []) {
+        if (fee.existingSoaId) {
+          set.add(`${fee.existingSoaId.trim().toLowerCase()}|${acctNorm}`);
+        }
+      }
+    }
+    return set;
+  }, [selectedLines]);
+
+  const buildEmptyFeeChecks = useCallback(
+    (): Record<RfpAdditionalFeeType, { enabled: boolean; amount: string }> => ({
+      'Transfer Fee': { enabled: false, amount: '' },
+      'Transaction Fee': { enabled: false, amount: '' },
+      'Recon Fee': { enabled: false, amount: '' },
+      'Membership Fee': { enabled: false, amount: '' },
+      Surcharge: { enabled: false, amount: '' },
+      Penalties: { enabled: false, amount: '' },
+    }),
+    []
+  );
+
+  // Find all un-RFP'd, non-cancelled non-bill SOAs connected to a given Account No (+ equivalent accounts) & Period
+  const findConnectedNonBillSoas = useCallback(
+    (accountNo: string, year: string, month: string, excludeSoaId?: string): SoaRecord[] => {
+      if (!snapshot) return [];
+      const normAcct = normalizeAccountKey(accountNo);
+      if (!normAcct) return [];
+      const equivSet =
+        snapshot.accountEquivalenceMap?.get(normAcct) || new Set<string>([normAcct]);
+      const yr = (year || '').trim();
+      const mo = (month || '').trim().toLowerCase();
+      const excl = (excludeSoaId || '').trim().toLowerCase();
+
+      return snapshot.soaWithoutRfp.filter((s) => {
+        if (s.isCancelled || s.hasRfp || !s.requiresDisbursement) return false;
+        if (!isNonBillConnectedSoaType(s.type)) return false;
+        if (excl && s.soaId.trim().toLowerCase() === excl) return false;
+        const sNorm = normalizeAccountKey(s.accountNo);
+        if (!sNorm || !equivSet.has(sNorm)) return false;
+        if (yr && s.year.trim() && s.year.trim() !== yr) return false;
+        if (mo && s.month.trim() && s.month.trim().toLowerCase() !== mo) return false;
+        return true;
+      });
+    },
+    [snapshot]
+  );
+
   // Strict Same-Developer & Same-Payee lock derived from the first selected account
   const lockedDeveloper = selectedLines.length > 0 ? selectedLines[0].developer.trim() : '';
   const lockedPayee = selectedLines.length > 0 ? selectedLines[0].biller.trim() : '';
@@ -645,11 +718,14 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         clearPendingRfpLock(currentUser.username);
         return;
       }
-      const nextTotal = nextLines.reduce((sum, l) => sum + (parseMoneyNumber(l.amount) ?? 0), 0);
+      const nextTotal = nextLines.reduce((sum, l) => sum + getRfpLineCombinedTotal(l), 0);
       const updated: PendingRfpLockRecord = {
         ...pendingPrintedDraft,
-        totalAmount: nextTotal,
-        lines: nextLines.map((l) => ({ ...l })),
+        totalAmount: Number(nextTotal.toFixed(2)),
+        lines: nextLines.map((l) => ({
+          ...l,
+          attachedFees: l.attachedFees ? l.attachedFees.map((f) => ({ ...f })) : undefined,
+        })),
       };
       setPendingPrintedDraft(updated);
       savePendingRfpLock(updated);
@@ -658,7 +734,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   );
 
   const buildSoaLineInput = useCallback(
-    (soa: SoaRecord): CreateRfpLineInput => {
+    (soa: SoaRecord, attachedFees?: AttachedRfpFeeInput[]): CreateRfpLineInput => {
       const inferredFormatId = inferPreferredRfpFormatId(
         snapshot?.rfpFormatTemplates || [],
         soa.payee,
@@ -682,13 +758,166 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         consumption: soa.consumption,
         amount: soa.totalDue || soa.currentDue || '',
         rfpFormatId: inferredFormatId,
+        ...(attachedFees && attachedFees.length > 0 ? { attachedFees } : {}),
       };
     },
     [snapshot]
   );
 
+  const openConnectedFeesModalForBill = useCallback(
+    (
+      billSoa: SoaRecord,
+      connectedSoas: SoaRecord[],
+      opts?: { replacePendingLock?: boolean }
+    ) => {
+      const selectedIds: Record<string, boolean> = {};
+      for (const cs of connectedSoas) {
+        selectedIds[cs.soaId] = true;
+      }
+      setConnectedFeesModal({
+        mode: 'add',
+        billSoa,
+        billLabel: `${billSoa.accountNo} · ${billSoa.month} ${billSoa.year} (${billSoa.payee || 'Utility'})`,
+        billedAmount: billSoa.totalDue || billSoa.currentDue || '',
+        connectedSoas,
+        selectedIds,
+        replacePendingLock: opts?.replacePendingLock,
+      });
+    },
+    []
+  );
+
+  const openEditConnectedFeesModal = useCallback(
+    (lineIdx: number) => {
+      const line = selectedLines[lineIdx];
+      if (!line) return;
+      const connectedSoas = findConnectedNonBillSoas(
+        line.accountNo,
+        line.year,
+        line.month,
+        line.soaId
+      );
+      const alreadyAttached = new Set(
+        (line.attachedFees || [])
+          .map((f) => (f.existingSoaId || '').trim().toLowerCase())
+          .filter(Boolean)
+      );
+      const selectedIds: Record<string, boolean> = {};
+      for (const cs of connectedSoas) {
+        selectedIds[cs.soaId] = alreadyAttached.has(cs.soaId.trim().toLowerCase());
+      }
+      setConnectedFeesModal({
+        mode: 'edit',
+        editIndex: lineIdx,
+        billLabel: `${line.accountNo} · ${line.month} ${line.year} (${line.biller || 'Utility'})`,
+        billedAmount: line.amount,
+        connectedSoas,
+        selectedIds,
+      });
+    },
+    [selectedLines, findConnectedNonBillSoas]
+  );
+
+  const handleSaveConnectedFeesModal = (includeSelected: boolean) => {
+    if (!connectedFeesModal) return;
+    const chosenSoas = includeSelected
+      ? connectedFeesModal.connectedSoas.filter((s) => connectedFeesModal.selectedIds[s.soaId])
+      : [];
+    const attachedFees: AttachedRfpFeeInput[] = chosenSoas.map((s) => ({
+      id: `existing:${s.soaId}`,
+      type: s.type || 'Fee',
+      amount: s.totalDue || s.currentDue || '0',
+      existingSoaId: s.soaId,
+      existingSoaRowIndex: s.rowIndex,
+      createNewSoa: false,
+      link: s.link,
+      submitted: s.dateSubmitted,
+      dueDate: s.dueDate,
+      dateFrom: s.from,
+      dateTo: s.to,
+    }));
+    const chosenKeySet = new Set(
+      chosenSoas.map((s) => `${s.soaId.toLowerCase()}|${normalizeAccountKey(s.accountNo)}`)
+    );
+
+    if (connectedFeesModal.mode === 'add' && connectedFeesModal.billSoa) {
+      const billSoa = connectedFeesModal.billSoa;
+      if (connectedFeesModal.replacePendingLock) {
+        setPendingPrintedDraft(null);
+        clearPendingRfpLock(currentUser.username);
+        setError(null);
+        setSelectedLines([buildSoaLineInput(billSoa, attachedFees)]);
+        setStatusNotice(
+          `Discarded pending draft lock and started a new RFP draft with ${billSoa.accountNo}${
+            attachedFees.length > 0 ? ` (+${attachedFees.length} connected fee SOA${attachedFees.length > 1 ? 's' : ''})` : ''
+          }.`
+        );
+      } else {
+        setError(null);
+        // Remove any of the newly attached connected SOAs if they were previously selected standalone
+        const baseLines = selectedLines.filter(
+          (l) => !chosenKeySet.has(`${l.soaId.toLowerCase()}|${normalizeAccountKey(l.accountNo)}`)
+        );
+        const nextLines = [...baseLines, buildSoaLineInput(billSoa, attachedFees)];
+        setSelectedLines(nextLines);
+        if (pendingPrintedDraft) {
+          syncPendingLockWithLines(nextLines);
+        }
+      }
+    } else if (
+      connectedFeesModal.mode === 'edit' &&
+      connectedFeesModal.editIndex !== undefined
+    ) {
+      const editIdx = connectedFeesModal.editIndex;
+      const nextLines = selectedLines
+        .filter(
+          (l, idx) =>
+            idx === editIdx ||
+            !chosenKeySet.has(`${l.soaId.toLowerCase()}|${normalizeAccountKey(l.accountNo)}`)
+        )
+        .map((l) => {
+          const targetLine = selectedLines[editIdx];
+          if (
+            targetLine &&
+            l.soaId === targetLine.soaId &&
+            normalizeAccountKey(l.accountNo) === normalizeAccountKey(targetLine.accountNo)
+          ) {
+            // Preserve any new-SOA fees (if applicable) and replace existing-SOA fees with updated selection
+            const preservedNewFees = (l.attachedFees || []).filter((f) => f.createNewSoa);
+            const merged = [...attachedFees, ...preservedNewFees];
+            return {
+              ...l,
+              attachedFees: merged.length > 0 ? merged : undefined,
+            };
+          }
+          return l;
+        });
+      setSelectedLines(nextLines);
+      if (pendingPrintedDraft) {
+        syncPendingLockWithLines(nextLines);
+      }
+    }
+    setConnectedFeesModal(null);
+  };
+
   const toggleSelectSoa = (soa: SoaRecord) => {
     const key = `${soa.soaId.toLowerCase()}|${normalizeAccountKey(soa.accountNo)}`;
+
+    // If this non-bill SOA is already attached inside a selected parent bill, open its connected-fee editor
+    if (attachedExistingFeeSoaKeySet.has(key)) {
+      const parentIdx = selectedLines.findIndex((l) =>
+        (l.attachedFees || []).some(
+          (f) =>
+            f.existingSoaId &&
+            `${f.existingSoaId.trim().toLowerCase()}|${normalizeAccountKey(l.accountNo)}` === key
+        )
+      );
+      if (parentIdx !== -1) {
+        openEditConnectedFeesModal(parentIdx);
+      }
+      return;
+    }
+
     if (selectedKeySet.has(key)) {
       if (pendingPrintedDraft) {
         if (selectedLines.length <= 1) {
@@ -718,6 +947,10 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
       return;
     }
 
+    const connectedNonBills = !isNonBillConnectedSoaType(soa.type)
+      ? findConnectedNonBillSoas(soa.accountNo, soa.year, soa.month, soa.soaId)
+      : [];
+
     if (pendingPrintedDraft) {
       const sameGroup = matchesLockedGroup(soa.developer, soa.payee);
       if (!sameGroup) {
@@ -731,6 +964,10 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           confirmLabel: 'No RFP Created — Discard & Start New RFP',
           tone: 'danger',
           onConfirm: async () => {
+            if (connectedNonBills.length > 0) {
+              openConnectedFeesModalForBill(soa, connectedNonBills, { replacePendingLock: true });
+              return;
+            }
             setPendingPrintedDraft(null);
             clearPendingRfpLock(currentUser.username);
             setError(null);
@@ -753,6 +990,10 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         confirmLabel: 'Yes, Add SOA to Pending Draft',
         tone: 'primary',
         onConfirm: async () => {
+          if (connectedNonBills.length > 0) {
+            openConnectedFeesModalForBill(soa, connectedNonBills);
+            return;
+          }
           setError(null);
           const nextLines = [...selectedLines, buildSoaLineInput(soa)];
           setSelectedLines(nextLines);
@@ -769,13 +1010,20 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
       return;
     }
 
+    if (connectedNonBills.length > 0) {
+      openConnectedFeesModalForBill(soa, connectedNonBills);
+      return;
+    }
+
     setError(null);
     setSelectedLines((prev) => [...prev, buildSoaLineInput(soa)]);
   };
 
   const commitSelectOnlineLine = (
     op: OnlinePaymentRecord,
-    onlineReceipt: EncodeOrEntryInput
+    billedAmount: string,
+    onlineReceipt: EncodeOrEntryInput,
+    attachedFees: AttachedRfpFeeInput[]
   ) => {
     const matchedSoa = op.soaId ? soaByIdMap.get(op.soaId.trim().toLowerCase()) : undefined;
     const resolvedDev = op.developer || matchedSoa?.developer || '';
@@ -804,11 +1052,12 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
       dateTo: matchedSoa?.to || '',
       dueDate: op.dueDate || matchedSoa?.dueDate || '',
       consumption: matchedSoa?.consumption || '',
-      amount: onlineReceipt.amount || op.totalDue || op.amountBeforeDue || matchedSoa?.totalDue || '',
+      amount: billedAmount || op.totalDue || op.amountBeforeDue || matchedSoa?.totalDue || '',
       rfpFormatId: inferredFormatId,
       onlinePaymentRowIndex: op.rowIndex,
       priorOnlineStatus: (op.status || '').trim() || 'Pending',
       onlineReceipt,
+      ...(attachedFees.length > 0 ? { attachedFees } : {}),
     };
     const nextLines = [...selectedLines, line];
     setSelectedLines(nextLines);
@@ -853,17 +1102,27 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     const resolvedPayee = op.payee || matchedSoa?.payee || '';
 
     const openReceiptPopup = () => {
+      const baseBilled = op.totalDue || op.amountBeforeDue || matchedSoa?.totalDue || '';
+      const connectedSoas = findConnectedNonBillSoas(op.accountNo, op.year, op.month, op.soaId);
+      const selectedConnectedSoaIds: Record<string, boolean> = {};
+      for (const cs of connectedSoas) {
+        selectedConnectedSoaIds[cs.soaId] = true;
+      }
       setOnlineReceiptModal({
         mode: 'add',
         op,
+        billedAmount: baseBilled,
         entry: {
           accountNo: op.accountNo || '',
           receiptType: 'E-Payment Confirmation',
           receiptNo: '',
           receiptDate: todayIsoDate(),
-          amount: op.totalDue || op.amountBeforeDue || matchedSoa?.totalDue || '',
+          amount: baseBilled,
         },
         confirmedPaid: true,
+        feeChecks: buildEmptyFeeChecks(),
+        connectedSoas,
+        selectedConnectedSoaIds,
       });
     };
 
@@ -907,33 +1166,132 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     openReceiptPopup();
   };
 
+  const openEditOnlineReceiptModal = (lineIdx: number) => {
+    const line = selectedLines[lineIdx];
+    if (!line || !line.onlineReceipt) return;
+    const connectedSoas = findConnectedNonBillSoas(
+      line.accountNo,
+      line.year,
+      line.month,
+      line.soaId
+    );
+    const feeChecks = buildEmptyFeeChecks();
+    const selectedConnectedSoaIds: Record<string, boolean> = {};
+    const existingSelectedSet = new Set<string>();
+
+    for (const f of line.attachedFees || []) {
+      if (f.createNewSoa) {
+        const matchedFeeType = RFP_ADDITIONAL_FEE_TYPES.find(
+          (ft) => ft.toLowerCase() === f.type.trim().toLowerCase()
+        );
+        if (matchedFeeType) {
+          feeChecks[matchedFeeType] = { enabled: true, amount: f.amount };
+        }
+      } else if (f.existingSoaId) {
+        existingSelectedSet.add(f.existingSoaId.trim().toLowerCase());
+      }
+    }
+    for (const cs of connectedSoas) {
+      selectedConnectedSoaIds[cs.soaId] = existingSelectedSet.has(cs.soaId.trim().toLowerCase());
+    }
+
+    setOnlineReceiptModal({
+      mode: 'edit',
+      editIndex: lineIdx,
+      billedAmount: line.amount,
+      entry: { ...line.onlineReceipt },
+      confirmedPaid: true,
+      feeChecks,
+      connectedSoas,
+      selectedConnectedSoaIds,
+    });
+  };
+
   const handleSaveOnlineReceiptModal = () => {
     if (!onlineReceiptModal) return;
-    const { entry, confirmedPaid, mode, op, editIndex } = onlineReceiptModal;
+    const {
+      entry,
+      billedAmount,
+      confirmedPaid,
+      mode,
+      op,
+      editIndex,
+      feeChecks,
+      connectedSoas,
+      selectedConnectedSoaIds,
+    } = onlineReceiptModal;
     if (!confirmedPaid || !entry.receiptType.trim() || !entry.receiptNo.trim() || !entry.receiptDate.trim()) {
       return;
     }
+
+    const attachedFees: AttachedRfpFeeInput[] = [];
+    // 1. Existing connected non-bill SOAs checked by the user
+    for (const cs of connectedSoas) {
+      if (selectedConnectedSoaIds[cs.soaId]) {
+        attachedFees.push({
+          id: `existing:${cs.soaId}`,
+          type: cs.type || 'Fee',
+          amount: cs.totalDue || cs.currentDue || '0',
+          existingSoaId: cs.soaId,
+          existingSoaRowIndex: cs.rowIndex,
+          createNewSoa: false,
+          link: cs.link,
+          submitted: cs.dateSubmitted,
+          dueDate: cs.dueDate,
+          dateFrom: cs.from,
+          dateTo: cs.to,
+        });
+      }
+    }
+    // 2. New fee checkboxes (will auto-create SOA rows on RFP save)
+    for (const feeType of RFP_ADDITIONAL_FEE_TYPES) {
+      const cfg = feeChecks[feeType];
+      if (!cfg?.enabled) continue;
+      const num = parseMoneyNumber(cfg.amount) ?? 0;
+      if (num <= 0) {
+        return; // button disabled anyway, guard defensively
+      }
+      attachedFees.push({
+        id: `new:${feeType}`,
+        type: feeType,
+        amount: num.toFixed(2),
+        createNewSoa: true,
+      });
+    }
+
+    const billedNum = parseMoneyNumber(billedAmount) ?? 0;
+    const feeTotalNum = attachedFees.reduce(
+      (sum, f) => sum + (parseMoneyNumber(f.amount) ?? 0),
+      0
+    );
+    const combinedTotal = Number((billedNum + feeTotalNum).toFixed(2));
+    const cleanBilledStr = billedAmount.trim() || entry.amount.trim();
+
     const cleanEntry: EncodeOrEntryInput = {
       accountNo: entry.accountNo.trim(),
       receiptType: entry.receiptType.trim(),
       receiptNo: entry.receiptNo.trim(),
       receiptDate: entry.receiptDate.trim(),
-      amount: entry.amount.trim(),
+      amount: combinedTotal > 0 ? combinedTotal.toFixed(2) : cleanBilledStr,
     };
+
     if (mode === 'add' && op) {
-      commitSelectOnlineLine(op, cleanEntry);
+      commitSelectOnlineLine(op, cleanBilledStr, cleanEntry, attachedFees);
     } else if (mode === 'edit' && editIndex !== undefined) {
-      setSelectedLines((prev) =>
-        prev.map((l, idx) =>
-          idx === editIndex
-            ? {
-                ...l,
-                amount: cleanEntry.amount || l.amount,
-                onlineReceipt: cleanEntry,
-              }
-            : l
-        )
+      const nextLines = selectedLines.map((l, idx) =>
+        idx === editIndex
+          ? {
+              ...l,
+              amount: cleanBilledStr || l.amount,
+              onlineReceipt: cleanEntry,
+              attachedFees: attachedFees.length > 0 ? attachedFees : undefined,
+            }
+          : l
       );
+      setSelectedLines(nextLines);
+      if (pendingPrintedDraft) {
+        syncPendingLockWithLines(nextLines);
+      }
     }
     setOnlineReceiptModal(null);
   };
@@ -944,7 +1302,18 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   );
 
   const selectedTotal = useMemo(
-    () => selectedLines.reduce((sum, l) => sum + (parseMoneyNumber(l.amount) ?? 0), 0),
+    () =>
+      Number(
+        selectedLines.reduce((sum, l) => sum + getRfpLineCombinedTotal(l), 0).toFixed(2)
+      ),
+    [selectedLines]
+  );
+
+  const selectedFeesTotal = useMemo(
+    () =>
+      Number(
+        selectedLines.reduce((sum, l) => sum + getRfpLineFeeTotal(l), 0).toFixed(2)
+      ),
     [selectedLines]
   );
 
@@ -1006,42 +1375,84 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           : '';
       const isOnline = source === 'online_liquidation';
       const draftRfpNo = rfpNoVal.trim();
-      const totalAmt = lines.reduce((sum, l) => sum + (parseMoneyNumber(l.amount) ?? 0), 0);
+      const totalAmt = Number(
+        lines.reduce((sum, l) => sum + getRfpLineCombinedTotal(l), 0).toFixed(2)
+      );
       const devs = Array.from(new Set(lines.map((l) => l.developer.trim()).filter(Boolean)));
       const payees = Array.from(new Set(lines.map((l) => l.biller.trim()).filter(Boolean)));
 
-      const draftRows: RfpRecord[] = lines.map((l, idx) => ({
-        rowIndex: -(idx + 1),
-        requestId: l.soaId,
-        accountNo: l.accountNo,
-        year: l.year,
-        month: l.month,
-        transactionType: l.transactionType || 'Bills',
-        accountStatus: 'ACTIVE',
-        biller: l.biller,
-        site: l.site,
-        developer: l.developer,
-        rfpCategory: isOnline ? 'Online Liquidation' : 'Regular',
-        submitted: l.submitted,
-        link: l.link,
-        dateFrom: l.dateFrom,
-        dateTo: l.dateTo,
-        dueDate: l.dueDate,
-        consumption: l.consumption,
-        payType: payTypeResolved,
-        rfpNo: draftRfpNo,
-        rfpDate: rfpDateVal,
-        rfpAmount: l.amount,
-        rfpCancel: '',
-        rfpStatus: 'Pending CV',
-        cvNumber: '',
-        cvDate: '',
-        cvReceivedDate: '',
-        paymentDate: '',
-        expectedEbanking: ebankingResolved,
-        isCancelled: false,
-        isOnlineLiquidation: isOnline,
-      }));
+      const draftRows: RfpRecord[] = [];
+      let negIdx = 1;
+      for (const l of lines) {
+        draftRows.push({
+          rowIndex: -(negIdx++),
+          requestId: l.soaId,
+          accountNo: l.accountNo,
+          year: l.year,
+          month: l.month,
+          transactionType: l.transactionType || 'Bills',
+          accountStatus: 'ACTIVE',
+          biller: l.biller,
+          site: l.site,
+          developer: l.developer,
+          rfpCategory: isOnline ? 'Online Liquidation' : 'Regular',
+          submitted: l.submitted,
+          link: l.link,
+          dateFrom: l.dateFrom,
+          dateTo: l.dateTo,
+          dueDate: l.dueDate,
+          consumption: l.consumption,
+          payType: payTypeResolved,
+          rfpNo: draftRfpNo,
+          rfpDate: rfpDateVal,
+          rfpAmount: l.amount,
+          rfpCancel: '',
+          rfpStatus: 'Pending CV',
+          cvNumber: '',
+          cvDate: '',
+          cvReceivedDate: '',
+          paymentDate: '',
+          expectedEbanking: ebankingResolved,
+          isCancelled: false,
+          isOnlineLiquidation: isOnline,
+        });
+        for (const fee of l.attachedFees || []) {
+          const feeNum = parseMoneyNumber(fee.amount) ?? 0;
+          if (feeNum <= 0) continue;
+          draftRows.push({
+            rowIndex: -(negIdx++),
+            requestId: fee.existingSoaId || `NEW-SOA-${fee.type}`,
+            accountNo: l.accountNo,
+            year: l.year,
+            month: l.month,
+            transactionType: fee.type,
+            accountStatus: 'ACTIVE',
+            biller: l.biller,
+            site: l.site,
+            developer: l.developer,
+            rfpCategory: isOnline ? 'Online Liquidation' : 'Regular',
+            submitted: fee.submitted || l.submitted,
+            link: fee.link || l.link,
+            dateFrom: fee.dateFrom || l.dateFrom,
+            dateTo: fee.dateTo || l.dateTo,
+            dueDate: fee.dueDate || l.dueDate,
+            consumption: '',
+            payType: payTypeResolved,
+            rfpNo: draftRfpNo,
+            rfpDate: rfpDateVal,
+            rfpAmount: feeNum.toFixed(2),
+            rfpCancel: '',
+            rfpStatus: 'Pending CV',
+            cvNumber: '',
+            cvDate: '',
+            cvReceivedDate: '',
+            paymentDate: '',
+            expectedEbanking: ebankingResolved,
+            isCancelled: false,
+            isOnlineLiquidation: isOnline,
+          });
+        }
+      }
 
       return {
         groupKey: `draft::${draftRfpNo}`,
@@ -1052,8 +1463,8 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         payType: payTypeResolved,
         isOnlineLiquidation: isOnline,
         isCancelled: false,
-        isMultiAccount: draftRows.length > 1,
-        accountCount: draftRows.length,
+        isMultiAccount: lines.length > 1,
+        accountCount: lines.length,
         totalAmount: totalAmt,
         cvNumber: '',
         cvDate: '',
@@ -1090,7 +1501,9 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
             snapshot?.ebankingLookups?.[0]?.accountName ||
             ''
           : '';
-      const totalAmt = lines.reduce((sum, l) => sum + (parseMoneyNumber(l.amount) ?? 0), 0);
+      const totalAmt = Number(
+        lines.reduce((sum, l) => sum + getRfpLineCombinedTotal(l), 0).toFixed(2)
+      );
       const devs = Array.from(new Set(lines.map((l) => l.developer.trim()).filter(Boolean)));
       const payees = Array.from(new Set(lines.map((l) => l.biller.trim()).filter(Boolean)));
       const mergedJobs = printedJobLabel
@@ -1109,7 +1522,10 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         printedAt: printedJobLabel ? prev?.printedAt || new Date().toISOString() : prev?.printedAt,
         printedJobs: mergedJobs,
         wasPrinted: Boolean(prev?.wasPrinted || printedJobLabel),
-        lines: lines.map((l) => ({ ...l })),
+        lines: lines.map((l) => ({
+          ...l,
+          attachedFees: l.attachedFees ? l.attachedFees.map((f) => ({ ...f })) : undefined,
+        })),
       };
     },
     [currentUser.username, snapshot?.ebankingLookups]
@@ -1643,9 +2059,23 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           ? ' & Print Packet'
           : '';
 
+    const allAttachedFees = linesToWrite.flatMap((l) =>
+      (l.attachedFees || []).map((f) => ({ accountNo: l.accountNo, ...f }))
+    );
+    const newFeeSoasToCreate = allAttachedFees.filter((f) => f.createNewSoa);
+    const existingConnectedFees = allAttachedFees.filter((f) => !f.createNewSoa);
+
     onRequestConfirm({
       title: `Create ${sourceKind === 'online_liquidation' ? 'Online Liquidation' : 'Regular'} RFP ${createdRfpNo} (${payTypeToWrite})${printSuffixLabel}`,
-      description: `Write ${linesToWrite.length} account line(s) totaling ${formatPesoDisplay(String(selectedTotal))} to RFP_Request under ${createdRfpNo}? ${
+      description: `Write ${linesToWrite.length} bill entry(ies)${
+        allAttachedFees.length > 0
+          ? ` + ${allAttachedFees.length} additional fee SOA(s)`
+          : ''
+      } totaling ${formatPesoDisplay(String(selectedTotal))} to RFP_Request under ${createdRfpNo}? ${
+        newFeeSoasToCreate.length > 0
+          ? `${newFeeSoasToCreate.length} new fee SOA entry(ies) will also be automatically created in the SOA tab. `
+          : ''
+      }${
         sourceKind === 'online_liquidation'
           ? 'Linked Online_Payment rows will also be tagged RFP Created. '
           : ''
@@ -1655,7 +2085,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           : ''
       }`,
       details: [
-        `Target: Utility Bill V2027 / RFP_Request${sourceKind === 'online_liquidation' ? ' + Online_Payment' : ''}`,
+        `Target: Utility Bill V2027 / RFP_Request${newFeeSoasToCreate.length > 0 ? ' + SOA (new fees)' : ''}${sourceKind === 'online_liquidation' ? ' + Online_Payment + CV_OR' : ''}`,
         `RFP No: ${createdRfpNo} · Date: ${rfpDateToWrite} · RFP Type: ${payTypeToWrite}`,
         `Developer: ${lockedDeveloper || '—'} · Payee (Biller): ${lockedPayee || '—'}`,
         ...(isEbanking
@@ -1669,7 +2099,23 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                 selectedPayees.length > 0 ? selectedPayees.join(', ') : 'Payee / Biller'
               }`,
             ]),
-        `Accounts: ${linesToWrite.length} (individual per-entry RFP formats) · Combined Total: ${formatPesoDisplay(String(selectedTotal))}`,
+        `Bills: ${linesToWrite.length} · Billed Total: ${formatPesoDisplay(String(selectedTotal - selectedFeesTotal))}${
+          selectedFeesTotal > 0 ? ` + Fees: ${formatPesoDisplay(String(selectedFeesTotal))}` : ''
+        } · Combined Total: ${formatPesoDisplay(String(selectedTotal))}`,
+        ...(newFeeSoasToCreate.length > 0
+          ? [
+              `Auto-Create Fee SOAs in SOA Tab (${newFeeSoasToCreate.length}): ${newFeeSoasToCreate
+                .map((f) => `${f.accountNo} — ${f.type} ${formatPesoDisplay(f.amount)}`)
+                .join('; ')}`,
+            ]
+          : []),
+        ...(existingConnectedFees.length > 0
+          ? [
+              `Linked Existing Non-Bill SOAs (${existingConnectedFees.length}): ${existingConnectedFees
+                .map((f) => `${f.existingSoaId || f.accountNo} — ${f.type} ${formatPesoDisplay(f.amount)}`)
+                .join('; ')}`,
+            ]
+          : []),
         ...(sourceKind === 'online_liquidation'
           ? [
               `Online Receipts to save in CV_OR (${linesToWrite.filter((l) => l.onlineReceipt).length}): ${linesToWrite
@@ -1698,7 +2144,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         setBusy(true);
         setError(null);
         try {
-          await createRfpBatch(
+          const batchRes = await createRfpBatch(
             dbConfig,
             {
               rfpNo: createdRfpNo,
@@ -1747,7 +2193,11 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           }
 
           setStatusNotice(
-            `Created ${sourceKind === 'online_liquidation' ? 'Online Liquidation' : 'Regular'} RFP ${createdRfpNo} (${linesToWrite.length} account${linesToWrite.length > 1 ? 's' : ''}).${
+            `Created ${sourceKind === 'online_liquidation' ? 'Online Liquidation' : 'Regular'} RFP ${createdRfpNo} (${linesToWrite.length} bill${linesToWrite.length > 1 ? 's' : ''}${
+              batchRes.createdFeeSoaCount > 0
+                ? ` · auto-created ${batchRes.createdFeeSoaCount} fee SOA${batchRes.createdFeeSoaCount > 1 ? 's' : ''} in SOA tab`
+                : ''
+            }).${
               autoPrintAfterSave ? ' Launching print dialog…' : ' Open Print Window is ready.'
             }`
           );
@@ -2507,19 +2957,28 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                     ) : (
                       eligibleRegularSoas.map((soa) => {
                         const key = `${soa.soaId.toLowerCase()}|${normalizeAccountKey(soa.accountNo)}`;
-                        const checked = selectedKeySet.has(key);
+                        const isAttachedFee = attachedExistingFeeSoaKeySet.has(key);
+                        const checked = selectedKeySet.has(key) || isAttachedFee;
                         const compatible = checked || matchesLockedGroup(soa.developer, soa.payee);
+                        const isFeeRow = isNonBillConnectedSoaType(soa.type);
+                        const connectedFees = !isFeeRow
+                          ? findConnectedNonBillSoas(soa.accountNo, soa.year, soa.month, soa.soaId)
+                          : [];
                         return (
                           <tr
                             key={`${soa.rowIndex}-${soa.soaId}`}
                             onClick={() => toggleSelectSoa(soa)}
                             title={
-                              compatible
+                              isAttachedFee
+                                ? 'Included as a connected non-bill fee under its parent bill. Click to manage connected fees.'
+                                : compatible
                                 ? undefined
                                 : `Locked to ${lockedDeveloper || '—'} · ${lockedPayee || '—'}. Each RFP must share the same Developer and Payee.`
                             }
                             className={`transition-colors ${
-                              checked
+                              isAttachedFee
+                                ? 'bg-indigo-50/70 cursor-pointer'
+                                : checked
                                 ? 'bg-blue-50/70 cursor-pointer'
                                 : compatible
                                 ? 'hover:bg-slate-50 cursor-pointer'
@@ -2542,7 +3001,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                               <div className="text-[11px] text-slate-600">{soa.payee || '—'}</div>
                             </td>
                             <td className="px-2.5 py-2">
-                              <div className="inline-flex items-center gap-1.5 font-mono font-semibold text-slate-900">
+                              <div className="inline-flex flex-wrap items-center gap-1.5 font-mono font-semibold text-slate-900">
                                 <span>{soa.accountNo || '—'}</span>
                                 {isMigratedSoaId(soa.soaId) && (
                                   <span
@@ -2550,6 +3009,19 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                                     className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-indigo-700"
                                   >
                                     Migrated
+                                  </span>
+                                )}
+                                {isAttachedFee && (
+                                  <span className="rounded border border-indigo-300 bg-indigo-100 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-indigo-800">
+                                    Bundled with Bill
+                                  </span>
+                                )}
+                                {!isFeeRow && connectedFees.length > 0 && (
+                                  <span
+                                    title={`Connected non-bill SOAs: ${connectedFees.map((f) => `${f.type} (${formatPesoDisplay(f.totalDue || f.currentDue)})`).join(', ')}`}
+                                    className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-amber-900"
+                                  >
+                                    +{connectedFees.length} Fee SOA{connectedFees.length > 1 ? 's' : ''}
                                   </span>
                                 )}
                               </div>
@@ -2562,7 +3034,9 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                                 {soa.month} {soa.year}
                               </div>
                               <div className="text-[10px] text-slate-500">
-                                {soa.type}
+                                <span className={isFeeRow ? 'font-semibold text-amber-800' : ''}>
+                                  {soa.type}
+                                </span>
                                 {soa.billingTreatment === 'partial_advance' && (
                                   <span className="ml-1 font-medium text-blue-700">
                                     · Partial Adv. (-{formatPesoDisplay(soa.advanceApplied)})
@@ -2932,6 +3406,20 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
               ) : (
                 <div className="divide-y divide-slate-200 max-h-[340px] overflow-y-auto">
                   {selectedLines.map((line, idx) => {
+                    const billedNum = parseMoneyNumber(line.amount) ?? 0;
+                    const feeTotalNum = getRfpLineFeeTotal(line);
+                    const combinedTotalNum = getRfpLineCombinedTotal(line);
+                    const feeBreakdown = (line.attachedFees || [])
+                      .map((f) => ({
+                        type: f.type,
+                        amount: parseMoneyNumber(f.amount) ?? 0,
+                      }))
+                      .filter((f) => f.amount > 0);
+                    const availableConnectedForLine =
+                      createSource === 'soa_regular' && !isNonBillConnectedSoaType(line.transactionType)
+                        ? findConnectedNonBillSoas(line.accountNo, line.year, line.month, line.soaId)
+                        : [];
+
                     const entryTpl =
                       availableRfpTemplates.find((t) => t.id === line.rfpFormatId) ||
                       availableRfpTemplates[0];
@@ -2944,9 +3432,17 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                               month: line.month,
                               year: line.year,
                               accountNo: line.accountNo,
+                              transactionType: line.transactionType,
+                              amount: line.amount,
                             },
                           ],
-                          line.developer
+                          line.developer,
+                          {
+                            billedAmount: billedNum,
+                            feeAmount: feeTotalNum,
+                            totalAmount: combinedTotalNum,
+                            feeBreakdown,
+                          }
                         )
                       : '';
                     return (
@@ -2954,7 +3450,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                         key={`${line.soaId}-${line.accountNo}-${idx}`}
                         className="px-3 py-2.5 space-y-2 text-xs bg-white"
                       >
-                        <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0 flex-1">
                             <div className="font-mono font-semibold text-slate-900 truncate">
                               #{idx + 1} · {line.accountNo} · {line.biller || 'Utility'}
@@ -2963,6 +3459,49 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                               {line.developer || '—'} · {line.site || 'No Site'} · {line.month}{' '}
                               {line.year} · {line.soaId}
                             </div>
+
+                            {/* Attached Additional Fees Summary (shown as combined total in RFP) */}
+                            {line.attachedFees && line.attachedFees.length > 0 && (
+                              <div className="mt-1.5 rounded border border-amber-200 bg-amber-50/70 px-2 py-1 space-y-0.5 text-[10px]">
+                                <div className="flex flex-wrap items-center justify-between gap-1 text-amber-950 font-semibold">
+                                  <span>
+                                    Billed {formatPesoDisplay(String(billedNum))} + Fees{' '}
+                                    {formatPesoDisplay(String(feeTotalNum))}
+                                  </span>
+                                  <span className="font-mono text-slate-900">
+                                    Total: {formatPesoDisplay(String(combinedTotalNum))}
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap gap-1">
+                                  {line.attachedFees.map((f) => (
+                                    <span
+                                      key={f.id}
+                                      className="inline-flex items-center gap-1 rounded bg-white border border-amber-200 px-1.5 py-0.5 text-[10px] text-amber-900"
+                                    >
+                                      {f.type}: {formatPesoDisplay(f.amount)}
+                                      <span className="text-[9px] text-slate-500">
+                                        {f.createNewSoa ? '(New SOA)' : `(${f.existingSoaId})`}
+                                      </span>
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            {availableConnectedForLine.length > 0 && (
+                              <div className="mt-1">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditConnectedFeesModal(idx)}
+                                  className="text-[10px] font-semibold text-indigo-700 hover:underline"
+                                >
+                                  {line.attachedFees && line.attachedFees.length > 0
+                                    ? `Edit Connected Non-Bill SOAs (${line.attachedFees.length}/${availableConnectedForLine.length} included)`
+                                    : `+ Add Connected Non-Bill SOAs (${availableConnectedForLine.length} available)`}
+                                </button>
+                              </div>
+                            )}
+
                             {line.onlineReceipt && (
                               <div className="mt-1 flex flex-wrap items-center gap-1.5">
                                 <span className="inline-flex items-center gap-1 rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-medium text-emerald-900">
@@ -2972,17 +3511,10 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                                 </span>
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    setOnlineReceiptModal({
-                                      mode: 'edit',
-                                      editIndex: idx,
-                                      entry: { ...line.onlineReceipt! },
-                                      confirmedPaid: true,
-                                    })
-                                  }
+                                  onClick={() => openEditOnlineReceiptModal(idx)}
                                   className="text-[10px] font-semibold text-blue-700 hover:underline"
                                 >
-                                  Edit Receipt
+                                  Edit Receipt &amp; Fees
                                 </button>
                               </div>
                             )}
@@ -2999,18 +3531,31 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                               </div>
                             )}
                           </div>
-                          <input
-                            type="text"
-                            value={line.amount}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              setSelectedLines((prev) =>
-                                prev.map((item, i) => (i === idx ? { ...item, amount: val } : item))
-                              );
-                            }}
-                            aria-label="RFP line amount"
-                            className="w-24 px-2 py-1 text-right font-mono text-xs rounded border border-slate-300 tabular-nums"
-                          />
+                          <div className="flex flex-col items-end gap-0.5 shrink-0">
+                            {feeTotalNum > 0 ? (
+                              <div className="text-right">
+                                <div className="font-mono text-xs font-bold text-slate-900 tabular-nums">
+                                  {formatPesoDisplay(String(combinedTotalNum))}
+                                </div>
+                                <div className="text-[9.5px] text-slate-500">
+                                  Combined Total
+                                </div>
+                              </div>
+                            ) : (
+                              <input
+                                type="text"
+                                value={line.amount}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setSelectedLines((prev) =>
+                                    prev.map((item, i) => (i === idx ? { ...item, amount: val } : item))
+                                  );
+                                }}
+                                aria-label="RFP line amount"
+                                className="w-24 px-2 py-1 text-right font-mono text-xs rounded border border-slate-300 tabular-nums"
+                              />
+                            )}
+                          </div>
                           <button
                             type="button"
                             onClick={() => {
@@ -4203,150 +4748,471 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         </div>
       )}
 
-      {/* ==================== MODAL: ONLINE PAYMENT RECEIPT DETAILS (REQUIRED ON ADD) ==================== */}
-      {onlineReceiptModal && (
-        <div className="fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-[1px] flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-lg overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">
-                  {onlineReceiptModal.mode === 'add'
-                    ? 'Online Payment Receipt Details'
-                    : 'Edit Online Payment Receipt'}
-                </h3>
-                <p className="text-[11px] text-slate-500">
-                  Enter the receipt details (same fields as Receipt tab) to confirm payment and record in CV_OR.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setOnlineReceiptModal(null)}
-                className="p-1.5 rounded text-slate-500 hover:bg-slate-100"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+      {/* ==================== MODAL: ONLINE PAYMENT RECEIPT & ADDITIONAL FEES (REQUIRED ON ADD) ==================== */}
+      {onlineReceiptModal && (() => {
+        const billedNum = parseMoneyNumber(onlineReceiptModal.billedAmount) ?? 0;
+        const existingConnectedFeeSum = onlineReceiptModal.connectedSoas.reduce(
+          (sum, cs) =>
+            onlineReceiptModal.selectedConnectedSoaIds[cs.soaId]
+              ? sum + (parseMoneyNumber(cs.totalDue || cs.currentDue) ?? 0)
+              : sum,
+          0
+        );
+        const newCheckedFeeEntries = RFP_ADDITIONAL_FEE_TYPES.filter(
+          (ft) => onlineReceiptModal.feeChecks[ft]?.enabled
+        );
+        const hasMissingFeeAmount = newCheckedFeeEntries.some(
+          (ft) => (parseMoneyNumber(onlineReceiptModal.feeChecks[ft]?.amount || '') ?? 0) <= 0
+        );
+        const newFeeSum = newCheckedFeeEntries.reduce(
+          (sum, ft) => sum + (parseMoneyNumber(onlineReceiptModal.feeChecks[ft]?.amount || '') ?? 0),
+          0
+        );
+        const totalFeeSum = Number((existingConnectedFeeSum + newFeeSum).toFixed(2));
+        const combinedModalTotal = Number((billedNum + totalFeeSum).toFixed(2));
 
-            <div className="p-5 space-y-3.5 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        return (
+          <div className="fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+            <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-xl max-h-[90vh] flex flex-col overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between shrink-0">
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Account No</label>
-                  <input
-                    type="text"
-                    value={onlineReceiptModal.entry.accountNo}
-                    readOnly
-                    className="w-full px-3 py-1.5 rounded-md border border-slate-200 bg-slate-50 font-mono text-xs text-slate-700"
-                  />
+                  <h3 className="text-sm font-bold text-slate-900">
+                    {onlineReceiptModal.mode === 'add'
+                      ? 'Online Payment Receipt & Additional Fees'
+                      : 'Edit Online Payment Receipt & Fees'}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Confirm receipt details and check any additional fees (auto-creates separate Fee SOAs in SOA List while totaling in this RFP).
+                  </p>
                 </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Receipt Type *</label>
-                  <select
-                    value={onlineReceiptModal.entry.receiptType}
-                    onChange={(e) =>
-                      setOnlineReceiptModal((prev) =>
-                        prev
-                          ? { ...prev, entry: { ...prev.entry, receiptType: e.target.value } }
-                          : prev
-                      )
-                    }
-                    className="w-full px-3 py-1.5 rounded-md border border-slate-300 bg-white text-xs focus:outline-none focus:border-blue-600"
-                  >
-                    {RECEIPT_TYPES.map((rt) => (
-                      <option key={rt} value={rt}>
-                        {rt}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setOnlineReceiptModal(null)}
+                  className="p-1.5 rounded text-slate-500 hover:bg-slate-100"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">OR / Ref # *</label>
+              <div className="p-5 space-y-4 text-xs overflow-y-auto">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Account No</label>
+                    <input
+                      type="text"
+                      value={onlineReceiptModal.entry.accountNo}
+                      readOnly
+                      className="w-full px-3 py-1.5 rounded-md border border-slate-200 bg-slate-50 font-mono text-xs text-slate-700"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Receipt Type *</label>
+                    <select
+                      value={onlineReceiptModal.entry.receiptType}
+                      onChange={(e) =>
+                        setOnlineReceiptModal((prev) =>
+                          prev
+                            ? { ...prev, entry: { ...prev.entry, receiptType: e.target.value } }
+                            : prev
+                        )
+                      }
+                      className="w-full px-3 py-1.5 rounded-md border border-slate-300 bg-white text-xs focus:outline-none focus:border-blue-600"
+                    >
+                      {RECEIPT_TYPES.map((rt) => (
+                        <option key={rt} value={rt}>
+                          {rt}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">OR / Ref # *</label>
+                    <input
+                      type="text"
+                      value={onlineReceiptModal.entry.receiptNo}
+                      onChange={(e) =>
+                        setOnlineReceiptModal((prev) =>
+                          prev
+                            ? { ...prev, entry: { ...prev.entry, receiptNo: e.target.value } }
+                            : prev
+                        )
+                      }
+                      placeholder="OR-12345 / Ref #"
+                      className="w-full px-3 py-1.5 rounded-md border border-slate-300 font-mono text-xs focus:outline-none focus:border-blue-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Receipt Date *</label>
+                    <NumericDateInput
+                      value={onlineReceiptModal.entry.receiptDate}
+                      onChange={(v) =>
+                        setOnlineReceiptModal((prev) =>
+                          prev ? { ...prev, entry: { ...prev.entry, receiptDate: v } } : prev
+                        )
+                      }
+                      className="w-full px-3 py-1.5 rounded-md border border-slate-300 font-mono text-xs tabular-nums focus:outline-none focus:border-blue-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Billed Amount</label>
+                    <input
+                      type="text"
+                      value={onlineReceiptModal.billedAmount}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setOnlineReceiptModal((prev) =>
+                          prev ? { ...prev, billedAmount: val } : prev
+                        );
+                      }}
+                      placeholder="0.00"
+                      className="w-full px-3 py-1.5 rounded-md border border-slate-300 font-mono text-xs text-right tabular-nums focus:outline-none focus:border-blue-600"
+                    />
+                  </div>
+                </div>
+
+                {/* Existing Connected Non-Bill SOAs in SOA Tab (if any) */}
+                {onlineReceiptModal.connectedSoas.length > 0 && (
+                  <div className="rounded-lg border border-indigo-200 bg-indigo-50/70 p-3 space-y-2">
+                    <div>
+                      <div className="font-semibold text-indigo-950">
+                        Existing Connected Non-Bill SOAs Found ({onlineReceiptModal.connectedSoas.length})
+                      </div>
+                      <p className="text-[11px] text-indigo-800">
+                        Check which existing connected non-bill SOA(s) for this Account &amp; Period to include in this RFP:
+                      </p>
+                    </div>
+                    <div className="space-y-1.5">
+                      {onlineReceiptModal.connectedSoas.map((cs) => (
+                        <label
+                          key={cs.soaId}
+                          className="flex items-center justify-between gap-2 rounded border border-indigo-200 bg-white px-2.5 py-1.5 cursor-pointer"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(onlineReceiptModal.selectedConnectedSoaIds[cs.soaId])}
+                              onChange={(e) => {
+                                const checked = e.target.checked;
+                                setOnlineReceiptModal((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        selectedConnectedSoaIds: {
+                                          ...prev.selectedConnectedSoaIds,
+                                          [cs.soaId]: checked,
+                                        },
+                                      }
+                                    : prev
+                                );
+                              }}
+                              className="rounded border-indigo-300"
+                            />
+                            <span className="font-semibold text-slate-900">{cs.type}</span>
+                            <span className="font-mono text-[10px] text-slate-500 truncate">
+                              ({cs.soaId})
+                            </span>
+                          </div>
+                          <span className="font-mono font-semibold text-slate-900 tabular-nums shrink-0">
+                            {formatPesoDisplay(cs.totalDue || cs.currentDue)}
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Additional Fees Checklist (Auto-Creates Fee SOA Entries in SOA Tab) */}
+                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+                  <div>
+                    <div className="font-semibold text-slate-900">
+                      Additional Fees (Check any that apply)
+                    </div>
+                    <p className="text-[11px] text-slate-500">
+                      Each checked fee automatically creates its own SOA entry in the SOA List and adds into this RFP total.
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {RFP_ADDITIONAL_FEE_TYPES.map((feeType) => {
+                      const cfg = onlineReceiptModal.feeChecks[feeType] || {
+                        enabled: false,
+                        amount: '',
+                      };
+                      return (
+                        <div
+                          key={feeType}
+                          className={`rounded-md border px-2.5 py-2 transition-colors ${
+                            cfg.enabled
+                              ? 'border-blue-300 bg-blue-50/60'
+                              : 'border-slate-200 bg-white'
+                          }`}
+                        >
+                          <label className="flex items-center gap-2 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={cfg.enabled}
+                              onChange={(e) => {
+                                const enabled = e.target.checked;
+                                setOnlineReceiptModal((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        feeChecks: {
+                                          ...prev.feeChecks,
+                                          [feeType]: {
+                                            enabled,
+                                            amount: enabled ? prev.feeChecks[feeType]?.amount || '' : '',
+                                          },
+                                        },
+                                      }
+                                    : prev
+                                );
+                              }}
+                              className="rounded border-slate-300"
+                            />
+                            <span className="font-semibold text-slate-800">{feeType}</span>
+                          </label>
+                          {cfg.enabled && (
+                            <div className="mt-2 flex items-center gap-1.5">
+                              <span className="text-[11px] font-semibold text-slate-500">₱</span>
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                value={cfg.amount}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setOnlineReceiptModal((prev) =>
+                                    prev
+                                      ? {
+                                          ...prev,
+                                          feeChecks: {
+                                            ...prev.feeChecks,
+                                            [feeType]: { enabled: true, amount: val },
+                                          },
+                                        }
+                                      : prev
+                                  );
+                                }}
+                                placeholder={`Enter ${feeType} amount`}
+                                className="w-full px-2 py-1 rounded border border-blue-300 bg-white font-mono text-xs text-right tabular-nums focus:outline-none focus:border-blue-600"
+                              />
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                  {hasMissingFeeAmount && (
+                    <p className="text-[11px] font-medium text-amber-700">
+                      Enter a positive amount (&gt; 0) for each checked additional fee.
+                    </p>
+                  )}
+                </div>
+
+                {/* Live Billed + Fees = Combined RFP Total */}
+                <div className="rounded-lg border border-slate-200 bg-slate-900 text-white px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="space-y-0.5">
+                    <div className="text-[10.5px] text-slate-300">
+                      Billed Amount: <strong className="text-white">{formatPesoDisplay(String(billedNum))}</strong>
+                      {' · '}
+                      Additional Fees: <strong className="text-amber-300">{formatPesoDisplay(String(totalFeeSum))}</strong>
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      {newCheckedFeeEntries.length > 0
+                        ? `Will create ${newCheckedFeeEntries.length} new Fee SOA(s) in SOA List`
+                        : 'No new Fee SOAs will be created'}
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                      Total RFP &amp; Receipt
+                    </div>
+                    <div className="font-mono text-sm font-bold tabular-nums">
+                      {formatPesoDisplay(String(combinedModalTotal))}
+                    </div>
+                  </div>
+                </div>
+
+                <label className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 p-2.5 text-xs text-emerald-950 cursor-pointer select-none">
                   <input
-                    type="text"
-                    value={onlineReceiptModal.entry.receiptNo}
+                    type="checkbox"
+                    checked={onlineReceiptModal.confirmedPaid}
                     onChange={(e) =>
                       setOnlineReceiptModal((prev) =>
-                        prev
-                          ? { ...prev, entry: { ...prev.entry, receiptNo: e.target.value } }
-                          : prev
+                        prev ? { ...prev, confirmedPaid: e.target.checked } : prev
                       )
                     }
-                    placeholder="OR-12345 / Ref #"
-                    className="w-full px-3 py-1.5 rounded-md border border-slate-300 font-mono text-xs focus:outline-none focus:border-blue-600"
+                    className="mt-0.5 rounded border-emerald-400"
                   />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Receipt Date *</label>
-                  <NumericDateInput
-                    value={onlineReceiptModal.entry.receiptDate}
-                    onChange={(v) =>
-                      setOnlineReceiptModal((prev) =>
-                        prev ? { ...prev, entry: { ...prev.entry, receiptDate: v } } : prev
-                      )
-                    }
-                    className="w-full px-3 py-1.5 rounded-md border border-slate-300 font-mono text-xs tabular-nums focus:outline-none focus:border-blue-600"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Amount</label>
-                  <input
-                    type="text"
-                    value={onlineReceiptModal.entry.amount}
-                    onChange={(e) =>
-                      setOnlineReceiptModal((prev) =>
-                        prev ? { ...prev, entry: { ...prev.entry, amount: e.target.value } } : prev
-                      )
-                    }
-                    placeholder="0.00"
-                    className="w-full px-3 py-1.5 rounded-md border border-slate-300 font-mono text-xs text-right tabular-nums focus:outline-none focus:border-blue-600"
-                  />
-                </div>
+                  <span>
+                    Confirm this bill was already paid online and attach this receipt to the RFP.
+                  </span>
+                </label>
               </div>
 
-              <label className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 p-2.5 text-xs text-emerald-950 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={onlineReceiptModal.confirmedPaid}
-                  onChange={(e) =>
-                    setOnlineReceiptModal((prev) =>
-                      prev ? { ...prev, confirmedPaid: e.target.checked } : prev
-                    )
+              <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setOnlineReceiptModal(null)}
+                  className="px-3.5 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    !onlineReceiptModal.confirmedPaid ||
+                    !onlineReceiptModal.entry.receiptType.trim() ||
+                    !onlineReceiptModal.entry.receiptNo.trim() ||
+                    !onlineReceiptModal.entry.receiptDate.trim() ||
+                    hasMissingFeeAmount
                   }
-                  className="mt-0.5 rounded border-emerald-400"
-                />
-                <span>
-                  Confirm this bill was already paid online and attach this receipt to the RFP.
-                </span>
-              </label>
-            </div>
-
-            <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setOnlineReceiptModal(null)}
-                className="px-3.5 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={
-                  !onlineReceiptModal.confirmedPaid ||
-                  !onlineReceiptModal.entry.receiptType.trim() ||
-                  !onlineReceiptModal.entry.receiptNo.trim() ||
-                  !onlineReceiptModal.entry.receiptDate.trim()
-                }
-                onClick={handleSaveOnlineReceiptModal}
-                className="px-4 py-1.5 rounded-md bg-blue-700 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-45"
-              >
-                {onlineReceiptModal.mode === 'add' ? 'Save Receipt & Add to RFP' : 'Update Receipt'}
-              </button>
+                  onClick={handleSaveOnlineReceiptModal}
+                  className="px-4 py-1.5 rounded-md bg-blue-700 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-45"
+                >
+                  {onlineReceiptModal.mode === 'add'
+                    ? `Save Receipt & Add (${formatPesoDisplay(String(combinedModalTotal))})`
+                    : `Update Receipt & Fees (${formatPesoDisplay(String(combinedModalTotal))})`}
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
+
+      {/* ==================== MODAL: CONNECTED NON-BILL SOAs SELECTION (REGULAR RFP) ==================== */}
+      {connectedFeesModal && (() => {
+        const billedNum = parseMoneyNumber(connectedFeesModal.billedAmount) ?? 0;
+        const checkedSoas = connectedFeesModal.connectedSoas.filter(
+          (s) => connectedFeesModal.selectedIds[s.soaId]
+        );
+        const feesSum = checkedSoas.reduce(
+          (sum, s) => sum + (parseMoneyNumber(s.totalDue || s.currentDue) ?? 0),
+          0
+        );
+        const combinedTotal = Number((billedNum + feesSum).toFixed(2));
+        return (
+          <div className="fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+            <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-lg overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Connected Non-Bill SOAs Found
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    {connectedFeesModal.billLabel}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setConnectedFeesModal(null)}
+                  className="p-1.5 rounded text-slate-500 hover:bg-slate-100"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-3.5 text-xs">
+                <p className="text-slate-600 leading-relaxed">
+                  Select which connected non-bill SOA(s) to include with this bill in the RFP.
+                  They remain separate entries in the <strong>SOA List</strong>, while this RFP displays them as one combined total with Billed Amount &amp; Fee breakdown.
+                </p>
+
+                <div className="space-y-1.5 max-h-56 overflow-y-auto">
+                  {connectedFeesModal.connectedSoas.map((cs) => {
+                    const isChecked = Boolean(connectedFeesModal.selectedIds[cs.soaId]);
+                    return (
+                      <label
+                        key={cs.soaId}
+                        className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 cursor-pointer transition-colors ${
+                          isChecked
+                            ? 'border-blue-300 bg-blue-50/70'
+                            : 'border-slate-200 bg-white hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setConnectedFeesModal((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      selectedIds: {
+                                        ...prev.selectedIds,
+                                        [cs.soaId]: checked,
+                                      },
+                                    }
+                                  : prev
+                              );
+                            }}
+                            className="rounded border-slate-300"
+                          />
+                          <div className="min-w-0">
+                            <div className="font-semibold text-slate-900">{cs.type}</div>
+                            <div className="text-[10.5px] font-mono text-slate-500 truncate">
+                              {cs.soaId} · {cs.month} {cs.year}
+                            </div>
+                          </div>
+                        </div>
+                        <span className="font-mono font-semibold text-slate-900 tabular-nums shrink-0">
+                          {formatPesoDisplay(cs.totalDue || cs.currentDue)}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+
+                <div className="rounded-lg border border-slate-200 bg-slate-900 text-white px-3.5 py-2.5 flex items-center justify-between gap-2">
+                  <div className="text-[11px] text-slate-300">
+                    Billed: <strong className="text-white">{formatPesoDisplay(String(billedNum))}</strong>
+                    {' + '}
+                    Selected Fees ({checkedSoas.length}):{' '}
+                    <strong className="text-amber-300">{formatPesoDisplay(String(feesSum))}</strong>
+                  </div>
+                  <div className="font-mono text-sm font-bold tabular-nums">
+                    {formatPesoDisplay(String(combinedTotal))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConnectedFeesModal(null)}
+                  className="px-3 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                {connectedFeesModal.mode === 'add' && (
+                  <button
+                    type="button"
+                    onClick={() => handleSaveConnectedFeesModal(false)}
+                    className="px-3 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-100"
+                  >
+                    Add Bill Only ({formatPesoDisplay(String(billedNum))})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleSaveConnectedFeesModal(true)}
+                  className="px-4 py-1.5 rounded-md bg-blue-700 text-xs font-semibold text-white hover:bg-blue-800"
+                >
+                  {connectedFeesModal.mode === 'add'
+                    ? checkedSoas.length > 0
+                      ? `Add Bill + ${checkedSoas.length} Fee${checkedSoas.length > 1 ? 's' : ''} (${formatPesoDisplay(String(combinedTotal))})`
+                      : `Add Bill (${formatPesoDisplay(String(billedNum))})`
+                    : `Save Selection (${formatPesoDisplay(String(combinedTotal))})`}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* ==================== MODAL: CANCEL RFP (WITH REASON & WHAT WILL CHANGE PREVIEW) ==================== */}
       {cancelModalGroup && (() => {

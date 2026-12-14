@@ -7,6 +7,7 @@ import {
   Copy,
   Database,
   Download,
+  ExternalLink,
   KeyRound,
   Pencil,
   Plus,
@@ -35,7 +36,16 @@ import {
   SpreadsheetInspection,
   UserStatus,
 } from '../types/portal';
-import { DatabaseConfig } from '../services/sheetsDatabase';
+import {
+  DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+  DatabaseConfig,
+} from '../services/sheetsDatabase';
+import {
+  LEGACY_MIGRATION_SOURCE_SPREADSHEET_ID,
+  PRF_SCHEDULE_SPREADSHEET_ID,
+} from '../services/billingService';
+import { DEFAULT_AUDIT_LOG_SPREADSHEET_ID } from '../types/audit';
+import { HISTORICAL_ARCHIVE_SPREADSHEET_ID } from '../types/archive';
 import { hashPassword } from '../utils/crypto';
 import { AccountMigrationPanel } from './AccountMigrationPanel';
 import { HistoricalArchiveMigrationPanel } from './HistoricalArchiveMigrationPanel';
@@ -1074,78 +1084,217 @@ export function AdminDashboard({
           )}
 
           {/* SECTION 4: Workbooks & Health */}
-          {activeTab === 'workbooks' && (
-            <section className="space-y-6">
-              {/* User DB Spreadsheet Target */}
-              <div className="rounded-lg border border-slate-200 bg-white p-6">
-                <div className="flex flex-col justify-between gap-4 border-b border-slate-100 pb-4 sm:flex-row sm:items-center">
-                  <div>
-                    <h3 className="text-base font-semibold text-slate-900">
-                      User DB Spreadsheet Target
-                    </h3>
-                    <p className="mt-0.5 text-xs text-slate-500">
-                      Dedicated spreadsheet for user accounts and module permissions only (isolated
-                      from billing tabs).
-                    </p>
+          {activeTab === 'workbooks' && (() => {
+            const connectedWorkbooks: Array<{
+              key: string;
+              name: string;
+              role: 'Read / Write' | 'Read-Only';
+              spreadsheetId: string;
+              purpose: string;
+              tabs: string;
+            }> = [
+              {
+                key: 'operational',
+                name: 'Operational Billing DB (Utility Bill V2027)',
+                role: 'Read / Write',
+                spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+                purpose: 'Primary live workspace for billing intake, SOA, Online Payments, RFPs, CV/OR, Outbound PRF Feed, and lookups.',
+                tabs: 'For_Process · SOA · Online_Payment · RFP_Request · CV_OR · PRF_Outbound_Feed · Online_Replenishment · Migrated_Bills_2026 · LUT_*',
+              },
+              {
+                key: 'user_db',
+                name: 'User & Permissions DB',
+                role: 'Read / Write',
+                spreadsheetId: dbConfig.spreadsheetId,
+                purpose: 'Isolated user accounts, password hashes, access roles, and module permission defaults.',
+                tabs: `${dbConfig.usersSheetName} · AccessLevelDefaults`,
+              },
+              {
+                key: 'audit_log',
+                name: 'Audit & Change Log DB',
+                role: 'Read / Write',
+                spreadsheetId: DEFAULT_AUDIT_LOG_SPREADSHEET_ID,
+                purpose: 'Append-only field-level audit trail and revert history for all portal mutations.',
+                tabs: 'Audit_Change_Log',
+              },
+              {
+                key: 'archive',
+                name: 'Historical Archive DB',
+                role: 'Read / Write',
+                spreadsheetId: HISTORICAL_ARCHIVE_SPREADSHEET_ID,
+                purpose: 'Year-partitioned archival reference and historical reporting exports.',
+                tabs: '_Archive_Manifest · Archive_2024 · Archive_2025 · Archive_2026',
+              },
+              {
+                key: 'legacy_source',
+                name: 'Legacy 2026 Source (POWER WATER BILLS)',
+                role: 'Read-Only',
+                spreadsheetId: LEGACY_MIGRATION_SOURCE_SPREADSHEET_ID,
+                purpose: 'External read-only source workbook used for 2026 Cutover & Historical Archive migration.',
+                tabs: 'Database · RFP_Request · CV_OR',
+              },
+              {
+                key: 'prf_schedule',
+                name: 'External PRF Schedule',
+                role: 'Read-Only',
+                spreadsheetId: PRF_SCHEDULE_SPREADSHEET_ID,
+                purpose: 'External Accounting / Finance workbook synced with PRF Outbound Feed and Online Replenishment verification.',
+                tabs: 'IR_RFPReq · PRF To Pay V2 · For RFP V2 · Liquidation V2',
+              },
+            ];
+
+            return (
+              <section className="space-y-6">
+                {/* Connected Google Sheets Quick-Open Directory */}
+                <div className="rounded-lg border border-slate-200 bg-white p-6">
+                  <div className="flex flex-col justify-between gap-3 border-b border-slate-100 pb-4 sm:flex-row sm:items-center">
+                    <div>
+                      <h3 className="text-base font-semibold text-slate-900">
+                        Connected Google Sheets Workbooks
+                      </h3>
+                      <p className="mt-0.5 text-xs text-slate-500">
+                        Direct links to open every Google Spreadsheet used by the Utility Bills Processing Portal.
+                      </p>
+                    </div>
+                    <span className="text-xs font-medium text-slate-500 whitespace-nowrap">
+                      {connectedWorkbooks.length} Workbooks Connected
+                    </span>
                   </div>
-                  {isFullAdmin && (
-                    <button
-                      type="button"
-                      onClick={handleInitSheetsRequest}
-                      className="rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0"
-                    >
-                      Verify &amp; Initialize Schema
-                    </button>
-                  )}
+
+                  <div className="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-2">
+                    {connectedWorkbooks.map((wb) => {
+                      const sheetUrl = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(
+                        wb.spreadsheetId
+                      )}/edit`;
+                      const isReadOnly = wb.role === 'Read-Only';
+                      return (
+                        <div
+                          key={wb.key}
+                          className="rounded-lg border border-slate-200 bg-slate-50/60 p-4 flex flex-col justify-between gap-3 hover:border-slate-300 transition-colors"
+                        >
+                          <div className="space-y-1.5">
+                            <div className="flex items-start justify-between gap-2">
+                              <h4 className="text-sm font-semibold text-slate-900 leading-snug">
+                                {wb.name}
+                              </h4>
+                              <span
+                                className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap shrink-0 ${
+                                  isReadOnly
+                                    ? 'border-amber-200 bg-amber-50 text-amber-800'
+                                    : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                }`}
+                              >
+                                {wb.role}
+                              </span>
+                            </div>
+                            <p className="text-xs text-slate-600 leading-relaxed">{wb.purpose}</p>
+                            <div className="text-[11px] text-slate-500">
+                              <span className="font-semibold text-slate-700">Tabs:</span> {wb.tabs}
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80 pt-3">
+                            <code className="text-[10.5px] font-mono text-slate-600 truncate max-w-[230px]">
+                              {wb.spreadsheetId}
+                            </code>
+                            <a
+                              href={sheetUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0"
+                            >
+                              <ExternalLink className="h-3.5 w-3.5" />
+                              Open Sheet
+                            </a>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
 
-                <dl className="mt-4 grid grid-cols-1 gap-x-8 gap-y-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
-                  <div>
-                    <dt className="text-xs text-slate-500">Spreadsheet ID</dt>
-                    <dd className="mt-0.5 font-mono text-xs text-slate-900 break-all">
-                      {dbConfig.spreadsheetId}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-xs text-slate-500">Connection Mode</dt>
-                    <dd className="mt-0.5 text-xs font-medium text-slate-900">
-                      {dbConfig.mode === 'sheets_oauth'
-                        ? 'Google Sheets API v4 (OAuth)'
-                        : 'Google Apps Script Bridge'}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-xs text-slate-500">Required Tabs</dt>
-                    <dd className="mt-0.5 text-xs font-medium text-slate-900">
-                      {dbConfig.usersSheetName}
-                      {inspection && (
-                        <span
-                          className={`ml-1 ${
-                            inspection.hasUsersSheet ? 'text-emerald-700' : 'text-amber-700'
-                          }`}
+                {/* User DB Spreadsheet Target */}
+                <div className="rounded-lg border border-slate-200 bg-white p-6">
+                  <div className="flex flex-col justify-between gap-4 border-b border-slate-100 pb-4 sm:flex-row sm:items-center">
+                    <div>
+                      <h3 className="text-base font-semibold text-slate-900">
+                        User DB Spreadsheet Target &amp; Schema Health
+                      </h3>
+                      <p className="mt-0.5 text-xs text-slate-500">
+                        Dedicated spreadsheet for user accounts and module permissions only (isolated
+                        from billing tabs).
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <a
+                        href={`https://docs.google.com/spreadsheets/d/${encodeURIComponent(
+                          dbConfig.spreadsheetId
+                        )}/edit`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        Open User DB
+                      </a>
+                      {isFullAdmin && (
+                        <button
+                          type="button"
+                          onClick={handleInitSheetsRequest}
+                          className="rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0"
                         >
-                          ({inspection.hasUsersSheet ? 'OK' : 'Missing'})
-                        </span>
+                          Verify &amp; Initialize Schema
+                        </button>
                       )}
-                      <span className="mx-1.5 text-slate-300" aria-hidden="true">/</span>
-                      AccessLevelDefaults
-                      {inspection && (
-                        <span
-                          className={`ml-1 ${
-                            inspection.hasDefaultsSheet ? 'text-emerald-700' : 'text-amber-700'
-                          }`}
-                        >
-                          ({inspection.hasDefaultsSheet ? 'OK' : 'Missing'})
-                        </span>
-                      )}
-                    </dd>
+                    </div>
                   </div>
-                </dl>
-              </div>
 
-              {/* Operational Billing Spreadsheet Inspector */}
-            </section>
-          )}
+                  <dl className="mt-4 grid grid-cols-1 gap-x-8 gap-y-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
+                    <div>
+                      <dt className="text-xs text-slate-500">Spreadsheet ID</dt>
+                      <dd className="mt-0.5 font-mono text-xs text-slate-900 break-all">
+                        {dbConfig.spreadsheetId}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs text-slate-500">Connection Mode</dt>
+                      <dd className="mt-0.5 text-xs font-medium text-slate-900">
+                        {dbConfig.mode === 'sheets_oauth'
+                          ? 'Google Sheets API v4 (OAuth)'
+                          : 'Google Apps Script Bridge'}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs text-slate-500">Required Tabs</dt>
+                      <dd className="mt-0.5 text-xs font-medium text-slate-900">
+                        {dbConfig.usersSheetName}
+                        {inspection && (
+                          <span
+                            className={`ml-1 ${
+                              inspection.hasUsersSheet ? 'text-emerald-700' : 'text-amber-700'
+                            }`}
+                          >
+                            ({inspection.hasUsersSheet ? 'OK' : 'Missing'})
+                          </span>
+                        )}
+                        <span className="mx-1.5 text-slate-300" aria-hidden="true">/</span>
+                        AccessLevelDefaults
+                        {inspection && (
+                          <span
+                            className={`ml-1 ${
+                              inspection.hasDefaultsSheet ? 'text-emerald-700' : 'text-amber-700'
+                            }`}
+                          >
+                            ({inspection.hasDefaultsSheet ? 'OK' : 'Missing'})
+                          </span>
+                        )}
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
+              </section>
+            );
+          })()}
 
           {/* SECTION 5: Scripts & Developer Tools */}
           {activeTab === 'scripts' && (

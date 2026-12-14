@@ -26,6 +26,7 @@ import {
   RfpBatchGroup,
   RfpFormatTemplate,
   SOA_MONTH_OPTIONS,
+  isNonBillConnectedSoaType,
 } from '../types/billing';
 import {
   buildAccountHistoricalLedger,
@@ -381,10 +382,60 @@ export function buildRfpEntryFormatKey(entry: {
   return `${acct}|${yr}|${mo}`;
 }
 
+export interface RfpParticularsAmountsInput {
+  billedAmount?: number;
+  feeAmount?: number;
+  totalAmount?: number;
+  feeBreakdown?: Array<{ type: string; amount: number }>;
+}
+
+function formatParticularsMoney(value: number, includeSymbol: boolean): string {
+  const safe = Number.isFinite(value) ? value : 0;
+  const formatted = safe.toLocaleString('en-PH', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  return includeSymbol ? `₱${formatted}` : formatted;
+}
+
+function resolveSpecificFeeAmount(
+  label: string,
+  feeTotal: number,
+  feeBreakdown: Array<{ type: string; amount: number }>
+): number {
+  const low = label.toLowerCase();
+  const specificPatterns: Array<{ rx: RegExp; match: RegExp }> = [
+    { rx: /transfer\s*fee/, match: /transfer/i },
+    { rx: /transaction\s*fee/, match: /transaction/i },
+    { rx: /recon\s*fee|reconnection/, match: /recon/i },
+    { rx: /membership\s*fee/, match: /membership/i },
+    { rx: /surcharge/, match: /surcharge/i },
+    { rx: /penalt/, match: /penalt/i },
+  ];
+  for (const p of specificPatterns) {
+    if (p.rx.test(low)) {
+      const sum = feeBreakdown
+        .filter((f) => p.match.test(f.type))
+        .reduce((acc, f) => acc + f.amount, 0);
+      return Number(sum.toFixed(2));
+    }
+  }
+  return feeTotal;
+}
+
 export function renderRfpParticularsFromTemplate(
   template: string,
-  lines: Array<{ site?: string; month?: string; year?: string; accountNo?: string }>,
-  fallbackSite = ''
+  lines: Array<{
+    site?: string;
+    month?: string;
+    year?: string;
+    accountNo?: string;
+    transactionType?: string;
+    rfpAmount?: string | number;
+    amount?: string | number;
+  }>,
+  fallbackSite = '',
+  amountsOverride?: RfpParticularsAmountsInput
 ): string {
   const sites = Array.from(new Set(lines.map((r) => (r.site || '').trim()).filter(Boolean)));
   const months = Array.from(
@@ -403,6 +454,60 @@ export function renderRfpParticularsFromTemplate(
       ? accounts.join(', ')
       : `${accounts.slice(0, 2).join(', ')} (+${accounts.length - 2} MORE — SEE ATTACHED SUMMARY)`;
 
+  // Resolve Billed Amount, Fee Amount, Total Amount, and Fee Breakdown
+  let billedTotal = 0;
+  let feeTotal = 0;
+  const derivedBreakdown: Array<{ type: string; amount: number }> = [];
+
+  if (amountsOverride) {
+    billedTotal = Number((amountsOverride.billedAmount ?? 0).toFixed(2));
+    feeTotal = Number((amountsOverride.feeAmount ?? 0).toFixed(2));
+    if (amountsOverride.feeBreakdown) {
+      for (const f of amountsOverride.feeBreakdown) {
+        if (f.amount > 0) derivedBreakdown.push({ type: f.type, amount: Number(f.amount.toFixed(2)) });
+      }
+    }
+  } else {
+    for (const r of lines) {
+      const amt = parseMoneyNumber(String(r.rfpAmount ?? r.amount ?? '')) ?? 0;
+      if (isNonBillConnectedSoaType(r.transactionType)) {
+        feeTotal += amt;
+        if (amt > 0) {
+          derivedBreakdown.push({
+            type: (r.transactionType || 'Fee').trim(),
+            amount: Number(amt.toFixed(2)),
+          });
+        }
+      } else {
+        billedTotal += amt;
+      }
+    }
+    billedTotal = Number(billedTotal.toFixed(2));
+    feeTotal = Number(feeTotal.toFixed(2));
+  }
+  const grandTotal = Number(
+    (amountsOverride?.totalAmount ?? billedTotal + feeTotal).toFixed(2)
+  );
+  const feeBreakdownText =
+    derivedBreakdown.length > 0
+      ? derivedBreakdown
+          .map((f) => `${f.type} ${formatParticularsMoney(f.amount, true)}`)
+          .join(', ')
+      : formatParticularsMoney(0, true);
+  const feeDisplayWithLabel =
+    feeTotal > 0 && derivedBreakdown.length > 0
+      ? `${formatParticularsMoney(feeTotal, true)} (${derivedBreakdown
+          .map((f) =>
+            derivedBreakdown.length > 1
+              ? `${f.type}: ${formatParticularsMoney(f.amount, true)}`
+              : f.type
+          )
+          .join(', ')})`
+      : formatParticularsMoney(feeTotal, true);
+
+  let filledBilledInTemplate = false;
+  let filledFeeInTemplate = false;
+
   const splitLines = (template || '').replace(/\r\n/g, '\n').split('\n');
   const rendered = splitLines
     .map((rawLine) => {
@@ -417,15 +522,136 @@ export function renderRfpParticularsFromTemplate(
         .replace(/\[SITE\]/gi, siteText)
         .replace(/\[ACCOUNT\s*(?:NO|NUMBER)?\]/gi, accountText);
 
+      // Bracketed Billed Amount placeholder
+      out = out.replace(
+        /(PHP\s*|₱\s*)?\[\s*(?:BILLED|BILL|PRINCIPAL)\s*(?:_|\s)*(?:AMOUNT|AMT)?\s*\]/gi,
+        (_m, prefix) => {
+          filledBilledInTemplate = true;
+          const p = prefix ? String(prefix) : '';
+          return `${p}${formatParticularsMoney(billedTotal, !p)}`;
+        }
+      );
+
+      // Bracketed Fee Breakdown placeholder
+      out = out.replace(/\[\s*FEE\s*(?:BREAKDOWN|DETAILS|LIST)\s*\]/gi, () => {
+        filledFeeInTemplate = true;
+        return feeBreakdownText;
+      });
+
+      // Bracketed Fee placeholder (generic or specific fee type)
+      out = out.replace(
+        /(PHP\s*|₱\s*)?\[\s*(?:(?:TOTAL|ADDITIONAL|OTHER|CONVENIENCE|TRANSFER|TRANSACTION|RECON|MEMBERSHIP|SERVICE)\s*)?(?:FEES?(?:\s*AMOUNT)?|SURCHARGE|PENALT(?:Y|IES))\s*\]/gi,
+        (match, prefix) => {
+          filledFeeInTemplate = true;
+          const p = prefix ? String(prefix) : '';
+          const amt = resolveSpecificFeeAmount(match, feeTotal, derivedBreakdown);
+          return `${p}${formatParticularsMoney(amt, !p)}`;
+        }
+      );
+
+      // Bracketed Total Amount placeholder
+      out = out.replace(
+        /(PHP\s*|₱\s*)?\[\s*(?:TOTAL|RFP)\s*(?:_|\s)*AMOUNT\s*\]|\[\s*TOTAL\s*\]/gi,
+        (_m, prefix) => {
+          const p = prefix ? String(prefix) : '';
+          return `${p}${formatParticularsMoney(grandTotal, !p)}`;
+        }
+      );
+
+      // Contextual [AMOUNT] placeholder when line explicitly says Billed Amount or Fee
+      if (/\[\s*AMOUNT\s*\]/i.test(out)) {
+        if (/BILLED|BILL\s*AMOUNT|PRINCIPAL/i.test(out)) {
+          out = out.replace(/(PHP\s*|₱\s*)?\[\s*AMOUNT\s*\]/gi, (_m, prefix) => {
+            filledBilledInTemplate = true;
+            const p = prefix ? String(prefix) : '';
+            return `${p}${formatParticularsMoney(billedTotal, !p)}`;
+          });
+        } else if (/\bFEE|SURCHARGE|PENALT/i.test(out)) {
+          out = out.replace(/(PHP\s*|₱\s*)?\[\s*AMOUNT\s*\]/gi, (_m, prefix) => {
+            filledFeeInTemplate = true;
+            const p = prefix ? String(prefix) : '';
+            const amt = resolveSpecificFeeAmount(out, feeTotal, derivedBreakdown);
+            return `${p}${formatParticularsMoney(amt, !p)}`;
+          });
+        } else {
+          out = out.replace(/(PHP\s*|₱\s*)?\[\s*AMOUNT\s*\]/gi, (_m, prefix) => {
+            const p = prefix ? String(prefix) : '';
+            return `${p}${formatParticularsMoney(grandTotal, !p)}`;
+          });
+        }
+      }
+
       if (/\bAT\s*$/i.test(out)) {
         out = `${out.trim()} ${siteText}`;
       }
       if (/ACCOUNT\s*NUMBER\s*:\s*$/i.test(out)) {
         out = `${out.trim()} ${accountText}`;
       }
+
+      // Trailing-colon / blank-placeholder lines (matches LUT_Dropdown convention like `BILLED AMOUNT:` / `FEE:`)
+      const billedColonMatch = /^(.*(?:BILLED\s*AMOUNT|BILL\s*AMOUNT|AMOUNT\s*BILLED)\s*:\s*)(PHP|₱)?\s*(?:_+)?\s*$/i.exec(
+        out
+      );
+      if (billedColonMatch) {
+        filledBilledInTemplate = true;
+        const curr = billedColonMatch[2] ? `${billedColonMatch[2]} ` : '';
+        out = `${billedColonMatch[1].trim()} ${curr}${formatParticularsMoney(billedTotal, !curr)}`.replace(
+          /\s{2,}/g,
+          ' '
+        );
+      }
+
+      const feeColonMatch = /^(.*(?:(?:TRANSFER|TRANSACTION|RECON|MEMBERSHIP|CONVENIENCE|SERVICE|ADDITIONAL|OTHER|TOTAL)\s*)?(?:FEES?|SURCHARGE|PENALT(?:Y|IES))\s*:\s*)(PHP|₱)?\s*(?:_+)?\s*$/i.exec(
+        out
+      );
+      if (feeColonMatch) {
+        filledFeeInTemplate = true;
+        const curr = feeColonMatch[2] ? `${feeColonMatch[2]} ` : '';
+        const isSpecific = /transfer|transaction|recon|membership|surcharge|penalt/i.test(
+          feeColonMatch[1]
+        );
+        if (isSpecific) {
+          const amt = resolveSpecificFeeAmount(feeColonMatch[1], feeTotal, derivedBreakdown);
+          out = `${feeColonMatch[1].trim()} ${curr}${formatParticularsMoney(amt, !curr)}`.replace(
+            /\s{2,}/g,
+            ' '
+          );
+        } else {
+          const valText = curr
+            ? `${curr}${formatParticularsMoney(feeTotal, false)}${
+                feeTotal > 0 && derivedBreakdown.length > 0
+                  ? ` (${derivedBreakdown.map((f) => f.type).join(', ')})`
+                  : ''
+              }`
+            : feeDisplayWithLabel;
+          out = `${feeColonMatch[1].trim()} ${valText}`.replace(/\s{2,}/g, ' ');
+        }
+      }
+
+      const totalColonMatch = /^(.*(?:TOTAL\s*AMOUNT|RFP\s*AMOUNT|TOTAL)\s*:\s*)(PHP|₱)?\s*(?:_+)?\s*$/i.exec(
+        out
+      );
+      if (totalColonMatch) {
+        const curr = totalColonMatch[2] ? `${totalColonMatch[2]} ` : '';
+        out = `${totalColonMatch[1].trim()} ${curr}${formatParticularsMoney(grandTotal, !curr)}`.replace(
+          /\s{2,}/g,
+          ' '
+        );
+      }
+
       return out;
     })
     .filter(Boolean);
+
+  // If this entry has attached fees and the chosen template did not already include Billed Amount / Fee lines, append them cleanly
+  if (feeTotal > 0) {
+    if (!filledBilledInTemplate && billedTotal > 0) {
+      rendered.push(`BILLED AMOUNT: ${formatParticularsMoney(billedTotal, true)}`);
+    }
+    if (!filledFeeInTemplate) {
+      rendered.push(`FEE: ${feeDisplayWithLabel}`);
+    }
+  }
 
   return rendered.join('\n');
 }
@@ -691,41 +917,185 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
     return list;
   }, [group, accountLookupByNorm]);
 
-  // Attached SOA Bills (1 entry per RFP line, enriched with Drive/file preview info)
+  // Consolidate primary bill + connected non-bill fee rows sharing the same (Account No + Year + Month)
+  // so RFP Cover Slip Particulars and Multi-Account Summary display ONE combined total per bill while
+  // feeding exact Billed Amount + Fee Breakdown into the RFP Format template.
+  const consolidatedBillGroups = useMemo(() => {
+    interface ConsolidatedEntry {
+      key: string;
+      primaryRow: (typeof group.rows)[number];
+      allRows: Array<(typeof group.rows)[number]>;
+      feeRows: Array<(typeof group.rows)[number]>;
+      billedAmount: number;
+      feeAmount: number;
+      totalAmount: number;
+      feeBreakdown: Array<{ type: string; amount: number }>;
+    }
+
+    const byAcctPeriod = new Map<string, Array<(typeof group.rows)[number]>>();
+    const order: string[] = [];
+
+    for (const r of group.rows) {
+      const acctNorm = normalizeAccountKey(r.accountNo);
+      const yr = (r.year || '').trim();
+      const mo = (r.month || '').trim().toLowerCase();
+      const groupKey = acctNorm ? `${acctNorm}|${yr}|${mo}` : `row-${r.rowIndex}`;
+      if (!byAcctPeriod.has(groupKey)) {
+        byAcctPeriod.set(groupKey, []);
+        order.push(groupKey);
+      }
+      byAcctPeriod.get(groupKey)!.push(r);
+    }
+
+    const entries: ConsolidatedEntry[] = [];
+    for (const key of order) {
+      const rowsInBucket = byAcctPeriod.get(key) || [];
+      const billRows = rowsInBucket.filter((r) => !isNonBillConnectedSoaType(r.transactionType));
+      const feeRows = rowsInBucket.filter((r) => isNonBillConnectedSoaType(r.transactionType));
+
+      if (billRows.length === 1 && feeRows.length >= 0) {
+        const primaryRow = billRows[0];
+        const billedAmount = Number((parseMoneyNumber(primaryRow.rfpAmount) ?? 0).toFixed(2));
+        const feeBreakdown = feeRows
+          .map((fr) => ({
+            type: (fr.transactionType || 'Fee').trim(),
+            amount: Number((parseMoneyNumber(fr.rfpAmount) ?? 0).toFixed(2)),
+          }))
+          .filter((f) => f.amount > 0);
+        const feeAmount = Number(
+          feeBreakdown.reduce((sum, f) => sum + f.amount, 0).toFixed(2)
+        );
+        entries.push({
+          key,
+          primaryRow,
+          allRows: rowsInBucket,
+          feeRows,
+          billedAmount,
+          feeAmount,
+          totalAmount: Number((billedAmount + feeAmount).toFixed(2)),
+          feeBreakdown,
+        });
+      } else if (billRows.length > 1) {
+        // Multiple distinct non-fee rows for the same account+period (e.g., Bills + Advance Payment):
+        // attach fees to the first Bills row and keep other non-fee rows separate.
+        const primaryIdx = Math.max(
+          0,
+          billRows.findIndex((r) => (r.transactionType || '').trim().toLowerCase() === 'bills')
+        );
+        billRows.forEach((br, idx) => {
+          const attachedFees = idx === primaryIdx ? feeRows : [];
+          const billedAmount = Number((parseMoneyNumber(br.rfpAmount) ?? 0).toFixed(2));
+          const feeBreakdown = attachedFees
+            .map((fr) => ({
+              type: (fr.transactionType || 'Fee').trim(),
+              amount: Number((parseMoneyNumber(fr.rfpAmount) ?? 0).toFixed(2)),
+            }))
+            .filter((f) => f.amount > 0);
+          const feeAmount = Number(
+            feeBreakdown.reduce((sum, f) => sum + f.amount, 0).toFixed(2)
+          );
+          entries.push({
+            key: `${key}#${idx}`,
+            primaryRow: br,
+            allRows: [br, ...attachedFees],
+            feeRows: attachedFees,
+            billedAmount,
+            feeAmount,
+            totalAmount: Number((billedAmount + feeAmount).toFixed(2)),
+            feeBreakdown,
+          });
+        });
+      } else {
+        // Fee-only RFP entry (no parent bill row in this RFP)
+        const primaryRow = feeRows[0] || rowsInBucket[0];
+        const feeBreakdown = feeRows
+          .map((fr) => ({
+            type: (fr.transactionType || 'Fee').trim(),
+            amount: Number((parseMoneyNumber(fr.rfpAmount) ?? 0).toFixed(2)),
+          }))
+          .filter((f) => f.amount > 0);
+        const feeAmount = Number(
+          feeBreakdown.reduce((sum, f) => sum + f.amount, 0).toFixed(2)
+        );
+        entries.push({
+          key,
+          primaryRow,
+          allRows: rowsInBucket,
+          feeRows,
+          billedAmount: 0,
+          feeAmount,
+          totalAmount: feeAmount,
+          feeBreakdown,
+        });
+      }
+    }
+    return entries;
+  }, [group.rows]);
+
+  const isEffectiveMultiEntry = consolidatedBillGroups.length > 1;
+
+  // Attached SOA Bills (deduplicated when a connected fee SOA shares the exact same Drive link as its parent bill)
   const attachedSoaBills = useMemo(() => {
-    return group.rows.map((r, idx) => {
-      const matchedSoa = r.requestId
-        ? soaByIdMap.get(r.requestId.trim().toLowerCase())
-        : undefined;
-      const rawLink = (r.link || matchedSoa?.link || '').trim();
-      const preview = resolveDocumentPreviewUrl(rawLink);
-      const driveFileId = extractDriveFileId(rawLink);
-      const printableImageUrl =
-        preview.kind === 'direct_image'
-          ? preview.embedUrl
-          : driveFileId
-          ? `https://drive.google.com/thumbnail?id=${driveFileId}&sz=w2000`
-          : '';
-      return {
-        billId: `bill-${r.rowIndex}-${idx}`,
-        soaId: r.requestId || matchedSoa?.soaId || `Line #${idx + 1}`,
-        accountNo: r.accountNo || '—',
-        biller: r.biller || matchedSoa?.payee || group.billerSummary,
-        site: r.site || matchedSoa?.site || '—',
-        month: r.month || matchedSoa?.month || '',
-        year: r.year || matchedSoa?.year || '',
-        amount: r.rfpAmount || matchedSoa?.totalDue || '',
-        rawLink,
-        preview,
-        driveFileId,
-        printableImageUrl,
-        hasLink: preview.kind !== 'none',
-      };
+    const list: Array<{
+      billId: string;
+      soaId: string;
+      accountNo: string;
+      biller: string;
+      site: string;
+      month: string;
+      year: string;
+      amount: string;
+      rawLink: string;
+      preview: ReturnType<typeof resolveDocumentPreviewUrl>;
+      driveFileId: string | null;
+      printableImageUrl: string;
+      hasLink: boolean;
+    }> = [];
+
+    consolidatedBillGroups.forEach((cg, cgIdx) => {
+      const seenLinks = new Set<string>();
+      cg.allRows.forEach((r, rowSubIdx) => {
+        const matchedSoa = r.requestId
+          ? soaByIdMap.get(r.requestId.trim().toLowerCase())
+          : undefined;
+        const rawLink = (r.link || matchedSoa?.link || '').trim();
+        const normLink = rawLink.toLowerCase();
+        // Skip duplicate attachment if a connected fee row points to the exact same link (or has no link while primary bill already exists)
+        if (rowSubIdx > 0 && (!normLink || seenLinks.has(normLink))) {
+          return;
+        }
+        if (normLink) seenLinks.add(normLink);
+        const preview = resolveDocumentPreviewUrl(rawLink);
+        const driveFileId = extractDriveFileId(rawLink);
+        const printableImageUrl =
+          preview.kind === 'direct_image'
+            ? preview.embedUrl
+            : driveFileId
+            ? `https://drive.google.com/thumbnail?id=${driveFileId}&sz=w2000`
+            : '';
+        const isPrimary = rowSubIdx === 0;
+        list.push({
+          billId: `bill-${r.rowIndex}-${cgIdx}-${rowSubIdx}`,
+          soaId: r.requestId || matchedSoa?.soaId || `Line #${cgIdx + 1}`,
+          accountNo: r.accountNo || '—',
+          biller: r.biller || matchedSoa?.payee || group.billerSummary,
+          site: r.site || matchedSoa?.site || '—',
+          month: r.month || matchedSoa?.month || '',
+          year: r.year || matchedSoa?.year || '',
+          amount: isPrimary ? String(cg.totalAmount) : r.rfpAmount || matchedSoa?.totalDue || '',
+          rawLink,
+          preview,
+          driveFileId,
+          printableImageUrl,
+          hasLink: preview.kind !== 'none',
+        });
+      });
     });
-  }, [group.rows, group.billerSummary, soaByIdMap]);
+    return list;
+  }, [consolidatedBillGroups, group.billerSummary, soaByIdMap]);
 
   // Attachment selection checkboxes
-  const [includeSummary, setIncludeSummary] = useState(group.isMultiAccount);
+  const [includeSummary, setIncludeSummary] = useState(isEffectiveMultiEntry);
   const [selectedLedgerKeys, setSelectedLedgerKeys] = useState<Record<string, boolean>>(() => {
     const init: Record<string, boolean> = {};
     for (const a of uniqueAccounts) init[a.accountKey] = true;
@@ -773,17 +1143,18 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
 
   const [entryFormatIds, setEntryFormatIds] = useState<Record<string, string>>(() => {
     const init: Record<string, string> = {};
-    for (const r of group.rows) {
-      const fKey = buildRfpEntryFormatKey(r);
-      init[fKey] = resolveDefaultFormatIdForRow(r);
+    for (const cg of consolidatedBillGroups) {
+      const fKey = buildRfpEntryFormatKey(cg.primaryRow);
+      init[fKey] = resolveDefaultFormatIdForRow(cg.primaryRow);
     }
     return init;
   });
 
-  // Separate Particulars entry per RFP row using THAT entry's own chosen RFP Format
+  // Consolidated Particulars entry per bill (+ connected fees) using THAT entry's own chosen RFP Format
   const generatedEntries = useMemo(
     () =>
-      group.rows.map((r, idx) => {
+      consolidatedBillGroups.map((cg, idx) => {
+        const r = cg.primaryRow;
         const formatKey = buildRfpEntryFormatKey(r);
         const chosenId = entryFormatIds[formatKey] || availableTemplates[0]?.id || 'default';
         const tpl =
@@ -794,11 +1165,24 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
           templateId: tpl.id,
           templateLabel: tpl.label,
           row: r,
-          text: renderRfpParticularsFromTemplate(tpl.template, [r], group.developer),
-          amount: parseMoneyNumber(r.rfpAmount) ?? 0,
+          billedAmount: cg.billedAmount,
+          feeAmount: cg.feeAmount,
+          feeBreakdown: cg.feeBreakdown,
+          text: renderRfpParticularsFromTemplate(
+            tpl.template,
+            cg.allRows,
+            group.developer,
+            {
+              billedAmount: cg.billedAmount,
+              feeAmount: cg.feeAmount,
+              totalAmount: cg.totalAmount,
+              feeBreakdown: cg.feeBreakdown,
+            }
+          ),
+          amount: cg.totalAmount,
         };
       }),
-    [availableTemplates, entryFormatIds, group.rows, group.developer]
+    [availableTemplates, entryFormatIds, consolidatedBillGroups, group.developer]
   );
   const [customEntryTexts, setCustomEntryTexts] = useState<Record<string, string>>({});
   const effectiveEntries = useMemo(
@@ -979,7 +1363,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
   const selectedBillCount = attachedSoaBills.filter((b) => selectedBillIds[b.billId]).length;
   const totalLinkableBillCount = attachedSoaBills.filter((b) => b.hasLink).length;
   const summaryLedgerCount =
-    (group.isMultiAccount && includeSummary ? 1 : 0) + selectedLedgerCount;
+    (isEffectiveMultiEntry && includeSummary ? 1 : 0) + selectedLedgerCount;
   const selectedAttachmentsTotal = summaryLedgerCount + selectedBillCount;
 
   // Dynamic occupied-height measurement (px) for RFP, Multi-Account Summary, and each Account Ledger
@@ -987,7 +1371,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
     estimateRfpOccupiedPx(effectiveEntries)
   );
   const [summaryOccupiedPx, setSummaryOccupiedPx] = useState<number>(() =>
-    estimateSummaryOccupiedPx(group.rows.length)
+    estimateSummaryOccupiedPx(consolidatedBillGroups.length)
   );
   const [ledgerHeightsPx, setLedgerHeightsPx] = useState<Record<string, number>>({});
 
@@ -1038,7 +1422,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
   const shouldPrintCover =
     printJob === null || printJob.kind === 'all' || printJob.kind === 'rfp';
   const shouldPrintSummary =
-    group.isMultiAccount &&
+    isEffectiveMultiEntry &&
     (printJob === null
       ? includeSummary
       : printJob.kind === 'single_summary' ||
@@ -1138,8 +1522,8 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
   ]);
 
   const packedPages = useMemo(
-    () => packItemsIntoLetterPages(activePrintItems, smartPrintEnabled, group.isMultiAccount),
-    [activePrintItems, smartPrintEnabled, group.isMultiAccount]
+    () => packItemsIntoLetterPages(activePrintItems, smartPrintEnabled, isEffectiveMultiEntry),
+    [activePrintItems, smartPrintEnabled, isEffectiveMultiEntry]
   );
 
   const pagesSavedBySmartPrint = Math.max(0, activePrintItems.length - packedPages.length);
@@ -1169,7 +1553,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
   const ebankingAccountNo = matchedEbanking?.accountNo || '—';
 
   const selectAllAttachments = (checked: boolean) => {
-    if (group.isMultiAccount) setIncludeSummary(checked);
+    if (isEffectiveMultiEntry) setIncludeSummary(checked);
     const nextLedgers: Record<string, boolean> = {};
     for (const a of uniqueAccounts) nextLedgers[a.accountKey] = checked;
     setSelectedLedgerKeys(nextLedgers);
@@ -1825,7 +2209,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                   RFP Summary &amp; Account Ledgers
                 </div>
 
-                {group.isMultiAccount && (
+                {isEffectiveMultiEntry && (
                   <div className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 flex items-center justify-between gap-2">
                     <label className="flex items-center gap-2 cursor-pointer flex-1 min-w-0">
                       <input
@@ -2320,7 +2704,8 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                               </tr>
                             </thead>
                             <tbody>
-                              {group.rows.map((r, idx) => {
+                              {consolidatedBillGroups.map((cg, idx) => {
+                                const r = cg.primaryRow;
                                 const lookup = accountLookupByNorm.get(
                                   normalizeAccountKey(r.accountNo)
                                 );
@@ -2332,7 +2717,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                                 const consNum = parseNumericConsumption(r.consumption);
                                 return (
                                   <tr
-                                    key={`${r.rowIndex}-${idx}`}
+                                    key={`${cg.key}-${idx}`}
                                     className="border-b border-neutral-200"
                                   >
                                     <td className="px-1.5 py-1 text-center tabular-nums">
@@ -2348,7 +2733,15 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                                     <td className="px-1.5 py-1 text-center font-medium">
                                       {r.site || '—'}
                                     </td>
-                                    <td className="px-1.5 py-1 text-center">{cat.smeType}</td>
+                                    <td className="px-1.5 py-1 text-center">
+                                      <div>{cat.smeType}</div>
+                                      {cg.feeAmount > 0 && (
+                                        <div className="text-[8.5px] text-neutral-600">
+                                          Bill {formatPeso(cg.billedAmount, true)} + Fee{' '}
+                                          {formatPeso(cg.feeAmount, true)}
+                                        </div>
+                                      )}
+                                    </td>
                                     <td className="px-1.5 py-1 text-center tabular-nums">
                                       {r.consumption
                                         ? consNum.toLocaleString('en-PH', {
@@ -2358,7 +2751,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                                         : '0.00'}
                                     </td>
                                     <td className="px-1.5 py-1 text-right font-medium tabular-nums whitespace-nowrap">
-                                      {formatPeso(r.rfpAmount, true)}
+                                      {formatPeso(cg.totalAmount, true)}
                                     </td>
                                   </tr>
                                 );
@@ -2374,7 +2767,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                               : `Cheque Payable To: ${group.billerSummary}`}
                           </span>
                           <span>
-                            {group.rows.length} Accounts · CV: {group.cvNumber || 'Pending'}
+                            {consolidatedBillGroups.length} Account{consolidatedBillGroups.length === 1 ? '' : 's'} · CV: {group.cvNumber || 'Pending'}
                           </span>
                         </div>
                       </div>
