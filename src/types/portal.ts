@@ -19,6 +19,9 @@ export enum ModuleKey {
   // 3. RFP & CV
   InvoiceApproval = 'invoice_approval',
   RfpCreate = 'rfp_create',
+  RfpEditData = 'rfp_edit_data',
+  RfpAddSoa = 'rfp_add_soa',
+  RfpRemoveSoa = 'rfp_remove_soa',
   RfpCvView = 'rfp_cv_view',
   RfpCvRecord = 'rfp_cv_record',
   RfpCancel = 'rfp_cancel',

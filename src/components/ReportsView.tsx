@@ -1041,67 +1041,15 @@ export function ReportsView({
             )}
           </div>
           <h1 className="mt-1 text-xl font-semibold tracking-tight text-slate-900">
-            Utility Billing Reports
+            {resolvedReport === 'historical_archive'
+              ? 'Historical Archive'
+              : resolvedReport === 'cv_report'
+              ? 'CV Report'
+              : 'Account Historical Ledger'}
           </h1>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* Segmented report selector */}
-          <div
-            role="tablist"
-            aria-label="Report types"
-            className="flex items-center gap-1 rounded-lg bg-slate-100 p-1"
-          >
-            {canViewAccountLedger && (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={resolvedReport === 'account_ledger'}
-                onClick={() => handleSelectReportTab('account_ledger')}
-                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                  resolvedReport === 'account_ledger'
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <FileSpreadsheet className="h-3.5 w-3.5 text-blue-700" />
-                Account Ledger
-              </button>
-            )}
-            {canViewCvReport && (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={resolvedReport === 'cv_report'}
-                onClick={() => handleSelectReportTab('cv_report')}
-                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                  resolvedReport === 'cv_report'
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-700" />
-                CV Report
-              </button>
-            )}
-            {canViewHistoricalArchive && (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={resolvedReport === 'historical_archive'}
-                onClick={() => handleSelectReportTab('historical_archive')}
-                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                  resolvedReport === 'historical_archive'
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <Archive className="h-3.5 w-3.5 text-amber-700" />
-                Historical Archive
-              </button>
-            )}
-          </div>
-
           <button
             type="button"
             onClick={() => void loadData(true)}

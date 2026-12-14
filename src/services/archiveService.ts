@@ -441,6 +441,47 @@ export async function applyHistoricalArchiveDelta(
   return res;
 }
 
+export interface ArchiveCloseoutSyncItem {
+  legacyRow: string;
+  accountNo: string;
+  year: string;
+  month: string;
+  migrationStatus?: string;
+  payType?: string;
+  rfpNo?: string;
+  rfpDate?: string;
+  rfpAmount?: string;
+  rfpStatus?: string;
+  cvNumber?: string;
+  cvDate?: string;
+  paymentDate?: string;
+  orSummary?: string;
+}
+
+export interface ArchiveCloseoutSyncResult {
+  updatedCount: number;
+  skippedCount: number;
+  tabName: string;
+  syncedAt: string;
+}
+
+/**
+ * Fast ~2s targeted delta push from Old DB Closeout Tracker into Archive_2026 (Code.gs v2.12.1).
+ */
+export async function syncCloseoutDeltaToArchive2026(
+  config: DatabaseConfig,
+  items: ArchiveCloseoutSyncItem[],
+  auditMeta: ArchiveAuditMeta
+): Promise<ArchiveCloseoutSyncResult> {
+  const res = await callArchiveAppsScript<ArchiveCloseoutSyncResult>(config, {
+    action: 'archiveSyncCloseoutDelta',
+    items,
+    auditMeta,
+  });
+  invalidateHistoricalArchiveCache('2026');
+  return res;
+}
+
 export async function auditArchive2026Closeout(
   config: DatabaseConfig,
   feeAllocationMode: 'EQUAL_SPLIT' | 'PRIMARY_ACCOUNT' = 'EQUAL_SPLIT'

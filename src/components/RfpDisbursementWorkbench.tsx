@@ -11,6 +11,7 @@ import {
   FileText,
   Landmark,
   Lock,
+  Pencil,
   Plus,
   Printer,
   Receipt,
@@ -77,6 +78,7 @@ import {
   buildRfpEntryFormatKey,
   renderRfpParticularsFromTemplate,
 } from './RfpPrintableModal';
+import { RfpEditModal } from './RfpEditModal';
 import { ToastBanner } from './ToastBanner';
 import {
   PendingRfpLockRecord,
@@ -98,6 +100,9 @@ interface RfpDisbursementWorkbenchProps {
   autoResumeLockToken?: number;
   canViewCreate?: boolean;
   canCreateRfp?: boolean;
+  canEditRfpData?: boolean;
+  canAddRfpSoa?: boolean;
+  canRemoveRfpSoa?: boolean;
   canViewCv?: boolean;
   canRecordCv?: boolean;
   canCancelRfp?: boolean;
@@ -241,6 +246,9 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   autoResumeLockToken = 0,
   canViewCreate = true,
   canCreateRfp = true,
+  canEditRfpData = true,
+  canAddRfpSoa = true,
+  canRemoveRfpSoa = true,
   canViewCv = true,
   canRecordCv = true,
   canCancelRfp = true,
@@ -257,6 +265,25 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [editingRfpGroup, setEditingRfpGroup] = useState<RfpBatchGroup | null>(null);
+
+  // SME Type lookup by normalized account number (from LUT_Accnts) for Create RFP SOA list
+  const smeTypeByNormAcc = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const acct of snapshot?.masterAccounts || []) {
+      const sme = (acct.smeType || acct.group || '').trim();
+      if (!sme) continue;
+      for (const raw of [
+        acct.currentAccountNo,
+        acct.currentAccountNoAlt,
+        ...(acct.linkedAccountNos || []),
+      ]) {
+        const k = normalizeAccountKey(raw || '');
+        if (k && !map.has(k)) map.set(k, sme);
+      }
+    }
+    return map;
+  }, [snapshot?.masterAccounts]);
 
   const [activeTab, setActiveTab] = useState<WorkbenchTab>(() => {
     if (initialTab === 'replenishment' && canViewReplenishment) return 'replenishment';
@@ -2964,6 +2991,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                         const connectedFees = !isFeeRow
                           ? findConnectedNonBillSoas(soa.accountNo, soa.year, soa.month, soa.soaId)
                           : [];
+                        const smeType = smeTypeByNormAcc.get(normalizeAccountKey(soa.accountNo)) || '';
                         return (
                           <tr
                             key={`${soa.rowIndex}-${soa.soaId}`}
@@ -3003,6 +3031,14 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                             <td className="px-2.5 py-2">
                               <div className="inline-flex flex-wrap items-center gap-1.5 font-mono font-semibold text-slate-900">
                                 <span>{soa.accountNo || '—'}</span>
+                                {smeType && (
+                                  <span
+                                    title={`SME Type: ${smeType}`}
+                                    className="rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-sky-800"
+                                  >
+                                    {smeType}
+                                  </span>
+                                )}
                                 {isMigratedSoaId(soa.soaId) && (
                                   <span
                                     title="Promoted from Migrated_Bills_2026"
@@ -3094,6 +3130,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                         const rowDev = op.developer || matchedSoa?.developer || '';
                         const rowPayee = op.payee || matchedSoa?.payee || '';
                         const compatible = checked || matchesLockedGroup(rowDev, rowPayee);
+                        const smeType = smeTypeByNormAcc.get(normalizeAccountKey(op.accountNo)) || '';
                         return (
                           <tr
                             key={`${op.rowIndex}-${op.soaId}`}
@@ -3129,6 +3166,14 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                             <td className="px-2.5 py-2">
                               <div className="inline-flex items-center gap-1.5 font-mono font-semibold text-slate-900">
                                 <span>{op.accountNo || '—'}</span>
+                                {smeType && (
+                                  <span
+                                    title={`SME Type: ${smeType}`}
+                                    className="rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-sky-800"
+                                  >
+                                    {smeType}
+                                  </span>
+                                )}
                                 {isMigratedSoaId(op.soaId) && (
                                   <span
                                     title="Promoted from Migrated_Bills_2026"
@@ -3885,6 +3930,20 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                                     >
                                       <Receipt className="w-3.5 h-3.5" />
                                       {group.orReceipts.length > 0 ? '+ Add OR' : 'Encode OR'}
+                                    </button>
+                                  )}
+
+                                {/* Edit RFP (Edit Details / Add SOA / Remove SOA) */}
+                                {(canEditRfpData || canAddRfpSoa || canRemoveRfpSoa) &&
+                                  !group.isCancelled && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingRfpGroup(group)}
+                                      title="Edit RFP details, add SOA, or remove SOA (with history)"
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-300 bg-white text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                                    >
+                                      <Pencil className="w-3 h-3" />
+                                      Edit
                                     </button>
                                   )}
 
@@ -5559,12 +5618,32 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         );
       })()}
 
+      {/* ==================== EDIT RFP MODAL (DETAILS / ADD SOA / REMOVE SOA + HISTORY) ==================== */}
+      {editingRfpGroup && snapshot && (
+        <RfpEditModal
+          group={editingRfpGroup}
+          snapshot={snapshot}
+          dbConfig={dbConfig}
+          currentUser={currentUser}
+          canEditData={canEditRfpData}
+          canAddSoa={canAddRfpSoa}
+          canRemoveSoa={canRemoveRfpSoa}
+          onRequestConfirm={onRequestConfirm}
+          onMutated={async (msg) => {
+            setStatusNotice(msg);
+            await syncWorkspace(true);
+          }}
+          onClose={() => setEditingRfpGroup(null)}
+        />
+      )}
+
       {/* ==================== OPEN PRINT WINDOW MODAL ==================== */}
       {livePrintableGroup && snapshot && (
         <RfpPrintableModal
           key={printableIsDraft ? 'draft-preview' : `saved::${livePrintableGroup.groupKey}`}
           group={livePrintableGroup}
           snapshot={snapshot}
+          dbConfig={dbConfig}
           preparedBy={currentUser.fullName || currentUser.username}
           isDraftPreview={printableIsDraft}
           autoPrintJob={!printableIsDraft ? pendingAutoPrintJob : null}

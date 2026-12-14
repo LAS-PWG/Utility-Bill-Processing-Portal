@@ -155,7 +155,47 @@ export function isUrgentDueDate(dueDateRaw: string | undefined): boolean {
   return getDueDateUrgency(dueDateRaw) !== null;
 }
 
-function escapeCsvCell(value: string | number): string {
+export const DEVELOPER_DISPLAY_NAME_MAP: Record<string, string> = {
+  TNADC: 'The New Apec Development Corporation',
+  'THE NEW APEC DEVELOPMENT CORP': 'The New Apec Development Corporation',
+  'THE NEW APEC DEVELOPMENT CORP.': 'The New Apec Development Corporation',
+  'THE NEW APEC DEVELOPMENT CORPORATION': 'The New Apec Development Corporation',
+  CDC: 'Cumberland Development Corporation',
+  'CUMBERLAND DEVELOPMENT CORP': 'Cumberland Development Corporation',
+  'CUMBERLAND DEVELOPMENT CORP.': 'Cumberland Development Corporation',
+  'CUMBERLAND DEVELOPMENT CORPORATION': 'Cumberland Development Corporation',
+  ALC: 'Amanaland Corporation',
+  'AMANALAND CORP': 'Amanaland Corporation',
+  'AMANALAND CORP.': 'Amanaland Corporation',
+  'AMANALAND CORPORATION': 'Amanaland Corporation',
+};
+
+export function resolveDeveloperDisplayName(rawDev: string | undefined, emptyFallback = ''): string {
+  const trimmed = (rawDev || '').trim();
+  if (!trimmed) return emptyFallback;
+  return DEVELOPER_DISPLAY_NAME_MAP[trimmed.toUpperCase()] || trimmed;
+}
+
+export function formatPeso(value: number | string | null | undefined, withSymbol = true): string {
+  if (value === null || value === undefined || value === '') return '';
+  let num: number;
+  if (typeof value === 'number') {
+    num = value;
+  } else {
+    const cleaned = String(value).replace(/[₱,\s]/g, '');
+    num = Number(cleaned);
+  }
+  if (!Number.isFinite(num)) return '';
+  const safe = Object.is(num, -0) || Math.abs(num) < 0.0005 ? 0 : num;
+  const formatted = Math.abs(safe).toLocaleString('en-PH', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  if (!withSymbol) return safe < 0 ? `-${formatted}` : formatted;
+  return safe < 0 ? `-₱${formatted}` : `₱${formatted}`;
+}
+
+export function escapeCsvCell(value: string | number | undefined | null): string {
   const str = String(value ?? '');
   if (/[",\r\n]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;

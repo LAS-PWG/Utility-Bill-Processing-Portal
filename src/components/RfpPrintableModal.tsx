@@ -31,12 +31,18 @@ import {
 import {
   buildAccountHistoricalLedger,
   computeAccountAdvanceSummary,
+  fetchDriveFileBase64,
   normalizeAccountKey,
   parseMoneyNumber,
   resolveDocumentPreviewUrl,
   resolveEbankingLookup,
 } from '../services/billingService';
+import { DatabaseConfig } from '../services/sheetsDatabase';
 import { formatDisplayDate } from '../utils/billingUi';
+import {
+  getCachedRenderedPdfPages,
+  renderBase64PdfToPageImages,
+} from '../utils/pdfPageRenderer';
 import { NumericDateInput } from './NumericDateInput';
 
 export interface DraftRfpControlConfig {
@@ -65,6 +71,7 @@ export interface DraftRfpControlConfig {
 interface RfpPrintableModalProps {
   group: RfpBatchGroup;
   snapshot: BillingWorkspaceSnapshot;
+  dbConfig?: DatabaseConfig;
   preparedBy: string;
   initialEntryFormatIds?: Record<string, string>;
   fallbackTemplateId?: string;
@@ -673,6 +680,7 @@ function normalizeLedgerStatusLabel(rawStatus: string, isCurrentTarget?: boolean
 export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
   group,
   snapshot,
+  dbConfig,
   preparedBy,
   initialEntryFormatIds,
   fallbackTemplateId,
@@ -1223,9 +1231,94 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
     initialIsEbanking ? 'E-Banking' : 'Cheque'
   );
   const [dateNeeded, setDateNeeded] = useState(defaultDateNeeded);
-  // Keep Checked By & Approved By blank by default for manual sign-off
-  const [checkedBy, setCheckedBy] = useState('');
+  // Persistent Checked By remembered in localStorage across Ledgers, Summary & RFP Cover Slip
+  const [checkedBy, setCheckedBy] = useState(() => {
+    if (typeof window === 'undefined') return '';
+    try {
+      return window.localStorage.getItem('ubpp_print_checked_by_v1') || '';
+    } catch {
+      return '';
+    }
+  });
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      window.localStorage.setItem('ubpp_print_checked_by_v1', checkedBy);
+    } catch {
+      // ignore storage write failures
+    }
+  }, [checkedBy]);
   const [approvedBy, setApprovedBy] = useState('');
+
+  // Multi-page PDF rendering state for Google Drive attachments (via Code.gs v2.12.0 + pdfjs-dist)
+  const [multiPageImagesByBillId, setMultiPageImagesByBillId] = useState<
+    Record<string, string[]>
+  >({});
+  const [loadingPdfBillIds, setLoadingPdfBillIds] = useState<Record<string, boolean>>({});
+  const [pdfNoticeByBillId, setPdfNoticeByBillId] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (!dbConfig || dbConfig.mode !== 'apps_script' || !dbConfig.appsScriptUrl) return;
+    let cancelled = false;
+    const driveBills = attachedSoaBills.filter((b) => b.driveFileId && selectedBillIds[b.billId]);
+    if (driveBills.length === 0) return;
+
+    const loadAllPages = async () => {
+      for (const bill of driveBills) {
+        if (cancelled || !bill.driveFileId) break;
+        const cached = getCachedRenderedPdfPages(bill.driveFileId);
+        if (cached && cached.length > 0) {
+          setMultiPageImagesByBillId((prev) =>
+            prev[bill.billId] ? prev : { ...prev, [bill.billId]: cached }
+          );
+          continue;
+        }
+        setLoadingPdfBillIds((prev) => ({ ...prev, [bill.billId]: true }));
+        try {
+          const payload = await fetchDriveFileBase64(dbConfig, bill.driveFileId);
+          if (cancelled) break;
+          const isPdf =
+            payload.mimeType.toLowerCase().includes('pdf') ||
+            payload.base64.startsWith('JVBERi');
+          if (isPdf) {
+            const pages = await renderBase64PdfToPageImages(bill.driveFileId, payload.base64);
+            if (!cancelled && pages.length > 0) {
+              setMultiPageImagesByBillId((prev) => ({ ...prev, [bill.billId]: pages }));
+              setPdfNoticeByBillId((prev) => {
+                const next = { ...prev };
+                delete next[bill.billId];
+                return next;
+              });
+            }
+          } else if (payload.mimeType.toLowerCase().startsWith('image/')) {
+            const dataUrl = `data:${payload.mimeType};base64,${payload.base64}`;
+            if (!cancelled) {
+              setMultiPageImagesByBillId((prev) => ({ ...prev, [bill.billId]: [dataUrl] }));
+            }
+          }
+        } catch (err) {
+          if (!cancelled) {
+            const msg = err instanceof Error ? err.message : '';
+            setPdfNoticeByBillId((prev) => ({
+              ...prev,
+              [bill.billId]: msg.includes('Unsupported action')
+                ? 'Page 1 preview (deploy Code.gs v2.12.0 to load all PDF pages)'
+                : 'Showing Page 1 preview',
+            }));
+          }
+        } finally {
+          if (!cancelled) {
+            setLoadingPdfBillIds((prev) => ({ ...prev, [bill.billId]: false }));
+          }
+        }
+      }
+    };
+
+    void loadAllPages();
+    return () => {
+      cancelled = true;
+    };
+  }, [dbConfig, attachedSoaBills, selectedBillIds]);
   const [selectedEbankingAccountName, setSelectedEbankingAccountName] = useState(() => {
     const resolved = resolveEbankingLookup(snapshot.ebankingLookups, group.expectedEbanking);
     return (
@@ -3111,6 +3204,20 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                             </span>
                           </div>
                         </div>
+
+                        {/* Ledger Sign-Off Footer (Prepared By + Persistent Checked By) */}
+                        <div className="flex items-center justify-between px-2 pt-1 text-[9.5px] text-neutral-900">
+                          <div>
+                            <span className="font-bold">Prepared By:</span>
+                            <span className="ml-2 font-semibold">{preparedBy}</span>
+                          </div>
+                          <div className="flex items-baseline">
+                            <span className="font-bold">Checked By:</span>
+                            <span className="ml-2 font-semibold inline-block min-w-[130px] border-b border-neutral-400">
+                              {checkedBy || '\u00A0'}
+                            </span>
+                          </div>
+                        </div>
                       </div>
                     );
                   }
@@ -3118,7 +3225,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                   return null;
                 };
 
-                // ATTACHED SOA BILL PAGE — PRINT CLEANLY AS ATTACHED (FULL PAGE ONLY, NOTHING ADDED)
+                // ATTACHED SOA BILL PAGE — PRINT CLEANLY AS ATTACHED (FULL PAGE ONLY, ALL PAGES FOR MULTI-PAGE PDFs)
                 if (page.mode === 'full_soa_bill') {
                   const billItem = page.items[0];
                   const bill =
@@ -3127,78 +3234,127 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                       : undefined;
                   if (!bill) return null;
                   const thumbFailed = Boolean(failedThumbIds[bill.billId]);
+                  const renderedPages = multiPageImagesByBillId[bill.billId];
+                  const isLoadingPdf = Boolean(loadingPdfBillIds[bill.billId]);
+                  const pdfNotice = pdfNoticeByBillId[bill.billId];
+                  const pageImageList =
+                    renderedPages && renderedPages.length > 0
+                      ? renderedPages
+                      : bill.printableImageUrl && !thumbFailed
+                      ? [bill.printableImageUrl]
+                      : [];
 
                   return (
                     <div
                       key={`page-${page.pageNo}-${bill.billId}`}
-                      className="letter-print-page-wrap w-full max-w-[8.5in] space-y-1.5"
+                      className="w-full max-w-[8.5in] space-y-4"
                     >
-                      {/* Screen-only page label & quick actions (never printed!) */}
-                      <div className="rfp-print-hide flex flex-wrap items-center justify-between gap-2 px-1">
-                        <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
-                          <Paperclip className="w-3.5 h-3.5 text-slate-700" />
-                          Page {page.pageNo} of {packedPages.length} · Attached SOA Bill (Full Page
-                          Clean) — {bill.accountNo} ({bill.month} {bill.year})
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          <a
-                            href={bill.rawLink}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-300 bg-white text-[10.5px] font-semibold text-blue-700 hover:bg-blue-50"
+                      {pageImageList.length > 0 ? (
+                        pageImageList.map((imgSrc, imgIdx) => (
+                          <div
+                            key={`page-${page.pageNo}-${bill.billId}-p${imgIdx + 1}`}
+                            className="letter-print-page-wrap w-full max-w-[8.5in] space-y-1.5"
                           >
-                            <ExternalLink className="w-3 h-3" />
-                            Open Link
-                          </a>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              triggerPrintJob({ kind: 'single_bill', billId: bill.billId })
-                            }
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-900 text-[10.5px] font-semibold text-white hover:bg-slate-800"
-                          >
-                            <Printer className="w-3 h-3" />
-                            Print File Now
-                          </button>
-                        </div>
-                      </div>
+                            {/* Screen-only page label & quick actions (never printed!) */}
+                            <div className="rfp-print-hide flex flex-wrap items-center justify-between gap-2 px-1">
+                              <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                                <Paperclip className="w-3.5 h-3.5 text-slate-700" />
+                                Page {page.pageNo}
+                                {pageImageList.length > 1
+                                  ? ` (Attachment p.${imgIdx + 1}/${pageImageList.length})`
+                                  : ''}{' '}
+                                of {packedPages.length} · Attached SOA Bill — {bill.accountNo} ({bill.month}{' '}
+                                {bill.year})
+                                {isLoadingPdf && imgIdx === 0 && (
+                                  <span className="ml-1 rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-medium text-blue-700">
+                                    Loading all PDF pages…
+                                  </span>
+                                )}
+                                {!isLoadingPdf && pdfNotice && imgIdx === 0 && (
+                                  <span className="ml-1 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700">
+                                    {pdfNotice}
+                                  </span>
+                                )}
+                              </div>
+                              {imgIdx === 0 && (
+                                <div className="flex items-center gap-1.5">
+                                  <a
+                                    href={bill.rawLink}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-300 bg-white text-[10.5px] font-semibold text-blue-700 hover:bg-blue-50"
+                                  >
+                                    <ExternalLink className="w-3 h-3" />
+                                    Open Link
+                                  </a>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      triggerPrintJob({ kind: 'single_bill', billId: bill.billId })
+                                    }
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-900 text-[10.5px] font-semibold text-white hover:bg-slate-800"
+                                  >
+                                    <Printer className="w-3 h-3" />
+                                    Print File Now
+                                  </button>
+                                </div>
+                              )}
+                            </div>
 
-                      {/* PURE FULL-PAGE ATTACHED BILL — NOTHING ELSE ADDED */}
-                      <section className="letter-print-page letter-print-page-clean border border-neutral-400 shadow-md items-center justify-center bg-white">
-                        {bill.printableImageUrl && !thumbFailed ? (
-                          <img
-                            src={bill.printableImageUrl}
-                            alt=""
-                            onError={() =>
-                              setFailedThumbIds((prev) => ({ ...prev, [bill.billId]: true }))
-                            }
-                            className="soa-bill-clean-img"
-                          />
-                        ) : bill.preview.kind === 'drive_file' ||
-                          bill.preview.kind === 'drive_folder' ||
-                          bill.preview.kind === 'direct_pdf' ? (
-                          <iframe
-                            src={bill.preview.embedUrl}
-                            title={`SOA Bill ${bill.accountNo}`}
-                            className="w-full h-full border-0 bg-white"
-                          />
-                        ) : (
-                          <div className="rfp-print-hide p-6 text-center space-y-2 text-xs text-slate-600">
-                            <p className="font-semibold text-slate-800">
-                              Preview unavailable — open original link to print this attachment.
-                            </p>
+                            {/* PURE FULL-PAGE ATTACHED BILL — NOTHING ELSE ADDED */}
+                            <section className="letter-print-page letter-print-page-clean border border-neutral-400 shadow-md items-center justify-center bg-white">
+                              <img
+                                src={imgSrc}
+                                alt=""
+                                onError={() => {
+                                  if (!renderedPages) {
+                                    setFailedThumbIds((prev) => ({ ...prev, [bill.billId]: true }));
+                                  }
+                                }}
+                                className="soa-bill-clean-img"
+                              />
+                            </section>
+                          </div>
+                        ))
+                      ) : (
+                        <div className="letter-print-page-wrap w-full max-w-[8.5in] space-y-1.5">
+                          <div className="rfp-print-hide flex flex-wrap items-center justify-between gap-2 px-1">
+                            <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                              <Paperclip className="w-3.5 h-3.5 text-slate-700" />
+                              Page {page.pageNo} of {packedPages.length} · Attached SOA Bill —{' '}
+                              {bill.accountNo} ({bill.month} {bill.year})
+                            </div>
                             <a
                               href={bill.rawLink}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 text-blue-700 font-semibold hover:underline"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-300 bg-white text-[10.5px] font-semibold text-blue-700 hover:bg-blue-50"
                             >
-                              <ExternalLink className="w-3.5 h-3.5" />
-                              Open Attached File
+                              <ExternalLink className="w-3 h-3" />
+                              Open Link
                             </a>
                           </div>
-                        )}
-                      </section>
+                          <section className="letter-print-page letter-print-page-clean border border-neutral-400 shadow-md items-center justify-center bg-white">
+                            {bill.preview.kind === 'drive_file' ||
+                            bill.preview.kind === 'drive_folder' ||
+                            bill.preview.kind === 'direct_pdf' ? (
+                              <iframe
+                                src={bill.preview.embedUrl}
+                                title={`SOA Bill ${bill.accountNo}`}
+                                className="w-full h-full border-0 bg-white"
+                              />
+                            ) : (
+                              <div className="rfp-print-hide p-6 text-center space-y-2 text-xs text-slate-600">
+                                <p className="font-semibold text-slate-800">
+                                  {isLoadingPdf
+                                    ? 'Loading PDF pages from Google Drive…'
+                                    : 'Preview unavailable — open original link to print this attachment.'}
+                                </p>
+                              </div>
+                            )}
+                          </section>
+                        </div>
+                      )}
                     </div>
                   );
                 }

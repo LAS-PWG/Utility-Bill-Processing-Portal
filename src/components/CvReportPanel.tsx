@@ -32,7 +32,12 @@ import {
   mergeMigratedWithArchiveRecords,
 } from '../services/archiveService';
 import { DatabaseConfig } from '../services/sheetsDatabase';
-import { formatDisplayDate } from '../utils/billingUi';
+import {
+  escapeCsvCell,
+  formatDisplayDate,
+  formatPeso,
+  resolveDeveloperDisplayName,
+} from '../utils/billingUi';
 
 interface CvReportPanelProps {
   snapshot: BillingWorkspaceSnapshot | null;
@@ -72,35 +77,8 @@ interface CvReportRow {
   periods: Record<string, PeriodCellData>;
 }
 
-const DEVELOPER_DISPLAY_MAP: Record<string, string> = {
-  TNADC: 'The New Apec Development Corporation',
-  'THE NEW APEC DEVELOPMENT CORP': 'The New Apec Development Corporation',
-  'THE NEW APEC DEVELOPMENT CORP.': 'The New Apec Development Corporation',
-  'THE NEW APEC DEVELOPMENT CORPORATION': 'The New Apec Development Corporation',
-  CDC: 'Cumberland Development Corporation',
-  'CUMBERLAND DEVELOPMENT CORP': 'Cumberland Development Corporation',
-  'CUMBERLAND DEVELOPMENT CORP.': 'Cumberland Development Corporation',
-  'CUMBERLAND DEVELOPMENT CORPORATION': 'Cumberland Development Corporation',
-  ALC: 'Amanaland Corporation',
-  'AMANALAND CORP': 'Amanaland Corporation',
-  'AMANALAND CORP.': 'Amanaland Corporation',
-  'AMANALAND CORPORATION': 'Amanaland Corporation',
-};
-
 function resolveCompanyName(rawDev: string): string {
-  const trimmed = (rawDev || '').trim();
-  if (!trimmed) return '';
-  return DEVELOPER_DISPLAY_MAP[trimmed.toUpperCase()] || trimmed;
-}
-
-function formatPeso(amount: number | null): string {
-  if (amount === null || !Number.isFinite(amount)) return '';
-  const safe = Object.is(amount, -0) || Math.abs(amount) < 0.0005 ? 0 : amount;
-  const formatted = Math.abs(safe).toLocaleString('en-PH', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-  return safe < 0 ? `-₱${formatted}` : `₱${formatted}`;
+  return resolveDeveloperDisplayName(rawDev, '');
 }
 
 function parseSortableDateMs(raw: string): number {
@@ -177,11 +155,7 @@ function isStreetlightAccount(acct: MasterAccountRecord): boolean {
 }
 
 function csvEscape(value: string): string {
-  const str = String(value ?? '');
-  if (/[",\r\n]/.test(str)) {
-    return `"${str.replace(/"/g, '""')}"`;
-  }
-  return str;
+  return escapeCsvCell(value);
 }
 
 function buildPeriodsList(

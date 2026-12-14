@@ -49,7 +49,6 @@ import { HISTORICAL_ARCHIVE_SPREADSHEET_ID } from '../types/archive';
 import { hashPassword } from '../utils/crypto';
 import { AccountMigrationPanel } from './AccountMigrationPanel';
 import { HistoricalArchiveMigrationPanel } from './HistoricalArchiveMigrationPanel';
-import { LegacyMigrationPanel } from './LegacyMigrationPanel';
 import { PasswordResetModal } from './PasswordResetModal';
 import { UserEditorModal } from './UserEditorModal';
 
@@ -1073,12 +1072,6 @@ export function AdminDashboard({
                 currentUser={currentUser}
                 dbConfig={dbConfig}
                 onCommitted={onRefresh}
-              />
-              <LegacyMigrationPanel
-                currentUser={currentUser}
-                dbConfig={dbConfig}
-                isFullAdmin={isFullAdmin}
-                onRequestConfirm={onRequestConfirm}
               />
             </section>
           )}

@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.16.1",
-  "syncedFrom": "AI Studio",
-  "lastUpdated": "2026-12-13",
-  "status": "phase_3j_ledger_history_separated_non_bill_soas_v1_16_1",
+  "version": "1.18.0",
+  "syncedFrom": "Antigravity",
+  "lastUpdated": "2026-12-14",
+  "status": "phase_3l_archive_speedup_migrated_cache_and_redundancy_cleanup_v1_18_0",
   "branding": {
     "favicon": "public/favicon.svg",
     "logoComponent": "src/components/PortalLogo.tsx",
@@ -67,7 +67,7 @@
         "RFP_Request",
         "Online_Payment",
         "CV_OR",
-        "Migrated_Bills_2025",
+        "Migrated_Bills_2026",
         "LUT_Accnts",
         "LUT_AccntStatus",
         "LUT_AccntUsage",
@@ -82,7 +82,7 @@
         "Online_Payment",
         "RFP_Request",
         "CV_OR",
-        "Migrated_Bills_2025",
+        "Migrated_Bills_2026",
         "LUT_Accnts",
         "LUT_AccntUsage",
         "LUT_Sites",
@@ -166,7 +166,7 @@
           "transactionTypeSource": "LUT_Dropdown!A (includes Cancel)",
           "cancelledTypeValue": "Cancel",
           "recommendedPayMethodSource": "LUT_Dropdown!H:I (Biller -> Suggested Pay Type: Online, Cheque, Cheque-URGENT, Online - GCash to Site)",
-          "duplicateRule": "Account No + Year + Month + Type checked against active RFP_Request (excluding RFP Cancel / Cancelled status), Migrated_Bills_2025, and active non-cancelled SOA rows",
+          "duplicateRule": "Account No + Year + Month + Type checked against active RFP_Request (excluding RFP Cancel / Cancelled status), Migrated_Bills_2026, and active non-cancelled SOA rows",
           "queueSorting": "Biller (Payee) ascending, then Developer ascending across all 3 left panes"
         },
         "Online_Payment": {
@@ -506,18 +506,18 @@
     "Complete 12-Module RBAC Registry (added soa_directory, online_replenishment, reports, legacy_cutover; marked account_ledger live) & Strict Per-Module Enforcement in App.tsx & RfpDisbursementWorkbench.tsx (v1.10.4 / Code.gs v2.9.4)",
     "Administrator-Only Activity Log Prune All & Prune Date Range (MM-DD-YYYY) with 2-Step Typed-Phrase Confirmation Guardrail (v1.10.3 / Code.gs v2.9.3)",
     "Live Migrated Badges (SOA List, Online Pay, RFP & CV), Completed (CV/OR) Indicator & 1-Click Formula-Safe Rollback to Cutover (opsRollbackPromotedMigrated) + Cutover Date Range & Exclude Sent to Sandbox filters (v1.10.2 / Code.gs v2.9.2)",
-    "Migrated_Bills_2026 Archive Rename (with graceful Migrated_Bills_2025 fallback), Zero-Overlap PRF_Outbound_Feed (default Fresh 2027 Only excluding Migrated_To_Live/Closed_In_Old_DB), and Dedicated Old DB Closeout Tracker in 2026 Cutover with Old DB Row #, exact 2027 field diff pills, CSV export & Mark Closed in Old DB toggle (v1.10.1 / Code.gs v2.9.1)",
+    "Migrated_Bills_2026 Archive Rename (with graceful Migrated_Bills_2026 fallback), Zero-Overlap PRF_Outbound_Feed (default Fresh 2027 Only excluding Migrated_To_Live/Closed_In_Old_DB), and Dedicated Old DB Closeout Tracker in 2026 Cutover with Old DB Row #, exact 2027 field diff pills, CSV export & Mark Closed in Old DB toggle (v1.10.1 / Code.gs v2.9.1)",
     "Bidirectional Compatibility Adapter for PRF Schedule (v1.10.0 / Code.gs v2.9.0): strictly read-only inbound sync from 1M321Iz... (PRF To Pay V2, For RFP V2 principal+fees+channel+Source Fund, Liquidation V2 Date Received), PRF_Outbound_Feed (A:Z matching IR_RFPReq for IMPORTRANGE self-update), Online_Replenishment (A:Q keyed by Developer-RFPNo), Online Pay Latest Actual Attachment auto-resolver + multi-month consolidation/overrides, and RFP & CV Replenishment tab with 2-level RFP verification + independent CV vs. Replenishment + cancel unwind alerts",
     "Codebase Audit Cleanup #5-#10, Strict Password Policy Restored, 82% Admin Bundle Reduction (618 kB -> 108 kB) & Monitored Temporary Code Registry (v1.9.1 / Code.gs v2.8.6)",
     "Effective-Dated Account Management (LUT_Accnts, LUT_AccntUsage, LUT_AccntStatus), Biller Management (LUT_Billers) & 4-Stage Migration Wizard (v1.9.0 / Code.gs v2.8.5)",
     "Switchable Warm Studio / Classic Slate Theme Architecture (src/themes/themeRegistry.ts + src/themes/warmTheme.css, Light & Dark modes, persisted in ubpp_visual_theme_v1) & Intuitive Action-First Button/Navigation Labels (v1.8.8)",
     "Site-Wide User Change Log & Safe Revert (v1.8.0 / Code.gs v2.4.1 on dedicated file 1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY)",
     "Phase 2C — RFP Creation (Regular SOA, Manual SOA, Online Liquidation, Separate Entries, E-Banking Account Names, Blank Sign-Offs), Online->Cheque Reassignment, CV Receiving (CV No, CV Date, Date Received), Multi-OR CV_OR Encoding, Cancelled RFPs Historical Popup Register, Letter Portrait Smart Print Engine, Reports Tab Account Historical Ledger, and Code.gs v2.5.0 Read/Write Optimizations (v1.8.0)",
-    "Legacy 2026 Historical Migration to Migrated_Bills_2025 — 4,941 flat rows committed live from POWER WATER BILLS (1gXmyP3pctlwR75ry9-x3bTwpGqRNZDQ5TK_pAtenYsc) with flattened CV_OR, configurable non-SOA fee allocation, and hard-pinned Isolated Emergency Wipe Safeguard (v1.8.4 / Code.gs v2.6.3)",
+    "Legacy 2026 Historical Migration to Migrated_Bills_2026 — 4,941 flat rows committed live from POWER WATER BILLS (1gXmyP3pctlwR75ry9-x3bTwpGqRNZDQ5TK_pAtenYsc) with flattened CV_OR, configurable non-SOA fee allocation, and hard-pinned Isolated Emergency Wipe Safeguard (v1.8.4 / Code.gs v2.6.3)",
     "Temporary Legacy Cutover Transitory Workbench (No RFP, PRF without RFP, RFP without CV/OR), Separate _Transitory_* Test Sandbox, Permanent Live Promotion with Migrated_To_Live Source Tagging (Zero Double-Counting), and Formula-Safe Operational Test Data Wipe Safeguard (v1.8.5 / Code.gs v2.7.0)",
     "Streamlined TopBar (5 pipeline links + Manage dropdown + compact Account Profile dropdown + mobile drawer) & Reorganized 5-Section Sidebar Admin Console (v1.8.6)",
     "End-to-End Advance Payment, Credit Carryover, Zero-Bill Workflow & Universal Ledger Advance Tracking across SOA Intake, SOA Directory, Online Payment, RFP Queues, Reports Account Historical Ledger, and Printable RFP 12-Month Account Ledger (v1.8.7)",
-    "Pre-Cutover Formula-Safe Operational Test Data Wipe verified live on Code.gs v2.7.1 (2026-12-11): 42 test rows cleared cleanly — SOA: 11, Online_Payment: 6, RFP_Request: 19 (formulas preserved), CV_OR: 6; Migrated_Bills_2025 (4,941 rows) & LUT_* intact"
+    "Pre-Cutover Formula-Safe Operational Test Data Wipe verified live on Code.gs v2.7.1 (2026-12-11): 42 test rows cleared cleanly — SOA: 11, Online_Payment: 6, RFP_Request: 19 (formulas preserved), CV_OR: 6; Migrated_Bills_2026 (4,941 rows) & LUT_* intact"
   ],
   "confirmedPaymentFlow": {
     "confirmedOn": "2026-12-13",
@@ -613,10 +613,10 @@
   "monitoredNonPrimaryCodeForRemoval": [
     {
       "id": 1,
-      "name": "Legacy 2026 Historical Migration Engine (Migrated_Bills_2025)",
+      "name": "Legacy 2026 Historical Migration Engine (Migrated_Bills_2026)",
       "status": "kept_monitored",
       "files": ["src/components/LegacyMigrationPanel.tsx", "src/services/billingService.ts", "scripts/google-apps-script/Code.gs"],
-      "purpose": "One-time ETL from POWER WATER BILLS into Migrated_Bills_2025 (4,941 rows already committed live; Migrated_Bills_2025 archive & Reports reads remain permanently)."
+      "purpose": "One-time ETL from POWER WATER BILLS into Migrated_Bills_2026 (4,941 rows already committed live; Migrated_Bills_2026 archive & Reports reads remain permanently)."
     },
     {
       "id": 2,
@@ -630,7 +630,7 @@
       "name": "2026 Cutover Transitory Workbench (_Transitory_*)",
       "status": "kept_monitored",
       "files": ["src/components/TransitoryCutoverWorkbench.tsx", "src/services/billingService.ts", "scripts/google-apps-script/Code.gs"],
-      "purpose": "Temporary cutover bridge promoting in-flight 2026 bills from Migrated_Bills_2025 into live SOA / Online_Payment / RFP_Request."
+      "purpose": "Temporary cutover bridge promoting in-flight 2026 bills from Migrated_Bills_2026 into live SOA / Online_Payment / RFP_Request."
     },
     {
       "id": 4,

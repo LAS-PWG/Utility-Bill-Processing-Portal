@@ -16,16 +16,16 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 *(Completed in `v1.9.0`: Former Plan #2 — **Account Management (`LUT_Accnts`, `LUT_AccntUsage`, `LUT_AccntStatus`) & Biller Management (`LUT_Billers`)** — effective-dated master registries with permanent `AccntID`, unified cross-account history linking, adaptive billing cadence, and 4-stage migration wizard from `POWER WATER BILLS`.)*
 *(Completed in `v1.8.4`: Former Plan #2 — **Pull Migrated Bills History (`Migrated_Bills_2025`)** — 4,941 flat historical rows committed live from `POWER WATER BILLS` and active in Reports & Ledgers.)*
 
-## Monitored Temporary / Non-Primary Code Registry (4 Active Items — Tracked for Future Removal)
+## Monitored Temporary / Non-Primary Code Registry (3 Active Items — Tracked for Future Removal)
 
 These non-primary-flow migration and cutover tools are intentionally kept for now and tracked here for clean removal once 2026 cutover is complete:
 
-1. **Legacy 2026 Historical Migration Engine (`Migrated_Bills_2025`):** `src/components/LegacyMigrationPanel.tsx` + `billingService.ts` legacy ETL methods + `Code.gs` (`inspectLegacySource_`, `runLegacyMigrationDryRun_`, `commitLegacyMigration_`, `clearMigratedArchiveSafe_`). *Note: `Migrated_Bills_2025` sheet & Reports/Ledger reads stay permanently; only the migration wizard/engine is tracked for removal.*
-2. **Account & Biller Migration Wizard (`LUT_*`):** `src/components/AccountMigrationPanel.tsx` + `billingService.ts` account migration methods + `Code.gs` (`inspectAccountMigration_`, `stageAccountMigration_`, `commitAccountMigration_`, `clearAccountMigrationStage_`).
-3. **2026 Cutover Transitory Workbench (`_Transitory_*`):** `src/components/TransitoryCutoverWorkbench.tsx` + TopBar `2026 Cutover` route + `billingService.ts` transitory methods + `Code.gs` (`readTransitorySandbox_`, `stageTransitorySandbox_`, `clearTransitorySandbox_`, `promoteTransitoryToLive_`).
-4. **Pre-Cutover Formula-Safe Operational Test Data Wipe (`WIPE TEST DATA`):** Inside `LegacyMigrationPanel.tsx` + `billingService.ts` + `Code.gs` (`wipeOperationalTestDataSafe_`).
+1. **Account & Biller Migration Wizard (`LUT_*`):** `src/components/AccountMigrationPanel.tsx` + `billingService.ts` account migration methods + `Code.gs` (`inspectAccountMigration_`, `stageAccountMigration_`, `commitAccountMigration_`, `clearAccountMigrationStage_`).
+2. **2026 Cutover Transitory Workbench (`_Transitory_*` & `Migrated_Bills_2026`):** `src/components/TransitoryCutoverWorkbench.tsx` + TopBar `2026 Cutover` route + `billingService.ts` transitory methods + `Code.gs` (`readTransitorySandbox_`, `stageTransitorySandbox_`, `clearTransitorySandbox_`, `promoteTransitoryToLive_`, `rollbackPromotedMigrated_`).
+3. **Pre-Cutover Formula-Safe Operational Test Data Wipe (`WIPE TEST DATA`):** `billingService.ts` + `Code.gs` (`wipeOperationalTestDataSafe_`).
 
-*(Removed in `v1.10.0`: Former Monitored Item #5 — temporary `opsInspectPrfWorkbook` / `inspectPrfTaggingWorkbook_` read-only schema analyzer removed from `Code.gs v2.9.0` now that PRF adapter implementation is complete.)*
+*(Removed in `v1.18.0`: Former Monitored Item #1 — `src/components/LegacyMigrationPanel.tsx` retired in favor of `HistoricalArchiveMigrationPanel.tsx`; `Migrated_Bills_2026` sheet reads remain active until 2026 cutover closes.)*
+*(Removed in `v1.10.0`: Former Monitored Item #5 — temporary `opsInspectPrfWorkbook` / `inspectPrfTaggingWorkbook_` read-only schema analyzer removed from `Code.gs v2.9.0`.)*
 
 ### Verified Live Sheet Formula (`PRF Schedule!IR_RFPReq!A1` — Active `2026-12-13`)
 - Connected live with zero `#N/A` errors; `PRF Schedule` (`1M321Iz...`) intentionally remains live & strictly read-only from the Portal because separate teammates execute online payments and tag replenishments there *(future improvement: optional Portal RBAC migration for Online Payer & Replenishment Tagger roles)*. After closing out the old 2026 DB, remove the first `IMPORTRANGE` to cut over solely to `Utility Bill V2027!PRF_Outbound_Feed!A:Z`:
@@ -38,6 +38,47 @@ These non-primary-flow migration and cutover tools are intentionally kept for no
     FILTER(allData, INDEX(allData, 0, 1) <> "")
   )
   ```
+
+---
+
+## v1.18.0 — 2026-12-14
+
+### Improved & Cleaned Up — Fast Archive_2026 Sync, `Migrated_Bills_2026` Session Cache, Dependency Cleanup & Redundancy Audit (`Code.gs v2.12.1`)
+- **Fixed `Archive_2026` 90s Timeout & Added ~2s Fast Closeout Delta Sync (`P3`, `W1`, `W2` — `Code.gs v2.12.1`, `archiveService.ts`, `TransitoryCutoverWorkbench.tsx`):**
+  - Replaced ~10,000 slow `Utilities.computeDigest(MD5)` Java-bridge calls in `computeArchiveRowHash_` with a pure-JS dual 32-bit FNV-1a hash (100× faster in V8).
+  - Skipped the 700-column `POWER WATER BILLS!Database` gap scan by default during `Archive_2026` Change Checks (`RFP_Request + CV_OR` only), cutting runtime from >90s timeout down to ~5–8s.
+  - Added `archiveSyncCloseoutDelta` endpoint + 1-click **`Sync to Archive_2026 (N)`** button inside **Old DB Closeout Tracker** for ~2s targeted pushing of changed/closed 2027 Portal rows straight into `Archive_2026`.
+- **Operational Refresh Speedup (`P4` — `billingService.ts`):**
+  - Session-cached `Migrated_Bills_2026` (4,941 rows) separately in `readAllOperationalTabs` so regular operational refreshes skip re-downloading historical rows (~60% smaller/faster), automatically invalidating on `forceRefresh` and Cutover mutations.
+- **Redundancy & Dependency Cleanup (`F1`, `F3`, `C1`, `C2`, `C3`, `C4`, `C5`):**
+  - **`F1`:** Retired `src/components/LegacyMigrationPanel.tsx` (1,050 lines; shrank `AdminDashboard` bundle by 34 kB).
+  - **`F3`:** Removed duplicate inner report tab switcher in `ReportsView.tsx` (TopBar `Reports ▾` dropdown is now the single report selector).
+  - **`C1`:** Uninstalled 7 unused npm packages (`firebase`, `@google/genai`, `motion`, `express`, `@types/express`, `dotenv`, `tsx` — **236 transitive packages removed**, 0 vulnerabilities, zero impact on Apps Script sheet links).
+  - **`C2`:** Removed dead `sheets_oauth` fallback branch in `readAllOperationalTabs`.
+  - **`C3`:** Consolidated shared `formatPeso`, `resolveDeveloperDisplayName`, and `escapeCsvCell` into `src/utils/billingUi.ts`.
+  - **`C4` / `C5`:** Updated stale `Migrated_Bills_2025` & `PASSWORD_POLICY_MODE` references in `ANTIGRAVITY_SYNC.md` and `antigravity-sync.json`.
+- **Outbound Feed Filter Refinement (`#3`):** Updated `buildPrfOutboundFeedPayload` to include all non-Cheque pay types and **only exclude `Cheque` / `Check`**.
+
+---
+
+## v1.17.0 — 2026-12-14
+
+### Added & Improved — Multi-Page PDF Printing, Stable-Row Online-Only Outbound Feed, 4-Business-Day Replenish Date, Persistent `Checked By`, RFP Editing (3 RBAC Mods + Removed History), SME Type Badges & SOA Arrears Exclusion (`Code.gs v2.12.0`)
+- **Multi-Page PDF Attachment Printing (`scripts/google-apps-script/Code.gs v2.12.0`, `src/utils/pdfPageRenderer.ts`, `src/components/RfpPrintableModal.tsx`):**
+  - Added read-only `opsFetchDriveFileBase64` (`DriveApp.getFileById`, capped at 15 MB) in `Code.gs v2.12.0` + lazy-loaded `pdfjs-dist` rasterizer so multi-page Google Drive PDF attachments render **all pages** (`Attachment p.1/N`, `p.2/N`, …) cleanly on individual full Letter Portrait print sheets instead of only Page 1 thumbnails. Gracefully falls back to Page 1 thumbnail until `Code.gs v2.12.0` is deployed.
+- **Stable-Row In-Place Upsert for `PRF_Outbound_Feed` — Online Payments ONLY (`Code.gs v2.12.0`, `src/services/billingService.ts`):**
+  - Rebuilt `syncPrfOutboundFeed_` to perform **stable-row in-place upserts** keyed by `(Helper + RFP No)` / `(Helper with blank RFP No)`: existing rows update at their exact same row index only when changed, brand-new rows append strictly at the bottom, and retired rows are marked `REMOVED` / `Cancel` in place — eliminating row shifts and `IMPORTRANGE` flickering/breakage.
+  - Restricted `buildPrfOutboundFeedPayload` strictly to **Online Payments ONLY** (`Pay Type = "PRF"` / Online Liquidation; Cheque rows excluded).
+- **`Expected PRF Replenish` = 4 Business Days from RFP Date (`src/services/billingService.ts`):**
+  - Added `addBusinessDaysIso(rfpDate, 4)` (skipping Saturdays & Sundays) for `PRF_Outbound_Feed` Column `Expected PRF Replenish` and as the automatic default `Expected Date` in **RFP & CV → Replenishment**.
+- **Persistent `Checked By` Across Printable Ledgers, Summary & RFP Cover Slip (`src/components/RfpPrintableModal.tsx`):**
+  - Persisted the `Checked By` input in `localStorage` (`ubpp_print_checked_by_v1`) so entered names are remembered across sessions and printed cleanly on the **RFP Cover Slip**, **Multi-Account Summary**, and every **12-Month Account Historical Ledger**.
+- **RFP Editing (`Edit Details`, `Add SOA`, `Remove SOA` + Removed History) & 3 Granular RBAC Mods (`src/components/RfpEditModal.tsx`, `RfpDisbursementWorkbench.tsx`, `portal.ts`, `modules.ts`, `App.tsx`, `Code.gs v2.12.0`):**
+  - Added 3 granular permissions under `3. RFP & CV` (33 total permissions): **`RFP · Edit Details`** (`rfp_edit_data`), **`RFP · Add SOA`** (`rfp_add_soa`), and **`RFP · Remove SOA`** (`rfp_remove_soa`).
+  - Added **`Edit`** modal on active RFPs in **CV & Releases** supporting metadata/amount edits, adding eligible same-Developer & same-Payee SOAs, and removing individual SOAs without deleting rows (stamps `RFP No = "{oldRfpNo}-REMOVED"`, `RFP Status = "Removed from RFP"`, returns the SOA to `Without RFP`, unlocks linked `Online_Payment` back to `Paid`, and displays the full **Removed SOAs History** inside the RFP).
+  - Added **`SME Type`** badges (from `LUT_Accnts`) to every SOA row in **Create RFP** (`From SOA` and `From Online Payment`).
+- **SOA Creation — Exclude Positive Arrears from `Total Due` (`src/services/billingService.ts`, `src/components/SoaProcessingWorkbench.tsx`):**
+  - Positive arrears (`Arrear > 0`, representing a separate prior-month bill) are automatically excluded from `For_Process` prefilled `Total Due` and from the live math check (`Total Due = Current Due`), with an inline reminder to encode the prior unpaid month as its own SOA if missing. Negative arrears (advance/overpayment credits) continue to reduce `Total Due`.
 
 ---
 

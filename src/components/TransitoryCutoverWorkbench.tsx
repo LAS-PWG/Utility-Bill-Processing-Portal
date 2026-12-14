@@ -31,6 +31,10 @@ import {
   setMigratedCloseoutStatus,
   stageTransitorySandbox,
 } from '../services/billingService';
+import {
+  ArchiveCloseoutSyncItem,
+  syncCloseoutDeltaToArchive2026,
+} from '../services/archiveService';
 import { NumericDateInput } from './NumericDateInput';
 import { DatabaseConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID } from '../services/sheetsDatabase';
 import {
@@ -179,6 +183,66 @@ export function TransitoryCutoverWorkbench({
         return ra - rb;
       });
   }, [closeoutRows, closeoutFilter, closeoutSearch]);
+
+  const [isSyncingArchiveDelta, setIsSyncingArchiveDelta] = useState(false);
+
+  const handleSyncCloseoutToArchive2026 = async () => {
+    const targets =
+      selectedCloseoutRows.size > 0
+        ? closeoutRows.filter((r) => selectedCloseoutRows.has(r.migrated.rowIndex))
+        : closeoutRows.filter((r) => r.hasNewChanges || r.isClosedInOldDb);
+    if (targets.length === 0) return;
+
+    const payloadItems: ArchiveCloseoutSyncItem[] = targets.map((t) => {
+      const orSummary =
+        t.liveCvOrs.length > 0
+          ? t.liveCvOrs
+              .map((o) => [o.receiptType, o.receiptNo, o.receiptDate].filter(Boolean).join(' '))
+              .join(' | ')
+          : undefined;
+      return {
+        legacyRow: String(t.migrated.legacyRow || ''),
+        accountNo: t.migrated.accountNo,
+        year: t.migrated.year || '2026',
+        month: t.migrated.month,
+        migrationStatus: t.isClosedInOldDb ? 'Closed_In_Old_DB' : 'Migrated_To_Live',
+        payType: t.liveRfp?.payType || t.liveOnline?.payType || undefined,
+        rfpNo: t.liveRfp?.rfpNo || undefined,
+        rfpDate: t.liveRfp?.rfpDate || undefined,
+        rfpAmount: t.liveRfp?.rfpAmount || undefined,
+        rfpStatus: t.liveRfp?.rfpStatus || t.liveStage || undefined,
+        cvNumber: t.liveRfp?.cvNumber || t.liveCvOrs[0]?.cvNo || undefined,
+        cvDate: t.liveRfp?.cvDate || t.liveCvOrs[0]?.cvDate || undefined,
+        paymentDate: t.liveRfp?.paymentDate || t.liveCvOrs[0]?.receiptDate || undefined,
+        orSummary,
+      };
+    });
+
+    setIsSyncingArchiveDelta(true);
+    setErrorMsg(null);
+    try {
+      const res = await syncCloseoutDeltaToArchive2026(dbConfig, payloadItems, {
+        actorUsername: currentUser.username,
+        actorRole: currentUser.accessLevel,
+      });
+      setStatusBanner({
+        tone: 'success',
+        title: `Synced ${res.updatedCount} changed row(s) to Archive_2026`,
+        detail:
+          res.skippedCount > 0
+            ? `${res.skippedCount} row(s) were not yet found in Archive_2026 (commit Archive_2026 once in Historical Archive Migration if needed).`
+            : 'Archive_2026 is now up to date with your 2027 Portal changes (~2s targeted upsert).',
+      });
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Failed to sync Old DB Closeout changes to Archive_2026 (requires Code.gs v2.12.1).'
+      );
+    } finally {
+      setIsSyncingArchiveDelta(false);
+    }
+  };
 
   const handleBatchMarkClosedInOldDb = async () => {
     const rowIds = Array.from(selectedCloseoutRows);
@@ -1456,6 +1520,24 @@ export function TransitoryCutoverWorkbench({
                   >
                     <CheckCircle2 className="h-3.5 w-3.5" />
                     Mark Selected Closed ({selectedCloseoutRows.size})
+                  </button>
+                )}
+                {canMutate && (closeoutCounts.changed > 0 || closeoutCounts.closed > 0 || selectedCloseoutRows.size > 0) && (
+                  <button
+                    type="button"
+                    disabled={isSyncingArchiveDelta}
+                    onClick={() => void handleSyncCloseoutToArchive2026()}
+                    title="Fast ~2s targeted push of changed/closed 2027 Portal rows directly into Archive_2026"
+                    className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${isSyncingArchiveDelta ? 'animate-spin' : ''}`} />
+                    {isSyncingArchiveDelta
+                      ? 'Syncing Archive_2026…'
+                      : `Sync to Archive_2026 (${
+                          selectedCloseoutRows.size > 0
+                            ? selectedCloseoutRows.size
+                            : closeoutRows.filter((r) => r.hasNewChanges || r.isClosedInOldDb).length
+                        })`}
                   </button>
                 )}
                 <button

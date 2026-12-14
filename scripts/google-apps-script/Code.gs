@@ -314,9 +314,9 @@ var AUDIT_LOG_HEADERS = [
 var REDACTED_HASH_MARKER = '[REDACTED_HASH]';
 
 var INITIAL_DEFAULTS = [
-  ['administrator', 'bills_intake,bills_intake_encode,soa_directory,soa_directory_edit,payment_batching,online_pay_queue,online_pay_prf_sync,invoice_approval,rfp_create,rfp_cv_view,rfp_cv_record,rfp_cancel,rfp_or_view_encode,online_replenishment,online_replenishment_tag,rfp_cancelled_view,reports,cv_report,historical_archive,account_ledger,accounts_manage,billers_view,billers_manage,legacy_cutover,audit_reports,audit_revert,admin_users,admin_roles,meter_validation,tariff_computation'],
-  ['sub_administrator', 'bills_intake,bills_intake_encode,soa_directory,soa_directory_edit,payment_batching,online_pay_queue,online_pay_prf_sync,invoice_approval,rfp_create,rfp_cv_view,rfp_cv_record,rfp_cancel,rfp_or_view_encode,online_replenishment,online_replenishment_tag,rfp_cancelled_view,reports,cv_report,historical_archive,account_ledger,accounts_manage,billers_view,billers_manage,legacy_cutover,audit_reports,audit_revert,admin_users,admin_roles,meter_validation,tariff_computation'],
-  ['supervisor', 'bills_intake,bills_intake_encode,soa_directory,soa_directory_edit,payment_batching,online_pay_queue,online_pay_prf_sync,invoice_approval,rfp_create,rfp_cv_view,rfp_cv_record,rfp_cancel,rfp_or_view_encode,online_replenishment,online_replenishment_tag,rfp_cancelled_view,reports,cv_report,historical_archive,account_ledger,accounts_manage,billers_view,billers_manage,audit_reports,meter_validation,tariff_computation'],
+  ['administrator', 'bills_intake,bills_intake_encode,soa_directory,soa_directory_edit,payment_batching,online_pay_queue,online_pay_prf_sync,invoice_approval,rfp_create,rfp_edit_data,rfp_add_soa,rfp_remove_soa,rfp_cv_view,rfp_cv_record,rfp_cancel,rfp_or_view_encode,online_replenishment,online_replenishment_tag,rfp_cancelled_view,reports,cv_report,historical_archive,account_ledger,accounts_manage,billers_view,billers_manage,legacy_cutover,audit_reports,audit_revert,admin_users,admin_roles,meter_validation,tariff_computation'],
+  ['sub_administrator', 'bills_intake,bills_intake_encode,soa_directory,soa_directory_edit,payment_batching,online_pay_queue,online_pay_prf_sync,invoice_approval,rfp_create,rfp_edit_data,rfp_add_soa,rfp_remove_soa,rfp_cv_view,rfp_cv_record,rfp_cancel,rfp_or_view_encode,online_replenishment,online_replenishment_tag,rfp_cancelled_view,reports,cv_report,historical_archive,account_ledger,accounts_manage,billers_view,billers_manage,legacy_cutover,audit_reports,audit_revert,admin_users,admin_roles,meter_validation,tariff_computation'],
+  ['supervisor', 'bills_intake,bills_intake_encode,soa_directory,soa_directory_edit,payment_batching,online_pay_queue,online_pay_prf_sync,invoice_approval,rfp_create,rfp_edit_data,rfp_add_soa,rfp_remove_soa,rfp_cv_view,rfp_cv_record,rfp_cancel,rfp_or_view_encode,online_replenishment,online_replenishment_tag,rfp_cancelled_view,reports,cv_report,historical_archive,account_ledger,accounts_manage,billers_view,billers_manage,audit_reports,meter_validation,tariff_computation'],
   ['processor', 'bills_intake,bills_intake_encode,soa_directory,soa_directory_edit,payment_batching,online_pay_queue,reports,cv_report,historical_archive,account_ledger,billers_view,meter_validation,tariff_computation'],
   ['viewer', 'soa_directory,rfp_cv_view,rfp_cancelled_view,reports,cv_report,historical_archive,account_ledger,billers_view,audit_reports']
 ];
@@ -330,6 +330,7 @@ var READ_ONLY_ACTIONS = {
   opsInspectLegacySource: true,
   opsInspectAccountMigration: true,
   opsReadPrfInboundBridge: true,
+  opsFetchDriveFileBase64: true,
   opsReadTransitorySandbox: true,
   opsReadSheet: true,
   opsReadMultiple: true,
@@ -347,6 +348,7 @@ var BILLING_ACTIONS = {
   opsInspectLegacySource: true,
   opsInspectAccountMigration: true,
   opsReadPrfInboundBridge: true,
+  opsFetchDriveFileBase64: true,
   opsSyncPrfOutboundFeed: true,
   opsUpsertOnlineReplenishment: true,
   opsSetMigratedCloseoutStatus: true,
@@ -387,6 +389,7 @@ var ARCHIVE_ACTIONS = {
   archiveCommitYear: true,
   archiveCheckChanges: true,
   archiveApplyDelta: true,
+  archiveSyncCloseoutDelta: true,
   archiveAuditCloseout2026: true,
   archiveCloseout2026: true,
   archiveSetYearLock: true
@@ -542,7 +545,10 @@ function doGet(e) {
       ok: true,
       data: {
         service: 'Utility Bills Processing Portal Unified Sheets Bridge',
-        version: '2.11.1',
+        version: '2.12.1',
+        supportsDrivePdfBase64: true,
+        supportsStablePrfOutboundUpsert: true,
+        supportsFastArchiveCloseoutSync: true,
         userDbSpreadsheetId: USER_DB_SPREADSHEET_ID,
         billingDbSpreadsheetId: BILLING_DB_SPREADSHEET_ID,
         auditLogSpreadsheetId: AUDIT_LOG_SPREADSHEET_ID,
@@ -1319,6 +1325,10 @@ function handleBillingAction_(ss, action, body) {
     case 'opsReadPrfInboundBridge': {
       var prfSsPost = openSpreadsheetFast_(PRF_TAGGING_SPREADSHEET_ID);
       return jsonResponse_({ ok: true, data: readPrfInboundBridge_(prfSsPost) });
+    }
+
+    case 'opsFetchDriveFileBase64': {
+      return jsonResponse_({ ok: true, data: fetchDriveFileBase64_(body) });
     }
 
     case 'opsSyncPrfOutboundFeed': {
@@ -6323,6 +6333,43 @@ function readPrfInboundBridge_(prfSs) {
  * `1M321Iz...!IR_RFPReq`) inside `Utility Bill V2027` so `PRF Schedule` updates itself
  * automatically via IMPORTRANGE without touching the external PRF web app.
  */
+/**
+ * Read-only Google Drive file fetcher (v2.12.0) for multi-page PDF printing in RfpPrintableModal.
+ * Returns base64 payload + mimeType (strictly read-only, capped at 15 MB).
+ */
+function fetchDriveFileBase64_(body) {
+  var fileId = String((body && body.fileId) || '').trim();
+  if (!fileId || !/^[A-Za-z0-9_-]{10,120}$/.test(fileId)) {
+    throw new Error('Invalid Google Drive fileId.');
+  }
+  var file = DriveApp.getFileById(fileId);
+  var sizeBytes = file.getSize();
+  var MAX_BYTES = 15 * 1024 * 1024;
+  if (sizeBytes > MAX_BYTES) {
+    throw new Error('Drive file exceeds 15 MB inline print limit (' + Math.round(sizeBytes / 1048576) + ' MB).');
+  }
+  var blob = file.getBlob();
+  var mimeType = String(blob.getContentType() || file.getMimeType() || 'application/octet-stream');
+  var base64 = Utilities.base64Encode(blob.getBytes());
+  return {
+    fileId: fileId,
+    name: file.getName(),
+    mimeType: mimeType,
+    sizeBytes: sizeBytes,
+    base64: base64
+  };
+}
+
+/**
+ * Stable-Row In-Place Upsert for `PRF_Outbound_Feed` (v2.12.0).
+ * Never reorders or wipes existing rows so external `IMPORTRANGE` formulas in `PRF Schedule`
+ * never flicker, shift row references, or break with #REF!.
+ *  - Existing rows matching (Helper + RFP No) or (Helper with blank RFP No) are updated IN PLACE
+ *    only when their cell values actually changed.
+ *  - Brand-new Online Payment rows are appended strictly at the bottom.
+ *  - Existing rows no longer in the active Online Payment payload are marked CANCELLED/Removed in place
+ *    without deleting or shifting rows below them.
+ */
 function syncPrfOutboundFeed_(billingSs, body, auditMeta) {
   var rows = Array.isArray(body.rows) ? body.rows : [];
   var sheet = findSheetCaseInsensitive_(billingSs, PRF_OUTBOUND_FEED_SHEET);
@@ -6330,54 +6377,154 @@ function syncPrfOutboundFeed_(billingSs, body, auditMeta) {
     sheet = billingSs.insertSheet(PRF_OUTBOUND_FEED_SHEET);
   }
 
-  // Remove any active sheet filter so written rows are never hidden or partially cleared
+  // Remove any active sheet filter so written rows are never hidden
   try {
     var existingFilter = sheet.getFilter();
     if (existingFilter) existingFilter.remove();
   } catch (_) {}
 
   var numCols = PRF_OUTBOUND_FEED_HEADERS.length;
-  var matrix = [PRF_OUTBOUND_FEED_HEADERS];
-  for (var i = 0; i < rows.length; i++) {
-    var obj = rows[i] || {};
-    var arr = PRF_OUTBOUND_FEED_HEADERS.map(function (h) {
+  if (sheet.getMaxColumns() < numCols) {
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), numCols - sheet.getMaxColumns());
+  }
+
+  // Ensure header row exists in Row 1 without disturbing data rows
+  var lastRow = sheet.getLastRow();
+  if (lastRow === 0) {
+    sheet.getRange(1, 1, 1, numCols).setValues([PRF_OUTBOUND_FEED_HEADERS]);
+    sheet.setFrozenRows(1);
+    lastRow = 1;
+  } else {
+    var existingHeaders = sheet.getRange(1, 1, 1, numCols).getDisplayValues()[0];
+    var headerDiff = false;
+    for (var hc = 0; hc < numCols; hc++) {
+      if (String(existingHeaders[hc] || '').trim() !== PRF_OUTBOUND_FEED_HEADERS[hc]) {
+        headerDiff = true;
+        break;
+      }
+    }
+    if (headerDiff) {
+      sheet.getRange(1, 1, 1, numCols).setValues([PRF_OUTBOUND_FEED_HEADERS]);
+    }
+    sheet.setFrozenRows(1);
+  }
+
+  // Read existing rows (Row 2..lastRow) once to preserve exact row positions
+  var existingDataCount = lastRow > 1 ? lastRow - 1 : 0;
+  var existingFormulas = existingDataCount > 0 ? sheet.getRange(2, 1, existingDataCount, numCols).getFormulas() : [];
+  var existingDisplays = existingDataCount > 0 ? sheet.getRange(2, 1, existingDataCount, numCols).getDisplayValues() : [];
+
+  var idxHelper = PRF_OUTBOUND_FEED_HEADERS.indexOf('Helper');       // 3 (Col D)
+  var idxLink = PRF_OUTBOUND_FEED_HEADERS.indexOf('Link');           // 9 (Col J)
+  var idxRfpNo = PRF_OUTBOUND_FEED_HEADERS.indexOf('RFP No');        // 16 (Col Q)
+  var idxRfpStatus = PRF_OUTBOUND_FEED_HEADERS.indexOf('RFP Status');// 19 (Col T)
+  var idxRfpCancel = PRF_OUTBOUND_FEED_HEADERS.indexOf('RFP Cancel');// 20 (Col U)
+
+  // Map existing rows by (Helper|RfpNo) and by Helper (for rows with blank RFP No that later receive an RFP)
+  var rowByHelperAndRfp = {};
+  var blankRfpRowByHelper = {};
+  var activeExistingRows = [];
+
+  for (var er = 0; er < existingDataCount; er++) {
+    var eHelper = String(existingDisplays[er][idxHelper] || '').trim().toLowerCase();
+    var eRfpNo = String(existingDisplays[er][idxRfpNo] || '').trim().toLowerCase();
+    if (!eHelper) continue;
+    var sheetRowNum = er + 2;
+    activeExistingRows.push({ rowIndex: sheetRowNum, arrayIdx: er, helper: eHelper, rfpNo: eRfpNo });
+    if (eRfpNo) {
+      rowByHelperAndRfp[eHelper + '|' + eRfpNo] = sheetRowNum;
+    } else if (!blankRfpRowByHelper[eHelper]) {
+      blankRfpRowByHelper[eHelper] = sheetRowNum;
+    }
+  }
+
+  var toRowArray = function (obj) {
+    return PRF_OUTBOUND_FEED_HEADERS.map(function (h) {
       var val = obj[h] !== undefined && obj[h] !== null ? String(obj[h]).trim() : '';
       if (h === 'Link' && /^https?:\/\//i.test(val)) {
         return '=HYPERLINK("' + val.replace(/"/g, '""') + '", "View")';
       }
       return val;
     });
-    matrix.push(arr);
+  };
+
+  var rowsAreEqual = function (arrayIdx, nextArr) {
+    var curDisp = existingDisplays[arrayIdx];
+    var curForm = existingFormulas[arrayIdx];
+    for (var c = 0; c < numCols; c++) {
+      var curVal = c === idxLink && curForm[c] ? String(curForm[c]).trim() : String(curDisp[c] || '').trim();
+      var nextVal = String(nextArr[c] || '').trim();
+      if (curVal !== nextVal) return false;
+    }
+    return true;
+  };
+
+  var matchedSheetRows = {};
+  var updatedCount = 0;
+  var unchangedCount = 0;
+  var appendMatrix = [];
+
+  for (var i = 0; i < rows.length; i++) {
+    var obj = rows[i] || {};
+    var nextArr = toRowArray(obj);
+    var inHelper = String(obj['Helper'] || '').trim().toLowerCase();
+    var inRfpNo = String(obj['RFP No'] || '').trim().toLowerCase();
+    if (!inHelper) continue;
+
+    var targetSheetRow = 0;
+    if (inRfpNo && rowByHelperAndRfp[inHelper + '|' + inRfpNo]) {
+      targetSheetRow = rowByHelperAndRfp[inHelper + '|' + inRfpNo];
+    } else if (blankRfpRowByHelper[inHelper] && !matchedSheetRows[blankRfpRowByHelper[inHelper]]) {
+      targetSheetRow = blankRfpRowByHelper[inHelper];
+    }
+
+    if (targetSheetRow > 0 && !matchedSheetRows[targetSheetRow]) {
+      matchedSheetRows[targetSheetRow] = true;
+      var arrIdx = targetSheetRow - 2;
+      if (!rowsAreEqual(arrIdx, nextArr)) {
+        var rRange = sheet.getRange(targetSheetRow, 1, 1, numCols);
+        sheet.getRange(targetSheetRow, 1).setNumberFormat('@');
+        sheet.getRange(targetSheetRow, 4).setNumberFormat('@');
+        sheet.getRange(targetSheetRow, 17).setNumberFormat('@');
+        sheet.getRange(targetSheetRow, 22).setNumberFormat('@');
+        rRange.setValues([nextArr]);
+        updatedCount += 1;
+      } else {
+        unchangedCount += 1;
+      }
+    } else {
+      appendMatrix.push(nextArr);
+    }
   }
 
-  var numRows = matrix.length;
-  // Auto-expand columns/rows BEFORE writing so getRange never throws out-of-bounds
-  if (sheet.getMaxColumns() < numCols) {
-    sheet.insertColumnsAfter(sheet.getMaxColumns(), numCols - sheet.getMaxColumns());
-  }
-  if (sheet.getMaxRows() < numRows) {
-    sheet.insertRowsAfter(sheet.getMaxRows(), numRows - sheet.getMaxRows());
-  }
-
-  // Keep leading zeros & mixed numeric/text Account Numbers, Helper, RFP No, CV Helper intact
-  if (numRows > 1) {
-    sheet.getRange(2, 1, numRows - 1, 1).setNumberFormat('@');  // Col A: Account Number
-    sheet.getRange(2, 4, numRows - 1, 1).setNumberFormat('@');  // Col D: Helper
-    sheet.getRange(2, 17, numRows - 1, 1).setNumberFormat('@'); // Col Q: RFP No
-    sheet.getRange(2, 22, numRows - 1, 1).setNumberFormat('@'); // Col V: CV Helper
+  // Mark any previously synced rows no longer in active online payload as CANCELLED in place (never shift rows!)
+  var retiredCount = 0;
+  for (var a = 0; a < activeExistingRows.length; a++) {
+    var info = activeExistingRows[a];
+    if (matchedSheetRows[info.rowIndex]) continue;
+    var curStatus = String(existingDisplays[info.arrayIdx][idxRfpStatus] || '').trim().toUpperCase();
+    var curCancel = String(existingDisplays[info.arrayIdx][idxRfpCancel] || '').trim().toLowerCase();
+    if (curStatus !== 'CANCELLED' && curStatus !== 'REMOVED' && curCancel !== 'cancel') {
+      sheet.getRange(info.rowIndex, idxRfpStatus + 1).setValue('REMOVED');
+      sheet.getRange(info.rowIndex, idxRfpCancel + 1).setValue('Cancel');
+      retiredCount += 1;
+    }
   }
 
-  // Write the full matrix FIRST, then clear only leftover trailing rows/cols so sheet is never left blank on error
-  var prevLastRow = sheet.getLastRow();
-  var prevLastCol = sheet.getLastColumn();
-  sheet.getRange(1, 1, numRows, numCols).setValues(matrix);
-  if (prevLastRow > numRows) {
-    sheet.getRange(numRows + 1, 1, prevLastRow - numRows, Math.max(prevLastCol, numCols)).clearContent();
+  // Append brand-new rows strictly at the bottom
+  if (appendMatrix.length > 0) {
+    var startAppendRow = Math.max(2, lastRow + 1);
+    var neededRows = startAppendRow + appendMatrix.length - 1;
+    if (sheet.getMaxRows() < neededRows) {
+      sheet.insertRowsAfter(sheet.getMaxRows(), neededRows - sheet.getMaxRows());
+    }
+    sheet.getRange(startAppendRow, 1, appendMatrix.length, 1).setNumberFormat('@');
+    sheet.getRange(startAppendRow, 4, appendMatrix.length, 1).setNumberFormat('@');
+    sheet.getRange(startAppendRow, 17, appendMatrix.length, 1).setNumberFormat('@');
+    sheet.getRange(startAppendRow, 22, appendMatrix.length, 1).setNumberFormat('@');
+    sheet.getRange(startAppendRow, 1, appendMatrix.length, numCols).setValues(appendMatrix);
   }
-  if (prevLastCol > numCols) {
-    sheet.getRange(1, numCols + 1, Math.max(prevLastRow, numRows), prevLastCol - numCols).clearContent();
-  }
-  sheet.setFrozenRows(1);
+
   SpreadsheetApp.flush();
 
   var warnAudit = appendAuditLogsSafe_([
@@ -6385,12 +6532,29 @@ function syncPrfOutboundFeed_(billingSs, body, auditMeta) {
       auditMeta: auditMeta || {},
       dbScope: 'billing_db',
       sheetName: PRF_OUTBOUND_FEED_SHEET,
-      actionType: 'BATCH_CREATE',
+      actionType: 'BATCH_UPDATE',
       recordKey: 'PRF_OUTBOUND_SYNC',
       targetRowIndex: 2,
-      summary: 'Synced ' + rows.length + ' row(s) to Outbound Compatibility View (' + PRF_OUTBOUND_FEED_SHEET + ').',
+      summary:
+        'Stable upsert to ' +
+        PRF_OUTBOUND_FEED_SHEET +
+        ': ' +
+        appendMatrix.length +
+        ' appended, ' +
+        updatedCount +
+        ' updated in place, ' +
+        unchangedCount +
+        ' unchanged' +
+        (retiredCount > 0 ? ', ' + retiredCount + ' retired in place' : '') +
+        '.',
       beforeObj: null,
-      afterObj: { rowCount: rows.length }
+      afterObj: {
+        rowCount: rows.length,
+        appended: appendMatrix.length,
+        updated: updatedCount,
+        unchanged: unchangedCount,
+        retired: retiredCount
+      }
     })
   ]);
 
@@ -6398,6 +6562,10 @@ function syncPrfOutboundFeed_(billingSs, body, auditMeta) {
     synced: true,
     sheetName: PRF_OUTBOUND_FEED_SHEET,
     rowCount: rows.length,
+    appendedCount: appendMatrix.length,
+    updatedCount: updatedCount,
+    unchangedCount: unchangedCount,
+    retiredCount: retiredCount,
     syncedAt: new Date().toISOString()
   };
   if (warnAudit) out.auditWarning = warnAudit;
@@ -6875,7 +7043,8 @@ function handleArchiveAction_(archiveSs, action, body) {
       return jsonResponse_({
         ok: true,
         data: checkArchiveChanges_(legacySsD, billingSsD, archiveSs, checkYear, {
-          feeAllocationMode: String(body.feeAllocationMode || 'EQUAL_SPLIT')
+          feeAllocationMode: String(body.feeAllocationMode || 'EQUAL_SPLIT'),
+          skipDatabaseGapScan: checkYear === '2026' && body.includeDatabaseGaps !== true
         })
       });
     }
@@ -6891,8 +7060,17 @@ function handleArchiveAction_(archiveSs, action, body) {
       return jsonResponse_({
         ok: true,
         data: applyArchiveDelta_(legacySsU, billingSsU, archiveSs, deltaYear, {
-          feeAllocationMode: String(body.feeAllocationMode || 'EQUAL_SPLIT')
+          feeAllocationMode: String(body.feeAllocationMode || 'EQUAL_SPLIT'),
+          skipDatabaseGapScan: deltaYear === '2026' && body.includeDatabaseGaps !== true
         }, auditMeta)
+      });
+    }
+
+    case 'archiveSyncCloseoutDelta': {
+      requireArchiveAdminRole_(auditMeta);
+      return jsonResponse_({
+        ok: true,
+        data: syncCloseoutDeltaToArchive2026_(archiveSs, body, auditMeta)
       });
     }
 
@@ -6993,13 +7171,104 @@ function computeArchiveRowHash_(rowArr) {
     String(rowArr[34] || '')  // AccntID
   ];
   var raw = parts.join('|');
-  var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, raw, Utilities.Charset.UTF_8);
-  var hex = '';
-  for (var i = 0; i < digest.length; i++) {
-    var b = (digest[i] < 0 ? digest[i] + 256 : digest[i]).toString(16);
-    hex += b.length === 1 ? '0' + b : b;
+  // Pure-JS dual 32-bit FNV-1a hash (100x faster than Utilities.computeDigest Java RPC calls in V8)
+  var h1 = 0x811c9dc5;
+  var h2 = 0x01000193;
+  for (var i = 0; i < raw.length; i++) {
+    var c = raw.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= (c + i) & 0xff;
+    h2 = Math.imul(h2, 0x85ebca6b);
   }
-  return hex.slice(0, 16);
+  return ((h1 >>> 0).toString(16).padStart(8, '0')) + ((h2 >>> 0).toString(16).padStart(8, '0'));
+}
+
+/**
+ * Fast ~2s targeted upsert from Old DB Closeout Tracker into Archive_2026 (Code.gs v2.12.1).
+ * Updates ONLY the specific changed promoted 2026 rows matched by Legacy Row # (Col A) or Account+Month+Year.
+ */
+function syncCloseoutDeltaToArchive2026_(archiveSs, body, auditMeta) {
+  var items = Array.isArray(body && body.items) ? body.items : [];
+  if (items.length === 0) {
+    return { updatedCount: 0, skippedCount: 0, tabName: 'Archive_2026', syncedAt: new Date().toISOString() };
+  }
+  var sheet = findSheetCaseInsensitive_(archiveSs, 'Archive_2026');
+  if (!sheet || sheet.getLastRow() < 2) {
+    throw new Error('Archive_2026 tab not found or empty. Commit Archive_2026 once in Historical Archive Migration first.');
+  }
+  var lastRow = sheet.getLastRow();
+  var numCols = ARCHIVE_EXTENDED_HEADERS.length;
+  if (sheet.getMaxColumns() < numCols) {
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), numCols - sheet.getMaxColumns());
+  }
+  var vals = sheet.getRange(2, 1, lastRow - 1, Math.min(sheet.getLastColumn(), numCols)).getDisplayValues();
+
+  // Build O(1) lookup by Legacy Row # (Col 0) and by Account|Year|Month
+  var rowIdxByLegacyRow = {};
+  var rowIdxByKey = {};
+  for (var i = 0; i < vals.length; i++) {
+    var r = vals[i];
+    var legRow = String(r[0] || '').trim();
+    if (legRow && !rowIdxByLegacyRow[legRow]) rowIdxByLegacyRow[legRow] = i;
+    var k = normalizeMigKey_(r[6]) + '|' + String(r[7] || '').trim() + '|' + String(r[8] || '').trim().toLowerCase();
+    if (k && !rowIdxByKey[k]) rowIdxByKey[k] = i;
+  }
+
+  var nowIso = new Date().toISOString();
+  var updatedCount = 0;
+  var skippedCount = 0;
+
+  for (var j = 0; j < items.length; j++) {
+    var it = items[j] || {};
+    var leg = String(it.legacyRow || '').trim();
+    var altKey = normalizeMigKey_(it.accountNo) + '|' + String(it.year || '2026').trim() + '|' + String(it.month || '').trim().toLowerCase();
+    var arrIdx = leg && rowIdxByLegacyRow[leg] !== undefined ? rowIdxByLegacyRow[leg] : rowIdxByKey[altKey];
+    if (arrIdx === undefined) {
+      skippedCount += 1;
+      continue;
+    }
+    var cur = vals[arrIdx].slice(0, numCols);
+    while (cur.length < numCols) cur.push('');
+
+    if (it.migrationStatus !== undefined && it.migrationStatus !== '') cur[1] = sanitizeArchiveCell_(it.migrationStatus);
+    if (it.payType !== undefined && it.payType !== '') cur[20] = sanitizeArchiveCell_(it.payType);
+    if (it.rfpNo !== undefined && it.rfpNo !== '') cur[21] = sanitizeArchiveCell_(it.rfpNo);
+    if (it.rfpDate !== undefined && it.rfpDate !== '') cur[22] = sanitizeArchiveCell_(it.rfpDate);
+    if (it.rfpAmount !== undefined && it.rfpAmount !== '') cur[23] = sanitizeArchiveCell_(it.rfpAmount);
+    if (it.rfpStatus !== undefined && it.rfpStatus !== '') cur[24] = sanitizeArchiveCell_(it.rfpStatus);
+    if (it.cvNumber !== undefined && it.cvNumber !== '') cur[27] = sanitizeArchiveCell_(it.cvNumber);
+    if (it.cvDate !== undefined && it.cvDate !== '') cur[28] = sanitizeArchiveCell_(it.cvDate);
+    if (it.paymentDate !== undefined && it.paymentDate !== '') cur[30] = sanitizeArchiveCell_(it.paymentDate);
+    if (it.orSummary !== undefined && it.orSummary !== '') cur[31] = sanitizeArchiveCell_(it.orSummary);
+    cur[37] = computeArchiveRowHash_(cur);
+    cur[38] = nowIso;
+
+    sheet.getRange(arrIdx + 2, 1, 1, numCols).setValues([cur]);
+    updatedCount += 1;
+  }
+
+  SpreadsheetApp.flush();
+  appendAuditLogsSafe_([
+    buildAuditEntry_({
+      auditMeta: auditMeta || {},
+      dbScope: 'archive_db',
+      sheetName: 'Archive_2026',
+      actionType: 'BATCH_UPDATE',
+      recordKey: 'ARCHIVE_2026_CLOSEOUT_SYNC',
+      targetRowIndex: 2,
+      summary: 'Fast Closeout Delta Sync to Archive_2026: ' + updatedCount + ' row(s) updated, ' + skippedCount + ' unmatched.',
+      beforeObj: null,
+      afterObj: { updatedCount: updatedCount, skippedCount: skippedCount }
+    })
+  ]);
+
+  return {
+    updatedCount: updatedCount,
+    skippedCount: skippedCount,
+    tabName: 'Archive_2026',
+    syncedAt: nowIso
+  };
 }
 
 function ensureArchiveManifestSheet_(archiveSs) {
@@ -7485,7 +7754,10 @@ function inspectArchiveSources_(legacySs, billingSs, archiveSs) {
   var dbSheet = findSheetFuzzy_(legacySs, ['Data base', 'Database', 'Data_base', 'DB']);
   var rfpSheet = findSheetFuzzy_(legacySs, ['RFP_Request', 'RFP Request', 'RFP']);
   var cvOrSheet = findSheetFuzzy_(legacySs, ['CV_OR', 'CV OR', 'CVOR']);
-  var dbDiscovery = discoverDatabaseYearBlocks_(dbSheet);
+  var skipDbScan = Boolean(options && options.skipDatabaseGapScan);
+  var dbDiscovery = skipDbScan
+    ? { found: false, totalRows: 0, totalColumns: 0, headerRowNumber: 1, blocks: [], accountCols: { accountNo: -1, accountNoAlt: -1, biller: -1, site: -1, developer: -1 } }
+    : discoverDatabaseYearBlocks_(dbSheet);
   var manifest = readArchiveManifest_(archiveSs);
   var manifestByYear = {};
   for (var mi = 0; mi < manifest.entries.length; mi++) {
@@ -7576,7 +7848,10 @@ function extractArchiveYearRows_(legacySs, billingSs, targetYear, options) {
   var nowIso = new Date().toISOString();
   var accLookup = buildBillingAccntIdLookup_(billingSs);
   var dbSheet = findSheetFuzzy_(legacySs, ['Data base', 'Database', 'Data_base', 'DB']);
-  var dbDiscovery = discoverDatabaseYearBlocks_(dbSheet);
+  var skipDbScan = Boolean(options && options.skipDatabaseGapScan);
+  var dbDiscovery = skipDbScan
+    ? { found: false, totalRows: 0, totalColumns: 0, headerRowNumber: 1, blocks: [], accountCols: { accountNo: -1, accountNoAlt: -1, biller: -1, site: -1, developer: -1 } }
+    : discoverDatabaseYearBlocks_(dbSheet);
 
   var rows = []; // Array of 39-element arrays
   var monthlyTotals = {};

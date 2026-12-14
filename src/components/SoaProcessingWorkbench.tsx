@@ -408,16 +408,19 @@ export function SoaProcessingWorkbench({
     );
   }, [snapshot, selection, form.accountNo, form.year, form.month, form.type]);
 
-  // Live math sanity check (Arrear + Current Due vs Total Due)
+  // Live math sanity check:
+  // Positive arrears represent an unpaid prior billing month (encoded as its own SOA) and are EXCLUDED from Total Due.
+  // Negative arrears (advance/overpayment credits) remain applied to reduce Total Due.
   const mathCheck = useMemo(() => {
     const arrear = parseMoneyNumber(form.arrear) ?? 0;
     const current = parseMoneyNumber(form.currentDue);
     const total = parseMoneyNumber(form.totalDue);
     if (current === null || total === null) return null;
-    const expected = Number((arrear + current).toFixed(2));
+    const effectiveArrear = arrear < 0 ? arrear : 0;
+    const expected = Number((effectiveArrear + current).toFixed(2));
     const diff = Math.abs(expected - total);
     if (diff <= 0.05) return null;
-    return { expected, diff };
+    return { expected, diff, positiveArrearExcluded: arrear > 0.005 };
   }, [form.arrear, form.currentDue, form.totalDue]);
 
   // Live billing treatment classification (Standard, Advance Deposit, Partial/Full Advance, Overpayment Credit, Zero Bill)
@@ -1474,7 +1477,13 @@ export function SoaProcessingWorkbench({
                         <div className="flex items-center gap-2">
                           <Calculator className="h-4 w-4 shrink-0 text-red-700" />
                           <span>
-                            Arrear + Current Due equals{' '}
+                            {mathCheck.positiveArrearExcluded ? (
+                              <>
+                                Current Due (excluding positive arrears) equals{' '}
+                              </>
+                            ) : (
+                              <>Arrear + Current Due equals{' '}</>
+                            )}
                             <strong className="font-mono tabular-nums">
                               {formatPesoDisplay(String(mathCheck.expected))}
                             </strong>
@@ -1482,7 +1491,10 @@ export function SoaProcessingWorkbench({
                             <span className="font-mono tabular-nums">
                               {formatPesoDisplay(form.totalDue)}
                             </span>
-                            ). Verify against the scanned bill.
+                            ).{' '}
+                            {mathCheck.positiveArrearExcluded
+                              ? 'Positive arrears belong to a separate prior-month SOA.'
+                              : 'Verify against the scanned bill.'}
                           </span>
                         </div>
                         <button
@@ -1979,6 +1991,11 @@ export function SoaProcessingWorkbench({
                         {unreadableFieldSet.has('Arrear') && !form.arrear && (
                           <p className="mt-0.5 text-[11px] text-amber-700">
                             Left blank — AI read was UNREADABLE
+                          </p>
+                        )}
+                        {(parseMoneyNumber(form.arrear) ?? 0) > 0.005 && (
+                          <p className="mt-0.5 text-[11px] text-amber-700">
+                            Positive arrears excluded from Total Due — encode the prior unpaid month as its own SOA if missing.
                           </p>
                         )}
                       </div>

@@ -673,6 +673,9 @@ export default function App() {
   // 3. RFP & CV
   const canViewCreateRfp = userHasModule(activeUser, defaultsMap, ModuleKey.InvoiceApproval);
   const canCreateRfp = !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.RfpCreate);
+  const canEditRfpData = !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.RfpEditData);
+  const canAddRfpSoa = !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.RfpAddSoa);
+  const canRemoveRfpSoa = !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.RfpRemoveSoa);
   const canViewCvReleases = userHasModule(activeUser, defaultsMap, ModuleKey.RfpCvView);
   const canRecordCv = !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.RfpCvRecord);
   const canCancelRfp = !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.RfpCancel);
@@ -684,6 +687,9 @@ export default function App() {
   const canAccessRfp =
     canViewCreateRfp ||
     canCreateRfp ||
+    canEditRfpData ||
+    canAddRfpSoa ||
+    canRemoveRfpSoa ||
     canViewCvReleases ||
     canRecordCv ||
     canCancelRfp ||
@@ -816,7 +822,10 @@ export default function App() {
           autoResumeLockToken={autoResumeRfpLockToken}
           canViewCreate={canViewCreateRfp || canCreateRfp}
           canCreateRfp={canCreateRfp}
-          canViewCv={canViewCvReleases || canRecordCv || canCancelRfp}
+          canEditRfpData={canEditRfpData}
+          canAddRfpSoa={canAddRfpSoa}
+          canRemoveRfpSoa={canRemoveRfpSoa}
+          canViewCv={canViewCvReleases || canRecordCv || canCancelRfp || canEditRfpData || canAddRfpSoa || canRemoveRfpSoa}
           canRecordCv={canRecordCv}
           canCancelRfp={canCancelRfp}
           canAccessOr={canAccessRfpOr}
