@@ -1,11 +1,13 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Archive,
   CalendarRange,
   ChevronLeft,
   ChevronRight,
   Download,
   FileSpreadsheet,
   Filter,
+  Loader2,
   Play,
   Search,
   X,
@@ -14,18 +16,27 @@ import {
   BillingWorkspaceSnapshot,
   CvOrRecord,
   MasterAccountRecord,
+  MigratedBillRecord,
   SOA_MONTH_OPTIONS,
 } from '../types/billing';
+import { ArchiveManifestEntry, ArchivedBillRecord } from '../types/archive';
 import {
   normalizeAccountKey,
   normalizeMonthName,
   normalizeYearValue,
   parseMoneyNumber,
 } from '../services/billingService';
+import {
+  fetchArchiveManifest,
+  fetchArchiveYearsOnDemand,
+  mergeMigratedWithArchiveRecords,
+} from '../services/archiveService';
+import { DatabaseConfig } from '../services/sheetsDatabase';
 import { formatDisplayDate } from '../utils/billingUi';
 
 interface CvReportPanelProps {
   snapshot: BillingWorkspaceSnapshot | null;
+  dbConfig: DatabaseConfig;
   isLoading: boolean;
 }
 
@@ -197,8 +208,31 @@ function buildPeriodsList(
   return list;
 }
 
-export function CvReportPanel({ snapshot, isLoading }: CvReportPanelProps) {
-  // Determine available years from snapshot (RFP_Request + Migrated_Bills_2026 + current year)
+export function CvReportPanel({ snapshot, dbConfig, isLoading }: CvReportPanelProps) {
+  // Lightly load _Archive_Manifest on mount so historical archive years appear in period selectors
+  const [archiveManifestEntries, setArchiveManifestEntries] = useState<ArchiveManifestEntry[]>([]);
+  const [loadedArchiveRecords, setLoadedArchiveRecords] = useState<ArchivedBillRecord[]>([]);
+  const [loadedArchiveYears, setLoadedArchiveYears] = useState<string[]>([]);
+  const [isLoadingArchiveYears, setIsLoadingArchiveYears] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    fetchArchiveManifest(dbConfig)
+      .then((res) => {
+        if (!active) return;
+        setArchiveManifestEntries(
+          (res.entries || []).filter((e) => e.tabExists && e.rowCount > 0)
+        );
+      })
+      .catch(() => {
+        // Silent fallback if Archive bridge is not yet configured
+      });
+    return () => {
+      active = false;
+    };
+  }, [dbConfig]);
+
+  // Determine available years from snapshot + _Archive_Manifest
   const availableYears = useMemo(() => {
     const set = new Set<number>();
     const currentYear = new Date().getFullYear();
@@ -213,8 +247,12 @@ export function CvReportPanel({ snapshot, isLoading }: CvReportPanelProps) {
       const y = Number(normalizeYearValue(m.year));
       if (Number.isFinite(y) && y >= 2020 && y <= 2035) set.add(y);
     }
+    for (const e of archiveManifestEntries) {
+      const y = Number(e.year);
+      if (Number.isFinite(y) && y >= 2020 && y <= 2035) set.add(y);
+    }
     return Array.from(set).sort((a, b) => a - b);
-  }, [snapshot]);
+  }, [snapshot, archiveManifestEntries]);
 
   const defaultYear = availableYears.includes(2026)
     ? 2026
@@ -243,7 +281,17 @@ export function CvReportPanel({ snapshot, isLoading }: CvReportPanelProps) {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [activePeriodIdx, setActivePeriodIdx] = useState<number>(-1);
 
-  // Intelligently detect ALL Streetlight accounts from LUT_Accnts + RFP_Request + Migrated_Bills_2026
+  const mergedHistoricalRecords = useMemo<MigratedBillRecord[]>(() => {
+    const base = snapshot?.migratedAll || [];
+    if (loadedArchiveRecords.length === 0) return base;
+    return mergeMigratedWithArchiveRecords(
+      base,
+      loadedArchiveRecords,
+      snapshot?.accountEquivalenceMap
+    );
+  }, [snapshot?.migratedAll, snapshot?.accountEquivalenceMap, loadedArchiveRecords]);
+
+  // Intelligently detect ALL Streetlight accounts from LUT_Accnts + RFP_Request + Migrated/Archive
   const streetlightAccounts = useMemo<MasterAccountRecord[]>(() => {
     if (!snapshot) return [];
     const streetlightAcctKeys = new Set<string>();
@@ -253,7 +301,7 @@ export function CvReportPanel({ snapshot, isLoading }: CvReportPanelProps) {
         if (k) streetlightAcctKeys.add(k);
       }
     }
-    for (const m of snapshot.migratedAll || []) {
+    for (const m of mergedHistoricalRecords) {
       if (isStreetlightText(m.type)) {
         const k = normalizeAccountKey(m.accountNo);
         if (k) streetlightAcctKeys.add(k);
@@ -272,7 +320,7 @@ export function CvReportPanel({ snapshot, isLoading }: CvReportPanelProps) {
         return Boolean(k && streetlightAcctKeys.has(k));
       });
     });
-  }, [snapshot]);
+  }, [snapshot, mergedHistoricalRecords]);
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const periodHeaderRefs = useRef<Record<string, HTMLTableCellElement | null>>({});
@@ -295,7 +343,7 @@ export function CvReportPanel({ snapshot, isLoading }: CvReportPanelProps) {
     setActivePeriodIdx(idx);
   };
 
-  const handleGenerate = () => {
+  const handleGenerate = async () => {
     const startTotal = fromYear * 12 + fromMonthIdx;
     const endTotal = toYear * 12 + toMonthIdx;
     if (endTotal < startTotal) {
@@ -309,6 +357,31 @@ export function CvReportPanel({ snapshot, isLoading }: CvReportPanelProps) {
     }
     setRangeError(null);
     setGeneratedRange({ fromYear, fromMonthIdx, toYear, toMonthIdx });
+
+    // Auto-load any matching archived years (pre-2026 or 2026 archive gaps) on demand
+    const archivedYearSet = new Set(archiveManifestEntries.map((e) => e.year));
+    const neededArchiveYears: string[] = [];
+    for (let y = fromYear; y <= toYear; y += 1) {
+      const yStr = String(y);
+      if (archivedYearSet.has(yStr)) {
+        neededArchiveYears.push(yStr);
+      }
+    }
+    if (neededArchiveYears.length > 0) {
+      setIsLoadingArchiveYears(true);
+      try {
+        const res = await fetchArchiveYearsOnDemand(dbConfig, neededArchiveYears);
+        setLoadedArchiveRecords(res.allRecords);
+        setLoadedArchiveYears(neededArchiveYears);
+      } catch {
+        // Non-blocking fallback to operational snapshot
+      } finally {
+        setIsLoadingArchiveYears(false);
+      }
+    } else {
+      setLoadedArchiveRecords([]);
+      setLoadedArchiveYears([]);
+    }
   };
 
   const periods = useMemo(() => {
@@ -445,8 +518,8 @@ export function CvReportPanel({ snapshot, isLoading }: CvReportPanelProps) {
       );
     }
 
-    // 2. Non-promoted, non-cancelled, non-duplicate Migrated_Bills_2026 rows
-    for (const m of snapshot.migratedAll || []) {
+    // 2. Non-promoted, non-cancelled, non-duplicate Migrated_Bills_2026 + on-demand Archive_YYYY rows
+    for (const m of mergedHistoricalRecords) {
       if (m.isCancelled || m.isDuplicateSuperseded || m.isPromotedToLive) continue;
       if (!(m.rfpNo || '').trim() && !(m.cvNo || '').trim() && !(m.rfpAmount || m.amount || '').trim()) {
         continue;
@@ -499,7 +572,7 @@ export function CvReportPanel({ snapshot, isLoading }: CvReportPanelProps) {
           periods: periodsRecord,
         };
       });
-  }, [snapshot, streetlightAccounts, generatedRange, periods]);
+  }, [snapshot, mergedHistoricalRecords, streetlightAccounts, generatedRange, periods]);
 
   // Filter options derived from generated rows
   const filterOptions = useMemo(() => {
@@ -725,12 +798,20 @@ export function CvReportPanel({ snapshot, isLoading }: CvReportPanelProps) {
 
             <button
               type="button"
-              onClick={handleGenerate}
-              disabled={isLoading || !snapshot}
+              onClick={() => void handleGenerate()}
+              disabled={isLoading || isLoadingArchiveYears || !snapshot}
               className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-4 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap"
             >
-              <Play className="h-3.5 w-3.5" />
-              {generatedRange ? 'Regenerate Report' : 'Generate CV Report'}
+              {isLoadingArchiveYears ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Play className="h-3.5 w-3.5" />
+              )}
+              {isLoadingArchiveYears
+                ? 'Loading Archive…'
+                : generatedRange
+                ? 'Regenerate Report'
+                : 'Generate CV Report'}
             </button>
 
             {generatedRange && (
@@ -746,6 +827,19 @@ export function CvReportPanel({ snapshot, isLoading }: CvReportPanelProps) {
             )}
           </div>
         </div>
+
+        {loadedArchiveYears.length > 0 && (
+          <div className="mt-3 flex items-center gap-2 border-t border-slate-100 pt-2.5 text-xs text-slate-600">
+            <Archive className="h-3.5 w-3.5 text-blue-700 shrink-0" />
+            <span>
+              Included on-demand historical archive tabs:{' '}
+              <span className="font-mono font-medium text-slate-800">
+                {loadedArchiveYears.map((y) => `Archive_${y}`).join(', ')}
+              </span>{' '}
+              (deduplicated against live 2026/2027 records).
+            </span>
+          </div>
+        )}
 
         {rangeError && (
           <div className="mt-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">

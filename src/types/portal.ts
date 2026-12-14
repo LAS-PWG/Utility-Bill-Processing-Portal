@@ -29,6 +29,7 @@ export enum ModuleKey {
   // 4. Reports & Directories
   Reports = 'reports',
   CvReport = 'cv_report',
+  HistoricalArchive = 'historical_archive',
   AccountLedger = 'account_ledger',
   AccountsManage = 'accounts_manage',
   BillersView = 'billers_view',

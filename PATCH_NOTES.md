@@ -41,6 +41,100 @@ These non-primary-flow migration and cutover tools are intentionally kept for no
 
 ---
 
+## v1.15.4 — 2026-12-13
+
+### Fixed — `PRF_Outbound_Feed` Writing & Auto-Sync Reliability (`Code.gs v2.11.1`)
+- **Hardened Server-Side Outbound Writer (`scripts/google-apps-script/Code.gs v2.11.1`):**
+  - Hardened `syncPrfOutboundFeed_` so it **auto-expands sheet columns/rows** before writing (`insertColumnsAfter` / `insertRowsAfter`, preventing out-of-bounds crashes when `PRF_Outbound_Feed` has fewer than 26 columns or fewer rows than the payload), **removes any stale sheet filter** that could hide written rows, preserves plain-text (`@`) formatting on `Account Number`, `Helper`, `RFP No`, and `CV Helper` (protecting leading zeros), and **writes the full matrix BEFORE clearing trailing rows/columns** so an error can never wipe `PRF_Outbound_Feed` blank.
+  - Updated `doGet` health payload to `version: '2.11.1'` with `supportsPrfOutboundFeed: true`.
+- **Fixed Dropped Rows & Stale Payloads (`src/services/billingService.ts`):**
+  - Fixed **`buildPrfOutboundFeedPayload`** so active RFPs are sorted ahead of cancelled RFPs and deduplicated by `(Helper + RFP No)` instead of only `Helper` (preventing a cancelled RFP from shadowing its active replacement RFP), and added `SOA` fallbacks for `accountNo`, `month`, `year`, `site`, `developer`, `submitted`, `link`, `dateFrom`, `dateTo`, `dueDate`, `consumption`, and `rfpAmount`.
+  - Fixed **`patchSnapshotAfterAppendOnlinePayments`** to apply `override.targetMonth` and `override.targetYear` immediately so post-posting auto-sync writes the correct `Month`/`Year`/`Helper`.
+- **Serialized, Auto-Retrying & Observable Auto-Sync (`src/services/billingService.ts`, `OnlinePaymentWorkbench.tsx`, `OnlineReplenishmentPanel.tsx`, `RfpDisbursementWorkbench.tsx`, `SoaDirectoryView.tsx`, `TransitoryCutoverWorkbench.tsx`):**
+  - Replaced fire-and-forget error-swallowing `autoSyncPrfOutboundFeedSilent` with a **serialized coalescing queue** + **automatic retry (up to 3 attempts with backoff)** on `ScriptLock` contention (`"Another user is saving changes right now"`) or transient network errors, wired into a live status bus (`subscribePrfOutboundSyncStatus`).
+  - Persisted the **`Fresh 2027 Only (No Overlap)`** preference in `localStorage` (`ubpp_prf_outbound_exclude_migrated_v1`) shared across **Online Pay**, **RFP & CV → Replenishment**, AND **Auto-Sync**, and added the toggle directly in **Online Pay** (previously hardcoded ON with no toggle).
+  - Manual **`Sync Outbound Feed`** / **`Sync PRF_Outbound_Feed`** now force-refreshes the live snapshot before writing, and any error or `0`-row filter exclusion (`Fresh 2027 Only` excluding promoted 2026 rows) surfaces a visible inline alert banner with 1-click **`Include Promoted & Sync Now`** and **`Retry Outbound Sync`** buttons across Online Pay, RFP & CV, and Replenishment.
+  - Wired auto-sync into previously missing mutation flows: **`encodeCvOrReceipts`** (`Payment Date`), **`moveOnlinePaymentToCheque`** inside Create RFP, **SOA edit/cancel** when linked to Online Pay or RFP, **2026 Cutover promote/rollback**, Online Pay fallback reload paths, and awaited outbound sync before auto-launching `window.print()` after RFP creation so the print dialog never suspends/aborts the sync request.
+
+---
+
+## v1.15.3 — 2026-12-13
+
+### Hardened — Full App-Wide Official RFP Number Lockout on Print View Open, New SOA Confirmation & Cross-Refresh/Reopen Persistence (Zero `Code.gs` Changes)
+- **Immediate Persistent Lock on Opening Draft Print View (`src/utils/pendingRfpLock.ts`, `src/components/RfpDisbursementWorkbench.tsx`, `src/components/RfpPrintableModal.tsx`):**
+  - Opening **`Print Packet (Pre-RFP)`** immediately activates a user-scoped persistent lock (`ubpp_pending_rfp_lock_v2` in `localStorage`)—even if the user only views the packet without printing inside the portal—because they may have already generated an RFP in the external RFP system while viewing the details.
+  - Closing the Draft Print View (`×` / `Esc`) without saving an official `YYYY-MM-NNNNNNN` RFP Number is always blocked with 3 explicit paths: **`Enter RFP # Now`** (or **`Save RFP … Now`**), **`Back to RFP Form (Stays Locked)`**, or **`No RFP Created — Cancel Draft…`** (requiring explicit confirmation).
+- **Lock Out New RFP Creation & Confirm Before Adding New SOAs (`RfpDisbursementWorkbench.tsx`):**
+  - While an official RFP Number is pending, switching sub-tabs (`CV & Releases`, `Receipts`, `Replenishment`, `Cancelled`), switching Create Source (`From SOA` ↔ `From Online`), clearing lines, or opening/creating a different RFP are all locked.
+  - Trying to add any new SOA/Online Payment row or clicking **`+ Manual SOA`** opens an explicit confirmation modal asking whether they want to discard & start a new RFP (if different Developer/Payee) or confirm the external RFP is still unfinalized before adding another SOA.
+- **App-Wide Lockout & Refresh / Tab-Close-Reopen Recovery (`src/App.tsx`, `src/components/PendingRfpLockoutModal.tsx`):**
+  - Blocks navigation to all other portal modules (`Overview`, `Bill Intake`, `SOA List`, `Online Pay`, `Accounts`, `Reports`, `Tools`, `Admin`) while an official RFP Number is pending, opening the non-dismissible **`Portal Locked — Official RFP Number Required`** overlay.
+  - Persists across browser refresh, closing the tab and reopening later, and even sign-out/re-login on the same browser (with a `beforeunload` warning before closing/refreshing). On reopen, immediately presents the mandatory recovery overlay with **`Resume & Enter Official RFP #`** (auto-opens the Print Window focused on the RFP # box) or an attested **`No RFP Created — Cancel Draft…`** checkbox step, and auto-unlocks automatically if the batch is already found saved in active `RFP_Request`.
+
+---
+
+## v1.15.2 — 2026-12-13
+
+### Hardened — Impossible-to-Forget Official RFP Number Lock After Pre-RFP Printing (Zero `Code.gs` Changes)
+- **Strict Save-Before-Print for RFP Cover Slip (`src/components/RfpPrintableModal.tsx`, `src/components/RfpDisbursementWorkbench.tsx`):**
+  - Clicking **`Print Everything`** or **`Print RFP Slip Only`** in Draft mode can never print an unsaved RFP Cover Slip. Once a valid, non-duplicate `YYYY-MM-NNNNNNN` RFP Number is entered, those buttons become **`Save & Print Everything`** / **`Save & Print RFP Slip`**, saving the batch to `RFP_Request` first and automatically launching the browser print dialog immediately after save.
+- **Hard Close Lock After Pre-RFP Attachment Printing (`RfpPrintableModal.tsx`):**
+  - Printing any pre-RFP attachment (Summary, Ledgers, Bill Scans) locks closing the Print Window (`×` becomes **`Save RFP # First`** and `Esc` is blocked) with no casual "close and keep draft" escape hatch. The user must either enter & save the official RFP Number or deliberately confirm **`Discard Printed Packet…`** via `ConfirmModal`.
+- **Persistent Pending Printed Packet Recovery & Browser Tab Guard (`RfpDisbursementWorkbench.tsx`):**
+  - Persists any printed-but-unsaved pre-RFP packet in `localStorage` (`ubpp_pending_printed_rfp_v1`) and attaches a browser `beforeunload` warning while unsaved.
+  - Displays a high-visibility **`Action Required — Printed Packet Pending Official RFP Number`** banner across all `RFP & CV Disbursement` tabs with 1-click **`Resume & Enter RFP #`** (restores the exact draft and re-opens the Print Window focused on the RFP # field), blocks starting/creating another unrelated RFP until resolved, and auto-clears once saved in `RFP_Request`.
+
+---
+
+## v1.15.1 — 2026-12-13
+
+### Improved — Pre-RFP Attachment Printing & Required Official RFP Number Enforcement Inside the Open Print Window (Zero `Code.gs` Changes)
+- **Pre-RFP Packet Printing Before External RFP Number Assignment (`src/components/RfpDisbursementWorkbench.tsx`, `src/components/RfpPrintableModal.tsx`):**
+  - Supports external RFP number generators that do **not** reserve an RFP number until finalized/saved. Users can now open **`Print Packet (Pre-RFP)`** from **Create RFP** before entering an RFP number and immediately print supporting attachments (**Summary & Ledgers**, **All Attachments**, **Print Without RFP Slip**, **Bill Scans Only**, and individual Summary / Ledger / Bill items).
+  - Removed the `'DRAFT-RFP'` placeholder string: blank draft headers show a clean `Pending RFP Number` indicator on screen and leave the Summary RFP No cell blank on paper so pre-printed attachments stay clean.
+- **Required Official RFP Number Enforcement While Print Window Is Open (`RfpPrintableModal.tsx`):**
+  - Added a screen-only (`rfp-print-hide`) **Official RFP Number & Save Bar** right inside the open Draft Print Window (two-way synced 3-part `YYYY` - `MM` - `7-digit #` input + live status badge + **`Save & Create RFP`** button) that updates the RFP Cover Slip and Summary live without closing or resetting the print preview.
+  - **Print-Time Gate:** Clicking **`Print Everything`** or **`Print RFP Slip Only`** before a valid, non-duplicate `YYYY-MM-NNNNNNN` RFP number is entered blocks printing, displays an inline warning banner, and auto-focuses the RFP `#` field inside the open Print Window.
+  - **Duplicate Active RFP Number Guard:** Blocks saving or printing the RFP Slip if the entered RFP number already matches an active RFP in `RFP_Request`.
+  - **Unsaved-Print Close Guard:** If supporting attachments were printed in Draft mode and the user tries to close (`×` or `Esc`) without saving the RFP number, displays an inline confirmation prompt (**`Enter RFP # Now`** or **`Close & Keep Draft Selected`**) so the RFP is never accidentally left unrecorded.
+  - **Seamless Draft → Saved Transition (`ConfirmModal.tsx`, `RfpDisbursementWorkbench.tsx`):** Portaled `ConfirmModal` to `document.body` (`z-[60]`, `rfp-print-hide`) so confirming **`Save & Create RFP`** layers cleanly above the open Print Window and transitions the open preview seamlessly from `Pre-RFP Draft` to `Saved RFP` ready for immediate RFP Cover Slip printing. Also fixed a minor button label typo (`Print RFP Slip Only Only` → `Print RFP Slip Only`).
+
+---
+
+## v1.15.0 — 2026-12-13
+
+### Added — Multi-Year Historical Archive Migration, Moving-Data Change Checker, 2026 Closeout Sweep & On-Demand Historical Reports (`Code.gs v2.11.0`)
+- **Dedicated 5th Historical Archive Spreadsheet (`1JFxI__BlBvGBoYdfp6mhghPw1qb19ptO4ENDIM0z4mc`):**
+  - Strictly isolated inside `Code.gs v2.11.0` via a dedicated `ARCHIVE_ACTIONS` allowlist pinned exclusively to `HISTORICAL_ARCHIVE_SPREADSHEET_ID`.
+  - Organizes historical billing data cleanly with one flat, zero-formula **`Archive_YYYY`** tab per year (`Archive_2022`, `Archive_2023`, `Archive_2024`, `Archive_2025`, `Archive_2026`, etc.) plus a metadata & lock index tab **`_Archive_Manifest`**.
+  - Follows the 34-column `MIGRATED_ARCHIVE_HEADERS` format extended with 5 sync/lineage columns (`AccntID`, `Source Origin`, `Record Key`, `Content Hash`, `Last Synced At` = 39 columns total) so multi-year records link continuously across renamed account numbers via permanent `AccntID`.
+- **Hybrid Multi-Year Extraction Strategy (`scripts/google-apps-script/Code.gs v2.11.0`):**
+  - **Pre-2026 years:** Dynamically scans wide monthly column blocks across `POWER WATER BILLS!Database` (`discoverDatabaseYearBlocks_`) and unpivots them year-by-year in chunked calls (`archiveInspectSources`, `archivePreviewYear`, `archiveCommitYear`) so wide 700+ column sheets never time out.
+  - **2026 Hybrid Merge:** Merges `RFP_Request + CV_OR` authoritative detail with `Database` 2026 gaps and cross-checks live `Migrated_Bills_2026` statuses (`Migrated_To_Live` / `Closed_In_Old_DB`) so promoted live 2027 rows never double-count.
+- **Moving-Data Change Checker & Delta Sync (`src/components/HistoricalArchiveMigrationPanel.tsx` in Admin Console → Migration & Cleanup):**
+  - **1. Discover & Migrate Years:** Inspects legacy `Database`, `RFP_Request`, `Migrated_Bills_2026`, and `_Archive_Manifest`, previews monthly totals checksums & 15 sample rows, commits individual or selected years sequentially, and locks/unlocks individual `Archive_YYYY` tabs (`archiveSetYearLock`).
+  - **2. Change Checker & Delta Sync (`archiveCheckChanges` / `archiveApplyDelta`):** Read-only MD5 `Content Hash` + field-level `Before → After` diff classifying rows into **Added**, **Modified**, **Status Updates**, **Removed in Source** (retained safely, never hard-deleted), and **Unchanged**, with **Export Diff CSV** and 1-click **Apply Delta Updates**.
+  - **3. 2026 Closeout Sweep (`archiveAuditCloseout2026` / `archiveCloseout2026`):** Audits all remaining un-migrated 2026 bills across `RFP_Request` and `Database`, previews rows pending sweep, requires typed confirmation **`CLOSEOUT 2026 ARCHIVE`**, sweeps un-migrated rows into `Archive_2026` with status `Closed_Unmigrated_2026`, and seals `Archive_2026` as `Closed_Out`.
+- **On-Demand Historical Reference & Multi-Year Report Exports (Zero Impact on Daily Operational Speed):**
+  - **`Reports → Historical Archive` (`src/components/HistoricalArchiveView.tsx` + `src/services/archiveService.ts`):** Loads `_Archive_Manifest` and selected `Archive_YYYY` tabs strictly on demand with session caching, AccntID/alias-aware smart search, multi-axis filters (Developer, Biller, Site, Month, Status, Hide Live 2027 Promoted / Cancelled), 100-row paginated sticky table, 1-click jump to Account Ledger, **Export Filtered CSV**, and **Export Monthly Summary CSV**.
+  - **`Reports → Account Ledger` (`src/components/ReportsView.tsx`):** Added an unobtrusive on-demand **Archive Years** toggle bar (`+ 2025`, `+ 2024`, etc.) merging archived years into Account Directory, Ledger grid, Printable Ledger, and CSV Export with zero double-counting (`mergeMigratedWithArchiveRecords`).
+  - **`Reports → CV Report` (`src/components/CvReportPanel.tsx`):** Automatically surfaces archived years from `_Archive_Manifest` in `From Year` / `To Year` selectors and auto-loads matching `Archive_YYYY` tabs on demand when generating multi-year Streetlight CV matrices and CSV exports.
+- **30th Granular RBAC Permission (`historical_archive`):**
+  - Added `ModuleKey.HistoricalArchive` (`Historical Archive · View & Export`) under `4. Reports & Directories` in `src/types/portal.ts`, `src/config/modules.ts`, `Code.gs v2.11.0`, `TopBar.tsx` (`Reports ▾` dropdown), and `App.tsx`.
+
+---
+
+## v1.14.1 — 2026-12-13
+
+### Fixed — Duplicate Account Lookup Keys & React `<datalist>` Key Warnings (Zero `Code.gs` Changes)
+- **Root Cause (`src/services/billingService.ts`):** `fetchBillingWorkspaceSnapshot()` indexed each `LUT_Accnts` master account into `accountLookupMap` under all linked aliases (`linkedNormSet`: primary `AccountNo`, `AccountNoAlt`, and renamed historical numbers), then returned `Array.from(accountLookupMap.values())`, causing accounts with alternate/historical numbers to appear multiple times in `snapshot.accountLookups` with the exact same `accountNo`.
+- **Fix:**
+  - Deduplicated `snapshot.accountLookups` by normalized `accountNo` (preferring master `LUT_Accnts` records with `accntId`) while preserving all `linkedNormSet` aliases during snapshot parsing.
+  - Updated `accountLookupByNorm` in `SoaProcessingWorkbench.tsx` and `SoaDirectoryView.tsx` to index `accountNoAlt` and `linkedAccountNos` so typing an alternate/previous account number still auto-fills Developer, Site, and Payee.
+  - Hardened React keys on account `<datalist>` options (`SoaProcessingWorkbench.tsx`, `SoaDirectoryView.tsx`, `RfpDisbursementWorkbench.tsx`) as well as `AccountMigrationPanel.tsx` and `OnlineReplenishmentPanel.tsx` table rows.
+
+---
+
 ## v1.14.0 — 2026-12-13
 
 ### Added — Streetlights-Only CV Report Matrix, Reports TopBar Dropdown, `cv_report` RBAC Permission & Clean Login Card

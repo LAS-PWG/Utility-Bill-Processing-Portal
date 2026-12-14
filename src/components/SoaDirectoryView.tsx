@@ -26,6 +26,7 @@ import {
 } from '../types/billing';
 import { ConfirmDialogState, PortalUser } from '../types/portal';
 import {
+  autoSyncPrfOutboundFeedSilent,
   cancelSoaRecord,
   fetchBillingWorkspaceSnapshot,
   isMigratedSoaId,
@@ -486,11 +487,21 @@ export function SoaDirectoryView({
   const accountLookupByNorm = useMemo(() => {
     const map = new Map<string, { developer: string; site: string; payee: string }>();
     for (const entry of snapshot?.accountLookups || []) {
-      map.set(normalizeAccountKey(entry.accountNo), {
+      const info = {
         developer: entry.developer,
         site: entry.site,
         payee: entry.payee,
-      });
+      };
+      const primaryKey = normalizeAccountKey(entry.accountNo);
+      if (primaryKey) map.set(primaryKey, info);
+      if (entry.accountNoAlt) {
+        const altKey = normalizeAccountKey(entry.accountNoAlt);
+        if (altKey && !map.has(altKey)) map.set(altKey, info);
+      }
+      for (const linked of entry.linkedAccountNos || []) {
+        const lk = normalizeAccountKey(linked);
+        if (lk && !map.has(lk)) map.set(lk, info);
+      }
     }
     return map;
   }, [snapshot]);
@@ -629,6 +640,12 @@ export function SoaDirectoryView({
           );
           setSnapshot(next);
           const updatedRec = next.soaAll.find((r) => r.rowIndex === targetRow) || null;
+          if (updatedRec && (updatedRec.isInOnlinePayment || updatedRec.hasRfp)) {
+            void autoSyncPrfOutboundFeedSilent(dbConfig, next, {
+              username: currentUser.username,
+              role: currentUser.accessLevel,
+            });
+          }
           setSelectedRecord(updatedRec);
           if (updatedRec) {
             setForm(buildFormFromSoaRecord(updatedRec));
@@ -672,6 +689,12 @@ export function SoaDirectoryView({
           );
           setSnapshot(next);
           const updatedRec = next.soaAll.find((r) => r.rowIndex === record.rowIndex) || null;
+          if (record.isInOnlinePayment || record.hasRfp) {
+            void autoSyncPrfOutboundFeedSilent(dbConfig, next, {
+              username: currentUser.username,
+              role: currentUser.accessLevel,
+            });
+          }
           setSelectedRecord(updatedRec);
           if (updatedRec) {
             setForm(buildFormFromSoaRecord(updatedRec));
@@ -1681,8 +1704,11 @@ export function SoaDirectoryView({
                           className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
                         />
                         <datalist id="ubpp-dir-account-list">
-                          {(snapshot?.accountLookups || []).map((acc) => (
-                            <option key={acc.accountNo} value={acc.accountNo}>
+                          {(snapshot?.accountLookups || []).map((acc, idx) => (
+                            <option
+                              key={`${acc.accntId || idx}-${acc.accountNo}`}
+                              value={acc.accountNo}
+                            >
                               {acc.developer ? `${acc.developer} · ` : ''}
                               {acc.payee || acc.site}
                             </option>

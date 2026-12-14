@@ -1,4 +1,4 @@
-﻿import {
+import {
   AccountAdvanceSummary,
   AccountLedgerRow,
   AccountLookupEntry,
@@ -2969,6 +2969,17 @@ function buildBillingSnapshotFromTabs(
     }
   }
 
+  const uniqueAccountLookupsMap = new Map<string, AccountLookupEntry>();
+  for (const entry of accountLookupMap.values()) {
+    const dedupKey =
+      normalizeAccountKey(entry.accountNo) || entry.accountNo.trim().toLowerCase();
+    if (!dedupKey) continue;
+    const existing = uniqueAccountLookupsMap.get(dedupKey);
+    if (!existing || (!existing.accntId && entry.accntId)) {
+      uniqueAccountLookupsMap.set(dedupKey, entry);
+    }
+  }
+
   return {
     forProcessAll,
     forProcessQueue,
@@ -2990,7 +3001,7 @@ function buildBillingSnapshotFromTabs(
     rfpCount,
     migratedCount,
     duplicateIndex,
-    accountLookups: Array.from(accountLookupMap.values()).sort((a, b) =>
+    accountLookups: Array.from(uniqueAccountLookupsMap.values()).sort((a, b) =>
       a.accountNo.localeCompare(b.accountNo)
     ),
     masterAccounts,
@@ -3791,12 +3802,14 @@ export function patchSnapshotAfterAppendOnlinePayments(
       const val = payload[h];
       cells[h] = val !== undefined && val !== null ? String(val) : '';
     }
+    const effectiveYear = normalizeYearValue(override?.targetYear?.trim() || soa.year);
+    const effectiveMonth = normalizeMonthName(override?.targetMonth?.trim() || soa.month);
     return {
       rowIndex: startRowIndex + idx,
       soaId: soa.soaId,
       type: soa.type,
-      year: soa.year,
-      month: soa.month,
+      year: effectiveYear,
+      month: effectiveMonth,
       accountNo: soa.accountNo,
       payee: soa.payee,
       developer: soa.developer,
@@ -6492,38 +6505,44 @@ export function buildPrfOutboundFeedPayload(
   }
 
   const out: Array<Record<string, string>> = [];
-  const emittedHelpers = new Set<string>();
+  const emittedOnlineHelpers = new Set<string>();
+  const emittedRfpKeys = new Set<string>();
 
   // 1. Emit all active Online_Payment rows (excluding Moved to Cheque)
   for (const op of snapshot.onlinePaymentRows || []) {
     if (isMovedToChequeStatus(op.status)) continue;
     const soa = op.soaId ? soaById.get(op.soaId.trim().toLowerCase()) : undefined;
-    const accNo = extractBaseAccountNo(op.accountNo);
+    const accNo = extractBaseAccountNo(op.accountNo || soa?.accountNo || '');
     const month = normalizeMonthName(op.month || soa?.month || '');
     const year = normalizeYearValue(op.year || soa?.year || '');
     const helper = buildPrfHelperKey(month, year, accNo);
     if (!helper) continue;
 
+    const helperLow = helper.toLowerCase();
     if (
       excludeMigrated &&
-      (promotedHelperKeys.has(helper.toLowerCase()) ||
+      (promotedHelperKeys.has(helperLow) ||
         (op.soaId && promotedSoaIds.has(op.soaId.trim().toLowerCase())))
     ) {
       excludedMigratedCount++;
-      emittedHelpers.add(helper.toLowerCase());
+      emittedOnlineHelpers.add(helperLow);
       continue;
     }
 
     const rfp =
       (op.soaId ? activeRfpBySoaId.get(op.soaId.trim().toLowerCase()) : undefined) ||
-      activeRfpByHelper.get(helper.toLowerCase());
+      activeRfpByHelper.get(helperLow);
     const lookup = lookupByNormAcc.get(normalizeAccountKey(accNo));
     const dev = (rfp?.developer || op.developer || soa?.developer || lookup?.developer || '').trim().toUpperCase();
-    const rfpNo = rfp?.rfpNo || '';
+    const rfpNo = (rfp?.rfpNo || '').trim();
     const isCancelled = Boolean(rfp?.isCancelled);
     const cvHelper = rfpNo && dev ? buildPrfRfpKey(dev, rfpNo) : '';
 
-    emittedHelpers.add(helper.toLowerCase());
+    emittedOnlineHelpers.add(helperLow);
+    if (rfpNo) {
+      emittedRfpKeys.add(`${helperLow}|${rfpNo.toLowerCase()}`);
+    }
+
     out.push({
       'Account Number': accNo,
       Year: year,
@@ -6554,30 +6573,48 @@ export function buildPrfOutboundFeedPayload(
     });
   }
 
-  // 2. Also include ALL RFP_Request rows (Online Liquidation AND Cheque) not already emitted from Online_Payment
-  //    PRF Schedule filters Col P = "PRF" so Cheque rows are ignored there while Bill Sub WebApp Requests gets all RFPs.
-  for (const rfp of snapshot.rfpAll || []) {
-    const accNo = extractBaseAccountNo(rfp.accountNo);
-    const month = normalizeMonthName(rfp.month);
-    const year = normalizeYearValue(rfp.year);
-    const helper = buildPrfHelperKey(month, year, accNo);
-    if (!helper || emittedHelpers.has(helper.toLowerCase())) continue;
+  // 2. Include ALL RFP_Request rows (Online Liquidation AND Cheque) not already emitted from Online_Payment.
+  //    Sort active RFPs ahead of cancelled RFPs and dedupe by (Helper + RFP No) so a cancelled RFP never shadows its active replacement.
+  const orderedRfps = [...(snapshot.rfpAll || [])].sort((a, b) => {
+    if (a.isCancelled !== b.isCancelled) return a.isCancelled ? 1 : -1;
+    return a.rowIndex - b.rowIndex;
+  });
 
-    if (
-      excludeMigrated &&
-      (promotedHelperKeys.has(helper.toLowerCase()) ||
-        (rfp.requestId && promotedSoaIds.has(rfp.requestId.trim().toLowerCase())))
-    ) {
-      excludedMigratedCount++;
-      emittedHelpers.add(helper.toLowerCase());
+  for (const rfp of orderedRfps) {
+    const soa = rfp.requestId ? soaById.get(rfp.requestId.trim().toLowerCase()) : undefined;
+    const accNo = extractBaseAccountNo(rfp.accountNo || soa?.accountNo || '');
+    const month = normalizeMonthName(rfp.month || soa?.month || '');
+    const year = normalizeYearValue(rfp.year || soa?.year || '');
+    const helper = buildPrfHelperKey(month, year, accNo);
+    if (!helper) continue;
+
+    const helperLow = helper.toLowerCase();
+    const rfpNoClean = (rfp.rfpNo || '').trim();
+    const rfpDedupKey = `${helperLow}|${rfpNoClean.toLowerCase()}`;
+
+    if (rfpNoClean) {
+      if (emittedRfpKeys.has(rfpDedupKey)) continue;
+    } else if (emittedOnlineHelpers.has(helperLow)) {
       continue;
     }
 
-    emittedHelpers.add(helper.toLowerCase());
+    if (
+      excludeMigrated &&
+      (promotedHelperKeys.has(helperLow) ||
+        (rfp.requestId && promotedSoaIds.has(rfp.requestId.trim().toLowerCase())))
+    ) {
+      if (!emittedOnlineHelpers.has(helperLow)) {
+        excludedMigratedCount++;
+      }
+      emittedRfpKeys.add(rfpDedupKey);
+      continue;
+    }
+
+    emittedRfpKeys.add(rfpDedupKey);
 
     const lookup = lookupByNormAcc.get(normalizeAccountKey(accNo));
-    const dev = (rfp.developer || lookup?.developer || '').trim().toUpperCase();
-    const cvHelper = rfp.rfpNo && dev ? buildPrfRfpKey(dev, rfp.rfpNo) : '';
+    const dev = (rfp.developer || soa?.developer || lookup?.developer || '').trim().toUpperCase();
+    const cvHelper = rfpNoClean && dev ? buildPrfRfpKey(dev, rfpNoClean) : '';
 
     out.push({
       'Account Number': accNo,
@@ -6585,20 +6622,20 @@ export function buildPrfOutboundFeedPayload(
       Month: month,
       Helper: helper,
       'Account Status': lookup?.status || rfp.accountStatus || 'ACTIVE',
-      Site: rfp.site || lookup?.site || '',
+      Site: rfp.site || soa?.site || lookup?.site || '',
       Developer: dev,
-      Type: lookup?.group || rfp.transactionType || 'Company Use Electricity',
-      'Date Submitted': formatIsoDateForSheet(rfp.submitted || ''),
-      Link: rfp.link || '',
+      Type: lookup?.group || rfp.transactionType || soa?.type || 'Company Use Electricity',
+      'Date Submitted': formatIsoDateForSheet(rfp.submitted || soa?.dateSubmitted || ''),
+      Link: rfp.link || soa?.link || '',
       View: 'FALSE',
-      'Date From': formatIsoDateForSheet(rfp.dateFrom || ''),
-      'Date To': formatIsoDateForSheet(rfp.dateTo || ''),
-      'Due Date': formatIsoDateForSheet(rfp.dueDate || ''),
-      Consumption: rfp.consumption || '',
+      'Date From': formatIsoDateForSheet(rfp.dateFrom || soa?.from || ''),
+      'Date To': formatIsoDateForSheet(rfp.dateTo || soa?.to || ''),
+      'Due Date': formatIsoDateForSheet(rfp.dueDate || soa?.dueDate || ''),
+      Consumption: rfp.consumption || soa?.consumption || '',
       'Pay Type': rfp.isOnlineLiquidation ? 'PRF' : (rfp.payType || 'Cheque'),
-      'RFP No': rfp.rfpNo || '',
+      'RFP No': rfpNoClean,
       'RFP Date': formatIsoDateForSheet(rfp.rfpDate || ''),
-      'RFP Amount': rfp.rfpAmount || '',
+      'RFP Amount': rfp.rfpAmount || soa?.totalDue || '',
       'RFP Status': rfp.isCancelled ? 'CANCELLED' : rfp.rfpStatus || '',
       'RFP Cancel': rfp.isCancelled ? 'Cancel' : '',
       'CV Helper': cvHelper,
@@ -6780,11 +6817,100 @@ export async function fetchPrfInboundBridge(
   );
 }
 
+const PRF_OUTBOUND_EXCLUDE_MIGRATED_KEY = 'ubpp_prf_outbound_exclude_migrated_v1';
+const PRF_OUTBOUND_PREF_EVENT = 'ubpp-prf-outbound-pref-changed';
+const PRF_OUTBOUND_STATUS_EVENT = 'ubpp-prf-outbound-status-changed';
+
+export interface PrfOutboundSyncStatus {
+  state: 'idle' | 'syncing' | 'ok' | 'warning' | 'error';
+  trigger: 'auto' | 'manual';
+  rowCount: number;
+  excludedMigratedCount: number;
+  excludeMigratedToLive: boolean;
+  syncedAt: string;
+  message: string;
+}
+
+let lastPrfOutboundSyncStatus: PrfOutboundSyncStatus = {
+  state: 'idle',
+  trigger: 'auto',
+  rowCount: 0,
+  excludedMigratedCount: 0,
+  excludeMigratedToLive: true,
+  syncedAt: '',
+  message: '',
+};
+
+function emitPrfOutboundSyncStatus(next: PrfOutboundSyncStatus): void {
+  lastPrfOutboundSyncStatus = next;
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(PRF_OUTBOUND_STATUS_EVENT, { detail: next }));
+  }
+}
+
+export function getLastPrfOutboundSyncStatus(): PrfOutboundSyncStatus {
+  return lastPrfOutboundSyncStatus;
+}
+
+export function subscribePrfOutboundSyncStatus(
+  listener: (status: PrfOutboundSyncStatus) => void
+): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const handler = () => listener(lastPrfOutboundSyncStatus);
+  window.addEventListener(PRF_OUTBOUND_STATUS_EVENT, handler);
+  return () => window.removeEventListener(PRF_OUTBOUND_STATUS_EVENT, handler);
+}
+
+export function getPrfOutboundExcludeMigratedPref(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    const raw = window.localStorage.getItem(PRF_OUTBOUND_EXCLUDE_MIGRATED_KEY);
+    if (raw === 'false') return false;
+    if (raw === 'true') return true;
+  } catch {
+    // ignore storage errors
+  }
+  return true;
+}
+
+export function setPrfOutboundExcludeMigratedPref(excludeMigrated: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      PRF_OUTBOUND_EXCLUDE_MIGRATED_KEY,
+      excludeMigrated ? 'true' : 'false'
+    );
+    window.dispatchEvent(new CustomEvent(PRF_OUTBOUND_PREF_EVENT, { detail: excludeMigrated }));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function subscribePrfOutboundExcludeMigratedPref(
+  listener: (excludeMigrated: boolean) => void
+): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const handler = () => listener(getPrfOutboundExcludeMigratedPref());
+  window.addEventListener(PRF_OUTBOUND_PREF_EVENT, handler);
+  window.addEventListener('storage', handler);
+  return () => {
+    window.removeEventListener(PRF_OUTBOUND_PREF_EVENT, handler);
+    window.removeEventListener('storage', handler);
+  };
+}
+
+function isRetryableOutboundError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return /another user is saving|timed out|failed to fetch|networkerror|load failed|http 429|http 50\d/i.test(
+    msg
+  );
+}
+
 export async function syncPrfOutboundFeed(
   dbConfig: DatabaseConfig,
   snapshot: BillingWorkspaceSnapshot,
   actor?: { username?: string; role?: string },
-  options?: { excludeMigratedToLive?: boolean }
+  options?: { excludeMigratedToLive?: boolean; trigger?: 'auto' | 'manual' }
 ): Promise<{
   synced: boolean;
   sheetName: string;
@@ -6795,37 +6921,143 @@ export async function syncPrfOutboundFeed(
   if (!dbConfig.appsScriptUrl) {
     throw new Error('Syncing PRF_Outbound_Feed requires the deployed Apps Script URL (v2.9.0+).');
   }
-  const { rows, excludedMigratedCount } = buildPrfOutboundFeedPayload(snapshot, options);
-  const res = await appsScriptPost<{ synced: boolean; sheetName: string; rowCount: number; syncedAt: string }>(
-    dbConfig.appsScriptUrl,
-    {
-      action: 'opsSyncPrfOutboundFeed',
-      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
-      rows,
-      auditMeta: buildAuditMeta({
-        actorUsername: actor?.username || 'user',
-        actorRole: actor?.role || '',
-        moduleSource: 'PRF Outbound Compatibility Feed',
-      }),
-    },
-    90000
-  );
-  return { ...res, excludedMigratedCount };
+  const trigger = options?.trigger || 'manual';
+  const excludeMigrated =
+    options?.excludeMigratedToLive !== undefined
+      ? options.excludeMigratedToLive
+      : getPrfOutboundExcludeMigratedPref();
+
+  const { rows, excludedMigratedCount } = buildPrfOutboundFeedPayload(snapshot, {
+    excludeMigratedToLive: excludeMigrated,
+  });
+
+  emitPrfOutboundSyncStatus({
+    state: 'syncing',
+    trigger,
+    rowCount: rows.length,
+    excludedMigratedCount,
+    excludeMigratedToLive: excludeMigrated,
+    syncedAt: lastPrfOutboundSyncStatus.syncedAt,
+    message: `${trigger === 'auto' ? 'Auto-syncing' : 'Syncing'} ${rows.length} row(s) to PRF_Outbound_Feed…`,
+  });
+
+  const maxAttempts = 3;
+  let lastErr: unknown = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const res = await appsScriptPost<{
+        synced: boolean;
+        sheetName: string;
+        rowCount: number;
+        syncedAt: string;
+      }>(
+        dbConfig.appsScriptUrl,
+        {
+          action: 'opsSyncPrfOutboundFeed',
+          spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+          rows,
+          auditMeta: buildAuditMeta({
+            actorUsername: actor?.username || 'user',
+            actorRole: actor?.role || '',
+            moduleSource:
+              trigger === 'auto'
+                ? 'PRF Outbound Compatibility Feed (Auto)'
+                : 'PRF Outbound Compatibility Feed',
+          }),
+        },
+        90000
+      );
+
+      const isZeroDueToFilter = res.rowCount === 0 && excludedMigratedCount > 0;
+      emitPrfOutboundSyncStatus({
+        state: isZeroDueToFilter ? 'warning' : 'ok',
+        trigger,
+        rowCount: res.rowCount,
+        excludedMigratedCount,
+        excludeMigratedToLive: excludeMigrated,
+        syncedAt: res.syncedAt || new Date().toISOString(),
+        message: isZeroDueToFilter
+          ? `Wrote 0 rows to ${res.sheetName} because all ${excludedMigratedCount} active row(s) are promoted 2026 bills excluded by "Fresh 2027 Only". Uncheck "Fresh 2027 Only" to include them.`
+          : `${trigger === 'auto' ? 'Auto-synced' : 'Synced'} ${res.rowCount} row(s) to ${res.sheetName}${
+              excludedMigratedCount > 0
+                ? ` (${excludedMigratedCount} promoted 2026 row(s) excluded)`
+                : ''
+            }.`,
+      });
+
+      return { ...res, excludedMigratedCount };
+    } catch (err) {
+      lastErr = err;
+      if (attempt < maxAttempts && isRetryableOutboundError(err)) {
+        await new Promise((resolve) => window.setTimeout(resolve, attempt * 1400));
+        continue;
+      }
+      break;
+    }
+  }
+
+  const errMsg =
+    lastErr instanceof Error ? lastErr.message : 'Failed to sync PRF_Outbound_Feed.';
+  emitPrfOutboundSyncStatus({
+    state: 'error',
+    trigger,
+    rowCount: 0,
+    excludedMigratedCount,
+    excludeMigratedToLive: excludeMigrated,
+    syncedAt: new Date().toISOString(),
+    message: `${trigger === 'auto' ? 'Auto-sync' : 'Sync'} failed: ${errMsg}`,
+  });
+  throw lastErr instanceof Error ? lastErr : new Error(errMsg);
+}
+
+interface QueuedOutboundSyncJob {
+  dbConfig: DatabaseConfig;
+  snapshot: BillingWorkspaceSnapshot;
+  actor?: { username?: string; role?: string };
+}
+
+let activeAutoOutboundPromise: Promise<boolean> | null = null;
+let pendingAutoOutboundJob: QueuedOutboundSyncJob | null = null;
+
+async function drainAutoOutboundQueue(): Promise<boolean> {
+  let lastSucceeded = true;
+  while (pendingAutoOutboundJob) {
+    const job = pendingAutoOutboundJob;
+    pendingAutoOutboundJob = null;
+    try {
+      await syncPrfOutboundFeed(job.dbConfig, job.snapshot, job.actor, {
+        excludeMigratedToLive: getPrfOutboundExcludeMigratedPref(),
+        trigger: 'auto',
+      });
+      lastSucceeded = true;
+    } catch (err) {
+      lastSucceeded = false;
+      console.warn('[PRF_Outbound_Feed] Background auto-sync failed:', err);
+    }
+  }
+  return lastSucceeded;
 }
 
 /**
- * Non-blocking background auto-sync for PRF_Outbound_Feed (Fresh 2027 Only = true).
- * Never throws so primary Online Pay / RFP / CV writes are never blocked.
+ * Serialized, auto-retrying background sync for PRF_Outbound_Feed.
+ * Uses the user's shared "Fresh 2027 Only" preference, coalesces rapid mutations,
+ * retries on ScriptLock/network contention, and publishes status/errors to the UI bus.
+ * Never throws so primary Online Pay / RFP / CV / OR writes are never blocked.
  */
 export function autoSyncPrfOutboundFeedSilent(
   dbConfig: DatabaseConfig,
   snapshot: BillingWorkspaceSnapshot | null | undefined,
   actor?: { username?: string; role?: string }
-): void {
-  if (!dbConfig.appsScriptUrl || !snapshot) return;
-  void syncPrfOutboundFeed(dbConfig, snapshot, actor, { excludeMigratedToLive: true }).catch(() => {
-    // Silent background sync — user still has manual Sync Outbound Feed button
-  });
+): Promise<boolean> {
+  if (!dbConfig.appsScriptUrl || !snapshot) return Promise.resolve(false);
+  pendingAutoOutboundJob = { dbConfig, snapshot, actor };
+  if (!activeAutoOutboundPromise) {
+    activeAutoOutboundPromise = drainAutoOutboundQueue().finally(() => {
+      activeAutoOutboundPromise = null;
+    });
+  }
+  return activeAutoOutboundPromise;
 }
 
 export function isMigratedSoaId(id?: string): boolean {

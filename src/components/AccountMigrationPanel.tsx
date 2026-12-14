@@ -689,12 +689,12 @@ export function AccountMigrationPanel({
                           .toLowerCase()
                           .includes(q);
                       })
-                      .map((item) => {
+                      .map((item, idx) => {
                         const decision = rfpLinkDecisions[item.accountNo] || 'NEW';
                         const isExcluded = decision === 'EXCLUDE';
                         return (
                           <tr
-                            key={item.accountNo}
+                            key={`${item.accountNo}-${idx}`}
                             className={`transition-colors ${
                               isExcluded ? 'bg-slate-50/80 opacity-55' : 'hover:bg-slate-50'
                             }`}

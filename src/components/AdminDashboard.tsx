@@ -38,6 +38,7 @@ import {
 import { DatabaseConfig } from '../services/sheetsDatabase';
 import { hashPassword } from '../utils/crypto';
 import { AccountMigrationPanel } from './AccountMigrationPanel';
+import { HistoricalArchiveMigrationPanel } from './HistoricalArchiveMigrationPanel';
 import { LegacyMigrationPanel } from './LegacyMigrationPanel';
 import { PasswordResetModal } from './PasswordResetModal';
 import { UserEditorModal } from './UserEditorModal';
@@ -59,7 +60,7 @@ const SCRIPT_DEFINITIONS: Array<{
     filename: 'Code.gs',
     path: 'scripts/google-apps-script/Code.gs',
     description:
-      'Unified Apps Script Web App strictly isolating User DB (1Wxh...YaY), Operational Billing DB (1gcA...swc), and Dedicated Change Log DB (1Dz-...MxY). Loaded on demand to keep Admin Console fast.',
+      'Unified Apps Script Web App strictly isolating User DB (1Wxh...YaY), Operational Billing DB (1gcA...swc), Dedicated Change Log DB (1Dz-...MxY), and Dedicated Historical Archive DB (1JFx...4mc). Loaded on demand to keep Admin Console fast.',
   },
   {
     key: 'setup_guide',
@@ -1052,6 +1053,12 @@ export function AdminDashboard({
           {/* SECTION 3: Migration & Cleanup */}
           {activeTab === 'migration' && (
             <section className="space-y-6">
+              <HistoricalArchiveMigrationPanel
+                currentUser={currentUser}
+                dbConfig={dbConfig}
+                isFullAdmin={isFullAdmin}
+                onRequestConfirm={onRequestConfirm}
+              />
               <AccountMigrationPanel
                 currentUser={currentUser}
                 dbConfig={dbConfig}

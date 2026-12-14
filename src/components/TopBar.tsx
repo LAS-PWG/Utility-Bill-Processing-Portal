@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Archive,
   ArrowRightLeft,
   ChevronDown,
   FileSpreadsheet,
@@ -32,8 +33,9 @@ interface TopBarProps {
   canAccessReports: boolean;
   canViewAccountLedger?: boolean;
   canViewCvReport?: boolean;
-  activeReportTab?: 'account_ledger' | 'cv_report';
-  onSelectReport?: (tab: 'account_ledger' | 'cv_report') => void;
+  canViewHistoricalArchive?: boolean;
+  activeReportTab?: 'account_ledger' | 'cv_report' | 'historical_archive';
+  onSelectReport?: (tab: 'account_ledger' | 'cv_report' | 'historical_archive') => void;
   canAccessAccounts: boolean;
   canAccessChangeLog: boolean;
   canAccessAdmin: boolean;
@@ -77,6 +79,7 @@ export function TopBar({
   canAccessReports,
   canViewAccountLedger = true,
   canViewCvReport = true,
+  canViewHistoricalArchive = true,
   activeReportTab = 'account_ledger',
   onSelectReport,
   canAccessAccounts,
@@ -142,7 +145,7 @@ export function TopBar({
   const primaryItems = allPrimaryItems.filter((item) => item.visible);
 
   const allReportItems: Array<{
-    tab: 'account_ledger' | 'cv_report';
+    tab: 'account_ledger' | 'cv_report' | 'historical_archive';
     label: string;
     description: string;
     icon: typeof FileSpreadsheet;
@@ -162,6 +165,13 @@ export function TopBar({
       icon: Table2,
       visible: canViewCvReport,
     },
+    {
+      tab: 'historical_archive',
+      label: 'Historical Archive',
+      description: 'Multi-year archive reference & CSV exports',
+      icon: Archive,
+      visible: canViewHistoricalArchive,
+    },
   ];
   const reportItems = allReportItems.filter((item) => item.visible);
 
@@ -170,7 +180,7 @@ export function TopBar({
       ? reportItems.find((item) => item.tab === activeReportTab) || reportItems[0] || null
       : null;
 
-  const handleSelectReportItem = (tab: 'account_ledger' | 'cv_report') => {
+  const handleSelectReportItem = (tab: 'account_ledger' | 'cv_report' | 'historical_archive') => {
     setOpenMenu(null);
     if (onSelectReport) {
       onSelectReport(tab);

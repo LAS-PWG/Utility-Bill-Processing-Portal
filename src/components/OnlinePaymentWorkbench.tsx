@@ -34,6 +34,7 @@ import {
 } from '../types/billing';
 import { ConfirmDialogState, PortalUser } from '../types/portal';
 import {
+  PrfOutboundSyncStatus,
   appendOnlinePaymentRecords,
   autoSyncPrfOutboundFeedSilent,
   buildDuplicateKey,
@@ -42,6 +43,8 @@ import {
   fetchPrfInboundBridge,
   formatPesoDisplay,
   getCachedBillingSnapshot,
+  getLastPrfOutboundSyncStatus,
+  getPrfOutboundExcludeMigratedPref,
   isMovedToChequeStatus,
   isOnlinePayMethod,
   moveOnlinePaymentToCheque,
@@ -51,6 +54,9 @@ import {
   parseSheetDateToIso,
   patchSnapshotAfterAppendOnlinePayments,
   patchSnapshotAfterUpdateOnlinePayment,
+  setPrfOutboundExcludeMigratedPref,
+  subscribePrfOutboundExcludeMigratedPref,
+  subscribePrfOutboundSyncStatus,
   syncPrfOutboundFeed,
   updateOnlinePaymentRecord,
 } from '../services/billingService';
@@ -203,6 +209,21 @@ export function OnlinePaymentWorkbench({
   const [prfInbound, setPrfInbound] = useState<PrfInboundBridgeSnapshot | null>(null);
   const [isLoadingPrfInbound, setIsLoadingPrfInbound] = useState(false);
   const [isSyncingPrfOutbound, setIsSyncingPrfOutbound] = useState(false);
+  const [excludeMigratedOutbound, setExcludeMigratedOutbound] = useState<boolean>(() =>
+    getPrfOutboundExcludeMigratedPref()
+  );
+  const [outboundSyncStatus, setOutboundSyncStatus] = useState<PrfOutboundSyncStatus>(() =>
+    getLastPrfOutboundSyncStatus()
+  );
+
+  useEffect(() => {
+    const unsubPref = subscribePrfOutboundExcludeMigratedPref(setExcludeMigratedOutbound);
+    const unsubStatus = subscribePrfOutboundSyncStatus(setOutboundSyncStatus);
+    return () => {
+      unsubPref();
+      unsubStatus();
+    };
+  }, []);
 
   // Post-posting edit modal for existing Online_Payment rows
   const [editingOnlineRow, setEditingOnlineRow] = useState<OnlinePaymentRecord | null>(null);
@@ -349,26 +370,44 @@ export function OnlinePaymentWorkbench({
     }));
   };
 
-  const handleSyncOutboundFeed = async () => {
-    if (!snapshot) return;
+  const handleSyncOutboundFeed = async (overrideExcludeMigrated?: boolean) => {
+    const effectiveExclude =
+      overrideExcludeMigrated !== undefined ? overrideExcludeMigrated : excludeMigratedOutbound;
+    if (overrideExcludeMigrated !== undefined) {
+      setExcludeMigratedOutbound(overrideExcludeMigrated);
+      setPrfOutboundExcludeMigratedPref(overrideExcludeMigrated);
+    }
     setIsSyncingPrfOutbound(true);
+    setLoadError(null);
     try {
+      const fresh = await fetchBillingWorkspaceSnapshot(
+        dbConfig,
+        DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+        { forceRefresh: true }
+      );
+      setSnapshot(fresh);
       const res = await syncPrfOutboundFeed(
         dbConfig,
-        snapshot,
+        fresh,
         {
           username: currentUser.username,
           role: currentUser.accessLevel,
         },
-        { excludeMigratedToLive: true }
+        { excludeMigratedToLive: effectiveExclude, trigger: 'manual' }
       );
-      const excludedNote =
-        res.excludedMigratedCount > 0
-          ? ` (${res.excludedMigratedCount} promoted 2026 row(s) excluded to prevent PRF Schedule overlap)`
-          : '';
-      setStatusNotice(
-        `Synced ${res.rowCount} fresh row(s) to ${res.sheetName}${excludedNote} — PRF Schedule can now self-update via IMPORTRANGE.`
-      );
+      if (res.rowCount === 0 && res.excludedMigratedCount > 0) {
+        setStatusNotice(
+          `Synced 0 rows to ${res.sheetName} because all ${res.excludedMigratedCount} active row(s) are promoted 2026 bills excluded by "Fresh 2027 Only". Uncheck "Fresh 2027 Only" if you want them written.`
+        );
+      } else {
+        const excludedNote =
+          res.excludedMigratedCount > 0
+            ? ` (${res.excludedMigratedCount} promoted 2026 row(s) excluded to prevent PRF Schedule overlap)`
+            : '';
+        setStatusNotice(
+          `Synced ${res.rowCount} row(s) to ${res.sheetName}${excludedNote} — PRF Schedule can now self-update via IMPORTRANGE.`
+        );
+      }
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Failed to sync PRF_Outbound_Feed.');
     } finally {
@@ -414,7 +453,7 @@ export function OnlinePaymentWorkbench({
   };
 
   const loadWorkspace = useCallback(
-    async (forceRefresh = false) => {
+    async (forceRefresh = false): Promise<BillingWorkspaceSnapshot | null> => {
       setIsLoading(true);
       setLoadError(null);
       try {
@@ -431,12 +470,14 @@ export function OnlinePaymentWorkbench({
         setEditingOnlineRow((prev) =>
           prev ? next.onlinePaymentRows.find((r) => r.rowIndex === prev.rowIndex) || null : null
         );
+        return next;
       } catch (err) {
         setLoadError(
           err instanceof Error
             ? err.message
             : 'Unable to load Online_Payment and SOA tabs from Utility Bill V2027.'
         );
+        return null;
       } finally {
         setIsLoading(false);
       }
@@ -728,7 +769,13 @@ export function OnlinePaymentWorkbench({
             return wasAdded ? null : prev;
           });
         } else {
-          await loadWorkspace(true);
+          const fresh = await loadWorkspace(true);
+          if (fresh) {
+            void autoSyncPrfOutboundFeedSilent(dbConfig, fresh, {
+              username: currentUser.username,
+              role: currentUser.accessLevel,
+            });
+          }
         }
       },
     });
@@ -833,7 +880,13 @@ export function OnlinePaymentWorkbench({
           setEditOnlineError(null);
         } else {
           setEditingOnlineRow(null);
-          await loadWorkspace(true);
+          const fresh = await loadWorkspace(true);
+          if (fresh) {
+            void autoSyncPrfOutboundFeedSilent(dbConfig, fresh, {
+              username: currentUser.username,
+              role: currentUser.accessLevel,
+            });
+          }
         }
       },
     });
@@ -876,7 +929,13 @@ export function OnlinePaymentWorkbench({
             role: currentUser.accessLevel,
           });
         } else {
-          await loadWorkspace(true);
+          const fresh = await loadWorkspace(true);
+          if (fresh) {
+            void autoSyncPrfOutboundFeedSilent(dbConfig, fresh, {
+              username: currentUser.username,
+              role: currentUser.accessLevel,
+            });
+          }
         }
       },
     });
@@ -1078,6 +1137,47 @@ export function OnlinePaymentWorkbench({
           </button>
         </div>
       )}
+
+      {/* Outbound Auto/Manual Sync Warning or Error Alert (never silently hidden) */}
+      {canSyncPrf &&
+        (outboundSyncStatus.state === 'error' || outboundSyncStatus.state === 'warning') && (
+          <div
+            role="status"
+            className={`mt-2.5 flex flex-wrap items-center justify-between gap-3 rounded-md border px-3.5 py-2 text-xs shrink-0 ${
+              outboundSyncStatus.state === 'error'
+                ? 'border-red-200 bg-red-50 text-red-800'
+                : 'border-amber-200 bg-amber-50 text-amber-900'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                <strong>PRF_Outbound_Feed:</strong> {outboundSyncStatus.message}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {outboundSyncStatus.state === 'warning' &&
+                outboundSyncStatus.excludedMigratedCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void handleSyncOutboundFeed(false)}
+                    disabled={isSyncingPrfOutbound}
+                    className="rounded border border-amber-400 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                  >
+                    Include Promoted &amp; Sync Now
+                  </button>
+                )}
+              <button
+                type="button"
+                onClick={() => void handleSyncOutboundFeed()}
+                disabled={isSyncingPrfOutbound}
+                className="rounded border border-current/25 bg-white px-2.5 py-1 text-[11px] font-semibold hover:bg-white/80 disabled:opacity-50"
+              >
+                Retry Outbound Sync
+              </button>
+            </div>
+          </div>
+        )}
 
       {(snapshot?.onlinePaymentTabMissing || snapshot?.onlinePaymentHeadersEmpty) && (
         <div
@@ -1522,15 +1622,34 @@ export function OnlinePaymentWorkbench({
                       {prfInbound ? `PRF Sync (${prfInbound.counts.paidOnlineCount} Paid)` : 'Sync PRF (Read-Only)'}
                     </button>
 
+                    <label
+                      className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2 py-1.5 text-[11px] font-medium text-slate-700 cursor-pointer select-none whitespace-nowrap shrink-0"
+                      title="Keep checked during parallel cutover so promoted 2026 rows stay solely in POWER WATER BILLS and never duplicate in PRF Schedule VSTACK. Uncheck to also write promoted 2026 rows into PRF_Outbound_Feed (applies to both manual & auto sync)."
+                    >
+                      <input
+                        type="checkbox"
+                        checked={excludeMigratedOutbound}
+                        onChange={(e) => {
+                          const nextVal = e.target.checked;
+                          setExcludeMigratedOutbound(nextVal);
+                          setPrfOutboundExcludeMigratedPref(nextVal);
+                        }}
+                        className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                      />
+                      Fresh 2027 Only
+                    </label>
+
                     <button
                       type="button"
                       onClick={() => void handleSyncOutboundFeed()}
-                      disabled={isSyncingPrfOutbound || !snapshot}
+                      disabled={isSyncingPrfOutbound}
                       className="inline-flex items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:opacity-40 whitespace-nowrap shrink-0"
-                      title="Updates PRF_Outbound_Feed (26-col IR_RFPReq schema) in Utility Bill V2027 so PRF Schedule updates itself via IMPORTRANGE"
+                      title="Refreshes live data and writes PRF_Outbound_Feed (26-col IR_RFPReq schema) in Utility Bill V2027 so PRF Schedule updates itself via IMPORTRANGE"
                     >
-                      <ArrowRightLeft className={`h-3.5 w-3.5 ${isSyncingPrfOutbound ? 'animate-spin' : ''}`} />
-                      Sync Outbound Feed
+                      <ArrowRightLeft className={`h-3.5 w-3.5 ${isSyncingPrfOutbound || outboundSyncStatus.state === 'syncing' ? 'animate-spin' : ''}`} />
+                      {isSyncingPrfOutbound || outboundSyncStatus.state === 'syncing'
+                        ? 'Syncing Outbound…'
+                        : 'Sync Outbound Feed'}
                     </button>
                   </>
                 )}

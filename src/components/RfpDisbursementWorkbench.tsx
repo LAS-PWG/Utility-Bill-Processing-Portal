@@ -34,6 +34,7 @@ import {
 } from '../types/billing';
 import { ConfirmDialogState, PortalUser } from '../types/portal';
 import {
+  PrfOutboundSyncStatus,
   appendSoaRecord,
   autoSyncPrfOutboundFeedSilent,
   cancelRfpBatch,
@@ -44,6 +45,7 @@ import {
   formatPesoDisplay,
   generateManualSoaId,
   getCachedBillingSnapshot,
+  getLastPrfOutboundSyncStatus,
   isMovedToChequeStatus,
   isPaidOnlineStatus,
   moveOnlinePaymentToCheque,
@@ -55,6 +57,9 @@ import {
   releaseCvAndCheque,
   releaseOnlineLiquidationCv,
   resolveEbankingLookup,
+  setPrfOutboundExcludeMigratedPref,
+  subscribePrfOutboundSyncStatus,
+  syncPrfOutboundFeed,
   todayIsoDate,
 } from '../services/billingService';
 import { DatabaseConfig } from '../services/sheetsDatabase';
@@ -67,6 +72,14 @@ import {
   renderRfpParticularsFromTemplate,
 } from './RfpPrintableModal';
 import { ToastBanner } from './ToastBanner';
+import {
+  PendingRfpLockRecord,
+  buildRfpLinesSignature,
+  clearPendingRfpLock,
+  loadPendingRfpLock,
+  savePendingRfpLock,
+  subscribePendingRfpLock,
+} from '../utils/pendingRfpLock';
 
 interface RfpDisbursementWorkbenchProps {
   currentUser: PortalUser;
@@ -76,6 +89,7 @@ interface RfpDisbursementWorkbenchProps {
   onSnapshotUpdated?: (snapshot: BillingWorkspaceSnapshot) => void;
   initialTab?: string;
   initialSearch?: string;
+  autoResumeLockToken?: number;
   canViewCreate?: boolean;
   canCreateRfp?: boolean;
   canViewCv?: boolean;
@@ -218,6 +232,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   onSnapshotUpdated,
   initialTab,
   initialSearch,
+  autoResumeLockToken = 0,
   canViewCreate = true,
   canCreateRfp = true,
   canViewCv = true,
@@ -326,6 +341,79 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   const [expandedGroupKeys, setExpandedGroupKeys] = useState<Record<string, boolean>>({});
   const [printableGroup, setPrintableGroup] = useState<RfpBatchGroup | null>(null);
   const [printableIsDraft, setPrintableIsDraft] = useState(false);
+  const [pendingAutoPrintJob, setPendingAutoPrintJob] = useState<'all' | 'rfp' | null>(null);
+  const [pendingPrintedDraft, setPendingPrintedDraft] = useState<PendingRfpLockRecord | null>(() =>
+    loadPendingRfpLock(currentUser.username)
+  );
+  const lastConsumedResumeTokenRef = React.useRef<number>(0);
+
+  // Keep local state in sync with cross-component / cross-tab lock changes
+  useEffect(() => {
+    setPendingPrintedDraft(loadPendingRfpLock(currentUser.username));
+    return subscribePendingRfpLock(() => {
+      setPendingPrintedDraft(loadPendingRfpLock(currentUser.username));
+    });
+  }, [currentUser.username]);
+
+  const [outboundSyncStatus, setOutboundSyncStatus] = useState<PrfOutboundSyncStatus>(() =>
+    getLastPrfOutboundSyncStatus()
+  );
+  const [isRetryingOutbound, setIsRetryingOutbound] = useState(false);
+
+  useEffect(() => {
+    return subscribePrfOutboundSyncStatus(setOutboundSyncStatus);
+  }, []);
+
+  const handleRetryOutboundFromRfp = async (overrideExcludeMigrated?: boolean) => {
+    setIsRetryingOutbound(true);
+    try {
+      if (overrideExcludeMigrated !== undefined) {
+        setPrfOutboundExcludeMigratedPref(overrideExcludeMigrated);
+      }
+      const fresh = await fetchBillingWorkspaceSnapshot(dbConfig, undefined, {
+        forceRefresh: true,
+      });
+      setSnapshot(fresh);
+      onSnapshotUpdated?.(fresh);
+      const res = await syncPrfOutboundFeed(
+        dbConfig,
+        fresh,
+        { username: currentUser.username, role: currentUser.accessLevel },
+        { excludeMigratedToLive: overrideExcludeMigrated, trigger: 'manual' }
+      );
+      setStatusNotice(
+        `Synced ${res.rowCount} row(s) to ${res.sheetName}${
+          res.excludedMigratedCount > 0
+            ? ` (${res.excludedMigratedCount} promoted 2026 row(s) excluded)`
+            : ''
+        }.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to sync PRF_Outbound_Feed.');
+    } finally {
+      setIsRetryingOutbound(false);
+    }
+  };
+
+  // Auto-clear pending lock if all of its SOAs are already saved in active RFP_Request
+  useEffect(() => {
+    if (!pendingPrintedDraft || !snapshot) return;
+    const activeSoaIds = new Set(
+      (snapshot.rfpGroups || [])
+        .filter((g) => !g.isCancelled)
+        .flatMap((g) => g.rows.map((r) => (r.requestId || '').trim().toLowerCase()))
+        .filter(Boolean)
+    );
+    const allAlreadySaved =
+      pendingPrintedDraft.lines.length > 0 &&
+      pendingPrintedDraft.lines.every(
+        (l) => l.soaId && activeSoaIds.has(l.soaId.trim().toLowerCase())
+      );
+    if (allAlreadySaved) {
+      setPendingPrintedDraft(null);
+      clearPendingRfpLock(currentUser.username);
+    }
+  }, [pendingPrintedDraft, snapshot, currentUser.username]);
 
   // CV Receiving Modal (handles both Regular CV & Cheque and Online Liquidation CV Only)
   const [cvModalGroup, setCvModalGroup] = useState<RfpBatchGroup | null>(null);
@@ -387,9 +475,8 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     []
   );
 
-  // Switch source cleanly (prevent mixing regular & online liquidation in the same RFP batch)
-  const handleSwitchCreateSource = (next: CreateSource) => {
-    if (next === createSource) return;
+  // Switch source cleanly (blocked while an unsaved pending RFP lock is active unless explicitly confirmed)
+  const applySwitchCreateSource = (next: CreateSource) => {
     setCreateSource(next);
     setSelectedLines([]);
     const nextPayType = next === 'online_liquidation' ? 'E-Banking' : 'Cheque';
@@ -399,6 +486,41 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         (prev) => prev || snapshot?.ebankingLookups?.[0]?.accountName || ''
       );
     }
+  };
+
+  const handleSwitchCreateSource = (next: CreateSource) => {
+    if (next === createSource) return;
+    if (pendingPrintedDraft) {
+      onRequestConfirm({
+        title: 'Pending Official RFP Number — Start a New RFP?',
+        description: `You already opened Print View${pendingPrintedDraft.wasPrinted ? ' and printed attachments' : ''} for ${pendingPrintedDraft.developer || '—'} · ${pendingPrintedDraft.payee || 'Utility'} (${pendingPrintedDraft.lines.length} bill${pendingPrintedDraft.lines.length === 1 ? '' : 's'}, ${formatPesoDisplay(String(pendingPrintedDraft.totalAmount))}) without saving an official RFP Number. Switching source will discard that pending draft. Only proceed if NO RFP was created in your external RFP system.`,
+        details: [
+          `Pending Batch: ${pendingPrintedDraft.developer || '—'} · ${pendingPrintedDraft.payee || '—'}`,
+          'If an RFP was already created in the other system, click Cancel and enter its RFP Number first.',
+        ],
+        confirmLabel: 'No RFP Created — Discard & Switch',
+        tone: 'danger',
+        onConfirm: async () => {
+          setPendingPrintedDraft(null);
+          clearPendingRfpLock(currentUser.username);
+          applySwitchCreateSource(next);
+          setStatusNotice('Discarded pending draft lock and switched RFP source.');
+        },
+      });
+      return;
+    }
+    applySwitchCreateSource(next);
+  };
+
+  const handleSwitchWorkbenchTab = (tab: WorkbenchTab) => {
+    if (tab !== 'create' && pendingPrintedDraft) {
+      setError(
+        `Tab switching is locked while ${pendingPrintedDraft.developer || 'an unsaved RFP'} · ${pendingPrintedDraft.payee || 'Utility'} is pending its official RFP Number. Click "Resume & Enter RFP #" above to save it (or confirm no RFP was created).`
+      );
+      return;
+    }
+    setError(null);
+    setActiveTab(tab);
   };
 
   // Eligible Regular SOAs (not cancelled, payable, no active RFP, not currently active in Online_Payment)
@@ -515,14 +637,128 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     [selectedLines.length, lockedDeveloper, lockedPayee]
   );
 
+  const syncPendingLockWithLines = useCallback(
+    (nextLines: CreateRfpLineInput[]) => {
+      if (!pendingPrintedDraft) return;
+      if (nextLines.length === 0) {
+        setPendingPrintedDraft(null);
+        clearPendingRfpLock(currentUser.username);
+        return;
+      }
+      const nextTotal = nextLines.reduce((sum, l) => sum + (parseMoneyNumber(l.amount) ?? 0), 0);
+      const updated: PendingRfpLockRecord = {
+        ...pendingPrintedDraft,
+        totalAmount: nextTotal,
+        lines: nextLines.map((l) => ({ ...l })),
+      };
+      setPendingPrintedDraft(updated);
+      savePendingRfpLock(updated);
+    },
+    [pendingPrintedDraft, currentUser.username]
+  );
+
+  const buildSoaLineInput = useCallback(
+    (soa: SoaRecord): CreateRfpLineInput => {
+      const inferredFormatId = inferPreferredRfpFormatId(
+        snapshot?.rfpFormatTemplates || [],
+        soa.payee,
+        soa.accountNo,
+        snapshot
+      );
+      return {
+        soaId: soa.soaId,
+        accountNo: soa.accountNo,
+        year: soa.year,
+        month: soa.month,
+        transactionType: soa.type || 'Bills',
+        biller: soa.payee,
+        site: soa.site,
+        developer: soa.developer,
+        submitted: soa.dateSubmitted,
+        link: soa.link,
+        dateFrom: soa.from,
+        dateTo: soa.to,
+        dueDate: soa.dueDate,
+        consumption: soa.consumption,
+        amount: soa.totalDue || soa.currentDue || '',
+        rfpFormatId: inferredFormatId,
+      };
+    },
+    [snapshot]
+  );
+
   const toggleSelectSoa = (soa: SoaRecord) => {
     const key = `${soa.soaId.toLowerCase()}|${normalizeAccountKey(soa.accountNo)}`;
     if (selectedKeySet.has(key)) {
+      if (pendingPrintedDraft) {
+        if (selectedLines.length <= 1) {
+          requestDiscardPendingPrintedDraftConfirm();
+          return;
+        }
+        onRequestConfirm({
+          title: 'Remove SOA From Locked Pending RFP?',
+          description: `You already opened Print View for this RFP without saving its official RFP Number. Remove Account ${soa.accountNo} (${soa.month} ${soa.year}) from the pending RFP draft? Only modify if you have NOT saved the RFP in your external RFP system yet.`,
+          confirmLabel: 'Remove From Pending Draft',
+          tone: 'danger',
+          onConfirm: async () => {
+            const nextLines = selectedLines.filter(
+              (l) => `${l.soaId.toLowerCase()}|${normalizeAccountKey(l.accountNo)}` !== key
+            );
+            setSelectedLines(nextLines);
+            syncPendingLockWithLines(nextLines);
+          },
+        });
+        return;
+      }
       setSelectedLines((prev) =>
         prev.filter(
           (l) => `${l.soaId.toLowerCase()}|${normalizeAccountKey(l.accountNo)}` !== key
         )
       );
+      return;
+    }
+
+    if (pendingPrintedDraft) {
+      const sameGroup = matchesLockedGroup(soa.developer, soa.payee);
+      if (!sameGroup) {
+        onRequestConfirm({
+          title: 'Confirm Creating a New RFP? Official RFP # Still Pending',
+          description: `You already opened Print View${pendingPrintedDraft.wasPrinted ? ' and printed attachments' : ''} for ${pendingPrintedDraft.developer || '—'} · ${pendingPrintedDraft.payee || 'Utility'} (${pendingPrintedDraft.lines.length} bill${pendingPrintedDraft.lines.length === 1 ? '' : 's'}, ${formatPesoDisplay(String(pendingPrintedDraft.totalAmount))}) without saving its RFP Number. If you created that RFP in the other system, click Cancel and enter its RFP Number first. Only start a new RFP for ${soa.developer || '—'} · ${soa.payee || '—'} if NO RFP was created.`,
+          details: [
+            `Pending Locked Draft: ${pendingPrintedDraft.developer || '—'} · ${pendingPrintedDraft.payee || '—'} (${pendingPrintedDraft.lines.length} bills)`,
+            `New SOA Requested: ${soa.accountNo} · ${soa.developer || '—'} · ${soa.payee || '—'} (${soa.month} ${soa.year})`,
+          ],
+          confirmLabel: 'No RFP Created — Discard & Start New RFP',
+          tone: 'danger',
+          onConfirm: async () => {
+            setPendingPrintedDraft(null);
+            clearPendingRfpLock(currentUser.username);
+            setError(null);
+            setSelectedLines([buildSoaLineInput(soa)]);
+            setStatusNotice(
+              `Discarded pending draft lock and started a new RFP draft with ${soa.accountNo}.`
+            );
+          },
+        });
+        return;
+      }
+
+      onRequestConfirm({
+        title: 'Add New SOA While Official RFP Number Is Pending?',
+        description: `Print View was already opened${pendingPrintedDraft.wasPrinted ? ' and printed' : ''} for ${pendingPrintedDraft.developer || '—'} · ${pendingPrintedDraft.payee || 'Utility'} without saving an RFP Number. If you already saved that RFP in your external RFP system, click Cancel and record its RFP Number first before creating a new RFP. Only add Account ${soa.accountNo} (${soa.month} ${soa.year}) if this RFP is still unfinalized.`,
+        details: [
+          `Existing Pending Bills: ${pendingPrintedDraft.lines.length} · Current Total: ${formatPesoDisplay(String(pendingPrintedDraft.totalAmount))}`,
+          `SOA to Add: ${soa.accountNo} · ${soa.month} ${soa.year} · ${formatPesoDisplay(soa.totalDue || soa.currentDue)}`,
+        ],
+        confirmLabel: 'Yes, Add SOA to Pending Draft',
+        tone: 'primary',
+        onConfirm: async () => {
+          setError(null);
+          const nextLines = [...selectedLines, buildSoaLineInput(soa)];
+          setSelectedLines(nextLines);
+          syncPendingLockWithLines(nextLines);
+        },
+      });
       return;
     }
 
@@ -534,32 +770,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     }
 
     setError(null);
-    const inferredFormatId = inferPreferredRfpFormatId(
-      snapshot?.rfpFormatTemplates || [],
-      soa.payee,
-      soa.accountNo,
-      snapshot
-    );
-
-    const line: CreateRfpLineInput = {
-      soaId: soa.soaId,
-      accountNo: soa.accountNo,
-      year: soa.year,
-      month: soa.month,
-      transactionType: soa.type || 'Bills',
-      biller: soa.payee,
-      site: soa.site,
-      developer: soa.developer,
-      submitted: soa.dateSubmitted,
-      link: soa.link,
-      dateFrom: soa.from,
-      dateTo: soa.to,
-      dueDate: soa.dueDate,
-      consumption: soa.consumption,
-      amount: soa.totalDue || soa.currentDue || '',
-      rfpFormatId: inferredFormatId,
-    };
-    setSelectedLines((prev) => [...prev, line]);
+    setSelectedLines((prev) => [...prev, buildSoaLineInput(soa)]);
   };
 
   const commitSelectOnlineLine = (
@@ -599,12 +810,36 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
       priorOnlineStatus: (op.status || '').trim() || 'Pending',
       onlineReceipt,
     };
-    setSelectedLines((prev) => [...prev, line]);
+    const nextLines = [...selectedLines, line];
+    setSelectedLines(nextLines);
+    if (pendingPrintedDraft) {
+      syncPendingLockWithLines(nextLines);
+    }
   };
 
   const toggleSelectOnline = (op: OnlinePaymentRecord) => {
     const key = `${op.soaId.toLowerCase()}|${normalizeAccountKey(op.accountNo)}`;
     if (selectedKeySet.has(key)) {
+      if (pendingPrintedDraft) {
+        if (selectedLines.length <= 1) {
+          requestDiscardPendingPrintedDraftConfirm();
+          return;
+        }
+        onRequestConfirm({
+          title: 'Remove Online Payment From Locked Pending RFP?',
+          description: `Print View was already opened for this RFP without saving an official RFP Number. Remove Account ${op.accountNo} (${op.month} ${op.year}) from the pending RFP draft?`,
+          confirmLabel: 'Remove From Pending Draft',
+          tone: 'danger',
+          onConfirm: async () => {
+            const nextLines = selectedLines.filter(
+              (l) => `${l.soaId.toLowerCase()}|${normalizeAccountKey(l.accountNo)}` !== key
+            );
+            setSelectedLines(nextLines);
+            syncPendingLockWithLines(nextLines);
+          },
+        });
+        return;
+      }
       setSelectedLines((prev) =>
         prev.filter(
           (l) => `${l.soaId.toLowerCase()}|${normalizeAccountKey(l.accountNo)}` !== key
@@ -617,6 +852,51 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     const resolvedDev = op.developer || matchedSoa?.developer || '';
     const resolvedPayee = op.payee || matchedSoa?.payee || '';
 
+    const openReceiptPopup = () => {
+      setOnlineReceiptModal({
+        mode: 'add',
+        op,
+        entry: {
+          accountNo: op.accountNo || '',
+          receiptType: 'E-Payment Confirmation',
+          receiptNo: '',
+          receiptDate: todayIsoDate(),
+          amount: op.totalDue || op.amountBeforeDue || matchedSoa?.totalDue || '',
+        },
+        confirmedPaid: true,
+      });
+    };
+
+    if (pendingPrintedDraft) {
+      const sameGroup = matchesLockedGroup(resolvedDev, resolvedPayee);
+      if (!sameGroup) {
+        onRequestConfirm({
+          title: 'Confirm Creating a New RFP? Official RFP # Still Pending',
+          description: `You already opened Print View${pendingPrintedDraft.wasPrinted ? ' and printed attachments' : ''} for ${pendingPrintedDraft.developer || '—'} · ${pendingPrintedDraft.payee || 'Utility'} without saving its RFP Number. If you already created that RFP in the other system, click Cancel and enter its RFP Number first. Only start a new RFP for ${resolvedDev || '—'} · ${resolvedPayee || '—'} if NO RFP was created.`,
+          confirmLabel: 'No RFP Created — Discard & Start New RFP',
+          tone: 'danger',
+          onConfirm: async () => {
+            setPendingPrintedDraft(null);
+            clearPendingRfpLock(currentUser.username);
+            setSelectedLines([]);
+            openReceiptPopup();
+          },
+        });
+        return;
+      }
+
+      onRequestConfirm({
+        title: 'Add Online Payment While Official RFP Number Is Pending?',
+        description: `Print View was already opened for ${pendingPrintedDraft.developer || '—'} · ${pendingPrintedDraft.payee || 'Utility'} without saving an RFP Number. Confirm you have NOT finalized that RFP in your external system yet and want to add Account ${op.accountNo} (${op.month} ${op.year}).`,
+        confirmLabel: 'Yes, Add to Pending Draft',
+        tone: 'primary',
+        onConfirm: async () => {
+          openReceiptPopup();
+        },
+      });
+      return;
+    }
+
     if (!matchesLockedGroup(resolvedDev, resolvedPayee)) {
       setError(
         `Each RFP must belong to the same Developer (${lockedDeveloper || '—'}) and same Payee (${lockedPayee || '—'}). Clear selection to switch.`
@@ -624,19 +904,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
       return;
     }
 
-    // Open receipt popup using the exact Receipt tab fields before adding the online payment to the RFP
-    setOnlineReceiptModal({
-      mode: 'add',
-      op,
-      entry: {
-        accountNo: op.accountNo || '',
-        receiptType: 'E-Payment Confirmation',
-        receiptNo: '',
-        receiptDate: todayIsoDate(),
-        amount: op.totalDue || op.amountBeforeDue || matchedSoa?.totalDue || '',
-      },
-      confirmedPaid: true,
-    });
+    openReceiptPopup();
   };
 
   const handleSaveOnlineReceiptModal = () => {
@@ -712,87 +980,311 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     return resolveEbankingLookup(snapshot?.ebankingLookups, raw);
   }, [rfpPayType, expectedEbanking, snapshot?.ebankingLookups]);
 
+  const buildDraftPrintGroup = useCallback(
+    (
+      lines: CreateRfpLineInput[],
+      source: CreateSource,
+      payTypeVal: string,
+      rfpDateVal: string,
+      ebankingVal: string,
+      rfpNoVal: string
+    ): RfpBatchGroup => {
+      const payTypeResolved = payTypeVal === 'E-Banking' ? 'E-Banking' : 'Cheque';
+      const resolvedEbEntry =
+        payTypeResolved === 'E-Banking'
+          ? resolveEbankingLookup(
+              snapshot?.ebankingLookups,
+              ebankingVal || snapshot?.ebankingLookups?.[0]?.accountName || ''
+            )
+          : undefined;
+      const ebankingResolved =
+        payTypeResolved === 'E-Banking'
+          ? resolvedEbEntry?.accountName ||
+            ebankingVal ||
+            snapshot?.ebankingLookups?.[0]?.accountName ||
+            ''
+          : '';
+      const isOnline = source === 'online_liquidation';
+      const draftRfpNo = rfpNoVal.trim();
+      const totalAmt = lines.reduce((sum, l) => sum + (parseMoneyNumber(l.amount) ?? 0), 0);
+      const devs = Array.from(new Set(lines.map((l) => l.developer.trim()).filter(Boolean)));
+      const payees = Array.from(new Set(lines.map((l) => l.biller.trim()).filter(Boolean)));
+
+      const draftRows: RfpRecord[] = lines.map((l, idx) => ({
+        rowIndex: -(idx + 1),
+        requestId: l.soaId,
+        accountNo: l.accountNo,
+        year: l.year,
+        month: l.month,
+        transactionType: l.transactionType || 'Bills',
+        accountStatus: 'ACTIVE',
+        biller: l.biller,
+        site: l.site,
+        developer: l.developer,
+        rfpCategory: isOnline ? 'Online Liquidation' : 'Regular',
+        submitted: l.submitted,
+        link: l.link,
+        dateFrom: l.dateFrom,
+        dateTo: l.dateTo,
+        dueDate: l.dueDate,
+        consumption: l.consumption,
+        payType: payTypeResolved,
+        rfpNo: draftRfpNo,
+        rfpDate: rfpDateVal,
+        rfpAmount: l.amount,
+        rfpCancel: '',
+        rfpStatus: 'Pending CV',
+        cvNumber: '',
+        cvDate: '',
+        cvReceivedDate: '',
+        paymentDate: '',
+        expectedEbanking: ebankingResolved,
+        isCancelled: false,
+        isOnlineLiquidation: isOnline,
+      }));
+
+      return {
+        groupKey: `draft::${draftRfpNo}`,
+        rfpNo: draftRfpNo,
+        rfpDate: rfpDateVal,
+        developer: devs[0] || '',
+        billerSummary: payees.join(', ') || 'Utility',
+        payType: payTypeResolved,
+        isOnlineLiquidation: isOnline,
+        isCancelled: false,
+        isMultiAccount: draftRows.length > 1,
+        accountCount: draftRows.length,
+        totalAmount: totalAmt,
+        cvNumber: '',
+        cvDate: '',
+        cvReceivedDate: '',
+        paymentDate: '',
+        expectedEbanking: ebankingResolved,
+        cancelReason: '',
+        stage: 'Pending CV',
+        rows: draftRows,
+        orReceipts: [],
+      };
+    },
+    [snapshot?.ebankingLookups]
+  );
+
+  const buildPendingLockRecord = useCallback(
+    (
+      lines: CreateRfpLineInput[],
+      source: CreateSource,
+      payTypeVal: string,
+      rfpDateVal: string,
+      ebankingVal: string,
+      prev: PendingRfpLockRecord | null,
+      printedJobLabel?: string
+    ): PendingRfpLockRecord => {
+      const payTypeResolved = payTypeVal === 'E-Banking' ? 'E-Banking' : 'Cheque';
+      const ebankingResolved =
+        payTypeResolved === 'E-Banking'
+          ? resolveEbankingLookup(
+              snapshot?.ebankingLookups,
+              ebankingVal || snapshot?.ebankingLookups?.[0]?.accountName || ''
+            )?.accountName ||
+            ebankingVal ||
+            snapshot?.ebankingLookups?.[0]?.accountName ||
+            ''
+          : '';
+      const totalAmt = lines.reduce((sum, l) => sum + (parseMoneyNumber(l.amount) ?? 0), 0);
+      const devs = Array.from(new Set(lines.map((l) => l.developer.trim()).filter(Boolean)));
+      const payees = Array.from(new Set(lines.map((l) => l.biller.trim()).filter(Boolean)));
+      const mergedJobs = printedJobLabel
+        ? Array.from(new Set([...(prev?.printedJobs || []), printedJobLabel]))
+        : prev?.printedJobs || [];
+      return {
+        username: currentUser.username,
+        createSource: source,
+        rfpPayType: payTypeResolved,
+        rfpDate: rfpDateVal,
+        expectedEbanking: ebankingResolved,
+        developer: devs[0] || '',
+        payee: payees.join(', ') || 'Utility',
+        totalAmount: totalAmt,
+        openedAt: prev?.openedAt || new Date().toISOString(),
+        printedAt: printedJobLabel ? prev?.printedAt || new Date().toISOString() : prev?.printedAt,
+        printedJobs: mergedJobs,
+        wasPrinted: Boolean(prev?.wasPrinted || printedJobLabel),
+        lines: lines.map((l) => ({ ...l })),
+      };
+    },
+    [currentUser.username, snapshot?.ebankingLookups]
+  );
+
   const handleOpenDraftPrintWindow = () => {
     if (!snapshot || selectedLines.length === 0) return;
     if (hasMixedDeveloperOrPayee) {
       setError('Each RFP must belong to the same Developer and same Payee before printing.');
       return;
     }
-    const payTypeResolved = rfpPayType === 'E-Banking' ? 'E-Banking' : 'Cheque';
-    const ebankingResolved =
-      payTypeResolved === 'E-Banking'
-        ? selectedEbankingEntry?.accountName ||
-          expectedEbanking ||
-          snapshot.ebankingLookups?.[0]?.accountName ||
-          ''
-        : '';
-    const draftRfpNo = rfpNo.trim() || 'DRAFT-RFP';
-    const isOnline = createSource === 'online_liquidation';
-
-    const draftRows: RfpRecord[] = selectedLines.map((l, idx) => ({
-      rowIndex: -(idx + 1),
-      requestId: l.soaId,
-      accountNo: l.accountNo,
-      year: l.year,
-      month: l.month,
-      transactionType: l.transactionType || 'Bills',
-      accountStatus: 'ACTIVE',
-      biller: l.biller,
-      site: l.site,
-      developer: l.developer,
-      rfpCategory: isOnline ? 'Online Liquidation' : 'Regular',
-      submitted: l.submitted,
-      link: l.link,
-      dateFrom: l.dateFrom,
-      dateTo: l.dateTo,
-      dueDate: l.dueDate,
-      consumption: l.consumption,
-      payType: payTypeResolved,
-      rfpNo: draftRfpNo,
+    if (
+      pendingPrintedDraft &&
+      buildRfpLinesSignature(pendingPrintedDraft.lines) !== buildRfpLinesSignature(selectedLines)
+    ) {
+      setError(
+        `You already opened Print View for ${pendingPrintedDraft.developer || 'a pending packet'} · ${pendingPrintedDraft.payee || 'Utility'} without saving an official RFP Number. Click "Resume & Enter RFP #" above to finish saving it (or confirm no RFP was created) before opening another RFP.`
+      );
+      return;
+    }
+    setError(null);
+    // Immediately engage persistent lock the moment Print View opens (even before clicking Print)
+    const nextLock = buildPendingLockRecord(
+      selectedLines,
+      createSource,
+      rfpPayType,
       rfpDate,
-      rfpAmount: l.amount,
-      rfpCancel: '',
-      rfpStatus: 'Pending CV',
-      cvNumber: '',
-      cvDate: '',
-      cvReceivedDate: '',
-      paymentDate: '',
-      expectedEbanking: ebankingResolved,
-      isCancelled: false,
-      isOnlineLiquidation: isOnline,
-    }));
+      selectedEbankingEntry?.accountName || expectedEbanking,
+      pendingPrintedDraft
+    );
+    setPendingPrintedDraft(nextLock);
+    savePendingRfpLock(nextLock);
 
-    const draftGroup: RfpBatchGroup = {
-      groupKey: `draft::${draftRfpNo}`,
-      rfpNo: draftRfpNo,
+    const draftGroup = buildDraftPrintGroup(
+      selectedLines,
+      createSource,
+      rfpPayType,
       rfpDate,
-      developer: lockedDeveloper || selectedDevelopers[0] || '',
-      billerSummary: lockedPayee || selectedPayees.join(', ') || 'Utility',
-      payType: payTypeResolved,
-      isOnlineLiquidation: isOnline,
-      isCancelled: false,
-      isMultiAccount: draftRows.length > 1,
-      accountCount: draftRows.length,
-      totalAmount: selectedTotal,
-      cvNumber: '',
-      cvDate: '',
-      cvReceivedDate: '',
-      paymentDate: '',
-      expectedEbanking: ebankingResolved,
-      cancelReason: '',
-      stage: 'Pending CV',
-      rows: draftRows,
-      orReceipts: [],
-    };
-
+      selectedEbankingEntry?.accountName || expectedEbanking,
+      rfpNo
+    );
     setPrintableIsDraft(true);
     setPrintableGroup(draftGroup);
+  };
+
+  const handleDraftPrinted = useCallback(
+    (jobLabel: string) => {
+      if (selectedLines.length === 0) return;
+      setPendingPrintedDraft((prev) => {
+        const next = buildPendingLockRecord(
+          selectedLines,
+          createSource,
+          rfpPayType,
+          rfpDate,
+          selectedEbankingEntry?.accountName || expectedEbanking,
+          prev,
+          jobLabel
+        );
+        savePendingRfpLock(next);
+        return next;
+      });
+    },
+    [
+      selectedLines,
+      buildPendingLockRecord,
+      createSource,
+      rfpPayType,
+      rfpDate,
+      selectedEbankingEntry?.accountName,
+      expectedEbanking,
+    ]
+  );
+
+  const handleResumePendingPrintedDraft = useCallback(() => {
+    if (!pendingPrintedDraft || !snapshot) return;
+    setError(null);
+    setActiveTab('create');
+    setCreateSource(pendingPrintedDraft.createSource);
+    setRfpPayType(pendingPrintedDraft.rfpPayType);
+    setRfpDate(pendingPrintedDraft.rfpDate || todayIsoDate());
+    setExpectedEbanking(pendingPrintedDraft.expectedEbanking || '');
+    setSelectedLines(pendingPrintedDraft.lines.map((l) => ({ ...l })));
+
+    const resumedGroup = buildDraftPrintGroup(
+      pendingPrintedDraft.lines,
+      pendingPrintedDraft.createSource,
+      pendingPrintedDraft.rfpPayType,
+      pendingPrintedDraft.rfpDate || todayIsoDate(),
+      pendingPrintedDraft.expectedEbanking || '',
+      rfpNo
+    );
+    setPrintableIsDraft(true);
+    setPrintableGroup(resumedGroup);
+  }, [pendingPrintedDraft, snapshot, buildDraftPrintGroup, rfpNo]);
+
+  // Auto-resume into Print View when triggered from App-wide Lockout Overlay after refresh/reopen
+  useEffect(() => {
+    if (
+      autoResumeLockToken > 0 &&
+      autoResumeLockToken !== lastConsumedResumeTokenRef.current &&
+      snapshot &&
+      pendingPrintedDraft
+    ) {
+      lastConsumedResumeTokenRef.current = autoResumeLockToken;
+      handleResumePendingPrintedDraft();
+    }
+  }, [autoResumeLockToken, snapshot, pendingPrintedDraft, handleResumePendingPrintedDraft]);
+
+  const requestDiscardPendingPrintedDraftConfirm = () => {
+    const target = pendingPrintedDraft;
+    onRequestConfirm({
+      title: 'Confirm No RFP Was Created — Cancel Pending Draft?',
+      description: target
+        ? `You opened Print View${target.wasPrinted ? ` and printed ${target.printedJobs.join(', ') || 'attachments'}` : ''} for ${target.developer || '—'} · ${target.payee || 'Utility'} (${target.lines.length} bill${target.lines.length === 1 ? '' : 's'}, ${formatPesoDisplay(String(target.totalAmount))}) without saving an official RFP Number. Only discard & unlock if you confirm NO RFP was created or saved in your external RFP system.`
+        : 'Discard this pending pre-RFP draft and unlock the portal? Only proceed if NO RFP was created in your external RFP system.',
+      details: target
+        ? [
+            `Developer: ${target.developer || '—'} · Payee: ${target.payee || '—'}`,
+            `Bills: ${target.lines.length} · Total: ${formatPesoDisplay(String(target.totalAmount))}`,
+            ...(target.wasPrinted
+              ? [`Printed Items: ${target.printedJobs.join(', ') || 'Supporting Attachments'}`]
+              : ['Print View was opened without saving an official RFP Number.']),
+            'Warning: No RFP row will be saved to RFP_Request. If an RFP was already generated in the other system, click Cancel and save its RFP Number instead.',
+          ]
+        : ['Warning: No RFP row will be saved to RFP_Request.'],
+      confirmLabel: 'Confirm No RFP Created — Unlock',
+      tone: 'danger',
+      onConfirm: async () => {
+        setPendingPrintedDraft(null);
+        clearPendingRfpLock(currentUser.username);
+        if (printableIsDraft) {
+          setPrintableGroup(null);
+          setPrintableIsDraft(false);
+        }
+        setStatusNotice(
+          'Pending RFP draft cancelled and portal unlocked. No RFP was recorded in RFP_Request.'
+        );
+      },
+    });
   };
 
   const activeRfpGroups = useMemo(
     () => (snapshot?.rfpGroups || []).filter((g) => !g.isCancelled),
     [snapshot]
   );
+
+  const isDuplicateActiveRfpNo = useMemo(() => {
+    if (!isRfpNoFormatValid) return false;
+    const norm = rfpNo.trim().toLowerCase();
+    return activeRfpGroups.some((g) => g.rfpNo.trim().toLowerCase() === norm);
+  }, [isRfpNoFormatValid, rfpNo, activeRfpGroups]);
+
+  const missingOnlineReceiptLine = useMemo(() => {
+    if (createSource !== 'online_liquidation') return undefined;
+    return selectedLines.find(
+      (l) => !l.onlineReceipt?.receiptNo?.trim() || !l.onlineReceipt?.receiptDate?.trim()
+    );
+  }, [createSource, selectedLines]);
+
+  // Keep draft Print Window live-synced when user enters/edits RFP Number while Print Window is open
+  const livePrintableGroup = useMemo<RfpBatchGroup | null>(() => {
+    if (!printableGroup) return null;
+    if (!printableIsDraft) return printableGroup;
+    const liveRfpNo = rfpNo.trim();
+    return {
+      ...printableGroup,
+      rfpNo: liveRfpNo,
+      rfpDate,
+      rows: printableGroup.rows.map((r) => ({
+        ...r,
+        rfpNo: liveRfpNo,
+        rfpDate,
+      })),
+    };
+  }, [printableGroup, printableIsDraft, rfpNo, rfpDate]);
 
   const cancelledRfpGroups = useMemo(
     () => (snapshot?.rfpGroups || []).filter((g) => g.isCancelled),
@@ -895,7 +1387,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
 
   /* ======================= ACTION HANDLERS ======================= */
 
-  const handleOpenManualSoa = () => {
+  const openManualSoaModalNow = () => {
     const existingIds = new Set(
       (snapshot?.soaAll || []).map((s) => s.soaId.trim().toLowerCase()).filter(Boolean)
     );
@@ -923,6 +1415,22 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
       totalDue: '',
     });
     setManualSoaOpen(true);
+  };
+
+  const handleOpenManualSoa = () => {
+    if (pendingPrintedDraft) {
+      onRequestConfirm({
+        title: 'Official RFP Number Pending — Add Manual SOA?',
+        description: `Print View was already opened${pendingPrintedDraft.wasPrinted ? ' and printed' : ''} for ${pendingPrintedDraft.developer || '—'} · ${pendingPrintedDraft.payee || 'Utility'} (${pendingPrintedDraft.lines.length} bill${pendingPrintedDraft.lines.length === 1 ? '' : 's'}) without saving an RFP Number. If you already created that RFP in your external system, click Cancel and enter its RFP Number first before encoding a new SOA.`,
+        confirmLabel: 'Yes, Encode Manual SOA',
+        tone: 'primary',
+        onConfirm: async () => {
+          openManualSoaModalNow();
+        },
+      });
+      return;
+    }
+    openManualSoaModalNow();
   };
 
   const handleManualAccountLookup = (val: string) => {
@@ -1047,6 +1555,10 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           );
           setSnapshot(patched);
           onSnapshotUpdated?.(patched);
+          void autoSyncPrfOutboundFeedSilent(dbConfig, patched, {
+            username: currentUser.username,
+            role: currentUser.accessLevel,
+          });
           setSelectedLines((prev) =>
             prev.filter((l) => l.onlinePaymentRowIndex !== target.rowIndex)
           );
@@ -1063,8 +1575,17 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     });
   };
 
-  const requestCreateRfpConfirm = () => {
+  const requestCreateRfpConfirm = (autoPrintAfterSave?: 'all' | 'rfp') => {
     if (!snapshot || selectedLines.length === 0) return;
+    if (
+      pendingPrintedDraft &&
+      buildRfpLinesSignature(pendingPrintedDraft.lines) !== buildRfpLinesSignature(selectedLines)
+    ) {
+      setError(
+        `Finish saving or discard your pending RFP (${pendingPrintedDraft.developer || '—'} · ${pendingPrintedDraft.payee || 'Utility'}) first before creating a different RFP.`
+      );
+      return;
+    }
     if (hasMixedDeveloperOrPayee) {
       setError('Each RFP must belong to the same Developer and same Payee.');
       return;
@@ -1072,6 +1593,12 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     if (!isRfpNoFormatValid) {
       setError(
         'RFP Number must match YYYY-MM-NNNNNNN (4-digit year, 2-digit month 01–12, and non-zero 7-digit number, e.g. 2026-12-0000123).'
+      );
+      return;
+    }
+    if (isDuplicateActiveRfpNo) {
+      setError(
+        `RFP Number ${rfpNo} already exists in active RFP_Request. Enter the unique saved RFP Number from your RFP generator.`
       );
       return;
     }
@@ -1109,11 +1636,22 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
       if (tplId) perEntryFormatMap[fKey] = tplId;
     }
 
+    const printSuffixLabel =
+      autoPrintAfterSave === 'rfp'
+        ? ' & Print RFP Slip'
+        : autoPrintAfterSave === 'all'
+          ? ' & Print Packet'
+          : '';
+
     onRequestConfirm({
-      title: `Create ${sourceKind === 'online_liquidation' ? 'Online Liquidation' : 'Regular'} RFP ${createdRfpNo} (${payTypeToWrite})`,
+      title: `Create ${sourceKind === 'online_liquidation' ? 'Online Liquidation' : 'Regular'} RFP ${createdRfpNo} (${payTypeToWrite})${printSuffixLabel}`,
       description: `Write ${linesToWrite.length} account line(s) totaling ${formatPesoDisplay(String(selectedTotal))} to RFP_Request under ${createdRfpNo}? ${
         sourceKind === 'online_liquidation'
-          ? 'Linked Online_Payment rows will also be tagged RFP Created.'
+          ? 'Linked Online_Payment rows will also be tagged RFP Created. '
+          : ''
+      }${
+        autoPrintAfterSave
+          ? 'Printing will launch automatically right after the RFP is saved.'
           : ''
       }`,
       details: [
@@ -1154,7 +1692,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           ];
         })(),
       ],
-      confirmLabel: 'Create RFP',
+      confirmLabel: autoPrintAfterSave ? `Save RFP${printSuffixLabel}` : 'Create RFP',
       tone: 'primary',
       onConfirm: async () => {
         setBusy(true);
@@ -1178,16 +1716,25 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           }
           setSelectedLines([]);
           setRfpSeq('');
+          setPendingPrintedDraft(null);
+          clearPendingRfpLock(currentUser.username);
 
           const fresh = await fetchBillingWorkspaceSnapshot(dbConfig, undefined, {
             forceRefresh: true,
           });
           setSnapshot(fresh);
           onSnapshotUpdated?.(fresh);
-          autoSyncPrfOutboundFeedSilent(dbConfig, fresh, {
+          const outboundSyncPromise = autoSyncPrfOutboundFeedSilent(dbConfig, fresh, {
             username: currentUser.username,
             role: currentUser.accessLevel,
           });
+          if (autoPrintAfterSave) {
+            // Let outbound sync finish (up to 4s) before window.print() suspends browser requests
+            await Promise.race([
+              outboundSyncPromise,
+              new Promise((resolve) => window.setTimeout(resolve, 4000)),
+            ]);
+          }
           setActiveTab('releasing');
 
           const newlyCreatedGroup = fresh.rfpGroups.find(
@@ -1196,10 +1743,13 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           if (newlyCreatedGroup) {
             setPrintableIsDraft(false);
             setPrintableGroup(newlyCreatedGroup);
+            setPendingAutoPrintJob(autoPrintAfterSave || null);
           }
 
           setStatusNotice(
-            `Created ${sourceKind === 'online_liquidation' ? 'Online Liquidation' : 'Regular'} RFP ${createdRfpNo} (${linesToWrite.length} account${linesToWrite.length > 1 ? 's' : ''}). Open Print Window is ready.`
+            `Created ${sourceKind === 'online_liquidation' ? 'Online Liquidation' : 'Regular'} RFP ${createdRfpNo} (${linesToWrite.length} account${linesToWrite.length > 1 ? 's' : ''}).${
+              autoPrintAfterSave ? ' Launching print dialog…' : ' Open Print Window is ready.'
+            }`
           );
         } catch (err) {
           setError(err instanceof Error ? err.message : 'Failed to create RFP.');
@@ -1362,6 +1912,10 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           });
           setSnapshot(fresh);
           onSnapshotUpdated?.(fresh);
+          void autoSyncPrfOutboundFeedSilent(dbConfig, fresh, {
+            username: currentUser.username,
+            role: currentUser.accessLevel,
+          });
 
           setStatusNotice(
             `Encoded ${res.createdCount} receipt(s) into CV_OR for ${targetGroup.rfpNo} — SOA tagged Paid.`
@@ -1580,52 +2134,64 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
             {canViewCv && (
               <button
                 type="button"
-                onClick={() => setActiveTab('releasing')}
-                className={`px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
+                onClick={() => handleSwitchWorkbenchTab('releasing')}
+                className={`inline-flex items-center gap-1 px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
                   activeTab === 'releasing'
                     ? 'bg-blue-700 text-white'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                    : pendingPrintedDraft
+                      ? 'text-slate-400 cursor-not-allowed'
+                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                 }`}
               >
+                {pendingPrintedDraft && <Lock className="w-3 h-3" />}
                 CV &amp; Releases ({activeRfpGroups.length})
               </button>
             )}
             {canAccessOr && (
               <button
                 type="button"
-                onClick={() => setActiveTab('or_register')}
-                className={`px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
+                onClick={() => handleSwitchWorkbenchTab('or_register')}
+                className={`inline-flex items-center gap-1 px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
                   activeTab === 'or_register'
                     ? 'bg-blue-700 text-white'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                    : pendingPrintedDraft
+                      ? 'text-slate-400 cursor-not-allowed'
+                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                 }`}
               >
+                {pendingPrintedDraft && <Lock className="w-3 h-3" />}
                 Receipts (OR) ({snapshot?.cvOrAll.length ?? 0})
               </button>
             )}
             {canViewReplenishment && (
               <button
                 type="button"
-                onClick={() => setActiveTab('replenishment')}
-                className={`px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
+                onClick={() => handleSwitchWorkbenchTab('replenishment')}
+                className={`inline-flex items-center gap-1 px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
                   activeTab === 'replenishment'
                     ? 'bg-blue-700 text-white'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                    : pendingPrintedDraft
+                      ? 'text-slate-400 cursor-not-allowed'
+                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                 }`}
               >
+                {pendingPrintedDraft && <Lock className="w-3 h-3" />}
                 Replenishment ({snapshot?.onlineReplenishmentRows.length ?? 0})
               </button>
             )}
             {canViewCancelled && (
               <button
                 type="button"
-                onClick={() => setActiveTab('cancelled_history')}
-                className={`px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
+                onClick={() => handleSwitchWorkbenchTab('cancelled_history')}
+                className={`inline-flex items-center gap-1 px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
                   activeTab === 'cancelled_history'
                     ? 'bg-red-700 text-white'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                    : pendingPrintedDraft
+                      ? 'text-slate-400 cursor-not-allowed'
+                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                 }`}
               >
+                {pendingPrintedDraft && <Lock className="w-3 h-3" />}
                 Cancelled ({cancelledRfpGroups.length})
               </button>
             )}
@@ -1647,6 +2213,101 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 flex items-start gap-2.5">
           <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
           <span>{error}</span>
+        </div>
+      )}
+
+      {(outboundSyncStatus.state === 'error' || outboundSyncStatus.state === 'warning') && (
+        <div
+          role="status"
+          className={`rounded-lg border px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2.5 ${
+            outboundSyncStatus.state === 'error'
+              ? 'border-red-200 bg-red-50 text-red-800'
+              : 'border-amber-200 bg-amber-50 text-amber-900'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>
+              <strong>PRF_Outbound_Feed:</strong> {outboundSyncStatus.message}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {outboundSyncStatus.state === 'warning' &&
+              outboundSyncStatus.excludedMigratedCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void handleRetryOutboundFromRfp(false)}
+                  disabled={isRetryingOutbound}
+                  className="rounded border border-amber-400 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                >
+                  Include Promoted &amp; Sync Now
+                </button>
+              )}
+            <button
+              type="button"
+              onClick={() => void handleRetryOutboundFromRfp()}
+              disabled={isRetryingOutbound}
+              className="rounded border border-current/25 bg-white px-2.5 py-1 text-[11px] font-semibold hover:bg-white/80 disabled:opacity-50"
+            >
+              {isRetryingOutbound ? 'Syncing…' : 'Retry Outbound Sync'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Persistent Lockout Banner whenever Print View was opened without saving an Official RFP # */}
+      {pendingPrintedDraft && (
+        <div className="rounded-xl border-2 border-rose-300 bg-rose-50 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <Lock className="w-5 h-5 text-rose-700 shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <div className="text-xs font-bold uppercase tracking-wide text-rose-900">
+                Portal Locked — Official RFP Number Required Before Continuing
+              </div>
+              <p className="text-xs text-rose-900/90 mt-0.5">
+                {pendingPrintedDraft.wasPrinted ? (
+                  <>
+                    You printed{' '}
+                    <strong>
+                      {pendingPrintedDraft.printedJobs.join(', ') || 'supporting attachments'}
+                    </strong>{' '}
+                  </>
+                ) : (
+                  <>You opened Print View </>
+                )}
+                for{' '}
+                <strong>
+                  {pendingPrintedDraft.developer || '—'} · {pendingPrintedDraft.payee || 'Utility'}
+                </strong>{' '}
+                ({pendingPrintedDraft.lines.length} bill
+                {pendingPrintedDraft.lines.length === 1 ? '' : 's'} ·{' '}
+                <span className="font-mono font-semibold">
+                  {formatPesoDisplay(String(pendingPrintedDraft.totalAmount))}
+                </span>
+                ) without saving its official RFP Number. Navigation &amp; new RFP creation are
+                locked until saved or explicitly cancelled.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleResumePendingPrintedDraft}
+              disabled={!snapshot}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-rose-700 text-xs font-bold text-white hover:bg-rose-800 disabled:opacity-50 whitespace-nowrap transition-colors"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              Resume &amp; Enter RFP #
+            </button>
+            <button
+              type="button"
+              onClick={requestDiscardPendingPrintedDraftConfirm}
+              className="inline-flex items-center gap-1 px-3 py-2 rounded-md border border-rose-300 bg-white text-xs font-semibold text-rose-800 hover:bg-rose-100 whitespace-nowrap transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              No RFP Created — Cancel Draft…
+            </button>
+          </div>
         </div>
       )}
 
@@ -2067,12 +2728,16 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                 <button
                   type="button"
                   onClick={() => {
+                    if (pendingPrintedDraft) {
+                      requestDiscardPendingPrintedDraftConfirm();
+                      return;
+                    }
                     setSelectedLines([]);
                     setError(null);
                   }}
                   className="text-[11px] font-semibold text-slate-500 hover:text-red-700"
                 >
-                  Clear All
+                  {pendingPrintedDraft ? 'Cancel Locked Draft…' : 'Clear All'}
                 </button>
               )}
             </div>
@@ -2085,13 +2750,17 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                     RFP Number *{' '}
                     <span className="font-normal text-slate-500">(YYYY - MM - 7 digits)</span>
                   </label>
-                  {isRfpNoFormatValid ? (
+                  {isDuplicateActiveRfpNo ? (
+                    <span className="font-mono text-[10.5px] font-semibold text-rose-700">
+                      Duplicate: {rfpNo}
+                    </span>
+                  ) : isRfpNoFormatValid ? (
                     <span className="font-mono text-[10.5px] font-semibold text-emerald-700">
                       {rfpNo}
                     </span>
                   ) : (
                     <span className="text-[10.5px] text-amber-700">
-                      {rfpSeqDigits ? 'Invalid YYYY-MM-NNNNNNN' : 'Enter 7-digit #'}
+                      {rfpSeqDigits ? 'Invalid YYYY-MM-NNNNNNN' : 'Optional until saving'}
                     </span>
                   )}
                 </div>
@@ -2133,12 +2802,19 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                     aria-label="RFP 7-digit sequence number"
                     placeholder="0000123"
                     className={`flex-1 min-w-0 px-2.5 py-1.5 rounded-md border font-mono text-xs tabular-nums focus:outline-none focus:border-blue-600 ${
-                      rfpSeqDigits && !isRfpNoFormatValid
-                        ? 'border-amber-400 bg-amber-50/40'
-                        : 'border-slate-300'
+                      isDuplicateActiveRfpNo
+                        ? 'border-rose-400 bg-rose-50/40'
+                        : rfpSeqDigits && !isRfpNoFormatValid
+                          ? 'border-amber-400 bg-amber-50/40'
+                          : 'border-slate-300'
                     }`}
                   />
                 </div>
+                <p className="mt-1 text-[10.5px] leading-snug text-slate-500">
+                  Leave blank while preparing — open <strong>Print Packet</strong> to print
+                  Ledgers &amp; Bill Scans first, then enter the saved RFP # inside the Print
+                  Window to save &amp; print the RFP Slip.
+                </p>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -2337,9 +3013,27 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                           />
                           <button
                             type="button"
-                            onClick={() =>
-                              setSelectedLines((prev) => prev.filter((_, i) => i !== idx))
-                            }
+                            onClick={() => {
+                              if (pendingPrintedDraft) {
+                                if (selectedLines.length <= 1) {
+                                  requestDiscardPendingPrintedDraftConfirm();
+                                  return;
+                                }
+                                onRequestConfirm({
+                                  title: 'Remove Account From Locked Pending RFP?',
+                                  description: `Print View was already opened for this RFP without saving an official RFP Number. Remove Account ${line.accountNo} (${line.month} ${line.year}) from the pending RFP draft? Only proceed if you have NOT saved this RFP in your external RFP system yet.`,
+                                  confirmLabel: 'Remove From Pending Draft',
+                                  tone: 'danger',
+                                  onConfirm: async () => {
+                                    const nextLines = selectedLines.filter((_, i) => i !== idx);
+                                    setSelectedLines(nextLines);
+                                    syncPendingLockWithLines(nextLines);
+                                  },
+                                });
+                                return;
+                              }
+                              setSelectedLines((prev) => prev.filter((_, i) => i !== idx));
+                            }}
                             className="p-1 text-slate-400 hover:text-red-600"
                             aria-label="Remove account from RFP"
                           >
@@ -2411,7 +3105,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                 className="sm:col-span-5 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-800 hover:border-blue-500 hover:text-blue-700 disabled:opacity-50 transition-colors"
               >
                 <Printer className="w-3.5 h-3.5" />
-                Print Packet
+                {isRfpNoFormatValid ? 'Print Packet' : 'Print Packet (Pre-RFP)'}
               </button>
 
               <button
@@ -2421,13 +3115,11 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                   busy ||
                   selectedLines.length === 0 ||
                   !isRfpNoFormatValid ||
+                  isDuplicateActiveRfpNo ||
                   hasMixedDeveloperOrPayee ||
-                  (createSource === 'online_liquidation' &&
-                    selectedLines.some(
-                      (l) => !l.onlineReceipt?.receiptNo?.trim() || !l.onlineReceipt?.receiptDate?.trim()
-                    ))
+                  Boolean(missingOnlineReceiptLine)
                 }
-                onClick={requestCreateRfpConfirm}
+                onClick={() => requestCreateRfpConfirm()}
                 className="sm:col-span-7 py-2.5 px-3 rounded-lg bg-blue-700 text-xs font-bold text-white hover:bg-blue-800 disabled:opacity-50 transition-colors"
               >
                 {busy
@@ -3040,8 +3732,8 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                   className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono"
                 />
                 <datalist id="rfp-manual-acct-list">
-                  {(snapshot?.accountLookups || []).map((a) => (
-                    <option key={a.accountNo} value={a.accountNo}>
+                  {(snapshot?.accountLookups || []).map((a, idx) => (
+                    <option key={`${a.accntId || idx}-${a.accountNo}`} value={a.accountNo}>
                       {a.payee} · {a.site}
                     </option>
                   ))}
@@ -4002,22 +4694,59 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
       })()}
 
       {/* ==================== OPEN PRINT WINDOW MODAL ==================== */}
-      {printableGroup && snapshot && (
+      {livePrintableGroup && snapshot && (
         <RfpPrintableModal
-          key={`${printableIsDraft ? 'draft' : 'saved'}::${printableGroup.groupKey}`}
-          group={printableGroup}
+          key={printableIsDraft ? 'draft-preview' : `saved::${livePrintableGroup.groupKey}`}
+          group={livePrintableGroup}
           snapshot={snapshot}
           preparedBy={currentUser.fullName || currentUser.username}
           isDraftPreview={printableIsDraft}
+          autoPrintJob={!printableIsDraft ? pendingAutoPrintJob : null}
+          onAutoPrintConsumed={() => setPendingAutoPrintJob(null)}
+          draftRfpControl={
+            printableIsDraft
+              ? {
+                  rfpYear,
+                  rfpMonth,
+                  rfpSeq,
+                  rfpNo,
+                  isFormatValid: isRfpNoFormatValid,
+                  isDuplicateRfpNo: isDuplicateActiveRfpNo,
+                  canCreateRfp,
+                  isSubmitting: busy,
+                  isPrintedPendingSave: Boolean(
+                    pendingPrintedDraft?.wasPrinted &&
+                      buildRfpLinesSignature(pendingPrintedDraft.lines) ===
+                        buildRfpLinesSignature(selectedLines)
+                  ),
+                  printedJobLabels: pendingPrintedDraft?.printedJobs || [],
+                  missingOnlineReceiptAccountNo: missingOnlineReceiptLine?.accountNo,
+                  onChangeYear: setRfpYear,
+                  onChangeMonth: setRfpMonth,
+                  onChangeSeq: setRfpSeq,
+                  onBlurMonth: () =>
+                    setRfpMonth((prev) => (prev.trim() ? prev.trim().padStart(2, '0') : prev)),
+                  onBlurSeq: () =>
+                    setRfpSeq((prev) => (prev.trim() ? prev.trim().padStart(7, '0') : '')),
+                  onDraftPrinted: handleDraftPrinted,
+                  onRequestCreateRfp: requestCreateRfpConfirm,
+                  onMinimizeKeepLocked: () => {
+                    setPrintableGroup(null);
+                    setPrintableIsDraft(false);
+                  },
+                  onRequestDiscardPrintedDraft: requestDiscardPendingPrintedDraftConfirm,
+                }
+              : undefined
+          }
           initialEntryFormatIds={
             printableIsDraft
               ? draftEntryFormatIds
-              : rfpEntryFormatMap[printableGroup.rfpNo.trim().toLowerCase()]
+              : rfpEntryFormatMap[livePrintableGroup.rfpNo.trim().toLowerCase()]
           }
           fallbackTemplateId={
             printableIsDraft
               ? undefined
-              : legacyRfpFormatMap[printableGroup.rfpNo.trim().toLowerCase()]
+              : legacyRfpFormatMap[livePrintableGroup.rfpNo.trim().toLowerCase()]
           }
           onEntryFormatChange={(entryFormatKey, tplId) => {
             if (printableIsDraft) {
@@ -4028,13 +4757,14 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                     : item
                 )
               );
-            } else if (printableGroup.rfpNo.trim()) {
-              saveEntryFormatsForRfp(printableGroup.rfpNo, { [entryFormatKey]: tplId });
+            } else if (livePrintableGroup.rfpNo.trim()) {
+              saveEntryFormatsForRfp(livePrintableGroup.rfpNo, { [entryFormatKey]: tplId });
             }
           }}
           onClose={() => {
             setPrintableGroup(null);
             setPrintableIsDraft(false);
+            setPendingAutoPrintJob(null);
           }}
         />
       )}

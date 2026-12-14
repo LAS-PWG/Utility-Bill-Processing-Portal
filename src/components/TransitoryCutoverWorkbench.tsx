@@ -17,6 +17,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
+  autoSyncPrfOutboundFeedSilent,
   buildOldDbCloseoutRows,
   buildTransitoryCutoverPayloads,
   classifyMigratedForCutover,
@@ -269,7 +270,13 @@ export function TransitoryCutoverWorkbench({
             title: `Rolled back Old DB Row #${m.legacyRow || m.rowIndex} to 2026 Cutover`,
             detail: `Removed SOA: ${res.counts.soa}, Online_Payment: ${res.counts.onlinePayment}, RFP_Request: ${res.counts.rfp} (formula-safe), CV_OR: ${res.counts.cvOr}. Row is back in open Cutover buckets.`,
           });
-          await loadWorkspaceAndSandbox(true);
+          const freshSnap = await loadWorkspaceAndSandbox(true);
+          if (freshSnap) {
+            void autoSyncPrfOutboundFeedSilent(dbConfig, freshSnap, {
+              username: currentUser.username,
+              role: currentUser.accessLevel,
+            });
+          }
         } catch (err) {
           setErrorMsg(err instanceof Error ? err.message : 'Failed to roll back promoted row.');
         } finally {
@@ -378,10 +385,12 @@ export function TransitoryCutoverWorkbench({
             }
           }
         }
+        return snap;
       } catch (err) {
         setErrorMsg(
           err instanceof Error ? err.message : 'Unable to load migrated bills for cutover.'
         );
+        return null;
       } finally {
         setLoading(false);
         setRefreshing(false);
@@ -818,7 +827,13 @@ export function TransitoryCutoverWorkbench({
             actor: { username: currentUser.username, role: currentUser.accessLevel },
           });
           clearSelection();
-          await loadWorkspaceAndSandbox(true);
+          const freshSnap = await loadWorkspaceAndSandbox(true);
+          if (freshSnap) {
+            void autoSyncPrfOutboundFeedSilent(dbConfig, freshSnap, {
+              username: currentUser.username,
+              role: currentUser.accessLevel,
+            });
+          }
           setStatusBanner({
             tone: 'success',
             title: `Permanently migrated ${res.promotedCount} record(s) to live tables`,

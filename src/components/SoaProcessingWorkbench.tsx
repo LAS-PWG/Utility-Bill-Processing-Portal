@@ -289,11 +289,21 @@ export function SoaProcessingWorkbench({
   const accountLookupByNorm = useMemo(() => {
     const map = new Map<string, { developer: string; site: string; payee: string }>();
     for (const entry of snapshot?.accountLookups || []) {
-      map.set(normalizeAccountKey(entry.accountNo), {
+      const info = {
         developer: entry.developer,
         site: entry.site,
         payee: entry.payee,
-      });
+      };
+      const primaryKey = normalizeAccountKey(entry.accountNo);
+      if (primaryKey) map.set(primaryKey, info);
+      if (entry.accountNoAlt) {
+        const altKey = normalizeAccountKey(entry.accountNoAlt);
+        if (altKey && !map.has(altKey)) map.set(altKey, info);
+      }
+      for (const linked of entry.linkedAccountNos || []) {
+        const lk = normalizeAccountKey(linked);
+        if (lk && !map.has(lk)) map.set(lk, info);
+      }
     }
     return map;
   }, [snapshot]);
@@ -1639,8 +1649,11 @@ export function SoaProcessingWorkbench({
                           className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
                         />
                         <datalist id="ubpp-account-lookup-list">
-                          {(snapshot?.accountLookups || []).map((acc) => (
-                            <option key={acc.accountNo} value={acc.accountNo}>
+                          {(snapshot?.accountLookups || []).map((acc, idx) => (
+                            <option
+                              key={`${acc.accntId || idx}-${acc.accountNo}`}
+                              value={acc.accountNo}
+                            >
                               {acc.developer ? `${acc.developer} · ` : ''}
                               {acc.payee || acc.site}
                             </option>

@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.14.0",
-  "syncedFrom": "Antigravity",
+  "version": "1.15.4",
+  "syncedFrom": "AI Studio",
   "lastUpdated": "2026-12-13",
-  "status": "phase_3f_cv_report_matrix_and_clean_login_v1_14_0",
+  "status": "phase_3h_prf_outbound_feed_writing_and_auto_sync_hardening_v1_15_4",
   "branding": {
     "favicon": "public/favicon.svg",
     "logoComponent": "src/components/PortalLogo.tsx",
@@ -300,12 +300,32 @@
       "scope": "strictly_read_only_historical_migration_source",
       "spreadsheetId": "1gXmyP3pctlwR75ry9-x3bTwpGqRNZDQ5TK_pAtenYsc",
       "sourceTabs": ["RFP_Request", "CV_OR", "Database"],
-      "targetArchiveTab": "Migrated_Bills_2025",
+      "targetArchiveTab": "Migrated_Bills_2026",
       "committedRows": 4941,
       "accountMigrationExcluded": true,
       "feeAllocationModes": ["EQUAL_SPLIT", "PRIMARY_ACCOUNT"],
-      "emergencyWipeSafeguard": "Hard-pinned to Migrated_Bills_2025 (+ optional _Stage_* tabs); requires Administrator + typed CLEAR MIGRATED + Audit_Change_Log MIGRATION_RESET entry; zero live tabs affected",
+      "emergencyWipeSafeguard": "Hard-pinned to Migrated_Bills_2026 (+ optional _Stage_* tabs); requires Administrator + typed CLEAR MIGRATED + Audit_Change_Log MIGRATION_RESET entry; zero live tabs affected",
       "status": "committed_live_4941_rows"
+    },
+    "historicalArchiveDb": {
+      "provider": "Google Sheets",
+      "scope": "dedicated_multi_year_historical_archive_and_reference",
+      "spreadsheetId": "1JFxI__BlBvGBoYdfp6mhghPw1qb19ptO4ENDIM0z4mc",
+      "manifestTab": "_Archive_Manifest",
+      "yearTabPattern": "Archive_YYYY",
+      "columnCount": 39,
+      "schemaSummary": "34 flat zero-formula MIGRATED_ARCHIVE_HEADERS + AccntID, Source Origin, Record Key, Content Hash, Last Synced At",
+      "extractionStrategy": {
+        "pre2026": "Unpivot wide monthly blocks from POWER WATER BILLS!Database",
+        "2026": "Hybrid merge: RFP_Request + CV_OR authoritative detail + Database 2026 gaps + live Migrated_Bills_2026 status deduplication"
+      },
+      "changeChecker": "Manual Check for Changes diff preview (Added, Modified field-level Before -> After, Status Updates, Removed in Source, Unchanged) + 1-click Apply Delta Updates",
+      "closeout2026Sweep": "Audits remaining un-migrated 2026 rows, requires typed phrase CLOSEOUT 2026 ARCHIVE, sweeps un-migrated rows as Closed_Unmigrated_2026, and seals Archive_2026 as Closed_Out",
+      "portalLoading": "On-demand only in Reports (Historical Archive explorer, Account Ledger Archive Years toggle, CV Report auto-load for archived years)",
+      "serviceFile": "src/services/archiveService.ts",
+      "adminComponent": "src/components/HistoricalArchiveMigrationPanel.tsx",
+      "reportsComponent": "src/components/HistoricalArchiveView.tsx",
+      "status": "requires_republish_code_gs_v2_11_0"
     }
   },
   "security": {
@@ -313,8 +333,8 @@
     "iterations": 100000,
     "hashFormat": "pbkdf2_sha256$100000$<saltHex>$<hashHex>",
     "appsScriptCompatFormat": "sha256$<saltHex>$<hashHex>",
-    "passwordPolicyMode": "testing",
-    "passwordPolicyRules": "TEMPORARY TESTING MODE: Min 4 characters (no uppercase/lowercase/digit/symbol requirement). Hashing remains PBKDF2-SHA256.",
+    "passwordPolicyMode": "production",
+    "passwordPolicyRules": "Min 8 characters with uppercase and lowercase letters (numbers & symbols optional). Hashing uses PBKDF2-SHA256 (100,000 iterations).",
     "standingCleanupTrigger": "Whenever the user says 'remove temporary and placeholder', prompt to restore PASSWORD_POLICY_MODE in src/utils/crypto.ts from 'testing' back to 'strict' (min 8 chars, uppercase, lowercase, digit, symbol).",
     "oauthScopes": ["https://www.googleapis.com/auth/spreadsheets"],
     "defaultPasswordRule": "When current_password_hash is empty, accept default_password_hash and enforce immediate password change. When current_password_hash is present, accept ONLY current_password_hash.",
@@ -414,7 +434,13 @@
     "transitoryPermanentLivePromotionAndTagging": true,
     "formulaSafeOperationalTestDataWipe": true,
     "streamlinedTopBarWithManageAndAccountDropdowns": true,
-    "reorganizedSidebarAdminConsole": true
+    "reorganizedSidebarAdminConsole": true,
+    "multiYearHistoricalArchiveMigrationPerYearTabs": true,
+    "historicalArchiveMovingDataChangeCheckerAndDeltaSync": true,
+    "historicalArchive2026CloseoutSweepAndSeal": true,
+    "onDemandHistoricalArchiveExplorerAndCsvExports": true,
+    "accountLedgerAndCvReportOnDemandArchiveIntegration": true,
+    "historicalArchiveRbacPermission30Total": true
   },
   "accessLevels": [
     "administrator",
@@ -469,6 +495,12 @@
   },
   "plannedFeaturesCount": 1,
   "completedMajorFeatures": [
+    "PRF_Outbound_Feed Writing & Auto-Sync Reliability Fixes (v1.15.4 / Code.gs v2.11.1): hardened server-side syncPrfOutboundFeed_ (auto-expands sheet columns/rows, removes stale filters, preserves @ text format on Account/Helper/RFP columns, writes before clearing trailing rows so sheet is never left blank on error), fixed buildPrfOutboundFeedPayload cancelled-vs-active RFP shadowing + SOA fallbacks and Online Pay targetMonth/targetYear patch, upgraded autoSyncPrfOutboundFeedSilent into a serialized coalescing queue with 3-attempt ScriptLock/network retry and live UI status/warning alerts, added shared Fresh 2027 Only toggle across Online Pay, Replenishment, and Auto-Sync with 1-click Include Promoted & Sync Now, force-refreshes snapshot on manual sync, and wired missing auto-sync triggers (encodeCvOrReceipts, Create-RFP moveOnlinePaymentToCheque, SOA edit/cancel, 2026 Cutover promote/rollback, and pre-print await)",
+    "Full App-Wide Official RFP Number Lockout on Print View Open, New SOA Confirmation & Refresh/Tab-Reopen Recovery (v1.15.3, zero Code.gs changes): locks session in user-scoped localStorage (ubpp_pending_rfp_lock_v2) immediately on opening Draft Print View (even view-only), blocks Print View silent close, locks all other portal routes/sub-tabs and new RFP creation, requires explicit confirmation when adding new SOAs or starting a new RFP, warns on beforeunload, and enforces non-dismissible PendingRfpLockoutModal after refresh/tab-close-reopen/re-login (with attested No RFP Created cancel checkbox and auto-clear if already in RFP_Request)",
+    "Impossible-to-Forget Official RFP Number Lock After Pre-RFP Printing (v1.15.2, zero Code.gs changes): enforces Save-Before-Print on Print Everything / Print RFP Slip Only (auto-prints right after saving to RFP_Request), hard-locks closing the Print Window after printing pre-RFP attachments (requires Save or confirmed Discard Printed Packet), persists pending printed packets in localStorage (ubpp_pending_printed_rfp_v1) with beforeunload warning, persistent Action Required banner with Resume & Enter RFP #, and blocks unrelated RFPs until resolved",
+    "Pre-RFP Attachment Printing & Live In-Print-Window Official RFP Number Enforcement (v1.15.1, zero Code.gs changes): prints Summary/Ledgers/Bill Scans before an external RFP number exists, embeds a synced 3-part YYYY-MM-NNNNNNN RFP # bar + Save & Create RFP inside the open Print Window, blocks Print Everything / Print RFP Slip Only until a valid non-duplicate RFP # is entered, adds an Unsaved-Print Close Guard, and portals ConfirmModal above the open Print Window",
+    "Multi-Year Historical Archive Migration, Moving-Data Change Checker & Delta Sync, 2026 Closeout Sweep & On-Demand Historical Reports on dedicated 5th spreadsheet 1JFxI__BlBvGBoYdfp6mhghPw1qb19ptO4ENDIM0z4mc (v1.15.0 / Code.gs v2.11.0; 30th RBAC permission historical_archive)",
+    "Streetlights-Only Multi-Month CV Report Matrix, Reports Dropdown & 29th RBAC Permission cv_report (v1.14.0) + Duplicate Account Lookup Key Fix (v1.14.1)",
     "Operations Overview KPI Dashboard (5 role-filtered pipeline cards, conditional Needs Attention strip, 3-queue Pipeline Aging Breakdown [SOA/Online/RFP 0-3d/4-7d/8-14d/15d+], Priority Upcoming Due Dates table, Billing Pulse & My Workspaces) + Live TopBar Queue Badges (v1.12.0, zero Code.gs changes)",
     "Granular Action-Level RBAC (28 Permissions across 6 Tab Groups: separate View/Reprint vs Create/Record/Cancel/Sync/Manage/Revert) + 1-Click All / View Only / Level Base / Remove All Group Quick-Preset Bars in User Editor & Role Defaults (v1.11.0 / Code.gs v2.9.5)",
     "Complete 12-Module RBAC Registry (added soa_directory, online_replenishment, reports, legacy_cutover; marked account_ledger live) & Strict Per-Module Enforcement in App.tsx & RfpDisbursementWorkbench.tsx (v1.10.4 / Code.gs v2.9.4)",
@@ -609,8 +641,10 @@
     }
   ],
   "pendingUserActions": [
-    "In Admin Console -> Role Defaults, use the new All / View / Off group preset buttons to configure the 28 granular permissions for SubAdministrator, Supervisor, Processor, and Viewer and click Save Role Defaults (Administrators automatically inherit all 28).",
-    "Post-Cutover Reminder (Later): Once all old 2026 bills are closed in POWER WATER BILLS, remove the first IMPORTRANGE from PRF Schedule!IR_RFPReq!A1 so it reads solely from Utility Bill V2027!PRF_Outbound_Feed!A:Z."
+    "Ensure the Google account running the Apps Script Web App has Editor access to the Historical Archive spreadsheet (1JFxI__BlBvGBoYdfp6mhghPw1qb19ptO4ENDIM0z4mc).",
+    "Republish scripts/google-apps-script/Code.gs (v2.11.0) as a new Apps Script deployment version.",
+    "Optional: Review and save Historical Archive (historical_archive) permission in Admin Console -> Role Defaults for non-Administrator roles (Administrators automatically inherit all 30 permissions).",
+    "Post-Cutover Reminder (Later): Once all old 2026 bills are closed in POWER WATER BILLS, run the 2026 Closeout Sweep in Admin Console -> Migration & Cleanup to seal Archive_2026, and remove the first IMPORTRANGE from PRF Schedule!IR_RFPReq!A1 so it reads solely from Utility Bill V2027!PRF_Outbound_Feed!A:Z."
   ],
   "nextMilestones": [
     "1. Build Phase 3+ Modules (Meter Reading Validation & Tariff Computation)",

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRightLeft,
@@ -9,9 +9,16 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import {
+  PrfOutboundSyncStatus,
   evaluateTwoLevelRfpVerification,
+  fetchBillingWorkspaceSnapshot,
   fetchPrfInboundBridge,
   formatPesoDisplay,
+  getLastPrfOutboundSyncStatus,
+  getPrfOutboundExcludeMigratedPref,
+  setPrfOutboundExcludeMigratedPref,
+  subscribePrfOutboundExcludeMigratedPref,
+  subscribePrfOutboundSyncStatus,
   syncPrfOutboundFeed,
   upsertOnlineReplenishment,
 } from '../services/billingService';
@@ -42,11 +49,25 @@ export function OnlineReplenishmentPanel({
   const [inbound, setInbound] = useState<PrfInboundBridgeSnapshot | null>(null);
   const [isLoadingInbound, setIsLoadingInbound] = useState(false);
   const [isSyncingOutbound, setIsSyncingOutbound] = useState(false);
-  const [excludeMigratedOutbound, setExcludeMigratedOutbound] = useState(true);
+  const [excludeMigratedOutbound, setExcludeMigratedOutbound] = useState<boolean>(() =>
+    getPrfOutboundExcludeMigratedPref()
+  );
+  const [outboundSyncStatus, setOutboundSyncStatus] = useState<PrfOutboundSyncStatus>(() =>
+    getLastPrfOutboundSyncStatus()
+  );
   const [isSavingKey, setIsSavingKey] = useState<string | null>(null);
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(() => new Set());
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'replenished' | 'alerts'>('all');
-  const [banner, setBanner] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
+  const [banner, setBanner] = useState<{ tone: 'success' | 'warning' | 'error'; text: string } | null>(null);
+
+  useEffect(() => {
+    const unsubPref = subscribePrfOutboundExcludeMigratedPref(setExcludeMigratedOutbound);
+    const unsubStatus = subscribePrfOutboundSyncStatus(setOutboundSyncStatus);
+    return () => {
+      unsubPref();
+      unsubStatus();
+    };
+  }, []);
 
   // Filter online-liquidation RFPs (including cancelled ones so unwind alerts are visible!)
   const onlineRfpGroups = useMemo(
@@ -104,27 +125,44 @@ export function OnlineReplenishmentPanel({
     }
   };
 
-  const handleSyncOutbound = async () => {
+  const handleSyncOutbound = async (overrideExcludeMigrated?: boolean) => {
+    const effectiveExclude =
+      overrideExcludeMigrated !== undefined ? overrideExcludeMigrated : excludeMigratedOutbound;
+    if (overrideExcludeMigrated !== undefined) {
+      setExcludeMigratedOutbound(overrideExcludeMigrated);
+      setPrfOutboundExcludeMigratedPref(overrideExcludeMigrated);
+    }
     setIsSyncingOutbound(true);
     setBanner(null);
     try {
+      const fresh = await fetchBillingWorkspaceSnapshot(dbConfig, undefined, {
+        forceRefresh: true,
+      });
       const res = await syncPrfOutboundFeed(
         dbConfig,
-        snapshot,
+        fresh,
         {
           username: currentUser.username,
           role: currentUser.accessLevel,
         },
-        { excludeMigratedToLive: excludeMigratedOutbound }
+        { excludeMigratedToLive: effectiveExclude, trigger: 'manual' }
       );
-      const excludedNote =
-        res.excludedMigratedCount > 0
-          ? ` · ${res.excludedMigratedCount} promoted 2026 row(s) excluded to prevent overlap with POWER WATER BILLS`
-          : '';
-      setBanner({
-        tone: 'success',
-        text: `Updated ${res.sheetName} (${res.rowCount} rows${excludedNote}) so PRF Schedule self-updates via IMPORTRANGE.`,
-      });
+      if (res.rowCount === 0 && res.excludedMigratedCount > 0) {
+        setBanner({
+          tone: 'warning',
+          text: `Wrote 0 rows to ${res.sheetName} because all ${res.excludedMigratedCount} active row(s) are promoted 2026 bills excluded by "Fresh 2027 Only (No Overlap)". Uncheck it to include them.`,
+        });
+      } else {
+        const excludedNote =
+          res.excludedMigratedCount > 0
+            ? ` · ${res.excludedMigratedCount} promoted 2026 row(s) excluded to prevent overlap with POWER WATER BILLS`
+            : '';
+        setBanner({
+          tone: 'success',
+          text: `Updated ${res.sheetName} (${res.rowCount} rows${excludedNote}) so PRF Schedule self-updates via IMPORTRANGE.`,
+        });
+      }
+      await onRefreshSnapshot();
     } catch (err) {
       setBanner({
         tone: 'error',
@@ -220,12 +258,16 @@ export function OnlineReplenishmentPanel({
             <>
               <label
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 cursor-pointer select-none"
-                title="Keep checked during parallel cutover so promoted 2026 rows stay solely in POWER WATER BILLS and never duplicate in PRF Schedule VSTACK"
+                title="Keep checked during parallel cutover so promoted 2026 rows stay solely in POWER WATER BILLS and never duplicate in PRF Schedule VSTACK. Applies to both manual & auto sync."
               >
                 <input
                   type="checkbox"
                   checked={excludeMigratedOutbound}
-                  onChange={(e) => setExcludeMigratedOutbound(e.target.checked)}
+                  onChange={(e) => {
+                    const nextVal = e.target.checked;
+                    setExcludeMigratedOutbound(nextVal);
+                    setPrfOutboundExcludeMigratedPref(nextVal);
+                  }}
                   className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
                 />
                 Fresh 2027 Only (No Overlap)
@@ -236,8 +278,10 @@ export function OnlineReplenishmentPanel({
                 disabled={isSyncingOutbound}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
               >
-                <ArrowRightLeft className={`h-3.5 w-3.5 ${isSyncingOutbound ? 'animate-spin' : ''}`} />
-                Sync PRF_Outbound_Feed
+                <ArrowRightLeft className={`h-3.5 w-3.5 ${isSyncingOutbound || outboundSyncStatus.state === 'syncing' ? 'animate-spin' : ''}`} />
+                {isSyncingOutbound || outboundSyncStatus.state === 'syncing'
+                  ? 'Syncing PRF_Outbound_Feed…'
+                  : 'Sync PRF_Outbound_Feed'}
               </button>
             </>
           )}
@@ -246,20 +290,75 @@ export function OnlineReplenishmentPanel({
 
       {banner && (
         <div
-          className={`rounded-lg border px-3 py-2 text-xs flex items-center gap-2 ${
+          className={`rounded-lg border px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2 ${
             banner.tone === 'error'
               ? 'border-red-200 bg-red-50 text-red-700'
+              : banner.tone === 'warning'
+              ? 'border-amber-200 bg-amber-50 text-amber-900'
               : 'border-emerald-200 bg-emerald-50 text-emerald-800'
           }`}
         >
-          {banner.tone === 'error' ? (
-            <AlertTriangle className="h-4 w-4 shrink-0" />
-          ) : (
-            <CheckCircle2 className="h-4 w-4 shrink-0" />
+          <div className="flex items-center gap-2">
+            {banner.tone === 'error' || banner.tone === 'warning' ? (
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+            ) : (
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+            )}
+            <span>{banner.text}</span>
+          </div>
+          {banner.tone === 'warning' && canTag && (
+            <button
+              type="button"
+              onClick={() => void handleSyncOutbound(false)}
+              disabled={isSyncingOutbound}
+              className="rounded border border-amber-400 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+            >
+              Include Promoted &amp; Sync Now
+            </button>
           )}
-          <span>{banner.text}</span>
         </div>
       )}
+
+      {!banner &&
+        (outboundSyncStatus.state === 'error' || outboundSyncStatus.state === 'warning') && (
+          <div
+            className={`rounded-lg border px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2 ${
+              outboundSyncStatus.state === 'error'
+                ? 'border-red-200 bg-red-50 text-red-700'
+                : 'border-amber-200 bg-amber-50 text-amber-900'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>
+                <strong>PRF_Outbound_Feed:</strong> {outboundSyncStatus.message}
+              </span>
+            </div>
+            {canTag && (
+              <div className="flex items-center gap-2">
+                {outboundSyncStatus.state === 'warning' &&
+                  outboundSyncStatus.excludedMigratedCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void handleSyncOutbound(false)}
+                      disabled={isSyncingOutbound}
+                      className="rounded border border-amber-400 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                    >
+                      Include Promoted &amp; Sync Now
+                    </button>
+                  )}
+                <button
+                  type="button"
+                  onClick={() => void handleSyncOutbound()}
+                  disabled={isSyncingOutbound}
+                  className="rounded border border-current/25 bg-white px-2.5 py-1 text-[11px] font-semibold hover:bg-white/80 disabled:opacity-50"
+                >
+                  Retry Outbound Sync
+                </button>
+              </div>
+            )}
+          </div>
+        )}
 
       {/* Filter Pills */}
       <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -498,8 +597,8 @@ export function OnlineReplenishmentPanel({
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-100">
-                              {ev.lines.map((ln) => (
-                                <tr key={ln.helperKey}>
+                              {ev.lines.map((ln, idx) => (
+                                <tr key={`${ln.helperKey}-${idx}`}>
                                   <td className="px-2.5 py-1.5 font-mono font-medium text-slate-900">
                                     {ln.helperKey}
                                   </td>

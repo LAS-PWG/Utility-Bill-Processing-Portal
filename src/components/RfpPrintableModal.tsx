@@ -1,16 +1,21 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  AlertTriangle,
+  CheckCircle2,
   CheckSquare,
   ExternalLink,
   FileText,
   Layers,
+  Lock,
   Paperclip,
   Printer,
   RotateCcw,
+  Save,
   Scissors,
   SlidersHorizontal,
   Square,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -33,6 +38,29 @@ import {
 import { formatDisplayDate } from '../utils/billingUi';
 import { NumericDateInput } from './NumericDateInput';
 
+export interface DraftRfpControlConfig {
+  rfpYear: string;
+  rfpMonth: string;
+  rfpSeq: string;
+  rfpNo: string;
+  isFormatValid: boolean;
+  isDuplicateRfpNo: boolean;
+  canCreateRfp: boolean;
+  isSubmitting: boolean;
+  isPrintedPendingSave: boolean;
+  printedJobLabels: string[];
+  missingOnlineReceiptAccountNo?: string;
+  onChangeYear: (val: string) => void;
+  onChangeMonth: (val: string) => void;
+  onChangeSeq: (val: string) => void;
+  onBlurMonth: () => void;
+  onBlurSeq: () => void;
+  onDraftPrinted: (jobLabel: string) => void;
+  onRequestCreateRfp: (autoPrintAfterSave?: 'all' | 'rfp') => void;
+  onMinimizeKeepLocked: () => void;
+  onRequestDiscardPrintedDraft: () => void;
+}
+
 interface RfpPrintableModalProps {
   group: RfpBatchGroup;
   snapshot: BillingWorkspaceSnapshot;
@@ -40,6 +68,9 @@ interface RfpPrintableModalProps {
   initialEntryFormatIds?: Record<string, string>;
   fallbackTemplateId?: string;
   isDraftPreview?: boolean;
+  draftRfpControl?: DraftRfpControlConfig;
+  autoPrintJob?: 'all' | 'rfp' | null;
+  onAutoPrintConsumed?: () => void;
   onEntryFormatChange?: (entryFormatKey: string, templateId: string) => void;
   onClose: () => void;
 }
@@ -420,6 +451,9 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
   initialEntryFormatIds,
   fallbackTemplateId,
   isDraftPreview = false,
+  draftRfpControl,
+  autoPrintJob = null,
+  onAutoPrintConsumed,
   onEntryFormatChange,
   onClose,
 }) => {
@@ -428,10 +462,134 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
   const [smartPrintEnabled, setSmartPrintEnabled] = useState(true);
   const [showCutGuide, setShowCutGuide] = useState(true);
   const [failedThumbIds, setFailedThumbIds] = useState<Record<string, boolean>>({});
+  const [hasPrintedLocallyInDraft, setHasPrintedLocallyInDraft] = useState(false);
+  const [rfpRequiredPrompt, setRfpRequiredPrompt] = useState<string | null>(null);
+  const [showUnsavedCloseGuard, setShowUnsavedCloseGuard] = useState(false);
+  const draftRfpSeqInputRef = useRef<HTMLInputElement | null>(null);
   const rfpTopRef = useRef<HTMLDivElement | null>(null);
   const rfpSigRef = useRef<HTMLTableElement | null>(null);
   const summarySlotRef = useRef<HTMLDivElement | null>(null);
   const ledgerSlotRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  const hasValidDraftRfpNo = Boolean(
+    draftRfpControl?.isFormatValid && !draftRfpControl?.isDuplicateRfpNo
+  );
+  const isRfpNumberMissingInDraft = Boolean(isDraftPreview && draftRfpControl && !hasValidDraftRfpNo);
+  const isPrintedPendingSave = Boolean(
+    isDraftPreview && (hasPrintedLocallyInDraft || draftRfpControl?.isPrintedPendingSave)
+  );
+  // Hardened: ANY open Pre-RFP Draft Print View locks closing until official RFP # is saved, kept locked, or explicitly cancelled
+  const isDraftCloseLocked = Boolean(isDraftPreview && draftRfpControl);
+
+  // Clear prompts automatically once draft becomes saved or RFP number becomes valid
+  useEffect(() => {
+    if (!isDraftPreview || hasValidDraftRfpNo) {
+      setRfpRequiredPrompt(null);
+    }
+    if (!isDraftPreview) {
+      setShowUnsavedCloseGuard(false);
+      setHasPrintedLocallyInDraft(false);
+    }
+  }, [isDraftPreview, hasValidDraftRfpNo]);
+
+  // Auto-focus RFP # field whenever opening/resuming a locked pre-RFP print window without a valid RFP #
+  useEffect(() => {
+    if (isDraftCloseLocked && !hasValidDraftRfpNo) {
+      const id = window.requestAnimationFrame(() => {
+        draftRfpSeqInputRef.current?.focus();
+      });
+      return () => window.cancelAnimationFrame(id);
+    }
+  }, [isDraftCloseLocked, hasValidDraftRfpNo]);
+
+  // Automatically trigger requested RFP Slip / Full Packet print immediately after saving the RFP
+  useEffect(() => {
+    if (!isDraftPreview && autoPrintJob) {
+      setPrintJob({ kind: autoPrintJob });
+      onAutoPrintConsumed?.();
+    }
+  }, [isDraftPreview, autoPrintJob, onAutoPrintConsumed]);
+
+  const focusDraftRfpSeqInput = useCallback(() => {
+    window.requestAnimationFrame(() => {
+      draftRfpSeqInputRef.current?.focus();
+      draftRfpSeqInputRef.current?.select();
+    });
+  }, []);
+
+  const describePrintJobLabel = (job: NonNullable<PrintJob>): string => {
+    switch (job.kind) {
+      case 'summary_ledger':
+        return 'Summary & Ledgers';
+      case 'all_attachments':
+        return 'Bill Scans';
+      case 'except_rfp':
+        return 'Attachments (No RFP Slip)';
+      case 'attachments':
+        return 'Attachments';
+      case 'soa_bills':
+        return 'Selected Bill Scans';
+      case 'single_summary':
+        return 'Multi-Account Summary';
+      case 'single_ledger':
+        return 'Account Ledger';
+      case 'single_bill':
+        return 'Bill Scan';
+      case 'rfp':
+        return 'RFP Slip';
+      case 'all':
+        return 'Full Packet';
+    }
+  };
+
+  const triggerPrintJob = useCallback(
+    (job: NonNullable<PrintJob>) => {
+      const includesRfpCoverSlip = job.kind === 'all' || job.kind === 'rfp';
+      if (includesRfpCoverSlip && isDraftPreview && draftRfpControl) {
+        if (!hasValidDraftRfpNo) {
+          setRfpRequiredPrompt(
+            draftRfpControl.isDuplicateRfpNo
+              ? `RFP ${draftRfpControl.rfpNo} already exists in active RFP_Request. Enter a unique official RFP Number before saving and printing the RFP Slip.`
+              : 'Enter the actual RFP Number (YYYY-MM-NNNNNNN) from your RFP system below before printing the RFP Slip or full packet. You can already print Summary, Ledgers, and Bill Scans now.'
+          );
+          focusDraftRfpSeqInput();
+          return;
+        }
+        if (draftRfpControl.missingOnlineReceiptAccountNo) {
+          setRfpRequiredPrompt(
+            `Online receipt details are required for account ${draftRfpControl.missingOnlineReceiptAccountNo} before saving and printing the RFP Slip.`
+          );
+          return;
+        }
+        if (!draftRfpControl.canCreateRfp) {
+          setRfpRequiredPrompt(
+            'Your account does not have Create RFP permission to save and issue an official RFP Slip.'
+          );
+          return;
+        }
+        // Always save to RFP_Request BEFORE printing the official RFP Cover Slip so it can never be printed and forgotten!
+        setRfpRequiredPrompt(null);
+        draftRfpControl.onRequestCreateRfp(job.kind);
+        return;
+      }
+      setRfpRequiredPrompt(null);
+      if (isDraftPreview) {
+        setHasPrintedLocallyInDraft(true);
+        draftRfpControl?.onDraftPrinted(describePrintJobLabel(job));
+      }
+      setPrintJob(job);
+    },
+    [isDraftPreview, draftRfpControl, hasValidDraftRfpNo, focusDraftRfpSeqInput]
+  );
+
+  const handleRequestClose = useCallback(() => {
+    if (isDraftCloseLocked && draftRfpControl) {
+      setShowUnsavedCloseGuard(true);
+      focusDraftRfpSeqInput();
+      return;
+    }
+    onClose();
+  }, [isDraftCloseLocked, draftRfpControl, focusDraftRfpSeqInput, onClose]);
 
   // Mark body while Print Window modal is open so @media print hides underlying app chrome cleanly (no duplicated pages)
   useEffect(() => {
@@ -445,12 +603,12 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !printJob) {
-        onClose();
+        handleRequestClose();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose, printJob]);
+  }, [handleRequestClose, printJob]);
 
   // Trigger window.print() cleanly once printJob state has rendered into the DOM
   useEffect(() => {
@@ -1028,11 +1186,26 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-sm font-bold text-slate-900">
-                Print Window — {group.rfpNo}
+                Print Window — {group.rfpNo || 'Pending RFP Number'}
               </h2>
-              {isDraftPreview && (
-                <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold uppercase">
-                  Draft Preview
+              {isDraftPreview ? (
+                <span
+                  className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase inline-flex items-center gap-1 ${
+                    isPrintedPendingSave
+                      ? 'bg-rose-100 text-rose-800'
+                      : 'bg-amber-100 text-amber-800'
+                  }`}
+                >
+                  {isPrintedPendingSave && <Lock className="w-3 h-3" />}
+                  {isPrintedPendingSave
+                    ? 'RFP # Required (Printed)'
+                    : hasValidDraftRfpNo
+                      ? 'Unsaved Draft'
+                      : 'Pre-RFP Draft'}
+                </span>
+              ) : (
+                <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold uppercase">
+                  Saved RFP
                 </span>
               )}
               {group.isCancelled && (
@@ -1076,18 +1249,35 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
             {/* Batch 1: Print All */}
             <button
               type="button"
-              onClick={() => setPrintJob({ kind: 'all' })}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-blue-700 text-xs font-semibold text-white hover:bg-blue-800 whitespace-nowrap"
+              onClick={() => triggerPrintJob({ kind: 'all' })}
+              title={
+                isRfpNumberMissingInDraft
+                  ? 'Enter the actual RFP Number below before saving and printing the full packet'
+                  : isDraftPreview
+                    ? 'Saves this RFP to RFP_Request first, then prints the full packet'
+                    : 'Print full packet including RFP Slip and selected attachments'
+              }
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap transition-colors ${
+                isRfpNumberMissingInDraft
+                  ? 'bg-blue-700/60 text-white hover:bg-blue-700/80'
+                  : 'bg-blue-700 text-white hover:bg-blue-800'
+              }`}
             >
-              <Printer className="w-3.5 h-3.5" />
-              Print Everything ({packedPages.length}p)
+              {isRfpNumberMissingInDraft ? (
+                <Lock className="w-3.5 h-3.5" />
+              ) : (
+                <Printer className="w-3.5 h-3.5" />
+              )}
+              {isDraftPreview && hasValidDraftRfpNo
+                ? `Save & Print Everything (${packedPages.length}p)`
+                : `Print Everything (${packedPages.length}p)`}
             </button>
 
             {/* Batch 2: Print Summary + Ledger */}
             <button
               type="button"
               disabled={summaryLedgerCount === 0}
-              onClick={() => setPrintJob({ kind: 'summary_ledger' })}
+              onClick={() => triggerPrintJob({ kind: 'summary_ledger' })}
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-slate-900 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
             >
               <FileText className="w-3.5 h-3.5" />
@@ -1098,7 +1288,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
             <button
               type="button"
               disabled={totalLinkableBillCount === 0}
-              onClick={() => setPrintJob({ kind: 'all_attachments' })}
+              onClick={() => triggerPrintJob({ kind: 'all_attachments' })}
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
             >
               <Paperclip className="w-3.5 h-3.5" />
@@ -1109,7 +1299,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
             <button
               type="button"
               disabled={selectedAttachmentsTotal === 0}
-              onClick={() => setPrintJob({ kind: 'except_rfp' })}
+              onClick={() => triggerPrintJob({ kind: 'except_rfp' })}
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
             >
               <Printer className="w-3.5 h-3.5" />
@@ -1119,10 +1309,24 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
             {/* Single: Print RFP Only */}
             <button
               type="button"
-              onClick={() => setPrintJob({ kind: 'rfp' })}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-blue-200 bg-blue-50 text-xs font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap"
+              onClick={() => triggerPrintJob({ kind: 'rfp' })}
+              title={
+                isRfpNumberMissingInDraft
+                  ? 'Enter the actual RFP Number below before saving and printing the RFP Slip'
+                  : isDraftPreview
+                    ? 'Saves this RFP to RFP_Request first, then prints the RFP Cover Slip'
+                    : 'Print RFP Cover Slip only'
+              }
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border text-xs font-semibold whitespace-nowrap transition-colors ${
+                isRfpNumberMissingInDraft
+                  ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                  : 'border-blue-200 bg-blue-50 text-blue-800 hover:bg-blue-100'
+              }`}
             >
-              Print RFP Slip Only
+              {isRfpNumberMissingInDraft && <Lock className="w-3 h-3" />}
+              {isDraftPreview && hasValidDraftRfpNo
+                ? 'Save & Print RFP Slip'
+                : 'Print RFP Slip Only'}
             </button>
 
             <button
@@ -1136,14 +1340,233 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
 
             <button
               type="button"
-              onClick={onClose}
-              className="p-1.5 rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
-              aria-label="Close print window"
+              onClick={handleRequestClose}
+              title={
+                isDraftCloseLocked
+                  ? 'Locked — enter and save the official RFP Number (or confirm no RFP was created) before closing'
+                  : 'Close print window'
+              }
+              className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-md border text-xs font-semibold transition-colors ${
+                isDraftCloseLocked
+                  ? 'border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+              }`}
+              aria-label={isDraftCloseLocked ? 'Print window locked until RFP Number is saved' : 'Close print window'}
             >
-              <X className="w-4 h-4" />
+              {isDraftCloseLocked ? (
+                <>
+                  <Lock className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Save RFP # First</span>
+                </>
+              ) : (
+                <X className="w-4 h-4" />
+              )}
             </button>
           </div>
         </div>
+
+        {/* ==================== LIVE OFFICIAL RFP NUMBER & SAVE BAR (DRAFT MODE, SCREEN ONLY) ==================== */}
+        {isDraftPreview && draftRfpControl && (
+          <div
+            className={`rfp-print-hide px-4 py-2.5 border-b shrink-0 space-y-2 ${
+              isPrintedPendingSave && !hasValidDraftRfpNo
+                ? 'border-rose-300 bg-rose-50/90'
+                : rfpRequiredPrompt || draftRfpControl.isDuplicateRfpNo
+                  ? 'border-amber-300 bg-amber-50'
+                  : hasValidDraftRfpNo
+                    ? 'border-emerald-200 bg-emerald-50/70'
+                    : 'border-slate-200 bg-slate-50'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span
+                  className={`inline-flex items-center gap-1 text-xs font-bold whitespace-nowrap ${
+                    isPrintedPendingSave && !hasValidDraftRfpNo
+                      ? 'text-rose-900'
+                      : 'text-slate-800'
+                  }`}
+                >
+                  {isPrintedPendingSave && !hasValidDraftRfpNo && (
+                    <Lock className="w-3.5 h-3.5 text-rose-700 shrink-0" />
+                  )}
+                  Actual RFP No. *
+                </span>
+                <div className="flex items-center gap-1">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={4}
+                    value={draftRfpControl.rfpYear}
+                    onChange={(e) =>
+                      draftRfpControl.onChangeYear(e.target.value.replace(/\D/g, '').slice(0, 4))
+                    }
+                    aria-label="Draft Print RFP Year"
+                    placeholder="YYYY"
+                    className="w-[64px] px-2 py-1 rounded border border-slate-300 bg-white font-mono text-xs text-center tabular-nums focus:outline-none focus:border-blue-600"
+                  />
+                  <span className="font-mono font-bold text-slate-400">-</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={2}
+                    value={draftRfpControl.rfpMonth}
+                    onChange={(e) =>
+                      draftRfpControl.onChangeMonth(e.target.value.replace(/\D/g, '').slice(0, 2))
+                    }
+                    onBlur={draftRfpControl.onBlurMonth}
+                    aria-label="Draft Print RFP Month"
+                    placeholder="MM"
+                    className="w-[46px] px-2 py-1 rounded border border-slate-300 bg-white font-mono text-xs text-center tabular-nums focus:outline-none focus:border-blue-600"
+                  />
+                  <span className="font-mono font-bold text-slate-400">-</span>
+                  <input
+                    ref={draftRfpSeqInputRef}
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={7}
+                    value={draftRfpControl.rfpSeq}
+                    onChange={(e) =>
+                      draftRfpControl.onChangeSeq(e.target.value.replace(/\D/g, '').slice(0, 7))
+                    }
+                    onBlur={draftRfpControl.onBlurSeq}
+                    aria-label="Draft Print RFP 7-digit number"
+                    placeholder="0000123"
+                    className={`w-[118px] px-2.5 py-1 rounded border bg-white font-mono text-xs tabular-nums focus:outline-none focus:ring-2 ${
+                      isPrintedPendingSave && !hasValidDraftRfpNo
+                        ? 'border-rose-500 ring-rose-200 focus:border-rose-600'
+                        : rfpRequiredPrompt || draftRfpControl.isDuplicateRfpNo
+                          ? 'border-amber-500 ring-amber-200 focus:border-amber-600'
+                          : hasValidDraftRfpNo
+                            ? 'border-emerald-500 ring-emerald-100 focus:border-emerald-600'
+                            : 'border-slate-300 focus:border-blue-600 focus:ring-blue-100'
+                    }`}
+                  />
+                </div>
+
+                {draftRfpControl.isDuplicateRfpNo ? (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-700">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    {draftRfpControl.rfpNo} already exists in active RFPs
+                  </span>
+                ) : hasValidDraftRfpNo ? (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    Ready ({draftRfpControl.rfpNo}) — save now to lock in RFP_Request &amp; print the RFP Slip
+                  </span>
+                ) : isPrintedPendingSave ? (
+                  <span className="text-[11px] font-semibold text-rose-900">
+                    REQUIRED: Printed{' '}
+                    {draftRfpControl.printedJobLabels.length > 0
+                      ? draftRfpControl.printedJobLabels.join(', ')
+                      : 'attachments'}{' '}
+                    — window is locked until you enter &amp; save the official RFP #.
+                  </span>
+                ) : (
+                  <span className="text-[11px] text-slate-600">
+                    Print Summary, Ledgers &amp; Bill Scans first; once printed, entering &amp; saving the official RFP # is required before closing.
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {draftRfpControl.missingOnlineReceiptAccountNo && (
+                  <span className="text-[11px] text-amber-800">
+                    Receipt required for {draftRfpControl.missingOnlineReceiptAccountNo}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  disabled={
+                    !draftRfpControl.canCreateRfp ||
+                    draftRfpControl.isSubmitting ||
+                    !hasValidDraftRfpNo ||
+                    Boolean(draftRfpControl.missingOnlineReceiptAccountNo)
+                  }
+                  onClick={() => draftRfpControl.onRequestCreateRfp()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-emerald-700 text-xs font-semibold text-white hover:bg-emerald-800 disabled:bg-slate-300 disabled:text-slate-500 whitespace-nowrap transition-colors"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  {draftRfpControl.isSubmitting
+                    ? 'Saving RFP…'
+                    : hasValidDraftRfpNo
+                      ? `Save & Create RFP ${draftRfpControl.rfpNo}`
+                      : 'Enter RFP # to Save'}
+                </button>
+              </div>
+            </div>
+
+            {rfpRequiredPrompt && (
+              <div className="flex items-start gap-2 rounded-md border border-amber-300 bg-white px-3 py-2 text-xs text-amber-900">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <span>{rfpRequiredPrompt}</span>
+              </div>
+            )}
+
+            {showUnsavedCloseGuard && isDraftCloseLocked && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-rose-300 bg-white px-3 py-2 text-xs text-rose-950">
+                <div className="flex items-start gap-2 max-w-2xl">
+                  <Lock className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+                  <span>
+                    <strong>Close locked — Official RFP Number required:</strong>{' '}
+                    {isPrintedPendingSave
+                      ? 'You already printed attachments for this packet.'
+                      : 'You opened this RFP Print View (and may have created this RFP in the external generator).'}{' '}
+                    Enter the saved RFP # above and click <strong>Save &amp; Create RFP</strong> so
+                    it is never forgotten. Portal navigation &amp; new RFP creation stay locked
+                    until resolved.
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {hasValidDraftRfpNo ? (
+                    <button
+                      type="button"
+                      disabled={
+                        !draftRfpControl.canCreateRfp ||
+                        draftRfpControl.isSubmitting ||
+                        Boolean(draftRfpControl.missingOnlineReceiptAccountNo)
+                      }
+                      onClick={() => draftRfpControl.onRequestCreateRfp()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded bg-emerald-700 text-xs font-semibold text-white hover:bg-emerald-800 whitespace-nowrap"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      Save RFP {draftRfpControl.rfpNo} Now
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowUnsavedCloseGuard(false);
+                        focusDraftRfpSeqInput();
+                      }}
+                      className="px-3 py-1 rounded bg-slate-900 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap"
+                    >
+                      Enter RFP # Now
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowUnsavedCloseGuard(false);
+                      draftRfpControl.onMinimizeKeepLocked();
+                    }}
+                    className="px-2.5 py-1 rounded border border-amber-300 bg-amber-50 text-xs font-semibold text-amber-900 hover:bg-amber-100 whitespace-nowrap"
+                  >
+                    Back to RFP Form (Stays Locked)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={draftRfpControl.onRequestDiscardPrintedDraft}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-rose-300 bg-rose-50 text-xs font-semibold text-rose-800 hover:bg-rose-100 whitespace-nowrap"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    No RFP Created — Cancel Draft…
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Collapsible Print Fields Editor */}
         {showPrintOptions && (
@@ -1417,7 +1840,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                     </label>
                     <button
                       type="button"
-                      onClick={() => setPrintJob({ kind: 'single_summary' })}
+                      onClick={() => triggerPrintJob({ kind: 'single_summary' })}
                       title="Print Multi-Account Summary immediately"
                       className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 text-[10.5px] font-semibold text-slate-700 hover:border-blue-400 hover:text-blue-700 shrink-0"
                     >
@@ -1458,7 +1881,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                       <button
                         type="button"
                         onClick={() =>
-                          setPrintJob({ kind: 'single_ledger', accountKey: acct.accountKey })
+                          triggerPrintJob({ kind: 'single_ledger', accountKey: acct.accountKey })
                         }
                         title={`Print 12-Month Ledger for ${acct.accountNo} immediately`}
                         className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 text-[10.5px] font-semibold text-slate-700 hover:border-blue-400 hover:text-blue-700 shrink-0"
@@ -1561,7 +1984,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                               <button
                                 type="button"
                                 onClick={() =>
-                                  setPrintJob({ kind: 'single_bill', billId: bill.billId })
+                                  triggerPrintJob({ kind: 'single_bill', billId: bill.billId })
                                 }
                                 className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 text-[10.5px] font-semibold text-white hover:bg-slate-900"
                               >
@@ -1583,7 +2006,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                 {selectedBillCount > 0 && (
                   <button
                     type="button"
-                    onClick={() => setPrintJob({ kind: 'soa_bills' })}
+                    onClick={() => triggerPrintJob({ kind: 'soa_bills' })}
                     className="w-full py-2 rounded-md border border-blue-300 bg-blue-50 text-[11px] font-bold text-blue-800 hover:bg-blue-100 inline-flex items-center justify-center gap-1.5"
                   >
                     <Printer className="w-3.5 h-3.5" />
@@ -1626,9 +2049,15 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                           <div className="flex items-center justify-between text-[10.5px]">
                             <div>
                               <span className="text-neutral-700">RFP No. :</span>{' '}
-                              <span className="font-bold text-[11.5px] tracking-wide ml-1.5">
-                                {group.rfpNo}
-                              </span>
+                              {group.rfpNo ? (
+                                <span className="font-bold text-[11.5px] tracking-wide ml-1.5">
+                                  {group.rfpNo}
+                                </span>
+                              ) : (
+                                <span className="font-mono font-semibold text-[11px] tracking-wide ml-1.5 text-amber-700">
+                                  [PENDING ACTUAL RFP NO.]
+                                </span>
+                              )}
                             </div>
                             <div>
                               <span className="text-neutral-700">RFP Date :</span>{' '}
@@ -1819,7 +2248,13 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                                     RFP No:
                                   </td>
                                   <td className="border border-neutral-800 px-2.5 py-1 font-bold font-mono text-[11px] w-[38%]">
-                                    {group.rfpNo}
+                                    {group.rfpNo ? (
+                                      group.rfpNo
+                                    ) : (
+                                      <span className="rfp-print-hide text-[10px] font-semibold text-amber-700">
+                                        [Pending RFP #]
+                                      </span>
+                                    )}
                                   </td>
                                   <td className="border border-neutral-800 px-2.5 py-1 font-semibold text-center w-[28%]">
                                     Total Consumption
@@ -2200,7 +2635,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                           <button
                             type="button"
                             onClick={() =>
-                              setPrintJob({ kind: 'single_bill', billId: bill.billId })
+                              triggerPrintJob({ kind: 'single_bill', billId: bill.billId })
                             }
                             className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-900 text-[10.5px] font-semibold text-white hover:bg-slate-800"
                           >
@@ -2290,11 +2725,11 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                       {hasRfpOnPage && (
                         <button
                           type="button"
-                          onClick={() => setPrintJob({ kind: 'rfp' })}
+                          onClick={() => triggerPrintJob({ kind: 'rfp' })}
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-blue-700 text-[11px] font-semibold text-white hover:bg-blue-800"
                         >
                           <Printer className="w-3 h-3" />
-                          Print RFP Slip Only Only
+                          Print RFP Slip Only
                         </button>
                       )}
                     </div>

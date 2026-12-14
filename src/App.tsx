@@ -37,7 +37,14 @@ import { subscribeBillingSnapshotUpdates } from './utils/snapshotBus';
 import { ConfirmModal } from './components/ConfirmModal';
 import { LoginView } from './components/LoginView';
 import { PasswordChangeView } from './components/PasswordChangeView';
+import { PendingRfpLockoutModal } from './components/PendingRfpLockoutModal';
 import { TopBar } from './components/TopBar';
+import {
+  PendingRfpLockRecord,
+  clearPendingRfpLock,
+  loadPendingRfpLock,
+  subscribePendingRfpLock,
+} from './utils/pendingRfpLock';
 
 // Route-level code splitting: heavy workbenches load on first visit instead of inflating the initial bundle.
 const OperationsOverview = lazy(() =>
@@ -258,7 +265,9 @@ export default function App() {
     loadPersistedPortalSession() ? loadPersistedPortalRoute() : 'welcome'
   );
   const [reportFocusAccountNo, setReportFocusAccountNo] = useState<string>('');
-  const [activeReportTab, setActiveReportTab] = useState<'account_ledger' | 'cv_report'>('account_ledger');
+  const [activeReportTab, setActiveReportTab] = useState<
+    'account_ledger' | 'cv_report' | 'historical_archive'
+  >('account_ledger');
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -334,16 +343,114 @@ export default function App() {
     rfpCv?: number;
   }>({});
 
-  const handleOverviewSnapshotLoaded = useCallback((snap: BillingWorkspaceSnapshot) => {
-    const billIntake = (snap.forProcessQueue || []).length;
-    const onlinePay = (snap.onlinePaymentRows || []).filter(
-      (op) => !/moved\s*to\s*cheque|rfp|liquidat|cancel/i.test(op.status || '')
-    ).length;
-    const rfpCv = (snap.rfpGroups || []).filter(
-      (g) => !g.isCancelled && (g.stage === 'Pending CV' || g.stage === 'Cheque Released')
-    ).length;
-    setQueueBadges({ billIntake, onlinePay, rfpCv });
-  }, []);
+  // App-wide Official RFP Number Lockout (persists across refresh, tab close, browser reopen & re-login)
+  const [pendingRfpLock, setPendingRfpLock] = useState<PendingRfpLockRecord | null>(() => {
+    const restored = loadPersistedPortalSession();
+    return restored ? loadPendingRfpLock(restored.username) : null;
+  });
+  const [lockoutModalState, setLockoutModalState] = useState<{
+    reason: 'reopened' | 'navigation';
+    blockedTargetLabel?: string;
+  } | null>(() => {
+    const restored = loadPersistedPortalSession();
+    return restored && loadPendingRfpLock(restored.username) ? { reason: 'reopened' } : null;
+  });
+  const [autoResumeRfpLockToken, setAutoResumeRfpLockToken] = useState(0);
+
+  // Sync pending RFP lock on user login/change and cross-component localStorage updates
+  useEffect(() => {
+    if (!activeUser) {
+      setPendingRfpLock(null);
+      setLockoutModalState(null);
+      return;
+    }
+    const initial = loadPendingRfpLock(activeUser.username);
+    setPendingRfpLock(initial);
+    if (initial) {
+      setLockoutModalState((prev) => prev || { reason: 'reopened' });
+    }
+    return subscribePendingRfpLock(() => {
+      const updated = loadPendingRfpLock(activeUser.username);
+      setPendingRfpLock(updated);
+      if (!updated) {
+        setLockoutModalState(null);
+      }
+    });
+  }, [activeUser?.username]);
+
+  // Warn before closing or refreshing the browser tab whenever an unsaved RFP lock is active
+  useEffect(() => {
+    if (!pendingRfpLock) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue =
+        'An RFP Print View was opened without saving its official RFP Number. Are you sure you want to leave?';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [pendingRfpLock]);
+
+  const handleNavigateGuarded = useCallback(
+    (nextRoute: PortalRoute) => {
+      if (pendingRfpLock && nextRoute !== 'rfp_disbursement') {
+        setLockoutModalState({
+          reason: 'navigation',
+          blockedTargetLabel: ROUTE_AUDIT_LABELS[nextRoute] || nextRoute,
+        });
+        return;
+      }
+      setActiveRoute(nextRoute);
+    },
+    [pendingRfpLock]
+  );
+
+  const handleSelectReportGuarded = useCallback(
+    (tab: 'account_ledger' | 'cv_report' | 'historical_archive') => {
+      if (pendingRfpLock) {
+        setLockoutModalState({
+          reason: 'navigation',
+          blockedTargetLabel: 'Reports',
+        });
+        return;
+      }
+      setActiveReportTab(tab);
+      setActiveRoute('reports');
+    },
+    [pendingRfpLock]
+  );
+
+  const handleOverviewSnapshotLoaded = useCallback(
+    (snap: BillingWorkspaceSnapshot) => {
+      const billIntake = (snap.forProcessQueue || []).length;
+      const onlinePay = (snap.onlinePaymentRows || []).filter(
+        (op) => !/moved\s*to\s*cheque|rfp|liquidat|cancel/i.test(op.status || '')
+      ).length;
+      const rfpCv = (snap.rfpGroups || []).filter(
+        (g) => !g.isCancelled && (g.stage === 'Pending CV' || g.stage === 'Cheque Released')
+      ).length;
+      setQueueBadges({ billIntake, onlinePay, rfpCv });
+
+      // Auto-clear pending RFP lock if all locked SOAs were already saved into active RFP_Request
+      if (activeUser) {
+        const currentLock = loadPendingRfpLock(activeUser.username);
+        if (currentLock && currentLock.lines.length > 0) {
+          const activeSoaIds = new Set(
+            (snap.rfpGroups || [])
+              .filter((g) => !g.isCancelled)
+              .flatMap((g) => g.rows.map((r) => (r.requestId || '').trim().toLowerCase()))
+              .filter(Boolean)
+          );
+          const allSaved = currentLock.lines.every(
+            (l) => l.soaId && activeSoaIds.has(l.soaId.trim().toLowerCase())
+          );
+          if (allSaved) {
+            clearPendingRfpLock(activeUser.username);
+          }
+        }
+      }
+    },
+    [activeUser]
+  );
 
   const loadDirectoryData = useCallback(async (config: DatabaseConfig) => {
     setIsLoadingData(true);
@@ -588,7 +695,13 @@ export default function App() {
   // 4. Reports & Directories
   const canViewAccountLedgerReport = userHasModule(activeUser, defaultsMap, ModuleKey.Reports);
   const canViewCvReport = userHasModule(activeUser, defaultsMap, ModuleKey.CvReport);
-  const canAccessReports = canViewAccountLedgerReport || canViewCvReport;
+  const canViewHistoricalArchive = userHasModule(
+    activeUser,
+    defaultsMap,
+    ModuleKey.HistoricalArchive
+  );
+  const canAccessReports =
+    canViewAccountLedgerReport || canViewCvReport || canViewHistoricalArchive;
   const canViewAccountsDir = userHasModule(activeUser, defaultsMap, ModuleKey.AccountLedger);
   const canEditAccounts =
     !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.AccountsManage);
@@ -634,11 +747,9 @@ export default function App() {
         canAccessReports={canAccessReports}
         canViewAccountLedger={canViewAccountLedgerReport}
         canViewCvReport={canViewCvReport}
+        canViewHistoricalArchive={canViewHistoricalArchive}
         activeReportTab={activeReportTab}
-        onSelectReport={(tab) => {
-          setActiveReportTab(tab);
-          setActiveRoute('reports');
-        }}
+        onSelectReport={handleSelectReportGuarded}
         canAccessAccounts={canAccessAccounts}
         canAccessChangeLog={canAccessChangeLog}
         canAccessAdmin={canAccessAdmin}
@@ -647,7 +758,7 @@ export default function App() {
         onToggleTheme={toggleTheme}
         visualTheme={visualTheme}
         onToggleVisualTheme={toggleVisualTheme}
-        onNavigate={setActiveRoute}
+        onNavigate={handleNavigateGuarded}
         onSignOut={handlePortalSignOut}
       />
 
@@ -702,6 +813,7 @@ export default function App() {
           onRequestConfirm={setConfirmDialog}
           initialTab={routeIntent?.route === 'rfp_disbursement' ? routeIntent.tab : undefined}
           initialSearch={routeIntent?.route === 'rfp_disbursement' ? routeIntent.search : undefined}
+          autoResumeLockToken={autoResumeRfpLockToken}
           canViewCreate={canViewCreateRfp || canCreateRfp}
           canCreateRfp={canCreateRfp}
           canViewCv={canViewCvReleases || canRecordCv || canCancelRfp}
@@ -732,6 +844,7 @@ export default function App() {
           onReportChange={setActiveReportTab}
           canViewAccountLedger={canViewAccountLedgerReport}
           canViewCvReport={canViewCvReport}
+          canViewHistoricalArchive={canViewHistoricalArchive}
         />
       )}
 
@@ -805,6 +918,22 @@ export default function App() {
           onCancel={() => setActiveRoute('welcome')}
         />
       )}
+
+      <PendingRfpLockoutModal
+        record={lockoutModalState ? pendingRfpLock : null}
+        reason={lockoutModalState?.reason}
+        blockedTargetLabel={lockoutModalState?.blockedTargetLabel}
+        onResumeAndEnterRfp={() => {
+          setLockoutModalState(null);
+          setActiveRoute('rfp_disbursement');
+          setAutoResumeRfpLockToken((t) => t + 1);
+        }}
+        onConfirmDiscardAndUnlock={() => {
+          clearPendingRfpLock(activeUser.username);
+          setPendingRfpLock(null);
+          setLockoutModalState(null);
+        }}
+      />
 
       <ConfirmModal dialog={confirmDialog} onClose={() => setConfirmDialog(null)} />
     </div>

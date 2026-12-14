@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AlertTriangle, ShieldCheck, X } from 'lucide-react';
 import { ConfirmDialogState } from '../types/portal';
 
@@ -44,10 +45,10 @@ export function ConfirmModal({ dialog, onClose }: ConfirmModalProps) {
     }
   };
 
-  return (
+  const modalContent = (
     <div
       data-confirm-modal="true"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-[2px]"
+      className="rfp-print-hide fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"
       aria-labelledby="confirm-modal-title"
@@ -132,4 +133,6 @@ export function ConfirmModal({ dialog, onClose }: ConfirmModalProps) {
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 }

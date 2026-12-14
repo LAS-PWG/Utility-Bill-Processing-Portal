@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Archive,
   Download,
   ExternalLink,
   FileSpreadsheet,
+  Loader2,
   Printer,
   RefreshCw,
   Search,
@@ -15,6 +17,7 @@ import {
   CvOrRecord,
   SOA_MONTH_OPTIONS,
 } from '../types/billing';
+import { ArchiveManifestEntry, ArchivedBillRecord } from '../types/archive';
 import { PortalUser } from '../types/portal';
 import {
   buildAccountHistoricalLedger,
@@ -26,9 +29,17 @@ import {
   resolveEbankingLookup,
   sanitizeExternalUrl,
 } from '../services/billingService';
+import {
+  fetchArchiveManifest,
+  fetchArchiveYearsOnDemand,
+  mergeMigratedWithArchiveRecords,
+} from '../services/archiveService';
 import { DatabaseConfig } from '../services/sheetsDatabase';
 import { formatDisplayDate } from '../utils/billingUi';
 import { CvReportPanel } from './CvReportPanel';
+import { HistoricalArchiveView } from './HistoricalArchiveView';
+
+export type ReportTabKey = 'account_ledger' | 'cv_report' | 'historical_archive';
 
 interface ReportsViewProps {
   currentUser: PortalUser;
@@ -38,9 +49,8 @@ interface ReportsViewProps {
   onReportChange?: (tab: ReportTabKey) => void;
   canViewAccountLedger?: boolean;
   canViewCvReport?: boolean;
+  canViewHistoricalArchive?: boolean;
 }
-
-type ReportTabKey = 'account_ledger' | 'cv_report';
 
 interface AccountDirectoryItem {
   accountKey: string;
@@ -214,20 +224,28 @@ export function ReportsView({
   onReportChange,
   canViewAccountLedger = true,
   canViewCvReport = true,
+  canViewHistoricalArchive = true,
 }: ReportsViewProps) {
   const [activeReport, setActiveReport] = useState<ReportTabKey>(() => {
+    if (initialReport === 'historical_archive' && canViewHistoricalArchive) {
+      return 'historical_archive';
+    }
     if (initialReport === 'cv_report' && canViewCvReport) return 'cv_report';
     if (initialReport === 'account_ledger' && canViewAccountLedger) return 'account_ledger';
-    return canViewAccountLedger ? 'account_ledger' : 'cv_report';
+    if (canViewAccountLedger) return 'account_ledger';
+    if (canViewCvReport) return 'cv_report';
+    return 'historical_archive';
   });
 
   useEffect(() => {
-    if (initialReport === 'cv_report' && canViewCvReport) {
+    if (initialReport === 'historical_archive' && canViewHistoricalArchive) {
+      setActiveReport('historical_archive');
+    } else if (initialReport === 'cv_report' && canViewCvReport) {
       setActiveReport('cv_report');
     } else if (initialReport === 'account_ledger' && canViewAccountLedger) {
       setActiveReport('account_ledger');
     }
-  }, [initialReport, canViewAccountLedger, canViewCvReport]);
+  }, [initialReport, canViewAccountLedger, canViewCvReport, canViewHistoricalArchive]);
 
   const handleSelectReportTab = (tab: ReportTabKey) => {
     setActiveReport(tab);
@@ -235,14 +253,84 @@ export function ReportsView({
   };
 
   const resolvedReport: ReportTabKey =
-    activeReport === 'cv_report' && canViewCvReport
-      ? 'cv_report'
-      : canViewAccountLedger
-        ? 'account_ledger'
-        : 'cv_report';
+    activeReport === 'historical_archive' && canViewHistoricalArchive
+      ? 'historical_archive'
+      : activeReport === 'cv_report' && canViewCvReport
+        ? 'cv_report'
+        : canViewAccountLedger
+          ? 'account_ledger'
+          : canViewCvReport
+            ? 'cv_report'
+            : 'historical_archive';
   const [snapshot, setSnapshot] = useState<BillingWorkspaceSnapshot | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  // On-demand Historical Archive years for Account Ledger multi-year history
+  const [archiveManifestEntries, setArchiveManifestEntries] = useState<ArchiveManifestEntry[]>([]);
+  const [includedArchiveYears, setIncludedArchiveYears] = useState<string[]>([]);
+  const [archiveRecordsByYear, setArchiveRecordsByYear] = useState<
+    Record<string, ArchivedBillRecord[]>
+  >({});
+  const [isLoadingArchiveYears, setIsLoadingArchiveYears] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    fetchArchiveManifest(dbConfig)
+      .then((res) => {
+        if (!active) return;
+        setArchiveManifestEntries(
+          (res.entries || [])
+            .filter((e) => e.tabExists && e.rowCount > 0)
+            .sort((a, b) => Number(b.year) - Number(a.year))
+        );
+      })
+      .catch(() => {
+        // Silent fallback if Historical Archive is not yet provisioned
+      });
+    return () => {
+      active = false;
+    };
+  }, [dbConfig]);
+
+  const handleToggleLedgerArchiveYear = async (year: string) => {
+    if (includedArchiveYears.includes(year)) {
+      setIncludedArchiveYears((prev) => prev.filter((y) => y !== year));
+      return;
+    }
+    setIncludedArchiveYears((prev) => [...prev, year].sort((a, b) => Number(b) - Number(a)));
+    if (!archiveRecordsByYear[year]) {
+      setIsLoadingArchiveYears(true);
+      try {
+        const res = await fetchArchiveYearsOnDemand(dbConfig, [year]);
+        setArchiveRecordsByYear((prev) => ({ ...prev, ...res.byYear }));
+      } catch {
+        setIncludedArchiveYears((prev) => prev.filter((y) => y !== year));
+      } finally {
+        setIsLoadingArchiveYears(false);
+      }
+    }
+  };
+
+  // Merge on-demand archive years into a derived snapshot for Account Ledger only (zero double-counting)
+  const effectiveSnapshot = useMemo<BillingWorkspaceSnapshot | null>(() => {
+    if (!snapshot) return null;
+    if (includedArchiveYears.length === 0) return snapshot;
+    const loadedArchiveRows: ArchivedBillRecord[] = [];
+    for (const yr of includedArchiveYears) {
+      const list = archiveRecordsByYear[yr];
+      if (list?.length) loadedArchiveRows.push(...list);
+    }
+    if (loadedArchiveRows.length === 0) return snapshot;
+    return {
+      ...snapshot,
+      migratedAll: mergeMigratedWithArchiveRecords(
+        snapshot.migratedAll || [],
+        loadedArchiveRows,
+        snapshot.accountEquivalenceMap
+      ),
+    };
+  }, [snapshot, includedArchiveYears, archiveRecordsByYear]);
 
   // Left accounts sidebar state
   const [accountSearch, setAccountSearch] = useState(initialAccountNo || '');
@@ -300,9 +388,10 @@ export function ReportsView({
     return map;
   }, [snapshot]);
 
-  // Build consolidated master account directory from LUT_Accnts + SOA + RFP_Request + Online_Payment + Migrated_Bills_2026
+  // Build consolidated master account directory from LUT_Accnts + SOA + RFP_Request + Online_Payment + Migrated/Archive
   const allAccounts = useMemo<AccountDirectoryItem[]>(() => {
-    if (!snapshot) return [];
+    if (!snapshot || !effectiveSnapshot) return [];
+    const activeSnap = effectiveSnapshot;
 
     interface Accumulator {
       accountKey: string;
@@ -440,8 +529,8 @@ export function ReportsView({
       if (op.year) acc.years.add(op.year);
     }
 
-    // 5. Enrich from Migrated_Bills_2026
-    for (const mig of snapshot.migratedAll || []) {
+    // 5. Enrich from Migrated_Bills_2026 + any enabled on-demand Archive_YYYY tabs
+    for (const mig of activeSnap.migratedAll || []) {
       const acc = ensureAccount(mig.accountNo, {
         developer: mig.developer,
         biller: mig.biller,
@@ -500,7 +589,7 @@ export function ReportsView({
       if (billA !== billB) return billA.localeCompare(billB);
       return a.accountNo.localeCompare(b.accountNo, undefined, { numeric: true });
     });
-  }, [snapshot]);
+  }, [effectiveSnapshot, snapshot]);
 
   const accountsWithHistoryCount = useMemo(
     () => allAccounts.filter((a) => a.historyCount > 0).length,
@@ -555,17 +644,17 @@ export function ReportsView({
     searchInputRef.current?.focus();
   };
 
-  // Build full historical ledger for the selected account
+  // Build full historical ledger for the selected account (includes any toggled Archive_YYYY years)
   const fullAccountLedger = useMemo<AccountLedgerRow[]>(() => {
-    if (!snapshot || !selectedAccount) return [];
+    if (!effectiveSnapshot || !selectedAccount) return [];
     return buildAccountHistoricalLedger(
       selectedAccount.accountNo,
-      snapshot,
+      effectiveSnapshot,
       undefined,
       preindexedCvOrByRfp,
       { includeCancelled }
     );
-  }, [snapshot, selectedAccount, preindexedCvOrByRfp, includeCancelled]);
+  }, [effectiveSnapshot, selectedAccount, preindexedCvOrByRfp, includeCancelled]);
 
   // Determine available year pills for the selected account
   const accountYears = useMemo(() => {
@@ -892,7 +981,13 @@ export function ReportsView({
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
             <span>Reports</span>
             <span aria-hidden="true">·</span>
-            <span>{resolvedReport === 'cv_report' ? 'CV Report' : 'Account Historical Ledger'}</span>
+            <span>
+              {resolvedReport === 'historical_archive'
+                ? 'Historical Archive'
+                : resolvedReport === 'cv_report'
+                ? 'CV Report'
+                : 'Account Historical Ledger'}
+            </span>
             <span aria-hidden="true">·</span>
             <span className="tabular-nums">{allAccounts.length} registered accounts</span>
             {snapshot?.loadedAt && (
@@ -944,6 +1039,22 @@ export function ReportsView({
               >
                 <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-700" />
                 CV Report
+              </button>
+            )}
+            {canViewHistoricalArchive && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={resolvedReport === 'historical_archive'}
+                onClick={() => handleSelectReportTab('historical_archive')}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  resolvedReport === 'historical_archive'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Archive className="h-3.5 w-3.5 text-amber-700" />
+                Historical Archive
               </button>
             )}
           </div>
@@ -998,9 +1109,24 @@ export function ReportsView({
         </div>
       )}
 
-      {/* ==================== CV REPORT VIEW ==================== */}
-      {resolvedReport === 'cv_report' ? (
-        <CvReportPanel snapshot={snapshot} isLoading={isLoading} />
+      {/* ==================== HISTORICAL ARCHIVE / CV REPORT / ACCOUNT LEDGER ==================== */}
+      {resolvedReport === 'historical_archive' ? (
+        <HistoricalArchiveView
+          dbConfig={dbConfig}
+          snapshot={snapshot}
+          onOpenAccountLedger={
+            canViewAccountLedger
+              ? (accountNo) => {
+                  setSelectedAccountKey(normalizeAccountKey(accountNo));
+                  setAccountSearch(accountNo);
+                  setSelectedYear('ALL');
+                  handleSelectReportTab('account_ledger');
+                }
+              : undefined
+          }
+        />
+      ) : resolvedReport === 'cv_report' ? (
+        <CvReportPanel snapshot={snapshot} dbConfig={dbConfig} isLoading={isLoading} />
       ) : (
       /* ==================== 2-PANE WORKSPACE: SMALL LEFT ACCOUNTS PANEL + RIGHT LEDGER REPORT ==================== */
       <div className="flex flex-col gap-5 lg:flex-row lg:items-start">
@@ -1213,6 +1339,39 @@ export function ReportsView({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600">
+                  {archiveManifestEntries.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500">
+                        <Archive className="h-3 w-3 text-blue-700" />
+                        Archive:
+                      </span>
+                      {archiveManifestEntries.map((entry) => {
+                        const active = includedArchiveYears.includes(entry.year);
+                        return (
+                          <button
+                            key={entry.year}
+                            type="button"
+                            onClick={() => void handleToggleLedgerArchiveYear(entry.year)}
+                            className={`rounded border px-2 py-0.5 font-mono text-[11px] font-medium transition-colors whitespace-nowrap ${
+                              active
+                                ? 'border-blue-700 bg-blue-700 text-white'
+                                : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50'
+                            }`}
+                            title={
+                              active
+                                ? `Hide Archive_${entry.year} from Account Ledger`
+                                : `Load Archive_${entry.year} on demand (${entry.rowCount.toLocaleString()} rows)`
+                            }
+                          >
+                            {active ? `✓ ${entry.year}` : `+ ${entry.year}`}
+                          </button>
+                        );
+                      })}
+                      {isLoadingArchiveYears && (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-700" />
+                      )}
+                    </div>
+                  )}
                   <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
                     <input
                       type="checkbox"
