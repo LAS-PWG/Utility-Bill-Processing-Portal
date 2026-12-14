@@ -2322,6 +2322,13 @@ function buildBillingSnapshotFromTabs(
         'Submitted Date',
         'Submitted',
       ]);
+      const explicitDateCreatedRaw = getCellByAliases(row, hIdx, [
+        'Date Created',
+        'Created At',
+        'Created Date',
+        'Date Encoded',
+        'Encoded Date',
+      ]);
       const link = getCellByAliases(row, hIdx, ['Link', 'Drive Folder Link'], true) || pos(row, 5);
       const developer = getCellByAliases(row, hIdx, ['Developer']) || pos(row, 6);
       const fromRaw = getCellByAliases(row, hIdx, ['From', 'Cycle From']) || pos(row, 7);
@@ -2455,6 +2462,22 @@ function buildBillingSnapshotFromTabs(
           reqMatch?.dateSubmitted ||
           migSubmittedIso ||
           '';
+      const idDateMatch = /(?:^|[-_])(20\d{2})(\d{2})(\d{2})(?:[-_]|$)/.exec((soaId || '').trim());
+      const idExtractedIso =
+        idDateMatch &&
+        Number(idDateMatch[2]) >= 1 &&
+        Number(idDateMatch[2]) <= 12 &&
+        Number(idDateMatch[3]) >= 1 &&
+        Number(idDateMatch[3]) <= 31
+          ? `${idDateMatch[1]}-${idDateMatch[2]}-${idDateMatch[3]}`
+          : '';
+      const resolvedDateCreated =
+        (!isNotOnBillOrBlank(explicitDateCreatedRaw)
+          ? parseSheetDateToIso(explicitDateCreatedRaw) || explicitDateCreatedRaw
+          : '') ||
+        parseSheetDateToIso(resolvedDateSubmitted) ||
+        resolvedDateSubmitted ||
+        idExtractedIso;
 
       const record: SoaRecord = {
         rowIndex: row.rowIndex,
@@ -2466,6 +2489,7 @@ function buildBillingSnapshotFromTabs(
         payee: resolvedPayee,
         site: resolvedSite,
         dateSubmitted: resolvedDateSubmitted,
+        dateCreated: resolvedDateCreated,
         link,
         developer: resolvedDeveloper,
         from: parseSheetDateToIso(fromRaw) || fromRaw,
@@ -2739,6 +2763,9 @@ function buildBillingSnapshotFromTabs(
     }
     if (!soa.dateSubmitted && fpMeta?.dateSubmitted) {
       soa.dateSubmitted = fpMeta.dateSubmitted;
+    }
+    if (!soa.dateCreated && soa.dateSubmitted) {
+      soa.dateCreated = parseSheetDateToIso(soa.dateSubmitted) || soa.dateSubmitted;
     }
     if (!soa.recommendedPayType && soa.payee) {
       soa.recommendedPayType = lookupRecommendedPayMethod(soa.payee, recommendedPayMethodMap);
@@ -3086,6 +3113,20 @@ function buildSoaRecordPayload(
     { aliases: ['Amount Before Due'], value: formatOptionalNumericForSheet(form.amountBeforeDue) },
     { aliases: ['Total Due', 'Total Amount'], value: formatOptionalNumericForSheet(form.totalDue) },
   ];
+
+  const liveHasDateCreated = Boolean(
+    liveHeaders &&
+      liveHeaders.some((h) => {
+        const n = normalizeHeader(h);
+        return n === 'datecreated' || n === 'createdat' || n === 'createddate' || n === 'dateencoded';
+      })
+  );
+  if (liveHasDateCreated) {
+    specs.push({
+      aliases: ['Date Created', 'Created At', 'Created Date', 'Date Encoded'],
+      value: formatIsoDateForSheet(todayIsoDate()),
+    });
+  }
 
   return mapCanonicalFieldsToLiveHeaders(
     liveHeaders && liveHeaders.length > 0 ? liveHeaders : Array.from(SOA_SHEET_HEADERS),
@@ -3520,6 +3561,8 @@ export function patchSnapshotAfterAppendSoa(
     payee: form.payee.trim(),
     site: form.site.trim(),
     dateSubmitted: parseSheetDateToIso(form.dateSubmitted) || form.dateSubmitted.trim(),
+    dateCreated:
+      parseSheetDateToIso(form.dateSubmitted) || form.dateSubmitted.trim() || todayIsoDate(),
     link: form.link.trim(),
     developer: form.developer.trim(),
     from: form.from.trim(),
@@ -3638,6 +3681,10 @@ export function patchSnapshotAfterUpdateSoa(
       payee,
       site: form.site.trim(),
       dateSubmitted: parseSheetDateToIso(form.dateSubmitted) || form.dateSubmitted.trim(),
+      dateCreated:
+        rec.dateCreated ||
+        parseSheetDateToIso(form.dateSubmitted) ||
+        form.dateSubmitted.trim(),
       link: form.link.trim(),
       developer: form.developer.trim(),
       from: form.from.trim(),
@@ -6199,58 +6246,76 @@ export async function createMasterAccount(
   }
   const effectiveDate = input.date || new Date().toISOString().slice(0, 10);
   const accRef = `${input.accountNo.trim()}_${input.site.trim()}_${input.biller.trim()}`;
+  const accountAuditBase = {
+    actorUsername: input.actorUsername,
+    actorRole: input.actorRole || '',
+    moduleSource: 'Account Management',
+    recordKey: input.accntId.trim(),
+  };
   const operations: Array<Record<string, unknown>> = [
     {
-      type: 'append',
+      op: 'batchAppend',
       sheetName: OPERATIONAL_BILLING_TABS.LUT_ACCNTS,
-      record: {
-        Date: effectiveDate,
-        AccntID: input.accntId.trim(),
-        Type: (input.type || 'POWER').trim().toUpperCase(),
-        Group: input.group.trim(),
-        Area: input.area.trim(),
-        Site: input.site.trim(),
-        'SME Type': (input.smeType || '').trim(),
-        Biller: input.biller.trim(),
-        Modifier: input.modifier.trim(),
-        AccountRef: accRef,
-        AccountNo: input.accountNo.trim(),
-        AccountNoAlt: input.accountNoAlt.trim(),
-        Status: (input.status || 'ACTIVE').trim().toUpperCase(),
-        User: input.actorUsername,
-      },
-      summary: `Created account ${input.accntId} (${input.accountNo})`,
-      recordKey: input.accntId.trim(),
+      records: [
+        {
+          Date: effectiveDate,
+          AccntID: input.accntId.trim(),
+          Type: (input.type || 'POWER').trim().toUpperCase(),
+          Group: input.group.trim(),
+          Area: input.area.trim(),
+          Site: input.site.trim(),
+          'SME Type': (input.smeType || '').trim(),
+          Biller: input.biller.trim(),
+          Modifier: input.modifier.trim(),
+          AccountRef: accRef,
+          AccountNo: input.accountNo.trim(),
+          AccountNoAlt: input.accountNoAlt.trim(),
+          Status: (input.status || 'ACTIVE').trim().toUpperCase(),
+          User: input.actorUsername,
+        },
+      ],
+      auditMeta: buildAuditMeta({
+        ...accountAuditBase,
+        summary: `Created account ${input.accntId} (${input.accountNo})`,
+      }),
     },
     {
-      type: 'append',
+      op: 'batchAppend',
       sheetName: OPERATIONAL_BILLING_TABS.LUT_ACCNT_STATUS,
-      record: {
-        Date: effectiveDate,
-        AccountNo: input.accountNo.trim(),
-        Status: (input.status || 'ACTIVE').trim().toUpperCase(),
-        AccntID: input.accntId.trim(),
-        Remarks: (input.remarks || 'Initial account registration').trim(),
-        User: input.actorUsername,
-      },
-      summary: `Initial status ${input.status || 'ACTIVE'} for ${input.accntId}`,
-      recordKey: input.accntId.trim(),
+      records: [
+        {
+          Date: effectiveDate,
+          AccountNo: input.accountNo.trim(),
+          Status: (input.status || 'ACTIVE').trim().toUpperCase(),
+          AccntID: input.accntId.trim(),
+          Remarks: (input.remarks || 'Initial account registration').trim(),
+          User: input.actorUsername,
+        },
+      ],
+      auditMeta: buildAuditMeta({
+        ...accountAuditBase,
+        summary: `Initial status ${input.status || 'ACTIVE'} for ${input.accntId}`,
+      }),
     },
   ];
   const initialLocation = (input.location || '').trim();
   if (input.usedFor.trim() || initialLocation) {
     operations.push({
-      type: 'append',
+      op: 'batchAppend',
       sheetName: OPERATIONAL_BILLING_TABS.LUT_ACCNT_USAGE,
-      record: {
-        Date: effectiveDate,
-        'Account ID': input.accntId.trim(),
-        AccountNo: input.accountNo.trim(),
-        'Used For': input.usedFor.trim(),
-        Location: initialLocation,
-      },
-      summary: `Initial usage/location for ${input.accntId}: ${input.usedFor.trim()}${initialLocation ? ` (${initialLocation})` : ''}`,
-      recordKey: input.accntId.trim(),
+      records: [
+        {
+          Date: effectiveDate,
+          'Account ID': input.accntId.trim(),
+          AccountNo: input.accountNo.trim(),
+          'Used For': input.usedFor.trim(),
+          Location: initialLocation,
+        },
+      ],
+      auditMeta: buildAuditMeta({
+        ...accountAuditBase,
+        summary: `Initial usage/location for ${input.accntId}: ${input.usedFor.trim()}${initialLocation ? ` (${initialLocation})` : ''}`,
+      }),
     });
   }
 
@@ -6259,9 +6324,8 @@ export async function createMasterAccount(
     spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
     operations,
     auditMeta: buildAuditMeta({
-      actorUsername: input.actorUsername,
-      actorRole: input.actorRole || '',
-      moduleSource: 'Account Management',
+      ...accountAuditBase,
+      summary: `Created account ${input.accntId} (${input.accountNo})`,
     }),
   });
   invalidateBillingSnapshotCache();
@@ -6845,10 +6909,10 @@ export async function addSoasToExistingRfp(
 
   const operations: Array<Record<string, unknown>> = [
     {
-      op: 'append',
+      op: 'batchAppend',
       sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
       records: newRecords,
-      defaultHeaders: Array.from(DEFAULT_RFP_HEADERS),
+      headers: rfpHeaders,
       auditMeta,
     },
   ];
@@ -6857,6 +6921,7 @@ export async function addSoasToExistingRfp(
       op: 'batchUpdate',
       sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
       updates: opUpdates,
+      headers: opHeaders,
       auditMeta,
     });
   }

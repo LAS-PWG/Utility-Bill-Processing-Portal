@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRightLeft,
+  Calendar,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -70,7 +71,7 @@ import {
   todayIsoDate,
 } from '../services/billingService';
 import { DatabaseConfig } from '../services/sheetsDatabase';
-import { formatDisplayDate } from '../utils/billingUi';
+import { formatDisplayDate, matchesIsoDateRange } from '../utils/billingUi';
 import { NumericDateInput } from './NumericDateInput';
 import { OnlineReplenishmentPanel } from './OnlineReplenishmentPanel';
 import {
@@ -386,6 +387,8 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   // --- TAB 2: RFP & CV RELEASING STATE ---
   const [stageFilter, setStageFilter] = useState<StageFilter>('ALL');
   const [rfpSearch, setRfpSearch] = useState('');
+  const [rfpDateFrom, setRfpDateFrom] = useState('');
+  const [rfpDateTo, setRfpDateTo] = useState('');
   const [expandedGroupKeys, setExpandedGroupKeys] = useState<Record<string, boolean>>({});
   const [printableGroup, setPrintableGroup] = useState<RfpBatchGroup | null>(null);
   const [printableIsDraft, setPrintableIsDraft] = useState(false);
@@ -480,6 +483,8 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
 
   // --- TAB 4: CANCELLED RFPs HISTORICAL REGISTER & POPUP MODAL STATE ---
   const [cancelledSearch, setCancelledSearch] = useState('');
+  const [cancelledDateFrom, setCancelledDateFrom] = useState('');
+  const [cancelledDateTo, setCancelledDateTo] = useState('');
   const [cancelledDetailGroup, setCancelledDetailGroup] = useState<RfpBatchGroup | null>(null);
   const [cancelModalGroup, setCancelModalGroup] = useState<RfpBatchGroup | null>(null);
   const [cancelReasonInput, setCancelReasonInput] = useState('');
@@ -1748,6 +1753,9 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
       ) {
         return false;
       }
+      if ((rfpDateFrom || rfpDateTo) && !matchesIsoDateRange(g.rfpDate, rfpDateFrom, rfpDateTo)) {
+        return false;
+      }
       if (!q) return true;
       return (
         g.rfpNo.toLowerCase().includes(q) ||
@@ -1755,6 +1763,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         g.billerSummary.toLowerCase().includes(q) ||
         g.cvNumber.toLowerCase().includes(q) ||
         g.expectedEbanking.toLowerCase().includes(q) ||
+        g.rfpDate.toLowerCase().includes(q) ||
         g.rows.some(
           (r) =>
             r.accountNo.toLowerCase().includes(q) ||
@@ -1763,12 +1772,18 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         )
       );
     });
-  }, [activeRfpGroups, stageFilter, rfpSearch]);
+  }, [activeRfpGroups, stageFilter, rfpSearch, rfpDateFrom, rfpDateTo]);
 
   // Filtered Cancelled RFP Groups (Tab 4 Historical Archive)
   const filteredCancelledRfpGroups = useMemo(() => {
     const q = cancelledSearch.trim().toLowerCase();
     return cancelledRfpGroups.filter((g) => {
+      if (
+        (cancelledDateFrom || cancelledDateTo) &&
+        !matchesIsoDateRange(g.rfpDate, cancelledDateFrom, cancelledDateTo)
+      ) {
+        return false;
+      }
       if (!q) return true;
       return (
         g.rfpNo.toLowerCase().includes(q) ||
@@ -1777,6 +1792,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         g.cvNumber.toLowerCase().includes(q) ||
         g.expectedEbanking.toLowerCase().includes(q) ||
         g.cancelReason.toLowerCase().includes(q) ||
+        g.rfpDate.toLowerCase().includes(q) ||
         g.rows.some(
           (r) =>
             r.accountNo.toLowerCase().includes(q) ||
@@ -1786,7 +1802,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         )
       );
     });
-  }, [cancelledRfpGroups, cancelledSearch]);
+  }, [cancelledRfpGroups, cancelledSearch, cancelledDateFrom, cancelledDateTo]);
 
   // Filtered OR Register (Tab 3)
   const filteredOrRecords = useMemo(() => {
@@ -3753,15 +3769,76 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
               ))}
             </div>
 
-            <div className="relative w-full sm:w-64">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={rfpSearch}
-                onChange={(e) => setRfpSearch(e.target.value)}
-                placeholder="Search RFP No, CV No, Account, Biller..."
-                className="w-full pl-8 pr-3 py-1.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-600"
-              />
+            <div className="flex flex-wrap items-center gap-2">
+              <div
+                className="inline-flex flex-wrap items-center gap-1.5 rounded-md border border-slate-300 bg-slate-50/70 px-2 py-1 text-xs text-slate-700"
+                title="Filter RFPs by RFP Date Created"
+              >
+                <Calendar className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                <span className="text-[11px] font-medium text-slate-600 whitespace-nowrap">
+                  Date Created
+                </span>
+                <input
+                  type="date"
+                  aria-label="RFP Date Created from"
+                  value={rfpDateFrom}
+                  onChange={(e) => setRfpDateFrom(e.target.value)}
+                  className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] text-slate-800 focus:border-blue-600 focus:outline-none"
+                />
+                <span className="text-slate-400 text-[11px]">–</span>
+                <input
+                  type="date"
+                  aria-label="RFP Date Created to"
+                  value={rfpDateTo}
+                  onChange={(e) => setRfpDateTo(e.target.value)}
+                  className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] text-slate-800 focus:border-blue-600 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const today = todayIsoDate();
+                    if (rfpDateFrom === today && rfpDateTo === today) {
+                      setRfpDateFrom('');
+                      setRfpDateTo('');
+                    } else {
+                      setRfpDateFrom(today);
+                      setRfpDateTo(today);
+                    }
+                  }}
+                  className={`rounded px-1.5 py-0.5 text-[10.5px] font-semibold transition-colors whitespace-nowrap ${
+                    rfpDateFrom === todayIsoDate() && rfpDateTo === todayIsoDate()
+                      ? 'bg-blue-700 text-white'
+                      : 'bg-white border border-slate-300 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  Today
+                </button>
+                {(rfpDateFrom || rfpDateTo) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRfpDateFrom('');
+                      setRfpDateTo('');
+                    }}
+                    aria-label="Clear RFP Date Created filter"
+                    title="Clear RFP Date Created filter"
+                    className="rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+
+              <div className="relative w-full sm:w-64">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={rfpSearch}
+                  onChange={(e) => setRfpSearch(e.target.value)}
+                  placeholder="Search RFP No, CV No, Account, Biller..."
+                  className="w-full pl-8 pr-3 py-1.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-600"
+                />
+              </div>
             </div>
           </div>
 
@@ -4144,6 +4221,65 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <div
+                className="inline-flex flex-wrap items-center gap-1.5 rounded-md border border-slate-300 bg-slate-50/70 px-2 py-1 text-xs text-slate-700"
+                title="Filter Cancelled RFPs by RFP Date Created"
+              >
+                <Calendar className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                <span className="text-[11px] font-medium text-slate-600 whitespace-nowrap">
+                  Date Created
+                </span>
+                <input
+                  type="date"
+                  aria-label="Cancelled RFP Date Created from"
+                  value={cancelledDateFrom}
+                  onChange={(e) => setCancelledDateFrom(e.target.value)}
+                  className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] text-slate-800 focus:border-blue-600 focus:outline-none"
+                />
+                <span className="text-slate-400 text-[11px]">–</span>
+                <input
+                  type="date"
+                  aria-label="Cancelled RFP Date Created to"
+                  value={cancelledDateTo}
+                  onChange={(e) => setCancelledDateTo(e.target.value)}
+                  className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] text-slate-800 focus:border-blue-600 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const today = todayIsoDate();
+                    if (cancelledDateFrom === today && cancelledDateTo === today) {
+                      setCancelledDateFrom('');
+                      setCancelledDateTo('');
+                    } else {
+                      setCancelledDateFrom(today);
+                      setCancelledDateTo(today);
+                    }
+                  }}
+                  className={`rounded px-1.5 py-0.5 text-[10.5px] font-semibold transition-colors whitespace-nowrap ${
+                    cancelledDateFrom === todayIsoDate() && cancelledDateTo === todayIsoDate()
+                      ? 'bg-blue-700 text-white'
+                      : 'bg-white border border-slate-300 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  Today
+                </button>
+                {(cancelledDateFrom || cancelledDateTo) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCancelledDateFrom('');
+                      setCancelledDateTo('');
+                    }}
+                    aria-label="Clear Cancelled RFP Date Created filter"
+                    title="Clear Cancelled RFP Date Created filter"
+                    className="rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+
               <div className="relative w-64">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input

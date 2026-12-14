@@ -848,28 +848,43 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
   useEffect(() => {
     if (!printJob) return;
     let cleaned = false;
+    let fallbackTimer = 0;
     const reset = () => {
       if (cleaned) return;
       cleaned = true;
+      if (fallbackTimer) window.clearTimeout(fallbackTimer);
       setPrintJob(null);
     };
     window.addEventListener('afterprint', reset);
+    const mediaQuery =
+      typeof window.matchMedia === 'function' ? window.matchMedia('print') : null;
+    const onMediaChange = (e: MediaQueryListEvent) => {
+      if (!e.matches) reset();
+    };
+    mediaQuery?.addEventListener?.('change', onMediaChange);
+
     let raf1 = 0;
     let raf2 = 0;
     const timer = window.setTimeout(() => {
       raf1 = window.requestAnimationFrame(() => {
         raf2 = window.requestAnimationFrame(() => {
           window.print();
-          // Fallback cleanup in environments where afterprint does not fire reliably
-          window.setTimeout(reset, 500);
+          // Only trigger fallback reset if the browser is no longer in print mode (protects non-blocking print previews)
+          fallbackTimer = window.setTimeout(() => {
+            if (!mediaQuery?.matches) {
+              reset();
+            }
+          }, 1200);
         });
       });
-    }, 100);
+    }, 120);
     return () => {
       window.clearTimeout(timer);
+      if (fallbackTimer) window.clearTimeout(fallbackTimer);
       if (raf1) window.cancelAnimationFrame(raf1);
       if (raf2) window.cancelAnimationFrame(raf2);
       window.removeEventListener('afterprint', reset);
+      mediaQuery?.removeEventListener?.('change', onMediaChange);
     };
   }, [printJob]);
 
@@ -3245,10 +3260,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                       : [];
 
                   return (
-                    <div
-                      key={`page-${page.pageNo}-${bill.billId}`}
-                      className="w-full max-w-[8.5in] space-y-4"
-                    >
+                    <React.Fragment key={`page-${page.pageNo}-${bill.billId}`}>
                       {pageImageList.length > 0 ? (
                         pageImageList.map((imgSrc, imgIdx) => (
                           <div
@@ -3355,7 +3367,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                           </section>
                         </div>
                       )}
-                    </div>
+                    </React.Fragment>
                   );
                 }
 

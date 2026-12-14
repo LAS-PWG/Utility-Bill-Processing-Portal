@@ -41,6 +41,30 @@ These non-primary-flow migration and cutover tools are intentionally kept for no
 
 ---
 
+## v1.18.2 — 2026-12-14
+
+### Fixed — `Unsupported opsMultiWrite operation type: append` in Edit RFP → Add SOA & Master Account Creation
+- **Edit RFP → Add SOA (`src/services/billingService.ts` — `addSoasToExistingRfp`):**
+  - Changed the `opsMultiWrite` operation from `op: 'append'` (`defaultHeaders`) to the supported `op: 'batchAppend'` (`headers: rfpHeaders`) and passed `headers: opHeaders` on linked `Online_Payment` updates, resolving the `Unsupported opsMultiWrite operation type: append` error immediately without needing a `Code.gs` republish.
+- **Account Management — Create Account (`src/services/billingService.ts` — `createMasterAccount`):**
+  - Audited all remaining `opsMultiWrite` callers and fixed the same payload mismatch in `createMasterAccount` (`type: 'append'` + `record` → `op: 'batchAppend'` + `records: [...]` with `auditMeta`).
+
+---
+
+## v1.18.1 — 2026-12-14
+
+### Added & Fixed — Date Created Filter in SOA & RFP Lists + Print Window Hardening
+- **Date Created Filter in SOA List (`src/components/SoaDirectoryView.tsx`, `src/services/billingService.ts`, `src/types/billing.ts`, `src/utils/billingUi.ts`):**
+  - Added a **Date Created** range filter (`From` – `To` + 1-click **Today** toggle & clear button, wired into **Reset**) to the SOA Directory filter bar.
+  - Added `dateCreated` resolution on `SoaRecord` (reads optional `Date Created` / `Created At` column if present, falling back to normalized `Date Submitted` or `YYYYMMDD` from `SOA ID`, and auto-populates `Date Created` on new SOA writes whenever the live sheet includes that header).
+- **Date Created Filter in RFP Lists (`src/components/RfpDisbursementWorkbench.tsx`):**
+  - Added a matching **Date Created** range filter (`From` – `To` + 1-click **Today** toggle & clear button, filtering by `RFP Date`) to both **Active RFPs (CV & Releases)** and **Cancelled RFPs**, and included `rfpDate` in keyword search.
+- **Print Window Hardening (`src/components/RfpPrintableModal.tsx`, `src/index.css`):**
+  - Flattened multi-page attached SOA bill wrappers (`React.Fragment`) and zeroed `.rfp-print-root > *` print margins so consecutive bill scans break cleanly onto individual Letter Portrait pages with no misfired `:last-child` page breaks.
+  - Added `matchMedia('print')` protection alongside `afterprint` so selective print jobs do not reset prematurely while a non-blocking print preview is still open, and added `.bg-neutral-700` to `@media print` white-paper contrast rules for Non-Bill SOA table headers.
+
+---
+
 ## v1.18.0 — 2026-12-14
 
 ### Improved & Cleaned Up — Fast Archive_2026 Sync, `Migrated_Bills_2026` Session Cache, Dependency Cleanup & Redundancy Audit (`Code.gs v2.12.1`)

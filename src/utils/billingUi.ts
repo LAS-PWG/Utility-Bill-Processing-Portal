@@ -155,6 +155,29 @@ export function isUrgentDueDate(dueDateRaw: string | undefined): boolean {
   return getDueDateUrgency(dueDateRaw) !== null;
 }
 
+export function getTodayIsoDate(): string {
+  return getLocalTodayIso();
+}
+
+/**
+ * Checks whether a raw/ISO date falls within an inclusive [fromIso, toIso] range (YYYY-MM-DD).
+ * When both bounds are empty, returns true.
+ */
+export function matchesIsoDateRange(
+  rawDate: string | undefined,
+  fromIso: string,
+  toIso: string
+): boolean {
+  const from = fromIso.trim();
+  const to = toIso.trim();
+  if (!from && !to) return true;
+  const iso = parseDateInputToIso(rawDate);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return false;
+  if (from && iso < from) return false;
+  if (to && iso > to) return false;
+  return true;
+}
+
 export const DEVELOPER_DISPLAY_NAME_MAP: Record<string, string> = {
   TNADC: 'The New Apec Development Corporation',
   'THE NEW APEC DEVELOPMENT CORP': 'The New Apec Development Corporation',

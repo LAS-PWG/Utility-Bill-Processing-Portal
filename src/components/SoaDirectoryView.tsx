@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Ban,
   Calculator,
+  Calendar,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -47,7 +48,9 @@ import {
   exportRowsToCsv,
   formatDisplayDate,
   getDueDateUrgency,
+  getTodayIsoDate,
   isUrgentDueDate,
+  matchesIsoDateRange,
 } from '../utils/billingUi';
 import { NumericDateInput } from './NumericDateInput';
 import { ScannedBillViewer } from './ScannedBillViewer';
@@ -185,6 +188,8 @@ export function SoaDirectoryView({
   const [typeFilter, setTypeFilter] = useState('');
   const [payMethodFilter, setPayMethodFilter] = useState('');
   const [developerFilter, setDeveloperFilter] = useState('');
+  const [dateCreatedFrom, setDateCreatedFrom] = useState('');
+  const [dateCreatedTo, setDateCreatedTo] = useState('');
 
   // View / Edit Modal state
   const [selectedRecord, setSelectedRecord] = useState<SoaRecord | null>(null);
@@ -320,7 +325,9 @@ export function SoaDirectoryView({
       monthFilter ||
       typeFilter ||
       payMethodFilter ||
-      developerFilter
+      developerFilter ||
+      dateCreatedFrom ||
+      dateCreatedTo
   );
 
   const resetFilters = () => {
@@ -332,6 +339,8 @@ export function SoaDirectoryView({
     setTypeFilter('');
     setPayMethodFilter('');
     setDeveloperFilter('');
+    setDateCreatedFrom('');
+    setDateCreatedTo('');
   };
 
   const filteredRecords = useMemo(() => {
@@ -391,6 +400,12 @@ export function SoaDirectoryView({
       if (developerFilter && r.developer.toLowerCase() !== developerFilter.toLowerCase()) {
         return false;
       }
+      if (
+        (dateCreatedFrom || dateCreatedTo) &&
+        !matchesIsoDateRange(r.dateCreated || r.dateSubmitted, dateCreatedFrom, dateCreatedTo)
+      ) {
+        return false;
+      }
 
       if (!q) return true;
       return (
@@ -404,6 +419,7 @@ export function SoaDirectoryView({
         r.type.toLowerCase().includes(q) ||
         r.recommendedPayType.toLowerCase().includes(q) ||
         r.dateSubmitted.toLowerCase().includes(q) ||
+        (r.dateCreated || '').toLowerCase().includes(q) ||
         r.dueDate.toLowerCase().includes(q) ||
         (r.matchedRfpRef || '').toLowerCase().includes(q) ||
         (r.matchedCvNo || '').toLowerCase().includes(q) ||
@@ -431,6 +447,8 @@ export function SoaDirectoryView({
     typeFilter,
     payMethodFilter,
     developerFilter,
+    dateCreatedFrom,
+    dateCreatedTo,
   ]);
 
   const filteredTotalAmount = useMemo(() => {
@@ -995,6 +1013,65 @@ export function SoaDirectoryView({
                 </option>
               ))}
             </select>
+
+            <div
+              className="inline-flex flex-wrap items-center gap-1.5 rounded-md border border-slate-300 bg-slate-50/70 px-2 py-1 text-xs text-slate-700"
+              title="Filter SOAs by Date Created / Submitted"
+            >
+              <Calendar className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+              <span className="text-[11px] font-medium text-slate-600 whitespace-nowrap">
+                Date Created
+              </span>
+              <input
+                type="date"
+                aria-label="Date Created from"
+                value={dateCreatedFrom}
+                onChange={(e) => setDateCreatedFrom(e.target.value)}
+                className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] text-slate-800 focus:border-blue-700 focus:outline-none"
+              />
+              <span className="text-slate-400 text-[11px]">–</span>
+              <input
+                type="date"
+                aria-label="Date Created to"
+                value={dateCreatedTo}
+                onChange={(e) => setDateCreatedTo(e.target.value)}
+                className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] text-slate-800 focus:border-blue-700 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const today = getTodayIsoDate();
+                  if (dateCreatedFrom === today && dateCreatedTo === today) {
+                    setDateCreatedFrom('');
+                    setDateCreatedTo('');
+                  } else {
+                    setDateCreatedFrom(today);
+                    setDateCreatedTo(today);
+                  }
+                }}
+                className={`rounded px-1.5 py-0.5 text-[10.5px] font-semibold transition-colors whitespace-nowrap ${
+                  dateCreatedFrom === getTodayIsoDate() && dateCreatedTo === getTodayIsoDate()
+                    ? 'bg-blue-700 text-white'
+                    : 'bg-white border border-slate-300 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                Today
+              </button>
+              {(dateCreatedFrom || dateCreatedTo) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDateCreatedFrom('');
+                    setDateCreatedTo('');
+                  }}
+                  aria-label="Clear Date Created filter"
+                  title="Clear Date Created filter"
+                  className="rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </div>
 
             {hasActiveFilters && (
               <button

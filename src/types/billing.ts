@@ -255,6 +255,7 @@ export interface SoaRecord {
   payee: string;
   site: string;
   dateSubmitted: string;
+  dateCreated: string;
   link: string;
   developer: string;
   from: string; // normalized YYYY-MM-DD if parseable, else raw
