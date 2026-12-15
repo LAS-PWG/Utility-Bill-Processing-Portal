@@ -14,6 +14,7 @@ import { DatabaseConfig } from '../services/sheetsDatabase';
 import { VISUAL_THEMES, VisualThemeId } from '../themes/themeRegistry';
 import { PASSWORD_POLICY_MODE, hashPassword, validatePasswordStrength, verifyPassword } from '../utils/crypto';
 import { PortalLogo } from './PortalLogo';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface LoginViewProps {
   dbConfig: DatabaseConfig;
@@ -235,6 +236,7 @@ export function LoginView({
     <div className="flex min-h-screen flex-col justify-between bg-slate-50">
       {/* Minimal top utility bar */}
       <header className="flex items-center justify-end gap-2 px-6 pt-5 sm:px-8">
+        <PWAInstallButton />
         {onToggleVisualTheme && (
           <button
             type="button"

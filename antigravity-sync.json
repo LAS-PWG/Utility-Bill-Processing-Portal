@@ -1,12 +1,18 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.18.4",
+  "version": "1.19.0",
   "syncedFrom": "AI Studio",
-  "lastUpdated": "2026-12-14",
-  "status": "phase_3p_rfp_ledger_no_signatories_online_pay_date_added_sort_v1_18_4",
+  "lastUpdated": "2026-12-15",
+  "status": "phase_3q_installable_pwa_portal_logo_icons_v1_19_0",
   "branding": {
     "favicon": "public/favicon.svg",
+    "pwaIcons": [
+      "public/pwa-192x192.png",
+      "public/pwa-512x512.png",
+      "public/pwa-maskable-512x512.png",
+      "public/apple-touch-icon.png"
+    ],
     "logoComponent": "src/components/PortalLogo.tsx",
     "themeColor": "#0B1222"
   },

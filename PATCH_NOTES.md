@@ -41,6 +41,20 @@ These non-primary-flow migration and cutover tools are intentionally kept for no
 
 ---
 
+## v1.19.0 — 2026-12-15
+
+### Added — Installable Progressive Web App (PWA) with Matching Portal App Icons
+- **PWA Manifest & Service Worker (`vite.config.ts`, `src/main.tsx`, `index.html`, `tsconfig.json`):**
+  - Integrated `vite-plugin-pwa` with `registerType: 'autoUpdate'`, relative manifest URLs (`id: './'`, `start_url: './'`, `scope: './'`) compatible with both GitHub Pages subpaths and AI Studio preview, `display: 'standalone'`, `short_name: 'UtilityBills'`, Workbox static asset + Google Fonts caching, and `devOptions.enabled: true`.
+  - Added mobile & iOS Safari PWA meta tags (`theme-color: #0B1222`, `apple-mobile-web-app-capable`, `apple-mobile-web-app-title`, PNG `apple-touch-icon`).
+- **Matching Portal Logo App Icons (`public/`):**
+  - Rendered crisp PNG app icons directly from the exact portal SVG logo (`public/favicon.svg`): `pwa-192x192.png` (`any`), `pwa-512x512.png` (`any`), `pwa-maskable-512x512.png` (`maskable` with full-bleed `#0B1222` background and safe-zone padding), and `apple-touch-icon.png` (180×180 full-bleed PNG for iOS Safari).
+- **In-App Install Prompt & Offline Indicator (`src/hooks/usePWAInstall.ts`, `src/components/PWAInstallButton.tsx`, `TopBar.tsx`, `LoginView.tsx`):**
+  - Added an **Install App** button in the top navigation bar (desktop + mobile menu) and sign-in screen that triggers the native install dialog on Chromium/Edge/Android, displays guided Safari instructions on iOS/Mac or non-prompt browsers with the portal logo preview, and hides automatically when launched in standalone installed mode.
+  - Added a non-intrusive `OfflineIndicator` banner (`print:hidden`) when browser connectivity drops.
+
+---
+
 ## v1.18.4 — 2026-12-14
 
 ### Updated — Remove RFP Ledger Print Signatories & Add Date Added Sorting in Online Pay

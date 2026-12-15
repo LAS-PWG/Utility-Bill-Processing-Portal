@@ -21,6 +21,7 @@ import { VISUAL_THEMES, VisualThemeId } from '../themes/themeRegistry';
 import { PortalRoute } from '../types/navigation';
 import { PortalUser } from '../types/portal';
 import { PortalLogo } from './PortalLogo';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface TopBarProps {
   currentUser: PortalUser;
@@ -441,8 +442,12 @@ export function TopBar({
           )}
         </nav>
 
-        {/* Zone 3: Dedicated Appearance Selector + Compact Account Menu + Mobile Hamburger */}
+        {/* Zone 3: Install App + Dedicated Appearance Selector + Compact Account Menu + Mobile Hamburger */}
         <div className="flex items-center gap-2 shrink-0">
+          <div className="hidden sm:flex">
+            <PWAInstallButton compact />
+          </div>
+
           {/* Dedicated Appearance & Theme Selector */}
           <div className="relative">
             <button
@@ -763,6 +768,9 @@ export function TopBar({
               })}
             </div>
           )}
+          <div className="mt-3 border-t border-slate-100 pt-3">
+            <PWAInstallButton fullWidth onActionComplete={() => setOpenMenu(null)} />
+          </div>
         </nav>
       )}
     </header>
