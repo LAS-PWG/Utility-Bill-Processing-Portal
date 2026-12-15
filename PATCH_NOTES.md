@@ -41,6 +41,16 @@ These non-primary-flow migration and cutover tools are intentionally kept for no
 
 ---
 
+## v1.19.1 — 2026-12-15
+
+### Improved — Safe PWA Update Toast Prompt (Zero Silent Mid-Edit Reloads)
+- **Non-Intrusive Update Toast (`vite.config.ts`, `src/components/PWAInstallButton.tsx`, `src/main.tsx`):**
+  - Switched `vite-plugin-pwa` from `registerType: 'autoUpdate'` to `registerType: 'prompt'` so new GitHub Pages deployments never silently reload the browser while a user is encoding an SOA or creating an RFP.
+  - Added `PWAUpdatePrompt` (`print:hidden`, checks for updates every 15 minutes) showing a clean bottom-right **"New portal version ready · Refresh"** toast with dismiss (`×`) when an update is ready.
+  - Updated `OfflineIndicator` copy to clarify live Google Sheets data is required for reads and saves (no stale offline billing snapshot caching).
+
+---
+
 ## v1.19.0 — 2026-12-15
 
 ### Added — Installable Progressive Web App (PWA) with Matching Portal App Icons

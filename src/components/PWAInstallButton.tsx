@@ -1,5 +1,6 @@
-import { useState } from 'react';
-import { Download, Share, Smartphone, WifiOff, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Download, RefreshCw, Share, Smartphone, WifiOff, X } from 'lucide-react';
+import { registerSW } from 'virtual:pwa-register';
 import { useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall';
 import { PortalLogo } from './PortalLogo';
 
@@ -168,7 +169,85 @@ export function OfflineIndicator() {
       className="print:hidden fixed bottom-4 left-4 z-50 flex items-center gap-2 rounded-lg border border-amber-600/30 bg-amber-600 px-3 py-1.5 text-xs font-medium text-white shadow-lg"
     >
       <WifiOff className="h-3.5 w-3.5 shrink-0" />
-      <span>Offline — Cached view active. Reconnect to sync Google Sheets.</span>
+      <span>Offline — Reconnect to load and save live Google Sheets data.</span>
+    </div>
+  );
+}
+
+/**
+ * Non-intrusive PWA update toast (never silently reloads while editing SOAs/RFPs).
+ * Checks for new GitHub Pages deployments every 15 minutes and prompts the user to refresh when ready.
+ */
+export function PWAUpdatePrompt() {
+  const [updateAvailable, setUpdateAvailable] = useState(false);
+  const [isUpdating, setIsUpdating] = useState(false);
+  const updateFnRef = useRef<((reloadPage?: boolean) => Promise<void>) | null>(null);
+
+  useEffect(() => {
+    let intervalId: number | undefined;
+    const updateSW = registerSW({
+      immediate: true,
+      onNeedRefresh() {
+        setUpdateAvailable(true);
+      },
+      onRegisteredSW(_swUrl, registration) {
+        if (registration) {
+          intervalId = window.setInterval(() => {
+            void registration.update();
+          }, 15 * 60 * 1000);
+        }
+      },
+    });
+    updateFnRef.current = updateSW;
+    return () => {
+      if (intervalId !== undefined) window.clearInterval(intervalId);
+    };
+  }, []);
+
+  if (!updateAvailable) return null;
+
+  const handleRefreshNow = async () => {
+    setIsUpdating(true);
+    try {
+      await updateFnRef.current?.(true);
+    } catch {
+      window.location.reload();
+    }
+  };
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="print:hidden fixed bottom-4 right-4 z-50 flex max-w-sm items-center gap-3 rounded-xl border border-slate-700/40 bg-slate-900 px-3.5 py-2.5 text-xs text-white shadow-xl"
+    >
+      <RefreshCw className={`h-4 w-4 shrink-0 text-blue-400 ${isUpdating ? 'animate-spin' : ''}`} />
+      <div className="min-w-0 flex-1">
+        <p className="font-semibold text-white">New portal version ready</p>
+        <p className="text-[11px] text-slate-300">
+          Refresh when you finish your current edit.
+        </p>
+      </div>
+      <div className="flex items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          disabled={isUpdating}
+          onClick={() => void handleRefreshNow()}
+          className="rounded-md bg-blue-600 px-2.5 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-blue-500 disabled:opacity-60 whitespace-nowrap"
+        >
+          {isUpdating ? 'Updating…' : 'Refresh'}
+        </button>
+        <button
+          type="button"
+          disabled={isUpdating}
+          onClick={() => setUpdateAvailable(false)}
+          title="Remind me later"
+          aria-label="Dismiss update notification"
+          className="rounded-md p-1 text-slate-400 transition-colors hover:bg-slate-800 hover:text-white"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
     </div>
   );
 }
