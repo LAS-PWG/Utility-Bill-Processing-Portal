@@ -3170,20 +3170,6 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                             </>
                           )}
                         </div>
-
-                        {/* Ledger Sign-Off Footer (Prepared By + Persistent Checked By) */}
-                        <div className="flex items-center justify-between px-2 pt-1 text-[9.5px] text-neutral-900">
-                          <div>
-                            <span className="font-bold">Prepared By:</span>
-                            <span className="ml-2 font-semibold">{preparedBy}</span>
-                          </div>
-                          <div className="flex items-baseline">
-                            <span className="font-bold">Checked By:</span>
-                            <span className="ml-2 font-semibold inline-block min-w-[130px] border-b border-neutral-400">
-                              {checkedBy || '\u00A0'}
-                            </span>
-                          </div>
-                        </div>
                       </div>
                     );
                   }

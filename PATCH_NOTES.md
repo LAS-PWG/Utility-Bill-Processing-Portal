@@ -41,6 +41,18 @@ These non-primary-flow migration and cutover tools are intentionally kept for no
 
 ---
 
+## v1.18.4 — 2026-12-14
+
+### Updated — Remove RFP Ledger Print Signatories & Add Date Added Sorting in Online Pay
+- **RFP Printable Account Ledger (`src/components/RfpPrintableModal.tsx`):**
+  - Removed the `Prepared By` and `Checked By` sign-off footer from the printable 12-Month Account Historical Ledger pages (signatories remain intact on the RFP Cover Slip and Multi-Account Disbursement Summary).
+- **Online Payment Workbench (`src/components/OnlinePaymentWorkbench.tsx`):**
+  - Added a 1-click **Date Added** sort toggle (`Newest` → `Oldest` → `Default`) right in the **Online Payment List** (added SOAs) toolbar, synced with the `Temp Sort` dropdown and `Date Added` column header, sorting chronologically by parsed ISO date with `rowIndex` tie-breaking so same-day additions stay in exact newest/oldest order.
+  - Added a compact sort selector (`Pay Type`, `Date Added (Newest)`, `Date Added (Oldest)`, `Due Date`) to the **Un-RFP'd SOAs** left pane as well.
+  - Fixed date-column detection so `Due Date` always sorts chronologically as a date rather than matching the money-column pattern.
+
+---
+
 ## v1.18.3 — 2026-12-14
 
 ### Updated — Removed `Adv / Bal` from RFP Printable Account Ledger (Reports-Only)

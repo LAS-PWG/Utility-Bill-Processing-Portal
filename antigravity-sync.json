@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.18.3",
+  "version": "1.18.4",
   "syncedFrom": "AI Studio",
   "lastUpdated": "2026-12-14",
-  "status": "phase_3o_rfp_print_ledger_hide_adv_bal_reports_only_v1_18_3",
+  "status": "phase_3p_rfp_ledger_no_signatories_online_pay_date_added_sort_v1_18_4",
   "branding": {
     "favicon": "public/favicon.svg",
     "logoComponent": "src/components/PortalLogo.tsx",

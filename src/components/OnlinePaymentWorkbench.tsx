@@ -83,6 +83,7 @@ interface OnlinePaymentWorkbenchProps {
 const FILTER_ONLINE = '__ONLINE__';
 const FILTER_ALL = '__ALL__';
 const FILTER_UNASSIGNED = '__UNASSIGNED__';
+const SORT_DATE_ADDED = '__DATE_ADDED__';
 
 function compareTextAsc(a: string, b: string): number {
   const normA = (a || '').trim();
@@ -101,6 +102,7 @@ function payTypeSortRank(payType: string): number {
 }
 
 function isMoneyColumnHeader(header: string): boolean {
+  if (/date/i.test(header)) return false;
   return /(amount|total|due|arrear|payable|before due)/i.test(header);
 }
 
@@ -114,6 +116,12 @@ function isMonoColumnHeader(header: string): boolean {
 
 function isDateColumnHeader(header: string): boolean {
   return /(date|due)/i.test(header);
+}
+
+function isDateAddedColumnHeader(header: string): boolean {
+  return /^(date[\s_]*added|added[\s_]*date|created[\s_]*at|date[\s_]*created)$/i.test(
+    header.trim()
+  );
 }
 
 function isAccountColumnHeader(header: string): boolean {
@@ -185,6 +193,9 @@ export function OnlinePaymentWorkbench({
   // Left pane filters & multi-selection (auto-filtered to Online by default)
   const [leftSearch, setLeftSearch] = useState(initialSearch || '');
   const [payTypeFilter, setPayTypeFilter] = useState<string>(FILTER_ONLINE);
+  const [leftSortMode, setLeftSortMode] = useState<
+    'default' | 'date_added_desc' | 'date_added_asc' | 'due_date_asc'
+  >('default');
   const [originFilter, setOriginFilter] = useState<'all' | 'fresh' | 'migrated'>('all');
   const [showAlreadyAdded, setShowAlreadyAdded] = useState(false);
   const [selectedRowKeys, setSelectedRowKeys] = useState<Set<string>>(() => new Set());
@@ -596,7 +607,7 @@ export function OnlinePaymentWorkbench({
   const leftQuery = leftSearch.trim().toLowerCase();
 
   const visibleLeftSoas = useMemo(() => {
-    return unRfpActiveSoas.filter((r) => {
+    const filtered = unRfpActiveSoas.filter((r) => {
       if (!showAlreadyAdded && r.isInOnlinePayment) return false;
 
       const pt = (r.recommendedPayType || '').trim();
@@ -620,7 +631,29 @@ export function OnlinePaymentWorkbench({
         pt.toLowerCase().includes(leftQuery)
       );
     });
-  }, [unRfpActiveSoas, showAlreadyAdded, payTypeFilter, leftQuery]);
+
+    if (leftSortMode === 'default') return filtered;
+
+    return [...filtered].sort((a, b) => {
+      if (leftSortMode === 'date_added_desc' || leftSortMode === 'date_added_asc') {
+        const dir = leftSortMode === 'date_added_desc' ? -1 : 1;
+        const isoA = parseSheetDateToIso(a.dateCreated || a.dateSubmitted) || '';
+        const isoB = parseSheetDateToIso(b.dateCreated || b.dateSubmitted) || '';
+        if (isoA && !isoB) return -1;
+        if (!isoA && isoB) return 1;
+        if (isoA !== isoB) return isoA.localeCompare(isoB) * dir;
+        if (a.rowIndex !== b.rowIndex) return (a.rowIndex - b.rowIndex) * dir;
+        return compareTextAsc(a.accountNo, b.accountNo);
+      }
+      // due_date_asc
+      const dueA = parseSheetDateToIso(a.dueDate) || '';
+      const dueB = parseSheetDateToIso(b.dueDate) || '';
+      if (dueA && !dueB) return -1;
+      if (!dueA && dueB) return 1;
+      if (dueA !== dueB) return dueA.localeCompare(dueB);
+      return compareTextAsc(a.payee, b.payee) || compareTextAsc(a.accountNo, b.accountNo);
+    });
+  }, [unRfpActiveSoas, showAlreadyAdded, payTypeFilter, leftQuery, leftSortMode]);
 
   const rowKeyFor = (record: SoaRecord) => `${record.rowIndex}:${record.soaId}`;
 
@@ -1015,18 +1048,47 @@ export function OnlinePaymentWorkbench({
     return cleaned;
   }, [snapshot]);
 
+  const dateAddedRightHeader = useMemo(
+    () => visibleRightHeaders.find((h) => isDateAddedColumnHeader(h)) || null,
+    [visibleRightHeaders]
+  );
+
+  const isSortingByDateAdded =
+    tempSortKey === SORT_DATE_ADDED ||
+    (Boolean(tempSortKey) && isDateAddedColumnHeader(tempSortKey));
+
   const sortedOnlineRows = useMemo(() => {
     if (!tempSortKey) return filteredOnlineRows;
-    const isMoney = isMoneyColumnHeader(tempSortKey);
-    const isDate = isDateColumnHeader(tempSortKey);
+    const isDateAddedSort =
+      tempSortKey === SORT_DATE_ADDED || isDateAddedColumnHeader(tempSortKey);
+    const isDate = isDateAddedSort || isDateColumnHeader(tempSortKey);
+    const isMoney = !isDate && isMoneyColumnHeader(tempSortKey);
     const dirMultiplier = tempSortDir === 'asc' ? 1 : -1;
 
     return [...filteredOnlineRows].sort((a, b) => {
-      const rawA = (a.cells[tempSortKey] || '').trim();
-      const rawB = (b.cells[tempSortKey] || '').trim();
-      if (!rawA && !rawB) return 0;
+      const rawA = (
+        isDateAddedSort
+          ? a.dateAdded || (dateAddedRightHeader ? a.cells[dateAddedRightHeader] : '') || ''
+          : a.cells[tempSortKey] || ''
+      ).trim();
+      const rawB = (
+        isDateAddedSort
+          ? b.dateAdded || (dateAddedRightHeader ? b.cells[dateAddedRightHeader] : '') || ''
+          : b.cells[tempSortKey] || ''
+      ).trim();
+      if (!rawA && !rawB) {
+        return isDateAddedSort ? (a.rowIndex - b.rowIndex) * dirMultiplier : 0;
+      }
       if (!rawA) return 1;
       if (!rawB) return -1;
+
+      if (isDate) {
+        const isoA = parseSheetDateToIso(rawA) || rawA;
+        const isoB = parseSheetDateToIso(rawB) || rawB;
+        const cmp = isoA.localeCompare(isoB);
+        if (cmp !== 0) return cmp * dirMultiplier;
+        return (a.rowIndex - b.rowIndex) * dirMultiplier;
+      }
 
       if (isMoney) {
         const numA = parseMoneyNumber(rawA);
@@ -1038,17 +1100,28 @@ export function OnlinePaymentWorkbench({
         return 0;
       }
 
-      if (isDate) {
-        const isoA = parseSheetDateToIso(rawA) || rawA;
-        const isoB = parseSheetDateToIso(rawB) || rawB;
-        return isoA.localeCompare(isoB) * dirMultiplier;
-      }
-
       return compareTextAsc(rawA, rawB) * dirMultiplier;
     });
-  }, [filteredOnlineRows, tempSortKey, tempSortDir]);
+  }, [filteredOnlineRows, tempSortKey, tempSortDir, dateAddedRightHeader]);
+
+  const handleToggleDateAddedSort = () => {
+    const targetKey = dateAddedRightHeader || SORT_DATE_ADDED;
+    if (!isSortingByDateAdded) {
+      setTempSortKey(targetKey);
+      setTempSortDir('desc');
+    } else if (tempSortDir === 'desc') {
+      setTempSortDir('asc');
+    } else {
+      setTempSortKey('');
+      setTempSortDir('asc');
+    }
+  };
 
   const handleCycleHeaderSort = (header: string) => {
+    if (isDateAddedColumnHeader(header)) {
+      handleToggleDateAddedSort();
+      return;
+    }
     if (tempSortKey !== header) {
       setTempSortKey(header);
       setTempSortDir('asc');
@@ -1352,9 +1425,36 @@ export function OnlinePaymentWorkbench({
               )}
             </div>
 
-            <p className="mt-1.5 text-[11px] text-slate-400">
-              Sorted by Suggested Pay Type (LUT_Dropdown H:I) · Payee · Developer
-            </p>
+            <div className="mt-1.5 flex items-center justify-between gap-2">
+              <p className="truncate text-[11px] text-slate-400">
+                {leftSortMode === 'default'
+                  ? 'Sorted by Pay Type · Payee · Developer'
+                  : leftSortMode === 'date_added_desc'
+                  ? 'Sorted by Date Added (Newest first)'
+                  : leftSortMode === 'date_added_asc'
+                  ? 'Sorted by Date Added (Oldest first)'
+                  : 'Sorted by Due Date (Earliest first)'}
+              </p>
+              <select
+                aria-label="Sort un-RFP'd SOAs"
+                value={leftSortMode}
+                onChange={(e) =>
+                  setLeftSortMode(
+                    e.target.value as
+                      | 'default'
+                      | 'date_added_desc'
+                      | 'date_added_asc'
+                      | 'due_date_asc'
+                  )
+                }
+                className="shrink-0 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] font-medium text-slate-700 focus:border-blue-700 focus:outline-none"
+              >
+                <option value="default">Sort: Pay Type</option>
+                <option value="date_added_desc">Date Added (Newest)</option>
+                <option value="date_added_asc">Date Added (Oldest)</option>
+                <option value="due_date_asc">Due Date (Earliest)</option>
+              </select>
+            </div>
           </div>
 
           {/* Batch Selection Bar */}
@@ -1726,6 +1826,34 @@ export function OnlinePaymentWorkbench({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                {/* Quick Sort by Date Added (Newest / Oldest) */}
+                <button
+                  type="button"
+                  onClick={handleToggleDateAddedSort}
+                  title="Sort added SOAs by Date Added (click to cycle Newest → Oldest → Default)"
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                    isSortingByDateAdded
+                      ? 'border-blue-700 bg-blue-50 text-blue-800'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  {isSortingByDateAdded ? (
+                    tempSortDir === 'desc' ? (
+                      <ArrowDown className="h-3.5 w-3.5 text-blue-700" />
+                    ) : (
+                      <ArrowUp className="h-3.5 w-3.5 text-blue-700" />
+                    )
+                  ) : (
+                    <ArrowUpDown className="h-3.5 w-3.5 text-slate-400" />
+                  )}
+                  Date Added
+                  {isSortingByDateAdded && (
+                    <span className="text-[10px] font-semibold">
+                      ({tempSortDir === 'desc' ? 'Newest' : 'Oldest'})
+                    </span>
+                  )}
+                </button>
+
                 {/* Temporary In-Memory Sorter */}
                 <div className="flex items-center gap-1.5">
                   <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap">
@@ -1735,12 +1863,20 @@ export function OnlinePaymentWorkbench({
                     aria-label="Temporary sort column"
                     value={tempSortKey}
                     onChange={(e) => {
-                      setTempSortKey(e.target.value);
-                      setTempSortDir('asc');
+                      const nextKey = e.target.value;
+                      setTempSortKey(nextKey);
+                      setTempSortDir(
+                        nextKey === SORT_DATE_ADDED || isDateAddedColumnHeader(nextKey)
+                          ? 'desc'
+                          : 'asc'
+                      );
                     }}
                     className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-blue-700 focus:outline-none"
                   >
                     <option value="">Sheet Order (Default)</option>
+                    {!dateAddedRightHeader && (
+                      <option value={SORT_DATE_ADDED}>Date Added</option>
+                    )}
                     {visibleRightHeaders.map((header) => (
                       <option key={header} value={header}>
                         {header}
@@ -1761,7 +1897,13 @@ export function OnlinePaymentWorkbench({
                         ) : (
                           <ArrowDown className="h-3.5 w-3.5 text-blue-700" />
                         )}
-                        {tempSortDir === 'asc' ? 'Asc' : 'Desc'}
+                        {isSortingByDateAdded
+                          ? tempSortDir === 'desc'
+                            ? 'Newest'
+                            : 'Oldest'
+                          : tempSortDir === 'asc'
+                          ? 'Asc'
+                          : 'Desc'}
                       </button>
                       <button
                         type="button"
