@@ -32,6 +32,7 @@ import { BillingWorkspaceSnapshot, SoaRecord } from '../types/billing';
 import { PortalRoute } from '../types/navigation';
 import { AccessLevelDefaultsMap, ModuleKey, PortalUser } from '../types/portal';
 import { formatDisplayDate, getDueDateUrgency } from '../utils/billingUi';
+import { subscribeBillingSnapshotUpdates } from '../utils/snapshotBus';
 
 interface OperationsOverviewProps {
   user: PortalUser;
@@ -213,7 +214,12 @@ export function OperationsOverview({
 
   useEffect(() => {
     void loadSnapshot(false);
-  }, [loadSnapshot]);
+    const unsub = subscribeBillingSnapshotUpdates((updated) => {
+      setSnapshot(updated);
+      onSnapshotLoaded?.(updated);
+    });
+    return unsub;
+  }, [loadSnapshot, onSnapshotLoaded]);
 
   // Derived operational metrics (zero extra network calls)
   const metrics = useMemo(() => {

@@ -545,10 +545,11 @@ function doGet(e) {
       ok: true,
       data: {
         service: 'Utility Bills Processing Portal Unified Sheets Bridge',
-        version: '2.12.1',
+        version: '2.12.2',
         supportsDrivePdfBase64: true,
         supportsStablePrfOutboundUpsert: true,
         supportsFastArchiveCloseoutSync: true,
+        supportsFormulaFreeFastWrites: true,
         userDbSpreadsheetId: USER_DB_SPREADSHEET_ID,
         billingDbSpreadsheetId: BILLING_DB_SPREADSHEET_ID,
         auditLogSpreadsheetId: AUDIT_LOG_SPREADSHEET_ID,
@@ -2976,6 +2977,19 @@ function batchUpdateOperationalRows_(ss, sheetName, updates, headerRowOverride, 
   var auditItems = [];
   var updatedRowIndices = [];
 
+  var FORMULA_FREE_WRITE_TABS = {
+    soa: true,
+    online_payment: true,
+    online_replenishment: true,
+    cv_or: true,
+    lut_billers: true,
+    lut_accnts: true,
+    lut_accntusage: true,
+    lut_accntstatus: true,
+    lut_sites: true
+  };
+  var isFormulaFreeTab = Boolean(FORMULA_FREE_WRITE_TABS[String(sheet.getName() || '').trim().toLowerCase()]);
+
   for (var cl = 0; cl < clusters.length; cl++) {
     var cluster = clusters[cl];
     var minRow = cluster[0].rowIndex;
@@ -2985,7 +2999,8 @@ function batchUpdateOperationalRows_(ss, sheetName, updates, headerRowOverride, 
     var clusterRange = sheet.getRange(minRow, 1, span, colCount);
     var clusterDisp = clusterRange.getDisplayValues();
     var clusterVals = clusterRange.getValues();
-    var clusterFormulas = clusterRange.getFormulas();
+    var clusterFormulas = isFormulaFreeTab ? null : clusterRange.getFormulas();
+    var emptyFormulaRow = isFormulaFreeTab ? new Array(colCount) : null;
 
     // Map modified rows by rowIndex (handles duplicate rowIndex entries cleanly)
     var modifiedByRow = {};
@@ -2997,7 +3012,7 @@ function batchUpdateOperationalRows_(ss, sheetName, updates, headerRowOverride, 
       var offset = rIdxCur - minRow;
       var curDisp = clusterDisp[offset];
       var curVals = clusterVals[offset];
-      var curFormulas = clusterFormulas[offset];
+      var curFormulas = clusterFormulas ? clusterFormulas[offset] : emptyFormulaRow;
 
       // Verify row identity before modifying to guarantee stale indices never overwrite another record
       if (upd.expectedKeyColumn && upd.expectedKeyValue) {

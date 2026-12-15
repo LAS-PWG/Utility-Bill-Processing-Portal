@@ -3,7 +3,7 @@
 > **Purpose:** Keep this file synced to GitHub so **Antigravity** can immediately read the current architecture, spreadsheet boundaries, verified operational schemas, authentication rules, completed milestones, and pending handoff tasks from Google AI Studio without re-discovering context.
 
 - **Project Name:** Utility Bills Processing Portal
-- **Current Version:** `v1.19.2` (`Code.gs v2.12.1` — Subpath-Isolated PWA Manifest/Cache + Safe Update Toast Prompt + Matching Portal App Icons)
+- **Current Version:** `v1.20.0` (`Code.gs v2.12.2` — Read/Write Speed Overhaul: Core-6 Operational Refresh [-94% payload / 3.4× faster], 2-Phase Progressive Initial Load [2.5× faster], Optimistic RFP Edit Patcher, Formula-Free Fast Writes & Full System Flow Documentation)
 - **Last Updated (Antigravity):** `2026-12-15`
 - **Frontend Stack:** React 19 + TypeScript + Vite 8 + Tailwind CSS v4 (Apps Script Bridge · User-List-Only Login)
 - **GitHub Sync & Hosting Status:** Live on GitHub Pages (`https://las-pwg.github.io/Utility-Bill-Processing-Portal/`)

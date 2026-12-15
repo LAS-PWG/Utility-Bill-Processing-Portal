@@ -38,7 +38,7 @@ interface RfpEditModalProps {
   canAddSoa: boolean;
   canRemoveSoa: boolean;
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
-  onMutated: (notice: string) => Promise<void>;
+  onMutated: (notice: string, patchedSnapshot?: BillingWorkspaceSnapshot) => Promise<void>;
   onClose: () => void;
 }
 
@@ -249,7 +249,7 @@ export function RfpEditModal({
       onConfirm: async () => {
         setIsBusy(true);
         try {
-          await updateRfpMetadata(
+          const patched = await updateRfpMetadata(
             dbConfig,
             group,
             {
@@ -262,12 +262,12 @@ export function RfpEditModal({
             currentUser.username
           );
           if (group.isOnlineLiquidation) {
-            void autoSyncPrfOutboundFeedSilent(dbConfig, null, {
+            void autoSyncPrfOutboundFeedSilent(dbConfig, patched, {
               username: currentUser.username,
               role: currentUser.accessLevel,
             });
           }
-          await onMutated(`Updated RFP ${group.rfpNo} details successfully.`);
+          await onMutated(`Updated RFP ${group.rfpNo} details successfully.`, patched);
           onClose();
         } catch (err) {
           setError(err instanceof Error ? err.message : 'Failed to update RFP details.');

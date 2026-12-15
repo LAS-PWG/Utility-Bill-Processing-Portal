@@ -429,7 +429,7 @@ export function TransitoryCutoverWorkbench({
         const snap = await fetchBillingWorkspaceSnapshot(
           dbConfig,
           DEFAULT_OPERATIONAL_SPREADSHEET_ID,
-          { forceRefresh }
+          { forceRefresh, refreshScope: 'full' }
         );
         setSnapshot(snap);
 

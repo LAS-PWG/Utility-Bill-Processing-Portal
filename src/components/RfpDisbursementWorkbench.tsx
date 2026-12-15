@@ -5765,9 +5765,14 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           canAddSoa={canAddRfpSoa}
           canRemoveSoa={canRemoveRfpSoa}
           onRequestConfirm={onRequestConfirm}
-          onMutated={async (msg) => {
+          onMutated={async (msg, patchedSnapshot) => {
             setStatusNotice(msg);
-            await syncWorkspace(true);
+            if (patchedSnapshot) {
+              setSnapshot(patchedSnapshot);
+              onSnapshotUpdated?.(patchedSnapshot);
+            } else {
+              await syncWorkspace(true);
+            }
           }}
           onClose={() => setEditingRfpGroup(null)}
         />

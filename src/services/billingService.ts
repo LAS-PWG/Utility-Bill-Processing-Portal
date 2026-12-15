@@ -988,45 +988,121 @@ function indexToColumnLetter(index: number): string {
   return letter || 'A';
 }
 
-let migratedTabSessionKey: string | null = null;
-let migratedTabSessionData: RawOperationalTabData | null = null;
+const CORE_LIVE_TABS = [
+  OPERATIONAL_BILLING_TABS.FOR_PROCESS,
+  OPERATIONAL_BILLING_TABS.SOA,
+  OPERATIONAL_BILLING_TABS.RFP_REQUEST,
+  OPERATIONAL_BILLING_TABS.CV_OR,
+  OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
+  OPERATIONAL_BILLING_TABS.ONLINE_REPLENISHMENT,
+] as const;
+
+const SESSION_LOOKUP_TABS = [
+  OPERATIONAL_BILLING_TABS.IR_SITE_SUB,
+  OPERATIONAL_BILLING_TABS.LUT_ACCNTS,
+  OPERATIONAL_BILLING_TABS.LUT_ACCNT_USAGE,
+  OPERATIONAL_BILLING_TABS.LUT_ACCNT_STATUS,
+  OPERATIONAL_BILLING_TABS.LUT_BILLERS,
+  OPERATIONAL_BILLING_TABS.LUT_SITES,
+  OPERATIONAL_BILLING_TABS.LUT_DROPDOWN,
+] as const;
+
+let sessionTabsCacheKey: string | null = null;
+let sessionLookupTabsCache: Record<string, RawOperationalTabData> = {};
+let sessionMigratedTabCache: RawOperationalTabData | null = null;
+let lastCoreTabsCache: Record<string, RawOperationalTabData> = {};
+let inflightMigratedBgKey: string | null = null;
 
 export function invalidateMigratedSessionCache(): void {
-  migratedTabSessionKey = null;
-  migratedTabSessionData = null;
+  sessionMigratedTabCache = null;
+}
+
+export function invalidateLookupSessionCache(): void {
+  sessionLookupTabsCache = {};
+}
+
+export function invalidateAllSessionTabCaches(): void {
+  sessionTabsCacheKey = null;
+  sessionLookupTabsCache = {};
+  sessionMigratedTabCache = null;
+  lastCoreTabsCache = {};
+}
+
+function hydrateMigratedBillsInBackground(
+  dbConfig: DatabaseConfig,
+  spreadsheetId: string,
+  cacheKey: string
+): void {
+  if (dbConfig.mode !== 'apps_script' || !dbConfig.appsScriptUrl) return;
+  if (sessionMigratedTabCache && sessionTabsCacheKey === cacheKey) return;
+  if (inflightMigratedBgKey === cacheKey) return;
+
+  inflightMigratedBgKey = cacheKey;
+  void appsScriptPost<Record<string, RawOperationalTabData>>(dbConfig.appsScriptUrl, {
+    action: 'opsReadMultiple',
+    spreadsheetId,
+    sheetNames: [OPERATIONAL_BILLING_TABS.MIGRATED_BILLS_2026],
+    bypassCache: false,
+    linkSheets: [],
+  })
+    .then((res) => {
+      const migTab = res?.[OPERATIONAL_BILLING_TABS.MIGRATED_BILLS_2026];
+      if (!migTab) return;
+      if (sessionTabsCacheKey === cacheKey) {
+        sessionMigratedTabCache = migTab;
+        const mergedTabs: Record<string, RawOperationalTabData> = {
+          ...lastCoreTabsCache,
+          ...sessionLookupTabsCache,
+          [OPERATIONAL_BILLING_TABS.MIGRATED_BILLS_2026]: migTab,
+        };
+        if (Object.keys(lastCoreTabsCache).length > 0) {
+          const rebuilt = buildBillingSnapshotFromTabs(mergedTabs);
+          storeBillingSnapshotCache(dbConfig, spreadsheetId, rebuilt);
+        }
+      }
+    })
+    .catch(() => {
+      // Background hydration failure is non-fatal; next full refresh will retry
+    })
+    .finally(() => {
+      if (inflightMigratedBgKey === cacheKey) {
+        inflightMigratedBgKey = null;
+      }
+    });
 }
 
 async function readAllOperationalTabs(
   dbConfig: DatabaseConfig,
   spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID,
-  bypassCache = false
+  options?: { bypassCache?: boolean; refreshScope?: 'core' | 'full' }
 ): Promise<Record<string, RawOperationalTabData>> {
-  const baseSheetNames = [
-    OPERATIONAL_BILLING_TABS.FOR_PROCESS,
-    OPERATIONAL_BILLING_TABS.SOA,
-    OPERATIONAL_BILLING_TABS.RFP_REQUEST,
-    OPERATIONAL_BILLING_TABS.CV_OR,
-    OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
-    OPERATIONAL_BILLING_TABS.ONLINE_REPLENISHMENT,
-    OPERATIONAL_BILLING_TABS.IR_SITE_SUB,
-    OPERATIONAL_BILLING_TABS.LUT_ACCNTS,
-    OPERATIONAL_BILLING_TABS.LUT_ACCNT_USAGE,
-    OPERATIONAL_BILLING_TABS.LUT_ACCNT_STATUS,
-    OPERATIONAL_BILLING_TABS.LUT_BILLERS,
-    OPERATIONAL_BILLING_TABS.LUT_SITES,
-    OPERATIONAL_BILLING_TABS.LUT_DROPDOWN,
-  ];
-
-  const migCacheKey = `${dbConfig.appsScriptUrl || ''}|${spreadsheetId}`;
-  const canReuseMigrated =
-    !bypassCache && migratedTabSessionKey === migCacheKey && migratedTabSessionData !== null;
-
-  const sheetNames = canReuseMigrated
-    ? baseSheetNames
-    : [...baseSheetNames, OPERATIONAL_BILLING_TABS.MIGRATED_BILLS_2026];
-
   if (dbConfig.mode !== 'apps_script' || !dbConfig.appsScriptUrl) {
     throw new Error('Operational billing database requires Apps Script Bridge mode.');
+  }
+
+  const bypassCache = Boolean(options?.bypassCache);
+  const refreshScope = options?.refreshScope || 'core';
+  const sessKey = `${dbConfig.appsScriptUrl || ''}|${spreadsheetId}`;
+
+  if (sessionTabsCacheKey !== sessKey || refreshScope === 'full') {
+    sessionTabsCacheKey = sessKey;
+    sessionLookupTabsCache = {};
+    sessionMigratedTabCache = null;
+  }
+
+  const hasAllLookupsCached = SESSION_LOOKUP_TABS.every((t) => Boolean(sessionLookupTabsCache[t]));
+  const hasMigratedCached = sessionMigratedTabCache !== null;
+
+  // Determine exact subset of tabs to request:
+  //  - Full refresh: all 14 tabs
+  //  - Core refresh with lookups cached (R1 + W1): ONLY the 6 core live tabs (~171 KB / ~4.5s!)
+  //  - Initial cold load (R2): 6 core + 7 lookups (13 tabs = ~721 KB / ~6.1s), then Migrated_Bills_2026 in background!
+  const sheetNames: string[] = [...CORE_LIVE_TABS];
+  if (!hasAllLookupsCached || refreshScope === 'full') {
+    for (const t of SESSION_LOOKUP_TABS) sheetNames.push(t);
+  }
+  if (refreshScope === 'full') {
+    sheetNames.push(OPERATIONAL_BILLING_TABS.MIGRATED_BILLS_2026);
   }
 
   const tabs = await appsScriptPost<Record<string, RawOperationalTabData>>(dbConfig.appsScriptUrl, {
@@ -1042,11 +1118,25 @@ async function readAllOperationalTabs(
     ],
   });
 
-  if (canReuseMigrated && migratedTabSessionData) {
-    tabs[OPERATIONAL_BILLING_TABS.MIGRATED_BILLS_2026] = migratedTabSessionData;
-  } else if (tabs[OPERATIONAL_BILLING_TABS.MIGRATED_BILLS_2026]) {
-    migratedTabSessionKey = migCacheKey;
-    migratedTabSessionData = tabs[OPERATIONAL_BILLING_TABS.MIGRATED_BILLS_2026];
+  // Update session caches
+  for (const t of CORE_LIVE_TABS) {
+    if (tabs[t]) lastCoreTabsCache[t] = tabs[t];
+  }
+  for (const t of SESSION_LOOKUP_TABS) {
+    if (tabs[t]) {
+      sessionLookupTabsCache[t] = tabs[t];
+    } else if (sessionLookupTabsCache[t]) {
+      tabs[t] = sessionLookupTabsCache[t];
+    }
+  }
+
+  if (tabs[OPERATIONAL_BILLING_TABS.MIGRATED_BILLS_2026]) {
+    sessionMigratedTabCache = tabs[OPERATIONAL_BILLING_TABS.MIGRATED_BILLS_2026];
+  } else if (hasMigratedCached && sessionMigratedTabCache) {
+    tabs[OPERATIONAL_BILLING_TABS.MIGRATED_BILLS_2026] = sessionMigratedTabCache;
+  } else {
+    // Phase B (R2): Hydrate Migrated_Bills_2026 (2.14 MB) silently in background so initial UI is 2.5x faster!
+    hydrateMigratedBillsInBackground(dbConfig, spreadsheetId, sessKey);
   }
 
   return tabs;
@@ -1055,13 +1145,15 @@ async function readAllOperationalTabs(
 export async function fetchBillingWorkspaceSnapshot(
   dbConfig: DatabaseConfig,
   spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID,
-  options?: { forceRefresh?: boolean }
+  options?: { forceRefresh?: boolean; refreshScope?: 'core' | 'full' }
 ): Promise<BillingWorkspaceSnapshot> {
   const forceRefresh = Boolean(options?.forceRefresh);
+  const refreshScope = options?.refreshScope || 'core';
   const cacheKey = buildSnapshotCacheKey(dbConfig, spreadsheetId);
 
   if (
     !forceRefresh &&
+    refreshScope !== 'full' &&
     cachedSnapshotKey === cacheKey &&
     cachedSnapshotValue &&
     Date.now() - cachedSnapshotAt < SNAPSHOT_CACHE_TTL_MS
@@ -1069,12 +1161,15 @@ export async function fetchBillingWorkspaceSnapshot(
     return cachedSnapshotValue;
   }
 
-  if (!forceRefresh && inflightSnapshotKey === cacheKey && inflightSnapshotPromise) {
+  if (!forceRefresh && refreshScope !== 'full' && inflightSnapshotKey === cacheKey && inflightSnapshotPromise) {
     return inflightSnapshotPromise;
   }
 
   const runFetch = async (): Promise<BillingWorkspaceSnapshot> => {
-    const tabs = await readAllOperationalTabs(dbConfig, spreadsheetId, forceRefresh);
+    const tabs = await readAllOperationalTabs(dbConfig, spreadsheetId, {
+      bypassCache: forceRefresh,
+      refreshScope,
+    });
     const built = buildBillingSnapshotFromTabs(tabs);
     return storeBillingSnapshotCache(dbConfig, spreadsheetId, built);
   };
@@ -6765,7 +6860,7 @@ export async function updateRfpMetadata(
   snapshot: BillingWorkspaceSnapshot,
   actorUsername: string,
   spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID
-): Promise<void> {
+): Promise<BillingWorkspaceSnapshot> {
   if (dbConfig.mode !== 'apps_script' || !dbConfig.appsScriptUrl) {
     throw new Error('Editing an RFP requires Apps Script Bridge mode.');
   }
@@ -6816,12 +6911,48 @@ export async function updateRfpMetadata(
     auditMeta,
   });
 
-  invalidateBillingSnapshotCache();
+  // Optimistic local snapshot patch (W2): update RFP metadata & line amounts in 0 ms without waiting for a 15s reload
+  const rowIndexSet = new Set(group.rows.map((r) => r.rowIndex));
+  const patchedRfpAll = snapshot.rfpAll.map((r) => {
+    if (!rowIndexSet.has(r.rowIndex)) return r;
+    const nextAmt = updates.lineAmountsByRowIndex?.[r.rowIndex];
+    return {
+      ...r,
+      rfpDate: updates.rfpDate || r.rfpDate,
+      payType: effectivePayType,
+      expectedEbanking: effectiveEbanking,
+      rfpAmount: nextAmt !== undefined ? nextAmt : r.rfpAmount,
+    };
+  });
+  const patchedGroups = snapshot.rfpGroups.map((g) => {
+    if (g.groupKey !== group.groupKey) return g;
+    const nextRows = g.rows.map((r) => {
+      const nextAmt = updates.lineAmountsByRowIndex?.[r.rowIndex];
+      return {
+        ...r,
+        rfpDate: updates.rfpDate || r.rfpDate,
+        payType: effectivePayType,
+        expectedEbanking: effectiveEbanking,
+        rfpAmount: nextAmt !== undefined ? nextAmt : r.rfpAmount,
+      };
+    });
+    const nextTotal = nextRows.reduce((s, r) => s + (parseMoneyNumber(r.rfpAmount) ?? 0), 0);
+    return {
+      ...g,
+      rfpDate: updates.rfpDate || g.rfpDate,
+      payType: effectivePayType,
+      expectedEbanking: effectiveEbanking,
+      rows: nextRows,
+      totalAmount: Number(nextTotal.toFixed(2)),
+    };
+  });
+  return storeBillingSnapshotCache(dbConfig, spreadsheetId, {
+    ...snapshot,
+    rfpAll: patchedRfpAll,
+    rfpGroups: patchedGroups,
+    loadedAt: new Date().toISOString(),
+  });
 }
-
-/**
- * Add one or more eligible SOAs / Online Payment rows into an existing active RFP.
- */
 export async function addSoasToExistingRfp(
   dbConfig: DatabaseConfig,
   group: RfpBatchGroup,

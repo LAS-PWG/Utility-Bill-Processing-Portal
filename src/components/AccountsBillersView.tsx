@@ -24,6 +24,7 @@ import {
   generateNextAccntId,
   generateNextBillerId,
   fetchBillingWorkspaceSnapshot,
+  invalidateLookupSessionCache,
   saveBillerRecord,
 } from '../services/billingService';
 import { DatabaseConfig } from '../services/sheetsDatabase';
@@ -172,6 +173,7 @@ export function AccountsBillersView({
     async (forceRefresh = false) => {
       setIsLoading(true);
       try {
+        if (forceRefresh) invalidateLookupSessionCache();
         const snap = await fetchBillingWorkspaceSnapshot(dbConfig, undefined, { forceRefresh });
         setSnapshot(snap);
       } catch (err) {

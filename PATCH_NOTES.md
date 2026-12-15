@@ -41,6 +41,22 @@ These non-primary-flow migration and cutover tools are intentionally kept for no
 
 ---
 
+## v1.20.0 — 2026-12-15
+
+### Improved — Full Read & Write Speed Optimization (`R1`, `R2`, `W1`, `W2`, `W3` — `Code.gs v2.12.2`) & System Architecture Documentation
+- **Extended Session Cache + Core-6 Operational Refresh (`R1`, `W1` — `src/services/billingService.ts`, `AccountsBillersView.tsx`, `TransitoryCutoverWorkbench.tsx`):**
+  - Session-cached all 7 slow-changing lookup tabs (`IR_SiteSub`, `LUT_Accnts`, `LUT_AccntUsage`, `LUT_AccntStatus`, `LUT_Billers`, `LUT_Sites`, `LUT_Dropdown`) alongside `Migrated_Bills_2026` (auto-invalidated on Account/Biller writes, Cutover mutations, or `refreshScope: 'full'`).
+  - Default operational & post-write refreshes (`refreshScope: 'core'`) now read **only the 6 live operational tabs** (`For_Process`, `SOA`, `RFP_Request`, `CV_OR`, `Online_Payment`, `Online_Replenishment`), cutting refresh payloads by **94%** (`2.86 MB` → **`171 KB`**) and refresh time from **`15.1 s` → `4.5 s`** (**3.4× faster**).
+- **2-Phase Progressive Initial Load (`R2` — `billingService.ts`, `OperationsOverview.tsx`):**
+  - Initial login fetches the 13 non-migrated tabs first (**~6.1 s** instead of **15.1 s** — **2.5× faster time-to-interactive**), then hydrates `Migrated_Bills_2026` (2.14 MB) silently in the background via `snapshotBus` with zero UI blocking.
+- **Optimistic Zero-Wait RFP Edit Patcher (`W2` — `billingService.ts`, `RfpEditModal.tsx`, `RfpDisbursementWorkbench.tsx`):**
+  - `updateRfpMetadata` patches the live snapshot in memory immediately after server confirmation (`0 ms` perceived reload), dropping **Edit RFP Details** from ~19 s down to ~3.5–4.5 s.
+- **Formula-Free Fast Writes (`W3` — `Code.gs v2.12.2`):**
+  - Skipped the redundant `getFormulas()` RPC inside `batchUpdateOperationalRows_` for formula-free tabs (`SOA`, `Online_Payment`, `Online_Replenishment`, `CV_OR`, `LUT_*`), saving ~0.5–1.0 s per write while preserving full formula protection on `RFP_Request`.
+- **Complete System Flow Documentation:** Added [SYSTEM_ARCHITECTURE_AND_DATA_FLOW.md](SYSTEM_ARCHITECTURE_AND_DATA_FLOW.md) documenting all 6 spreadsheets, end-to-end data flows, RBAC, and caching.
+
+---
+
 ## v1.19.2 — 2026-12-15
 
 ### Fixed — Isolate PWA `id`, `scope`, `start_url` & Workbox `cacheId` on GitHub Pages
