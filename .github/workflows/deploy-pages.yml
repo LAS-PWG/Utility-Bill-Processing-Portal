@@ -32,7 +32,7 @@ jobs:
 
       - name: Build static portal bundle
         env:
-          VITE_BASE_PATH: "./"
+          VITE_BASE_PATH: "/Utility-Bill-Processing-Portal/"
           VITE_SPREADSHEET_ID: ${{ vars.VITE_SPREADSHEET_ID || '1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY' }}
           VITE_USERS_SHEET_NAME: ${{ vars.VITE_USERS_SHEET_NAME || 'Users' }}
           VITE_APPS_SCRIPT_URL: ${{ vars.VITE_APPS_SCRIPT_URL || '' }}

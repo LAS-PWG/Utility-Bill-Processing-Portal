@@ -6,9 +6,15 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  const basePath = process.env.VITE_BASE_PATH || './';
+  const isAbsoluteSubpath = basePath.startsWith('/');
+  const pwaScope = isAbsoluteSubpath ? basePath : './';
+  const pwaStartUrl = isAbsoluteSubpath ? `${basePath}?source=pwa-ubpp` : './?source=pwa-ubpp';
+  const pwaId = isAbsoluteSubpath ? `${basePath}?app=utility-bill-processing-portal` : './?app=utility-bill-processing-portal';
+
   return {
     // Relative base ensures assets resolve identically in AI Studio and GitHub Pages project subpaths.
-    base: process.env.VITE_BASE_PATH || './',
+    base: basePath,
     plugins: [
       react(),
       tailwindcss(),
@@ -22,7 +28,7 @@ export default defineConfig(() => {
           'pwa-maskable-512x512.png',
         ],
         manifest: {
-          id: './',
+          id: pwaId,
           name: 'Utility Bills Processing Portal',
           short_name: 'UtilityBills',
           description:
@@ -30,8 +36,8 @@ export default defineConfig(() => {
           theme_color: '#0B1222',
           background_color: '#0B1222',
           display: 'standalone',
-          start_url: './',
-          scope: './',
+          start_url: pwaStartUrl,
+          scope: pwaScope,
           icons: [
             {
               src: 'pwa-192x192.png',
@@ -54,6 +60,7 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          cacheId: 'utility-bill-processing-portal',
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           navigateFallback: 'index.html',

@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.19.1",
+  "version": "1.19.2",
   "syncedFrom": "Antigravity",
   "lastUpdated": "2026-12-15",
-  "status": "phase_3r_pwa_safe_update_toast_prompt_v1_19_1",
+  "status": "phase_3s_pwa_subpath_scope_isolation_v1_19_2",
   "branding": {
     "favicon": "public/favicon.svg",
     "pwaIcons": [

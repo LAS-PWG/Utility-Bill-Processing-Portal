@@ -41,6 +41,14 @@ These non-primary-flow migration and cutover tools are intentionally kept for no
 
 ---
 
+## v1.19.2 — 2026-12-15
+
+### Fixed — Isolate PWA `id`, `scope`, `start_url` & Workbox `cacheId` on GitHub Pages
+- **Subpath PWA Isolation (`vite.config.ts`, `.github/workflows/deploy-pages.yml`):**
+  - Set `VITE_BASE_PATH="/Utility-Bill-Processing-Portal/"` in the GitHub Pages workflow and locked the production PWA manifest to `id: "/Utility-Bill-Processing-Portal/?app=utility-bill-processing-portal"`, `scope: "/Utility-Bill-Processing-Portal/"`, `start_url: "/Utility-Bill-Processing-Portal/?source=pwa-ubpp"`, and Workbox `cacheId: "utility-bill-processing-portal"` so Edge/Chrome keeps this portal cleanly separated from sibling PWAs hosted on the same `las-pwg.github.io` origin.
+
+---
+
 ## v1.19.1 — 2026-12-15
 
 ### Improved — Safe PWA Update Toast Prompt (Zero Silent Mid-Edit Reloads)
