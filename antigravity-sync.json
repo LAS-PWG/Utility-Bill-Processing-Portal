@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.18.2",
+  "version": "1.18.3",
   "syncedFrom": "AI Studio",
   "lastUpdated": "2026-12-14",
-  "status": "phase_3n_fix_ops_multi_write_batch_append_v1_18_2",
+  "status": "phase_3o_rfp_print_ledger_hide_adv_bal_reports_only_v1_18_3",
   "branding": {
     "favicon": "public/favicon.svg",
     "logoComponent": "src/components/PortalLogo.tsx",

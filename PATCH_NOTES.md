@@ -41,6 +41,15 @@ These non-primary-flow migration and cutover tools are intentionally kept for no
 
 ---
 
+## v1.18.3 — 2026-12-14
+
+### Updated — Removed `Adv / Bal` from RFP Printable Account Ledger (Reports-Only)
+- **RFP Print Window (`src/components/RfpPrintableModal.tsx`):**
+  - Removed the `Adv / Bal` column and the `Advances` / `Adv. Bal.` footer items from the printable 12-Month Account Historical Ledger attached to RFPs for a cleaner print layout.
+  - Advance/credit activity and running balance remain fully visible inside **Reports → Account Historical Ledger** (`src/components/ReportsView.tsx`).
+
+---
+
 ## v1.18.2 — 2026-12-14
 
 ### Fixed — `Unsupported opsMultiWrite operation type: append` in Edit RFP → Add SOA & Master Account Creation

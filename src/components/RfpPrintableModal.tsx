@@ -30,7 +30,6 @@ import {
 } from '../types/billing';
 import {
   buildAccountHistoricalLedger,
-  computeAccountAdvanceSummary,
   fetchDriveFileBase64,
   normalizeAccountKey,
   parseMoneyNumber,
@@ -1372,10 +1371,6 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
           group.rfpNo,
           cvOrByRfpMap
         );
-        const billHistory = allHistory.filter(
-          (row) => !isNonBillConnectedSoaType(row.transactionType)
-        );
-        const advanceSummary = computeAccountAdvanceSummary(billHistory);
         const targetYear = acct.year || String(new Date().getFullYear());
 
         const byMonthList = new Map<string, Array<(typeof allHistory)[number]>>();
@@ -1488,7 +1483,6 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
           totalBillAmount,
           totalNonBillAmount,
           totalCombinedAmount,
-          advanceSummary,
         };
       }),
     [uniqueAccounts, snapshot, group.rfpNo, cvOrByRfpMap]
@@ -3004,7 +2998,6 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                                 <th className="py-0.5 px-1 text-center">Site Sub Date</th>
                                 <th className="py-0.5 px-1 text-center">Consumption</th>
                                 <th className="py-0.5 px-1.5 text-right">Amount</th>
-                                <th className="py-0.5 px-1 text-right">Adv / Bal</th>
                                 <th className="py-0.5 px-1 text-center">Payment</th>
                                 <th className="py-0.5 px-1.5 text-center">Status</th>
                               </tr>
@@ -3013,23 +3006,6 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                               {acct.twelveMonths.map((row) => {
                                 const e = row.entry;
                                 const isTarget = Boolean(e?.isCurrentTarget);
-                                const advDeposit = e?.advanceDeposit ?? 0;
-                                const advApplied = e?.advanceApplied ?? 0;
-                                const credRemaining = e?.creditRemaining ?? 0;
-                                const runningBal = e?.runningAdvanceBalance ?? 0;
-                                const advText = !e
-                                  ? ''
-                                  : e.billingTreatment === 'advance_deposit' && advDeposit > 0
-                                  ? `+${formatPeso(advDeposit, false)}`
-                                  : advApplied > 0
-                                  ? `-${formatPeso(advApplied, false)}`
-                                  : e.billingTreatment === 'overpayment_credit' && credRemaining > 0
-                                  ? `Cr ${formatPeso(credRemaining, false)}`
-                                  : '';
-                                const balText =
-                                  e && (runningBal > 0 || advDeposit > 0 || advApplied > 0)
-                                    ? formatPeso(runningBal, false)
-                                    : '';
                                 return (
                                   <tr
                                     key={row.rowKey}
@@ -3067,17 +3043,6 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                                     </td>
                                     <td className="py-0.5 px-1.5 text-right tabular-nums whitespace-nowrap">
                                       {e && e.amount ? formatPeso(e.amount, true) : ''}
-                                    </td>
-                                    <td className="py-0.5 px-1 text-right text-[8px] tabular-nums whitespace-nowrap">
-                                      {advText || balText ? (
-                                        <span>
-                                          {advText}
-                                          {advText && balText ? ' / ' : ''}
-                                          {balText ? `B:${balText}` : ''}
-                                        </span>
-                                      ) : (
-                                        ''
-                                      )}
                                     </td>
                                     <td className="py-0.5 px-1 text-center tabular-nums whitespace-nowrap">
                                       {e ? formatLedgerDate(e.paymentDate) : ''}
@@ -3204,20 +3169,6 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                               </div>
                             </>
                           )}
-                          {acct.advanceSummary.totalAdvanceDeposited > 0 && (
-                            <div className="flex items-center gap-2">
-                              <span>Advances</span>
-                              <span className="tabular-nums">
-                                {formatPeso(acct.advanceSummary.totalAdvanceDeposited, true)}
-                              </span>
-                            </div>
-                          )}
-                          <div className="flex items-center gap-2">
-                            <span>Adv. Bal.</span>
-                            <span className="tabular-nums">
-                              {formatPeso(acct.advanceSummary.currentAdvanceBalance, true)}
-                            </span>
-                          </div>
                         </div>
 
                         {/* Ledger Sign-Off Footer (Prepared By + Persistent Checked By) */}
