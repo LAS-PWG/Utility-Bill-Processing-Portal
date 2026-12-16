@@ -190,12 +190,28 @@ export function PWAUpdatePrompt() {
       onNeedRefresh() {
         setUpdateAvailable(true);
       },
-      onRegisteredSW(_swUrl, registration) {
-        if (registration) {
-          intervalId = window.setInterval(() => {
-            void registration.update();
-          }, 15 * 60 * 1000);
-        }
+      onRegisteredSW(swUrl, registration) {
+        if (!registration) return;
+        intervalId = window.setInterval(async () => {
+          if (registration.installing || !navigator.onLine) return;
+          try {
+            const resp = await fetch(swUrl, {
+              cache: 'no-store',
+              headers: {
+                cache: 'no-store',
+                'cache-control': 'no-cache',
+              },
+            });
+            if (resp?.status === 200) {
+              await registration.update();
+            }
+          } catch {
+            // Ignore transient offline or 502 proxy responses during background update checks
+          }
+        }, 15 * 60 * 1000);
+      },
+      onRegisterError() {
+        // Ignore transient service worker registration failures (e.g. offline or dev server restart)
       },
     });
     updateFnRef.current = updateSW;
