@@ -143,12 +143,15 @@ export function runDataIntegrityScan(snapshot: BillingWorkspaceSnapshot): DataIn
 
   // 1. RFP Batch Consistency Discrepancies (keyed by Developer + RFP No so different developers sharing an RFP No don't collide)
   const activeRfpsByNo = new Map<string, RfpRecord[]>();
+  const activeRfpNoOnlySet = new Set<string>();
   for (const r of snapshot.rfpAll || []) {
     if (r.isCancelled) continue;
     const rNo = (r.rfpNo || '').trim();
     if (!rNo) continue;
+    const rNoLower = rNo.toLowerCase();
+    activeRfpNoOnlySet.add(rNoLower);
     const devKey = (r.developer || '').trim().toUpperCase();
-    const key = `${devKey}|${rNo.toLowerCase()}`;
+    const key = `${devKey}|${rNoLower}`;
     const list = activeRfpsByNo.get(key) || [];
     list.push(r);
     activeRfpsByNo.set(key, list);
@@ -441,7 +444,11 @@ export function runDataIntegrityScan(snapshot: BillingWorkspaceSnapshot): DataIn
   for (const cv of snapshot.cvOrAll || []) {
     const rNo = (cv.rfpNo || '').trim().toLowerCase();
     if (!rNo) continue;
-    if (!activeRfpsByNo.has(rNo)) {
+    const devKey = (cv.developer || '').trim().toUpperCase();
+    const isMatched = devKey
+      ? activeRfpsByNo.has(`${devKey}|${rNo}`)
+      : activeRfpNoOnlySet.has(rNo);
+    if (!isMatched) {
       orphanedRecords.push({
         id: `orphan-cvor-${cv.rowIndex}`,
         sheetName: 'CV_OR',
