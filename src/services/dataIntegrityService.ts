@@ -27,7 +27,7 @@ export type IntegrityCategory =
 export interface RfpBatchDisparityItem {
   id: string;
   rfpNo: string;
-  fieldLabel: 'RFP Date' | 'Pay Type' | 'Developer' | 'CV Number' | 'CV Date' | 'Expected E-Banking';
+  fieldLabel: 'RFP Date' | 'Pay Type' | 'Developer' | 'CV Number' | 'CV Date';
   sheetColumnAliases: string[];
   distinctValues: Array<{ value: string; count: number; rowIndices: number[] }>;
   suggestedCanonicalValue: string;
@@ -141,13 +141,14 @@ export function runDataIntegrityScan(snapshot: BillingWorkspaceSnapshot): DataIn
     if (s.soaId) soaById.set(s.soaId.trim().toLowerCase(), s);
   }
 
-  // 1. RFP Batch Consistency Discrepancies (e.g., single RFP No with two different RFP Dates, Pay Types, Developers, CV Nos/Dates)
+  // 1. RFP Batch Consistency Discrepancies (keyed by Developer + RFP No so different developers sharing an RFP No don't collide)
   const activeRfpsByNo = new Map<string, RfpRecord[]>();
   for (const r of snapshot.rfpAll || []) {
     if (r.isCancelled) continue;
     const rNo = (r.rfpNo || '').trim();
     if (!rNo) continue;
-    const key = rNo.toLowerCase();
+    const devKey = (r.developer || '').trim().toUpperCase();
+    const key = `${devKey}|${rNo.toLowerCase()}`;
     const list = activeRfpsByNo.get(key) || [];
     list.push(r);
     activeRfpsByNo.set(key, list);
@@ -185,11 +186,6 @@ export function runDataIntegrityScan(snapshot: BillingWorkspaceSnapshot): DataIn
       sheetColumnAliases: ['CV Date'],
       extract: (r) => normDateVal(r.cvDate),
       isDate: true,
-    },
-    {
-      fieldLabel: 'Expected E-Banking',
-      sheetColumnAliases: ['Expected Ebanking', 'Expected E-Banking'],
-      extract: (r) => (r.expectedEbanking || '').trim(),
     },
   ];
 

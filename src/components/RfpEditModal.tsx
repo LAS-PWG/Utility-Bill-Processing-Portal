@@ -234,14 +234,11 @@ export function RfpEditModal({
     setError(null);
     onRequestConfirm({
       title: `Save Changes to RFP ${group.rfpNo}`,
-      description: `Update RFP Date, Pay Type, Expected E-Banking, and line amounts across all ${group.rows.length} active row(s) of RFP ${group.rfpNo}.`,
+      description: `Update RFP Date, Pay Type, and line amounts across all ${group.rows.length} active row(s) of RFP ${group.rfpNo}.`,
       details: [
         `RFP No: ${group.rfpNo}`,
         `RFP Date: ${rfpDate || group.rfpDate}`,
         `Pay Type: ${payType}`,
-        ...(payType.toLowerCase().includes('bank')
-          ? [`Expected E-Banking: ${expectedEbanking || '—'}`]
-          : []),
       ],
       confirmLabel: 'Save RFP Changes',
       tone: 'primary',
@@ -458,22 +455,9 @@ export function RfpEditModal({
                   </select>
                 </div>
                 {isEbanking && (
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700">
-                      Expected E-Banking
-                    </label>
-                    <select
-                      value={expectedEbanking}
-                      onChange={(e) => setExpectedEbanking(e.target.value)}
-                      className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
-                    >
-                      <option value="">Select Account…</option>
-                      {(snapshot.ebankingLookups || []).map((eb) => (
-                        <option key={eb.accountName} value={eb.accountName}>
-                          {eb.accountName} ({eb.accountNo})
-                        </option>
-                      ))}
-                    </select>
+                  <div className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-600">
+                    <span className="font-semibold text-slate-700">Expected Replenishment Date:</span>{' '}
+                    Auto-calculated by `RFP_Request` sheet formula (`+4` business days from RFP Date).
                   </div>
                 )}
               </div>

@@ -3749,7 +3749,6 @@ function buildAutoAdvanceRowArtifacts(
       value: dueDateSheet,
     },
     { aliases: ['Payment Date'], value: dueDateSheet },
-    { aliases: ['Expected Ebanking', 'Expected E-Banking'], value: '' },
   ]);
 
   const cvOrSheetRecord = mapCanonicalFieldsToLiveHeaders(cvOrHeaders, [
@@ -5133,10 +5132,6 @@ export async function createRfpBatch(
       { aliases: ['RFP Amount', 'Amount'], value: formatOptionalNumericForSheet(rowInput.amount) },
       { aliases: ['RFP Cancel'], value: '' },
       { aliases: ['RFP Status', 'Status'], value: initialStatus },
-      {
-        aliases: ['Expected Ebanking', 'Expected E-Banking'],
-        value: effectiveExpectedEbanking,
-      },
     ]);
   };
 
@@ -7005,7 +7000,6 @@ export function buildTransitoryCutoverPayloads(
         { aliases: ['CV Date'], value: formatIsoDateForSheet(rec.cvDate || '') },
         { aliases: ['Date Received', 'CV Received'], value: formatIsoDateForSheet(rec.cvReceivedDate || '') },
         { aliases: ['Payment Date'], value: formatIsoDateForSheet(rec.paymentDate || '') },
-        { aliases: ['Expected Ebanking', 'Expected E-Banking'], value: rec.expectedEbanking || '' },
       ]);
     }
 
@@ -7769,7 +7763,6 @@ export async function updateRfpMetadata(
     const fields: Array<{ aliases: string[]; value: string | number }> = [
       { aliases: ['RFP Date'], value: rfpDateSheet },
       { aliases: ['Pay Type', 'Payment Type'], value: effectivePayType },
-      { aliases: ['Expected Ebanking', 'Expected E-Banking'], value: effectiveEbanking },
     ];
     if (nextAmt !== undefined) {
       fields.push({ aliases: ['RFP Amount', 'Amount'], value: formatOptionalNumericForSheet(nextAmt) });
@@ -7904,7 +7897,6 @@ export async function addSoasToExistingRfp(
       { aliases: ['CV Number', 'CV No'], value: group.cvNumber || '' },
       { aliases: ['CV Date'], value: cvDateSheet },
       { aliases: ['Payment Date'], value: paymentDateSheet },
-      { aliases: ['Expected Ebanking', 'Expected E-Banking'], value: group.expectedEbanking || '' },
     ]);
   });
 
