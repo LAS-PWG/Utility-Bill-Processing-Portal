@@ -3364,41 +3364,174 @@ export async function updateSoaRecord(
   rowIndex: number,
   form: SoaFormValues,
   spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID,
-  liveHeaders?: string[]
+  liveHeaders?: string[],
+  snapshotOverride?: BillingWorkspaceSnapshot | null
 ): Promise<void> {
   const effectiveHeaders =
     liveHeaders && liveHeaders.length > 0 ? liveHeaders : Array.from(SOA_SHEET_HEADERS);
   const record = buildSoaRecordPayload(form, effectiveHeaders);
 
-  if (dbConfig.mode === 'apps_script' && dbConfig.appsScriptUrl) {
+  if (dbConfig.mode !== 'apps_script' || !dbConfig.appsScriptUrl) {
+    throw new Error('Updating an SOA requires Apps Script Bridge mode.');
+  }
+
+  const cleanSoaId = form.soaId.trim();
+  const soaAuditMeta = buildAuditMeta({
+    recordKey: cleanSoaId || form.accountNo.trim(),
+    summary: `Updated SOA ${cleanSoaId || `Row #${rowIndex}`} (${form.accountNo})`,
+  });
+
+  // Phase 1 Cascade-Sync (v1.21.0): automatically propagate authoritative SOA metadata fixes
+  // to any linked active Online_Payment and RFP_Request rows in the same atomic opsMultiWrite,
+  // while strictly preserving intentional Online_Payment overrides & RFP/CV disbursement fields.
+  const activeSnap = snapshotOverride || cachedSnapshotValue;
+  const linkedOpUpdates: Array<Record<string, unknown>> = [];
+  const linkedRfpUpdates: Array<Record<string, unknown>> = [];
+
+  if (cleanSoaId && activeSnap) {
+    const soaIdLow = cleanSoaId.toLowerCase();
+    const prevSoa = (activeSnap.soaAll || []).find(
+      (s) => s.rowIndex === rowIndex || s.soaId.trim().toLowerCase() === soaIdLow
+    );
+    const opHeaders =
+      activeSnap.onlinePaymentHeaders && activeSnap.onlinePaymentHeaders.length > 0
+        ? activeSnap.onlinePaymentHeaders
+        : Array.from(DEFAULT_ONLINE_PAYMENT_HEADERS);
+    const rfpHeaders =
+      activeSnap.rfpHeaders && activeSnap.rfpHeaders.length > 0
+        ? activeSnap.rfpHeaders
+        : Array.from(DEFAULT_RFP_HEADERS);
+
+    for (const op of activeSnap.onlinePaymentRows || []) {
+      if (isMovedToChequeStatus(op.status)) continue;
+      if ((op.soaId || '').trim().toLowerCase() !== soaIdLow) continue;
+      const opFields: Array<{ aliases: string[]; value: string | number }> = [
+        { aliases: ['Type', 'Transaction Type'], value: form.type.trim() || 'Bills' },
+        { aliases: ['Year', 'Billing Year'], value: form.year.trim() },
+        { aliases: ['Month', 'Billing Month'], value: normalizeMonthName(form.month) },
+        { aliases: ['Account No', 'Account_No', 'AccountNo'], value: form.accountNo.trim() },
+        { aliases: ['Payee', 'Biller'], value: form.payee.trim() },
+        { aliases: ['Developer', 'Company'], value: form.developer.trim() },
+        { aliases: ['Link', 'Drive Folder Link'], value: form.link.trim() },
+      ];
+      // Preserve intentional Online_Payment overrides: only cascade Due Date / Total Due / Amount Before Due if unchanged from prior SOA
+      const prevDueIso = parseSheetDateToIso(prevSoa?.dueDate || '');
+      const opDueIso = parseSheetDateToIso(op.dueDate || '');
+      if (!prevSoa || !opDueIso || opDueIso === prevDueIso) {
+        opFields.push({ aliases: ['Due Date'], value: formatIsoDateForSheet(form.dueDate) });
+      }
+      const prevTot = parseMoneyNumber(prevSoa?.totalDue || '');
+      const opTot = parseMoneyNumber(op.totalDue || '');
+      if (!prevSoa || opTot === null || prevTot === null || Math.abs(opTot - prevTot) < 0.01) {
+        opFields.push({
+          aliases: ['Total Due', 'Total Amount'],
+          value: formatOptionalNumericForSheet(form.totalDue),
+        });
+      }
+      const prevBefore = parseMoneyNumber(prevSoa?.amountBeforeDue || '');
+      const opBefore = parseMoneyNumber(op.amountBeforeDue || '');
+      if (!prevSoa || opBefore === null || prevBefore === null || Math.abs(opBefore - prevBefore) < 0.01) {
+        opFields.push({
+          aliases: ['Amount Before Due'],
+          value: formatOptionalNumericForSheet(form.amountBeforeDue),
+        });
+      }
+      linkedOpUpdates.push({
+        rowIndex: op.rowIndex,
+        record: mapCanonicalFieldsToLiveHeaders(opHeaders, opFields),
+        recordKey: cleanSoaId,
+        expectedKeyColumn: 'SOA ID',
+        expectedKeyValue: cleanSoaId,
+        summary: `Cascade-synced Online_Payment from edited SOA ${cleanSoaId}`,
+      });
+    }
+
+    for (const rfp of activeSnap.rfpAll || []) {
+      if (rfp.isCancelled) continue;
+      if ((rfp.requestId || '').trim().toLowerCase() !== soaIdLow) continue;
+      const yearNum = Number(normalizeYearValue(form.year));
+      const rfpFields: Array<{ aliases: string[]; value: string | number }> = [
+        { aliases: ['Account_No', 'Account No', 'AccountNo'], value: form.accountNo.trim() },
+        {
+          aliases: ['Year', 'Billing Year'],
+          value: Number.isFinite(yearNum) && yearNum >= 2000 ? yearNum : form.year.trim(),
+        },
+        { aliases: ['Month', 'Billing Month'], value: normalizeMonthName(form.month) },
+        { aliases: ['Transaction Type'], value: form.type.trim() || 'Bills' },
+        { aliases: ['Biller', 'Payee'], value: form.payee.trim() },
+        { aliases: ['Site', 'Site Code'], value: form.site.trim() },
+        { aliases: ['Developer', 'Company'], value: form.developer.trim() },
+        { aliases: ['Link', 'Drive Folder Link'], value: form.link.trim() },
+        { aliases: ['Date From', 'From'], value: formatIsoDateForSheet(form.from) },
+        { aliases: ['Date To', 'To'], value: formatIsoDateForSheet(form.to) },
+        { aliases: ['Due Date'], value: formatIsoDateForSheet(form.dueDate) },
+        { aliases: ['Consumption'], value: form.consumption.trim() },
+      ];
+      linkedRfpUpdates.push({
+        rowIndex: rfp.rowIndex,
+        record: mapCanonicalFieldsToLiveHeaders(rfpHeaders, rfpFields),
+        recordKey: `${rfp.rfpNo || cleanSoaId} / ${form.accountNo.trim()}`,
+        expectedKeyColumn: rfp.requestId ? 'Request ID' : '',
+        expectedKeyValue: rfp.requestId || '',
+        summary: `Cascade-synced RFP_Request (${rfp.rfpNo}) from edited SOA ${cleanSoaId}`,
+      });
+    }
+  }
+
+  if (linkedOpUpdates.length > 0 || linkedRfpUpdates.length > 0) {
+    const operations: Array<Record<string, unknown>> = [
+      {
+        op: 'batchUpdate',
+        sheetName: OPERATIONAL_BILLING_TABS.SOA,
+        headers: effectiveHeaders,
+        updates: [
+          {
+            rowIndex,
+            record,
+            recordKey: cleanSoaId || form.accountNo.trim(),
+            expectedKeyColumn: cleanSoaId ? 'SOA ID' : '',
+            expectedKeyValue: cleanSoaId || '',
+            summary: `Updated SOA ${cleanSoaId || `Row #${rowIndex}`} (${form.accountNo})`,
+          },
+        ],
+        auditMeta: soaAuditMeta,
+      },
+    ];
+    if (linkedOpUpdates.length > 0) {
+      operations.push({
+        op: 'batchUpdate',
+        sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
+        updates: linkedOpUpdates,
+        auditMeta: soaAuditMeta,
+      });
+    }
+    if (linkedRfpUpdates.length > 0) {
+      operations.push({
+        op: 'batchUpdate',
+        sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
+        updates: linkedRfpUpdates,
+        auditMeta: soaAuditMeta,
+      });
+    }
+
     await appsScriptPost(dbConfig.appsScriptUrl, {
-      action: 'opsUpdateRow',
+      action: 'opsMultiWrite',
       spreadsheetId,
-      sheetName: OPERATIONAL_BILLING_TABS.SOA,
-      rowIndex,
-      record,
-      ...(form.soaId.trim()
-        ? { expectedKeyColumn: 'SOA ID', expectedKeyValue: form.soaId.trim() }
-        : {}),
-      auditMeta: buildAuditMeta({
-        recordKey: form.soaId.trim() || form.accountNo.trim(),
-        summary: `Updated SOA ${form.soaId.trim() || `Row #${rowIndex}`} (${form.accountNo})`,
-      }),
+      auditMeta: soaAuditMeta,
+      operations,
     });
     return;
   }
 
-  const rowValues = buildRowValuesFromHeaders(effectiveHeaders, record);
-  const endCol = indexToColumnLetter(effectiveHeaders.length - 1);
-  await sheetsOAuthFetch(
-    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(
-      `'${OPERATIONAL_BILLING_TABS.SOA}'!A${rowIndex}:${endCol}${rowIndex}`
-    )}?valueInputOption=USER_ENTERED`,
-    {
-      method: 'PUT',
-      body: JSON.stringify({ values: [rowValues] }),
-    }
-  );
+  await appsScriptPost(dbConfig.appsScriptUrl, {
+    action: 'opsUpdateRow',
+    spreadsheetId,
+    sheetName: OPERATIONAL_BILLING_TABS.SOA,
+    rowIndex,
+    record,
+    ...(cleanSoaId ? { expectedKeyColumn: 'SOA ID', expectedKeyValue: cleanSoaId } : {}),
+    auditMeta: soaAuditMeta,
+  });
 }
 
 export async function cancelSoaRecord(

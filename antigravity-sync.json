@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.20.4",
-  "syncedFrom": "AI Studio",
-  "lastUpdated": "2026-12-15",
-  "status": "phase_3x_temp_advance_audit_and_automated_before_after_due_v1_20_4",
+  "version": "1.21.0",
+  "syncedFrom": "Antigravity",
+  "lastUpdated": "2026-12-16",
+  "status": "phase_4a_single_source_cascade_sync_and_data_integrity_checker_v1_21_0",
   "branding": {
     "favicon": "public/favicon.svg",
     "pwaIcons": [
@@ -640,20 +640,14 @@
       "status": "kept_monitored",
       "files": ["src/services/billingService.ts", "scripts/google-apps-script/Code.gs"],
       "purpose": "One-time formula-safe wipe of test rows in SOA, Online_Payment, RFP_Request, CV_OR (42 test rows already cleared)."
-    },
-    {
-      "id": 4,
-      "name": "Temporary Previous Advances Audit Checker (Check Previous Advances)",
-      "status": "kept_monitored",
-      "files": ["src/components/TempAdvanceAuditModal.tsx", "src/components/SoaDirectoryView.tsx"],
-      "purpose": "Temporary audit & selective backfill modal to inspect previous advance SOAs, verify -ADV RFP/CV/OR tags, review deposits/legacy 2026 advances, and run 1-click Auto-Process."
     }
   ],
   "pendingUserActions": [
     "Post-Cutover Reminder (Later): Once all old 2026 bills are closed in POWER WATER BILLS, run the 2026 Closeout Sweep in Admin Console -> Migration & Cleanup to seal Archive_2026, and remove the first IMPORTRANGE from PRF Schedule!IR_RFPReq!A1 so it reads solely from Utility Bill V2027!PRF_Outbound_Feed!A:Z."
   ],
   "nextMilestones": [
-    "1. Build Phase 3+ Modules (Meter Reading Validation & Tariff Computation)",
-    "Future Cleanup: Remove remaining 4 monitored temporary migration/cutover/audit items once 2026 cutover & advance backfill are complete"
+    "1. Phase 2 (Top Priority, Post-2026 Cutover): Lean-Schema Sheet Normalization (Online_Payment 15->9 cols, RFP_Request 32->15 cols zero formulas, trim For_Process 50,500->~1,000 rows, keep PRF_Outbound_Feed flat) & One-Off Payments Table for unregistered accounts/sites",
+    "2. Build Phase 3+ Modules (Meter Reading Validation & Tariff Computation)",
+    "Future Cleanup: Remove remaining 3 monitored temporary migration/cutover items once 2026 cutover is complete (Item #4 TempAdvanceAuditModal removed in v1.21.0)"
   ]
 }

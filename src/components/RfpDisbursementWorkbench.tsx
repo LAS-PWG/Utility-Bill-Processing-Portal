@@ -18,6 +18,7 @@ import {
   Receipt,
   RefreshCw,
   Search,
+  ShieldCheck,
   Trash2,
   X,
   XCircle,
@@ -85,6 +86,8 @@ import {
   renderRfpParticularsFromTemplate,
 } from './RfpPrintableModal';
 import { RfpEditModal } from './RfpEditModal';
+import { DataIntegrityModal } from './DataIntegrityModal';
+import { runDataIntegrityScan } from '../services/dataIntegrityService';
 import { ToastBanner } from './ToastBanner';
 import {
   PendingRfpLockRecord,
@@ -272,6 +275,12 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   const [error, setError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [editingRfpGroup, setEditingRfpGroup] = useState<RfpBatchGroup | null>(null);
+  const [showDataIntegrity, setShowDataIntegrity] = useState(false);
+
+  const integrityIssueCount = useMemo(
+    () => (snapshot ? runDataIntegrityScan(snapshot).totalActionableIssues : 0),
+    [snapshot]
+  );
 
   // SME Type lookup by normalized account number (from LUT_Accnts) for Create RFP SOA list
   const smeTypeByNormAcc = useMemo(() => {
@@ -2760,6 +2769,26 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
               </button>
             )}
           </div>
+
+          <button
+            type="button"
+            onClick={() => setShowDataIntegrity(true)}
+            disabled={!snapshot}
+            title="Check RFP batch date/field disparities, SOA mismatches, orphans, duplicates & one-off accounts"
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
+              integrityIssueCount > 0
+                ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            Integrity
+            {integrityIssueCount > 0 && (
+              <span className="rounded-full bg-amber-600 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-white tabular-nums">
+                {integrityIssueCount}
+              </span>
+            )}
+          </button>
 
           <button
             type="button"
@@ -6130,6 +6159,19 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           </div>
         );
       })()}
+
+      {/* ==================== DATA INTEGRITY & MISMATCH CHECKER MODAL ==================== */}
+      {showDataIntegrity && snapshot && (
+        <DataIntegrityModal
+          snapshot={snapshot}
+          dbConfig={dbConfig}
+          currentUser={currentUser}
+          canRepair={canEditRfpData || canCreateRfp}
+          onRequestConfirm={onRequestConfirm}
+          onRefreshSnapshot={async () => { await syncWorkspace(true); }}
+          onClose={() => setShowDataIntegrity(false)}
+        />
+      )}
 
       {/* ==================== EDIT RFP MODAL (DETAILS / ADD SOA / REMOVE SOA + HISTORY) ==================== */}
       {editingRfpGroup && snapshot && (

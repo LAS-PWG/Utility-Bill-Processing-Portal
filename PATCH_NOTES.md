@@ -4,9 +4,18 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 
 ---
 
-## Planned Roadmap (1 Remaining Tracked Feature)
+## Planned Roadmap (2 Remaining Tracked Features)
 
-1. **Phase 3+ Remaining Portal Modules — Meter Reading Validation & Tariff Computation *(Planned — Normal Priority)***
+1. **Phase 2 — Lean-Schema Sheet Normalization & One-Off Payments Table *(Planned — Top Priority, Post-2026 Cutover)***
+   - **Goal:** Minimize duplicate columns across operational tabs to protect Google Sheets' 10M-cell limit long-term and keep the workbook fast & clean once everyone is satisfied with archiving 2026 (`Migrated_Bills_2026` retired into `Archive_2026`).
+   - **Lean Operational Schemas (Code-Referenced Joins by `SOA ID` & `AccntID`, Zero Formulas):**
+     - `Online_Payment`: Slim from 15 → **9 columns** (drop redundant `Type`, `Year`, `Month`, `Payee`, `Developer`, `Link` — resolved live from `SOA`; keep `SOA ID`, `Account No` anchor, Override fields, `Pay Type`, `Status`, `Date Added`, `Added By`).
+     - `RFP_Request`: Slim from 32 → **15 columns, zero drag-down formulas** (drop redundant `Account Status`, `Biller`, `Site`, `Developer`, `Submitted`, `Link`, `View`, `Date From`, `Date To`, `Due Date`, `Consumption`, `Bill Code`, `RFP Code`, `Duplicate`, `Multiple` — resolved live from `SOA` + `LUT_Accnts`).
+     - `PRF_Outbound_Feed`: Remains the sole flat 26-column export view for external `PRF Schedule` `IMPORTRANGE`.
+     - `For_Process`: Trim unused blank rows from 50,500 → ~1,000 rows (frees ~940,000 empty allocated cells).
+   - **One-Off / Unregistered Accounts & Sites Support:** Preserve full support for one-time payments on unregistered accounts/sites without forcing them into `LUT_Accnts` — either via fallback fields on `SOA` or a small dedicated **`One_Time_Payments`** table so one-offs remain monitored and auditable separately.
+
+2. **Phase 3+ Remaining Portal Modules — Meter Reading Validation & Tariff Computation *(Planned — Normal Priority)***
    - **Meter Reading Validation (`meter_validation`):** Validate current vs. previous meter readings, flag abnormal consumption spikes or missing readings against historical baselines, and cross-check billed kWh / cubic meters.
    - **Tariff & Rate Computation (`tariff_computation`):** Calculate expected charges from provider tariff schedules and `LUT_Accnts!Modifier` service rates to highlight billing variances before SOA approval.
 
@@ -16,15 +25,15 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 *(Completed in `v1.9.0`: Former Plan #2 — **Account Management (`LUT_Accnts`, `LUT_AccntUsage`, `LUT_AccntStatus`) & Biller Management (`LUT_Billers`)** — effective-dated master registries with permanent `AccntID`, unified cross-account history linking, adaptive billing cadence, and 4-stage migration wizard from `POWER WATER BILLS`.)*
 *(Completed in `v1.8.4`: Former Plan #2 — **Pull Migrated Bills History (`Migrated_Bills_2025`)** — 4,941 flat historical rows committed live from `POWER WATER BILLS` and active in Reports & Ledgers.)*
 
-## Monitored Temporary / Non-Primary Code Registry (4 Active Items — Tracked for Future Removal)
+## Monitored Temporary / Non-Primary Code Registry (3 Active Items — Tracked for Future Removal)
 
-These non-primary-flow migration, cutover, and audit tools are intentionally kept for now and tracked here for clean removal once 2026 cutover & advance backfill are complete:
+These non-primary-flow migration & cutover tools are intentionally kept for now and tracked here for clean removal once 2026 cutover is complete:
 
 1. **Account & Biller Migration Wizard (`LUT_*`):** `src/components/AccountMigrationPanel.tsx` + `billingService.ts` account migration methods + `Code.gs` (`inspectAccountMigration_`, `stageAccountMigration_`, `commitAccountMigration_`, `clearAccountMigrationStage_`).
 2. **2026 Cutover Transitory Workbench (`_Transitory_*` & `Migrated_Bills_2026`):** `src/components/TransitoryCutoverWorkbench.tsx` + TopBar `2026 Cutover` route + `billingService.ts` transitory methods + `Code.gs` (`readTransitorySandbox_`, `stageTransitorySandbox_`, `clearTransitorySandbox_`, `promoteTransitoryToLive_`, `rollbackPromotedMigrated_`).
 3. **Pre-Cutover Formula-Safe Operational Test Data Wipe (`WIPE TEST DATA`):** `billingService.ts` + `Code.gs` (`wipeOperationalTestDataSafe_`).
-4. **Temporary Previous Advances Audit Checker (`Check Previous Advances`):** `src/components/TempAdvanceAuditModal.tsx` + temporary `Check Previous Advances` (`TEMP` badge) button & modal state in `src/components/SoaDirectoryView.tsx`. Safe removal: delete `TempAdvanceAuditModal.tsx` and remove the marked Item #4 block in `SoaDirectoryView.tsx`.
 
+*(Removed in `v1.21.0`: Former Monitored Item #4 — `src/components/TempAdvanceAuditModal.tsx` and the temporary `Check Previous Advances [TEMP]` button & modal wiring in `src/components/SoaDirectoryView.tsx`.)*
 *(Removed in `v1.18.0`: Former Monitored Item #1 — `src/components/LegacyMigrationPanel.tsx` retired in favor of `HistoricalArchiveMigrationPanel.tsx`; `Migrated_Bills_2026` sheet reads remain active until 2026 cutover closes.)*
 *(Removed in `v1.10.0`: Former Monitored Item #5 — temporary `opsInspectPrfWorkbook` / `inspectPrfTaggingWorkbook_` read-only schema analyzer removed from `Code.gs v2.9.0`.)*
 
@@ -39,6 +48,27 @@ These non-primary-flow migration, cutover, and audit tools are intentionally kep
     FILTER(allData, INDEX(allData, 0, 1) <> "")
   )
   ```
+
+---
+
+## v1.21.0 — 2026-12-16
+
+### Removed — Temporary Previous Advances Audit Checker (Monitored Temporary Registry Item #4)
+- Deleted `src/components/TempAdvanceAuditModal.tsx` and removed the temporary `Check Previous Advances [TEMP]` button, modal state, and unused `History` icon import from `src/components/SoaDirectoryView.tsx` (reducing Monitored Temporary Code Registry to **3 active items**).
+
+### Added — Phase 1 Single-Source-of-Truth Cascade-Sync & Data Integrity / Mismatch Checker (Zero `Code.gs` Changes, Zero Data Loss)
+- **Automatic Cascade-Sync on SOA Edit (`src/services/billingService.ts` — `updateSoaRecord`):**
+  - Editing any bill in **SOA List** or **Bill Intake** now automatically propagates updated authoritative bill metadata (`Account No`, `Year`, `Month`, `Type`, `Payee`/`Biller`, `Site`, `Developer`, `Link`, `From`/`To`, `Due Date`, `Consumption`) to any linked active `Online_Payment` and `RFP_Request` rows in the **same atomic `opsMultiWrite`** — while strictly preserving intentional `Online_Payment` overrides (`Total Due` / `Due Date` / `Amount Before Due` / `Pay Type`) and all RFP/CV disbursement fields.
+- **1-Click Data Integrity & Mismatch Checker (`src/services/dataIntegrityService.ts`, `src/components/DataIntegrityModal.tsx`, wired into `RfpDisbursementWorkbench.tsx` & `SoaDirectoryView.tsx`):**
+  - Runs instantly in the browser (`< 50 ms`, zero extra RPCs) with a live issue counter badge on the **`Integrity`** toolbar button across 6 categories:
+    1. **RFP Batch Disparities:** Pinpoints any single active `RFP No` whose rows have conflicting **`RFP Date`s** (e.g., 2 different RFP dates on the same RFP No), `Pay Type`s, `Developer`s, `CV Number`s, `CV Date`s, or `Expected E-Banking`, with a canonical value picker and **1-click `Unify Batch`** repair.
+    2. **SOA ↔ `RFP_Request` Mismatches:** Pinpoints stale copied fields with **1-click `Sync from SOA`** repair.
+    3. **SOA ↔ `Online_Payment` Mismatches:** Pinpoints stale copied metadata (excluding intentional overrides) with **1-click `Sync from SOA`** repair.
+    4. **Orphaned Records:** Lists `Online_Payment`, `RFP_Request`, or `CV_OR` rows pointing to missing or cancelled `SOA` / `RFP` records.
+    5. **Duplicate Active Records:** Flags duplicate `(Account No + Year + Month + Type)` across active `SOA` or `RFP_Request`.
+    6. **One-Off / Unregistered Accounts (Monitoring Only):** Lists accounts processed outside `LUT_Accnts` so one-time payments stay monitored cleanly without forcing registration.
+  - Includes live search, **Re-scan**, and **Export Integrity CSV**, with all repairs confirmed via `ConfirmModal` and logged to `Audit_Change_Log`.
+- **Planned Roadmap Updated:** Promoted **Phase 2 — Lean-Schema Sheet Normalization & One-Off Payments Table** to **Plan #1 (Top Priority, Post-2026 Cutover)** across all sync files.
 
 ---
 

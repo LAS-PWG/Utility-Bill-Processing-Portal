@@ -9,12 +9,12 @@ import {
   Download,
   ExternalLink,
   Eye,
-  History,
   Pencil,
   RefreshCw,
   RotateCcw,
   Save,
   Search,
+  ShieldCheck,
   X,
   Zap,
 } from 'lucide-react';
@@ -62,8 +62,8 @@ import {
 } from '../utils/billingUi';
 import { NumericDateInput } from './NumericDateInput';
 import { ScannedBillViewer } from './ScannedBillViewer';
-/* TEMPORARY / SAFE-TO-REMOVE CODE (Monitored Registry Item #4) */
-import { TempAdvanceAuditModal } from './TempAdvanceAuditModal';
+import { DataIntegrityModal } from './DataIntegrityModal';
+import { runDataIntegrityScan } from '../services/dataIntegrityService';
 import { ToastBanner } from './ToastBanner';
 
 interface SoaDirectoryViewProps {
@@ -206,8 +206,12 @@ export function SoaDirectoryView({
   const [modalMode, setModalMode] = useState<ModalMode>('view');
   const [form, setForm] = useState<SoaFormValues | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
-  /* TEMPORARY / SAFE-TO-REMOVE CODE (Monitored Registry Item #4) */
-  const [showTempAdvanceAudit, setShowTempAdvanceAudit] = useState(false);
+  const [showDataIntegrity, setShowDataIntegrity] = useState(false);
+
+  const integrityIssueCount = useMemo(
+    () => (snapshot ? runDataIntegrityScan(snapshot).totalActionableIssues : 0),
+    [snapshot]
+  );
 
   const loadDirectory = useCallback(
     async (forceRefresh = false) => {
@@ -1017,25 +1021,6 @@ export function SoaDirectoryView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {/* TEMPORARY / SAFE-TO-REMOVE CODE (Monitored Registry Item #4) */}
-          <button
-            type="button"
-            onClick={() => setShowTempAdvanceAudit(true)}
-            disabled={!snapshot || isLoading}
-            title="Temporary audit tool (Registry Item #4) — inspect previous advance SOAs, verify -ADV RFP/CV/OR tags, and backfill pending advances"
-            className="inline-flex items-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap"
-          >
-            <History className="h-3.5 w-3.5 text-amber-700" />
-            Check Previous Advances
-            <span className="rounded bg-amber-200/80 px-1 py-0.2 font-mono text-[9.5px] font-bold uppercase tracking-wider text-amber-950">
-              TEMP
-            </span>
-            {pendingAutoAdvanceSoas.length > 0 && (
-              <span className="rounded bg-indigo-600 px-1.5 py-0.2 font-mono text-[10px] font-semibold text-white tabular-nums">
-                {pendingAutoAdvanceSoas.length}
-              </span>
-            )}
-          </button>
           {canEdit && pendingAutoAdvanceSoas.length > 0 && (
             <button
               type="button"
@@ -1048,6 +1033,25 @@ export function SoaDirectoryView({
               Auto-Process Advances ({pendingAutoAdvanceSoas.length})
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => setShowDataIntegrity(true)}
+            disabled={!snapshot}
+            title="Check RFP batch disparities, SOA mismatches, orphans, duplicates & one-off accounts"
+            className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
+              integrityIssueCount > 0
+                ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <ShieldCheck className="h-3.5 w-3.5" />
+            Integrity
+            {integrityIssueCount > 0 && (
+              <span className="rounded-full bg-amber-600 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-white tabular-nums">
+                {integrityIssueCount}
+              </span>
+            )}
+          </button>
           <button
             type="button"
             onClick={handleExportCsv}
@@ -2349,20 +2353,15 @@ export function SoaDirectoryView({
         </div>
       )}
 
-      {/* TEMPORARY / SAFE-TO-REMOVE CODE (Monitored Registry Item #4) */}
-      {showTempAdvanceAudit && snapshot && (
-        <TempAdvanceAuditModal
+      {showDataIntegrity && snapshot && (
+        <DataIntegrityModal
           snapshot={snapshot}
           dbConfig={dbConfig}
           currentUser={currentUser}
-          canEdit={canEdit}
+          canRepair={canEdit}
           onRequestConfirm={onRequestConfirm}
-          onSnapshotUpdated={(next, notice) => {
-            setSnapshot(next);
-            setStatusNotice(notice);
-          }}
-          onRefresh={() => loadDirectory(true)}
-          onClose={() => setShowTempAdvanceAudit(false)}
+          onRefreshSnapshot={() => loadDirectory(true)}
+          onClose={() => setShowDataIntegrity(false)}
         />
       )}
 

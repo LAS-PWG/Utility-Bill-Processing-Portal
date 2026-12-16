@@ -3,8 +3,8 @@
 > **Purpose:** Keep this file synced to GitHub so **Antigravity** can immediately read the current architecture, spreadsheet boundaries, verified operational schemas, authentication rules, completed milestones, and pending handoff tasks from Google AI Studio without re-discovering context.
 
 - **Project Name:** Utility Bills Processing Portal
-- **Current Version:** `v1.20.4` (`Code.gs v2.12.2` — Temporary Previous Advances Audit Checker [Registry Item #4], Automated Before/After Due Difference Engine, Automatic End-to-End Advance Processing [-ADV RFP/CV/OR], Immediate Cheque SOA Outbound Sync, Read/Write Speed Overhaul & PWA)
-- **Last Updated (AI Studio):** `2026-12-15`
+- **Current Version:** `v1.21.0` (`Code.gs v2.12.2` — Phase 1 Single-Source-of-Truth Cascade-Sync on SOA Edit + 6-Category Data Integrity & Mismatch Checker [RFP Multi-Date Disparities, SOA↔RFP/Online Sync, Orphans, Duplicates & One-Off Monitoring]; Phase 2 Lean-Schema Normalization + One-Off Payments Table promoted to Top of Planned Roadmap)
+- **Last Updated (Antigravity):** `2026-12-16`
 - **Frontend Stack:** React 19 + TypeScript + Vite 8 + Tailwind CSS v4 (Apps Script Bridge · User-List-Only Login)
 - **GitHub Sync & Hosting Status:** Live on GitHub Pages (`https://las-pwg.github.io/Utility-Bill-Processing-Portal/`)
 
@@ -165,10 +165,10 @@
 
 ### Standing Workflow Rules (AI Studio & Antigravity)
 1. **End-of-Turn Action Check:** After every prompt, explicitly state whether any action is needed from the user (e.g., republishing `Code.gs`, creating/sharing a sheet, setting a trigger) or confirm **None**.
-2. **Planned Features Counter & Persistence:** Remind the user of the current count of remaining planned features (**1 remaining planned feature**) and always store every feature plan (including full details) inside `ANTIGRAVITY_SYNC.md`, `antigravity-sync.json`, and `PATCH_NOTES.md` so nothing is ever lost across sessions.
+2. **Planned Features Counter & Persistence:** Remind the user of the current count of remaining planned features (**2 remaining planned features**: #1 Phase 2 Lean-Schema Sheet Normalization & One-Off Payments Table, #2 Phase 3+ Meter Reading Validation & Tariff Computation) and always store every feature plan (including full details) inside `ANTIGRAVITY_SYNC.md`, `antigravity-sync.json`, and `PATCH_NOTES.md` so nothing is ever lost across sessions.
 3. **Always Sync Reports:** Update `ANTIGRAVITY_SYNC.md`, `antigravity-sync.json`, and `PATCH_NOTES.md` on every feature change, schema change, or plan addition.
 4. **Production Password Policy:** Permanently set to **8+ characters with uppercase & lowercase letters** (numbers & symbols optional) in `src/utils/crypto.ts` (`v1.10.4`).
-5. **Monitored Non-Primary Code Registry:** Always maintain the **Monitored Temporary / Non-Primary Code Registry** (currently **4 active items**: #1 Legacy 2026 Migration Engine, #2 Account & Biller Migration Wizard, #3 2026 Transitory Cutover Workbench, #4 Pre-Cutover Operational Test Data Wipe) across `PATCH_NOTES.md`, `ANTIGRAVITY_SYNC.md`, and `antigravity-sync.json` until removed.
+5. **Monitored Non-Primary Code Registry:** Always maintain the **Monitored Temporary / Non-Primary Code Registry** (currently **3 active items**: #1 Account & Biller Migration Wizard, #2 2026 Cutover Transitory Workbench, #3 Pre-Cutover Operational Test Data Wipe) across `PATCH_NOTES.md`, `ANTIGRAVITY_SYNC.md`, and `antigravity-sync.json` until removed.
 
 ### Pending User Actions
 - **Required for `v1.15.0` Historical Archive (`2026-12-13`):**
@@ -177,11 +177,12 @@
   3. *(Optional)* Review and save the new **`Historical Archive · View & Export`** (`historical_archive`) permission in **Admin Console → Role Defaults** for non-Administrator roles (Administrators inherit it automatically).
 - **Post-Cutover Reminder (Later):** Once all old 2026 bills are closed in `POWER WATER BILLS`, run the **2026 Closeout Sweep** in Admin Console → Migration & Cleanup to archive un-migrated 2026 rows and seal `Archive_2026`, and remove the first `IMPORTRANGE` from `PRF Schedule!IR_RFPReq!A1` so it reads solely from `Utility Bill V2027!PRF_Outbound_Feed!A:Z`.
 
-### Monitored Temporary / Non-Primary Code Registry (4 Active Items — Scheduled for Future Removal)
-1. **Legacy 2026 Historical Migration Engine (`Migrated_Bills_2026`):** `LegacyMigrationPanel.tsx` + `billingService.ts` legacy ETL methods + `Code.gs` (`inspectLegacySource_`, `runLegacyMigrationDryRun_`, `commitLegacyMigration_`, `clearMigratedArchiveSafe_`).
-2. **Account & Biller Migration Wizard (`LUT_*`):** `AccountMigrationPanel.tsx` + `billingService.ts` account migration methods + `Code.gs` (`inspectAccountMigration_`, `stageAccountMigration_`, `commitAccountMigration_`, `clearAccountMigrationStage_`).
-3. **2026 Cutover Transitory Workbench (`_Transitory_*`):** `TransitoryCutoverWorkbench.tsx` + TopBar `2026 Cutover` route + `billingService.ts` transitory methods + `Code.gs` (`readTransitorySandbox_`, `stageTransitorySandbox_`, `clearTransitorySandbox_`, `promoteTransitoryToLive_`).
-4. **Pre-Cutover Operational Test Data Wipe (`WIPE TEST DATA`):** Inside `LegacyMigrationPanel.tsx` + `billingService.ts` + `Code.gs` (`wipeOperationalTestDataSafe_`).
+### Monitored Temporary / Non-Primary Code Registry (3 Active Items — Scheduled for Future Removal)
+1. **Account & Biller Migration Wizard (`LUT_*`):** `AccountMigrationPanel.tsx` + `billingService.ts` account migration methods + `Code.gs` (`inspectAccountMigration_`, `stageAccountMigration_`, `commitAccountMigration_`, `clearAccountMigrationStage_`).
+2. **2026 Cutover Transitory Workbench (`_Transitory_*` & `Migrated_Bills_2026`):** `TransitoryCutoverWorkbench.tsx` + TopBar `2026 Cutover` route + `billingService.ts` transitory methods + `Code.gs` (`readTransitorySandbox_`, `stageTransitorySandbox_`, `clearTransitorySandbox_`, `promoteTransitoryToLive_`, `rollbackPromotedMigrated_`).
+3. **Pre-Cutover Operational Test Data Wipe (`WIPE TEST DATA`):** `billingService.ts` + `Code.gs` (`wipeOperationalTestDataSafe_`).
+
+*(Removed in `v1.21.0`: `TempAdvanceAuditModal.tsx` & `Check Previous Advances [TEMP]` button in `SoaDirectoryView.tsx`. Removed in `v1.18.0`: `LegacyMigrationPanel.tsx`.)*
 
 ### Confirmed Business Payment Flow (User-Stated, `2026-12-11` · Updated `2026-12-13`)
 - **Intake:** bills are submitted from another web app → AI-read → recorded in `SOA` (users can also encode in-hand bills manually).
