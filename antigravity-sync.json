@@ -645,9 +645,36 @@
   "pendingUserActions": [
     "Post-Cutover Reminder (Later): Once all old 2026 bills are closed in POWER WATER BILLS, run the 2026 Closeout Sweep in Admin Console -> Migration & Cleanup to seal Archive_2026, and remove the first IMPORTRANGE from PRF Schedule!IR_RFPReq!A1 so it reads solely from Utility Bill V2027!PRF_Outbound_Feed!A:Z."
   ],
+  "plannedRoadmap": [
+    {
+      "priority": 1,
+      "name": "Phase 2 — Lean-Schema Sheet Normalization & One-Off Payments Table",
+      "timing": "Post-2026 Cutover",
+      "details": "Slim Online_Payment (15->9 cols) and RFP_Request (32->15 cols, zero drag-down formulas) via live SOA ID & AccntID joins; trim For_Process empty rows (50,500->~1,000); support one-off/unregistered accounts & sites via fallback fields or a dedicated One_Time_Payments table."
+    },
+    {
+      "priority": 2,
+      "name": "Simplified 3-Tab Online Pay & Liquidation PIC Desk (Inside Fork) + Retire PRF_Outbound_Feed",
+      "timing": "Planned",
+      "architecture": "Inside fork in same repo sharing billing.ts & billingService.ts (Option A: prf.html?k=<token> in same repo, or Option B: GitHub Actions auto-deploy dist-prf/ to 2nd repo — zero zip uploads). No-login bookmarkable secret desk token with strict Code.gs server-side scope lock + remembered PIC Name tag for Audit_Change_Log.",
+      "tabs": [
+        "Tab 1 — To Pay Online (Online Payer PIC): Queued Online SOAs + viewable actual SOA scan + multi-month consolidation + single/batch Mark Paid Online (Payment Date, Transaction Fee, Transfer Fee, Channel/Source Fund, Ref/OR, Remarks)",
+        "Tab 2 — Paid Online · Awaiting RFP (Payee PIC Left-Behind Check): Lists SOAs already tagged Paid Online that have NOT yet been picked up for RFP creation, with aging indicators so no paid online SOA gets left behind",
+        "Tab 3 — Fund Liquidation, GL_Tracker Timeline & Stage Aging (Account Holder / PIC): Online RFPs awaiting bank credit (RFP No, RFP Date, Developer, RFP Amount, Expected Date, expandable covered SOAs, live Unreplenished Fund Exposure summary, 1-click Tag Replenished) PLUS append-only GL_Tracker milestone timeline (Date, RFP [Developer-RFPNo], GL Date, GL Status: RECEIVED - ACCTNG -> RECEIVED BY ACCNT STAFF -> PROCESSING SCHEDULE -> CASH SECTION + custom, Encoded By) with per-stage bottleneck duration, Days Since RFP, Days Overdue vs Expected Date, Days Since Last GL Check, and 0-3d/4-7d/8-14d/15d+ aging buckets"
+      ],
+      "migrationAndRetirement": "Add 6 native payment columns to Online_Payment + lean 5-column GL_Tracker tab (Date, RFP, GL Date, GL Status, Encoded By); run 1-click one-time migration of historical fees, dates & GL_Tracker milestone rows from PRF Schedule; auto-carry Principal+Fees+Payment Date into Create RFP & CV_OR; delete PRF_Outbound_Feed & retire opsReadPrfInboundBridge."
+    },
+    {
+      "priority": 3,
+      "name": "Phase 3+ — Meter Reading Validation & Tariff Computation",
+      "timing": "Normal Priority",
+      "details": "Validate current vs. previous meter readings, flag abnormal consumption spikes, and cross-check tariff rates against LUT_Accnts!Modifier."
+    }
+  ],
   "nextMilestones": [
-    "1. Phase 2 (Top Priority, Post-2026 Cutover): Lean-Schema Sheet Normalization (Online_Payment 15->9 cols, RFP_Request 32->15 cols zero formulas, trim For_Process 50,500->~1,000 rows, keep PRF_Outbound_Feed flat) & One-Off Payments Table for unregistered accounts/sites",
-    "2. Build Phase 3+ Modules (Meter Reading Validation & Tariff Computation)",
+    "1. Phase 2 (Top Priority, Post-2026 Cutover): Lean-Schema Sheet Normalization (Online_Payment 15->9 cols, RFP_Request 32->15 cols zero formulas, trim For_Process 50,500->~1,000 rows) & One-Off Payments Table for unregistered accounts/sites",
+    "2. Simplified 3-Tab Online Pay & Liquidation PIC Desk (Inside Fork: To Pay Online, Paid Online Awaiting RFP Left-Behind Check, Fund Liquidation / Return of Funds) + One-Time PRF Schedule Migration + Retire PRF_Outbound_Feed",
+    "3. Build Phase 3+ Modules (Meter Reading Validation & Tariff Computation)",
     "Future Cleanup: Remove remaining 3 monitored temporary migration/cutover items once 2026 cutover is complete (Item #4 TempAdvanceAuditModal removed in v1.21.0)"
   ]
 }

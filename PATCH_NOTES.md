@@ -4,18 +4,39 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 
 ---
 
-## Planned Roadmap (2 Remaining Tracked Features)
+## Planned Roadmap (3 Remaining Tracked Features)
 
 1. **Phase 2 — Lean-Schema Sheet Normalization & One-Off Payments Table *(Planned — Top Priority, Post-2026 Cutover)***
    - **Goal:** Minimize duplicate columns across operational tabs to protect Google Sheets' 10M-cell limit long-term and keep the workbook fast & clean once everyone is satisfied with archiving 2026 (`Migrated_Bills_2026` retired into `Archive_2026`).
    - **Lean Operational Schemas (Code-Referenced Joins by `SOA ID` & `AccntID`, Zero Formulas):**
      - `Online_Payment`: Slim from 15 → **9 columns** (drop redundant `Type`, `Year`, `Month`, `Payee`, `Developer`, `Link` — resolved live from `SOA`; keep `SOA ID`, `Account No` anchor, Override fields, `Pay Type`, `Status`, `Date Added`, `Added By`).
      - `RFP_Request`: Slim from 32 → **15 columns, zero drag-down formulas** (drop redundant `Account Status`, `Biller`, `Site`, `Developer`, `Submitted`, `Link`, `View`, `Date From`, `Date To`, `Due Date`, `Consumption`, `Bill Code`, `RFP Code`, `Duplicate`, `Multiple` — resolved live from `SOA` + `LUT_Accnts`).
-     - `PRF_Outbound_Feed`: Remains the sole flat 26-column export view for external `PRF Schedule` `IMPORTRANGE`.
+     - `PRF_Outbound_Feed`: Remains the sole flat 26-column export view for external `PRF Schedule` `IMPORTRANGE` until Plan #2 retires it completely.
      - `For_Process`: Trim unused blank rows from 50,500 → ~1,000 rows (frees ~940,000 empty allocated cells).
    - **One-Off / Unregistered Accounts & Sites Support:** Preserve full support for one-time payments on unregistered accounts/sites without forcing them into `LUT_Accnts` — either via fallback fields on `SOA` or a small dedicated **`One_Time_Payments`** table so one-offs remain monitored and auditable separately.
 
-2. **Phase 3+ Remaining Portal Modules — Meter Reading Validation & Tariff Computation *(Planned — Normal Priority)***
+2. **Simplified 3-Tab Online Pay & Liquidation PIC Desk ("Inside Fork") + Retire `PRF_Outbound_Feed` *(Planned — Priority #2)***
+   - **Goal:** Eliminate redundant `PRF_Outbound_Feed` bridge bloat and retire external `PRF Schedule` by giving the two PICs (Online Payer PIC & Account Holder / Liquidation Tagger) direct, **no-login** access to a simplified 3-tab app built as an **inside fork** in this same repository (shared `billing.ts` / `billingService.ts` so every `tsc --noEmit` & `vite build` automatically catches breaking changes across both apps).
+   - **Deployment Options (Zero Zip Uploads, Single `git push`):**
+     - **Option A (Recommended):** Dedicated Vite entry `prf.html` in this same repo (`.../prf.html?k=<token>`, optional separate PWA icon "PRF Online Desk").
+     - **Option B:** Same repo + GitHub Actions auto-deploying `dist-prf/` to a 2nd GitHub repo's `gh-pages` branch on every push.
+   - **No-Login Security & Auditability:**
+     - Bookmarkable secret desk token (`?k=<token>`) validated server-side in `Code.gs` (rotatable anytime).
+     - Strict `Code.gs` server-side scope lock: Desk token can **ONLY** read `Online_Payment`, `Online_Replenishment`, Online `RFP_Request` rows (+ SOA Drive links) and **ONLY** write Payment Date/Fees/Channel/Ref to `Online_Payment` and Date Replenished/Remarks to `Online_Replenishment` (all other tabs/actions rejected).
+     - Remembered PIC Name Tag (`localStorage`) so every mutation still logs *who* tagged it in `Audit_Change_Log` without a password.
+   - **3-Tab Simplified PIC Desk Layout:**
+     1. **Tab 1 — To Pay Online (Online Payer PIC):** Active `Queued Online` SOAs with full details, side-by-side viewable actual SOA (`ScannedBillViewer`), multi-month consolidation visibility, and single/multi-bill batch **`Mark Paid Online`** (`Payment Date`, `Transaction Fee`, `Transfer Fee`, `Channel / Source Fund`, `Payment Ref / OR`, `Remarks`).
+     2. **Tab 2 — Paid Online · Awaiting RFP (Payee PIC Left-Behind Check):** Dedicated tracker showing every SOA already tagged **Paid Online** (with Payment Date & Fees) that has **NOT yet been picked up for RFP creation**, with aging indicators (days since paid) so no paid online bill gets left behind before replenishment.
+     3. **Tab 3 — Fund Liquidation, `GL_Tracker` Timeline & Stage Aging (Account Holder / PIC):** Tracks every Online RFP awaiting bank credit along with its full **GL Accounting System milestone timeline & per-stage aging**:
+        - **Core Fields:** `RFP No`, `RFP Date`, `Developer`, `RFP Amount`, `Expected Date` (+4 business days), expandable covered SOAs, live **Unreplenished Fund Exposure** summary (`Paid Online No RFP` + `RFP Created Awaiting Bank Credit`), and 1-click **`Tag Replenished (Date Received)`**.
+        - **Append-Only `GL_Tracker` Timeline (Exact Match to `PRF Schedule!GL_Tracker`):** Dedicated ultra-lean 5-column `GL_Tracker` tab in `Utility Bill V2027` (`Date` [Date Checked], `RFP` [`Developer-RFPNo` key], `GL Date` [GL milestone date], `GL Status` [e.g. `RECEIVED - ACCTNG` → `RECEIVED BY ACCNT STAFF` → `PROCESSING SCHEDULE` → `CASH SECTION` + custom], `Encoded By`). Supports multiple milestone rows per RFP so the PIC logs each GL progression without overwriting history.
+        - **Stage-by-Stage & SLA Aging:** Shows latest `GL Status` badge, expandable milestone timeline with **days spent per accounting stage** (pinpointing bottlenecks like `11d in Accnt Staff`), **Days Since RFP Date**, **Days Overdue vs. Expected Date**, **Days Since Last GL Check**, and aging summary buckets (`0–3d`, `4–7d`, `8–14d`, `15d+`).
+   - **Schema & One-Time Migration:**
+     - Add 6 native payment columns to `Online_Payment` (`Payment Date`, `Transaction Fee`, `Transfer Fee`, `Channel / Source Fund`, `Payment Ref / OR`, `Paid By`) and create the lean 5-column `GL_Tracker` tab (`Date`, `RFP`, `GL Date`, `GL Status`, `Encoded By`).
+     - Run a 1-click **One-Time Migration** (dry-run preview → commit) pulling historical Payment Dates, Fees, Channels, Liquidation Dates, and all `GL_Tracker` milestone rows from `PRF Schedule` into `Online_Payment`, `Online_Replenishment`, and `GL_Tracker`.
+     - Auto-carry `Principal + Fees + Payment Date + Ref No` into `Create RFP → From Online Payment` & `CV_OR`, then delete `PRF_Outbound_Feed` and retire `opsReadPrfInboundBridge`.
+
+3. **Phase 3+ Remaining Portal Modules — Meter Reading Validation & Tariff Computation *(Planned — Normal Priority)***
    - **Meter Reading Validation (`meter_validation`):** Validate current vs. previous meter readings, flag abnormal consumption spikes or missing readings against historical baselines, and cross-check billed kWh / cubic meters.
    - **Tariff & Rate Computation (`tariff_computation`):** Calculate expected charges from provider tariff schedules and `LUT_Accnts!Modifier` service rates to highlight billing variances before SOA approval.
 
