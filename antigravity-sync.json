@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.20.1",
+  "version": "1.20.2",
   "syncedFrom": "AI Studio",
   "lastUpdated": "2026-12-15",
-  "status": "phase_3u_outbound_include_cheques_as_regular_v1_20_1",
+  "status": "phase_3v_outbound_include_unrfpd_cheque_soas_immediately_v1_20_2",
   "branding": {
     "favicon": "public/favicon.svg",
     "pwaIcons": [

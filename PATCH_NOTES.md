@@ -41,6 +41,17 @@ These non-primary-flow migration and cutover tools are intentionally kept for no
 
 ---
 
+## v1.20.2 — 2026-12-15
+
+### Updated — Sync Encoded Cheque SOAs to `PRF_Outbound_Feed` Immediately (Even Without RFP)
+- **Outbound Payload Builder (`src/services/billingService.ts` — `buildPrfOutboundFeedPayload`):**
+  - Added Stage 3 emission for all active, payable un-RFP'd **Cheque SOAs** (matched by `LUT_Dropdown H:I` recommended pay method `Cheque`/`Cheque-URGENT`/`Check`/`Regular`, or explicitly reassigned via `Moved to Cheque`) as soon as they are encoded in **`SOA`**.
+  - Emits them with **`Pay Type = "Regular"`**, blank `RFP No`, and `RFP Amount = Total Due`, prioritizing `Bills` SOAs per `Helper` and letting `Code.gs` stable-row upsert upgrade the exact same row in place once an RFP is later created (zero duplicates or row shifts).
+- **Immediate Auto-Sync on SOA Encoding (`src/components/SoaProcessingWorkbench.tsx`, `src/components/RfpDisbursementWorkbench.tsx`):**
+  - Wired `autoSyncPrfOutboundFeedSilent` immediately after SOA encode, update, and cancel in **Bill Intake** and after **Manual SOA** creation in **Create RFP**.
+
+---
+
 ## v1.20.1 — 2026-12-15
 
 ### Updated — Re-Include Cheques in `PRF_Outbound_Feed` Mapped as `Pay Type = "Regular"`

@@ -7231,19 +7231,28 @@ export function buildPrfOutboundFeedPayload(
 
   const out: Array<Record<string, string>> = [];
   const emittedOnlineHelpers = new Set<string>();
+  const emittedActiveHelpers = new Set<string>();
+  const emittedActiveSoaIds = new Set<string>();
   const emittedRfpKeys = new Set<string>();
+  const movedToChequeSoaIds = new Set<string>();
+  const movedToChequeHelpers = new Set<string>();
 
   // 1. Emit all active Online_Payment rows (excluding Moved to Cheque)
   for (const op of snapshot.onlinePaymentRows || []) {
-    if (isMovedToChequeStatus(op.status)) continue;
     const soa = op.soaId ? soaById.get(op.soaId.trim().toLowerCase()) : undefined;
     const accNo = extractBaseAccountNo(op.accountNo || soa?.accountNo || '');
     const month = normalizeMonthName(op.month || soa?.month || '');
     const year = normalizeYearValue(op.year || soa?.year || '');
     const helper = buildPrfHelperKey(month, year, accNo);
+    const helperLow = helper.toLowerCase();
+
+    if (isMovedToChequeStatus(op.status)) {
+      if (op.soaId) movedToChequeSoaIds.add(op.soaId.trim().toLowerCase());
+      if (helperLow) movedToChequeHelpers.add(helperLow);
+      continue;
+    }
     if (!helper) continue;
 
-    const helperLow = helper.toLowerCase();
     if (
       excludeMigrated &&
       (promotedHelperKeys.has(helperLow) ||
@@ -7251,6 +7260,8 @@ export function buildPrfOutboundFeedPayload(
     ) {
       excludedMigratedCount++;
       emittedOnlineHelpers.add(helperLow);
+      emittedActiveHelpers.add(helperLow);
+      if (op.soaId) emittedActiveSoaIds.add(op.soaId.trim().toLowerCase());
       continue;
     }
 
@@ -7264,6 +7275,8 @@ export function buildPrfOutboundFeedPayload(
     const cvHelper = rfpNo && dev ? buildPrfRfpKey(dev, rfpNo) : '';
 
     emittedOnlineHelpers.add(helperLow);
+    emittedActiveHelpers.add(helperLow);
+    if (op.soaId) emittedActiveSoaIds.add(op.soaId.trim().toLowerCase());
     if (rfpNo) {
       emittedRfpKeys.add(`${helperLow}|${rfpNo.toLowerCase()}`);
     }
@@ -7336,10 +7349,18 @@ export function buildPrfOutboundFeedPayload(
         excludedMigratedCount++;
       }
       emittedRfpKeys.add(rfpDedupKey);
+      if (!rfp.isCancelled) {
+        emittedActiveHelpers.add(helperLow);
+        if (rfp.requestId) emittedActiveSoaIds.add(rfp.requestId.trim().toLowerCase());
+      }
       continue;
     }
 
     emittedRfpKeys.add(rfpDedupKey);
+    if (!rfp.isCancelled) {
+      emittedActiveHelpers.add(helperLow);
+      if (rfp.requestId) emittedActiveSoaIds.add(rfp.requestId.trim().toLowerCase());
+    }
 
     const lookup = lookupByNormAcc.get(normalizeAccountKey(accNo));
     const dev = (rfp.developer || soa?.developer || lookup?.developer || '').trim().toUpperCase();
@@ -7385,6 +7406,92 @@ export function buildPrfOutboundFeedPayload(
         !isRegularOutbound && rfp.rfpDate
           ? formatIsoDateForSheet(addBusinessDaysIso(rfp.rfpDate, 4))
           : '',
+      Duplicate_Checker: '',
+    });
+  }
+
+  // 3. Emit all active un-RFP'd Cheque SOAs immediately upon SOA encoding (Pay Type = 'Regular', blank RFP No).
+  //    When a Regular Cheque RFP is later created for the same Helper, Code.gs syncPrfOutboundFeed_ upgrades this
+  //    exact row in place from blank RFP No -> filled RFP No without shifting rows or creating duplicates.
+  const orderedUnrfpSoas = [...(snapshot.soaAll || [])].sort((a, b) => {
+    const aIsBill = (a.type || '').trim().toLowerCase() === 'bills' ? 0 : 1;
+    const bIsBill = (b.type || '').trim().toLowerCase() === 'bills' ? 0 : 1;
+    if (aIsBill !== bIsBill) return aIsBill - bIsBill;
+    return a.rowIndex - b.rowIndex;
+  });
+
+  for (const soa of orderedUnrfpSoas) {
+    if (soa.isCancelled || !soa.requiresDisbursement) continue;
+    if (soa.isInOnlinePayment || soa.hasRfp) continue;
+    const soaIdLow = (soa.soaId || '').trim().toLowerCase();
+    if (soaIdLow && emittedActiveSoaIds.has(soaIdLow)) continue;
+
+    const accNo = extractBaseAccountNo(soa.accountNo || '');
+    const month = normalizeMonthName(soa.month || '');
+    const year = normalizeYearValue(soa.year || '');
+    const helper = buildPrfHelperKey(month, year, accNo);
+    if (!helper) continue;
+
+    const helperLow = helper.toLowerCase();
+    if (emittedActiveHelpers.has(helperLow)) continue;
+
+    const lookup = lookupByNormAcc.get(normalizeAccountKey(accNo));
+    const resolvedRecommendedPayType =
+      soa.recommendedPayType ||
+      lookupRecommendedPayMethod(soa.payee || lookup?.payee || '', snapshot.recommendedPayMethodMap);
+    const recPtLow = (resolvedRecommendedPayType || '').trim().toLowerCase();
+    const isMovedToCheque =
+      isMovedToChequeStatus(soa.onlinePaymentStatus || '') ||
+      (soaIdLow ? movedToChequeSoaIds.has(soaIdLow) : false) ||
+      movedToChequeHelpers.has(helperLow);
+    const isChequeSoa =
+      isMovedToCheque ||
+      recPtLow.includes('cheque') ||
+      recPtLow.includes('check') ||
+      recPtLow === 'regular';
+    if (!isChequeSoa) continue;
+
+    if (
+      excludeMigrated &&
+      (promotedHelperKeys.has(helperLow) || (soaIdLow && promotedSoaIds.has(soaIdLow)))
+    ) {
+      excludedMigratedCount++;
+      emittedActiveHelpers.add(helperLow);
+      if (soaIdLow) emittedActiveSoaIds.add(soaIdLow);
+      continue;
+    }
+
+    emittedActiveHelpers.add(helperLow);
+    if (soaIdLow) emittedActiveSoaIds.add(soaIdLow);
+
+    const dev = (soa.developer || lookup?.developer || '').trim().toUpperCase();
+
+    out.push({
+      'Account Number': accNo,
+      Year: year,
+      Month: month,
+      Helper: helper,
+      'Account Status': lookup?.status || 'ACTIVE',
+      Site: soa.site || lookup?.site || '',
+      Developer: dev,
+      Type: lookup?.group || soa.type || 'Company Use Electricity',
+      'Date Submitted': formatIsoDateForSheet(soa.dateSubmitted || ''),
+      Link: soa.link || '',
+      View: 'FALSE',
+      'Date From': formatIsoDateForSheet(soa.from || ''),
+      'Date To': formatIsoDateForSheet(soa.to || ''),
+      'Due Date': formatIsoDateForSheet(soa.dueDate || ''),
+      Consumption: soa.consumption || '',
+      'Pay Type': 'Regular',
+      'RFP No': '',
+      'RFP Date': '',
+      'RFP Amount': soa.totalDue || soa.currentDue || '',
+      'RFP Status': '',
+      'RFP Cancel': '',
+      'CV Helper': '',
+      'CV Date': '',
+      'Payment Date': '',
+      'Expected PRF Replenish': '',
       Duplicate_Checker: '',
     });
   }

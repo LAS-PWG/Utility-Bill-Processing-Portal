@@ -1934,6 +1934,10 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           const patched = patchSnapshotAfterAppendSoa(dbConfig, snapshot, manualSoaForm, rowIndex);
           setSnapshot(patched);
           onSnapshotUpdated?.(patched);
+          void autoSyncPrfOutboundFeedSilent(dbConfig, patched, {
+            username: currentUser.username,
+            role: currentUser.accessLevel,
+          });
 
           let addedToCurrentRfp = false;
           if (

@@ -105,7 +105,7 @@ flowchart TD
 - **Inputs:** Un-RFP'd payable SOAs (default filtered to `Online` via `LUT_Dropdown H:I`), live `Online_Payment` rows, and optional read-only inbound sync from external `PRF Schedule` (`opsReadPrfInboundBridge`).
 - **Non-Destructive Overrides:** Editing `Total Due`, `Due Date`, `Amount Before Due`, `Pay Type`, `Target Month/Year`, or `Status` writes **only** to `Online_Payment` — the original `SOA` row is never altered, and modified rows display an **Overridden** badge.
 - **Outbound Sync (`PRF_Outbound_Feed`):**
-  - Includes **both Online/PRF rows (`Pay Type = "PRF"`) and Cheque/Regular RFP rows (`Pay Type = "Regular"`, never `"Cheque"`)** to match `PRF Schedule!IR_RFPReq` conventions.
+  - Includes **Online/PRF rows (`Pay Type = "PRF"`)**, **all Cheque/Regular RFP rows (`Pay Type = "Regular"`, never `"Cheque"`)**, and **all encoded un-RFP'd Cheque SOAs immediately upon SOA creation** (with blank `RFP No` and `Pay Type = "Regular"`, automatically upgraded in place when the RFP is later created).
   - **Stable-Row In-Place Upsert (`Code.gs v2.12.0`):** Keyed by `(Helper + RFP No)` / `(Helper with blank RFP No)` — updates existing rows at their exact row index only when changed, appends new rows strictly at the bottom, and marks retired rows `REMOVED` / `Cancel` in place so external `IMPORTRANGE` formulas never shift or break.
   - Writes clickable `=HYPERLINK(url, "View")` in Col J and computes **`Expected PRF Replenish`** = **RFP Date + 4 business days** (skipping weekends) for `PRF` rows (blank for `Regular` rows).
 

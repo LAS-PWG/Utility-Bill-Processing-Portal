@@ -24,6 +24,7 @@ import {
 import { ConfirmDialogState, PortalUser } from '../types/portal';
 import {
   appendSoaRecord,
+  autoSyncPrfOutboundFeedSilent,
   buildAccountHistoricalLedger,
   cancelSoaRecord,
   classifySoaBillingTreatment,
@@ -591,6 +592,10 @@ export function SoaProcessingWorkbench({
             DEFAULT_OPERATIONAL_SPREADSHEET_ID
           );
           setSnapshot(next);
+          void autoSyncPrfOutboundFeedSilent(dbConfig, next, {
+            username: currentUser.username,
+            role: currentUser.accessLevel,
+          });
           if (next.forProcessQueue.length > 0) {
             const first = next.forProcessQueue[0];
             setSelection({ mode: 'for_process', item: first, isDuplicatePane: false });
@@ -652,6 +657,10 @@ export function SoaProcessingWorkbench({
             DEFAULT_OPERATIONAL_SPREADSHEET_ID
           );
           setSnapshot(next);
+          void autoSyncPrfOutboundFeedSilent(dbConfig, next, {
+            username: currentUser.username,
+            role: currentUser.accessLevel,
+          });
           const updatedRec = next.soaAll.find((r) => r.rowIndex === targetRow);
           if (updatedRec) {
             setSelection({ mode: 'encoded_soa', record: updatedRec });
@@ -694,6 +703,10 @@ export function SoaProcessingWorkbench({
             DEFAULT_OPERATIONAL_SPREADSHEET_ID
           );
           setSnapshot(next);
+          void autoSyncPrfOutboundFeedSilent(dbConfig, next, {
+            username: currentUser.username,
+            role: currentUser.accessLevel,
+          });
           const updatedRec = next.soaAll.find((r) => r.rowIndex === record.rowIndex);
           if (updatedRec) {
             setSelection({ mode: 'encoded_soa', record: updatedRec });
