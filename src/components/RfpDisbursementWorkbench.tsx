@@ -41,15 +41,19 @@ import {
 import { ConfirmDialogState, PortalUser } from '../types/portal';
 import {
   PrfOutboundSyncStatus,
-  appendSoaRecord,
+  appendSoaWithAutoAdvance,
   autoSyncPrfOutboundFeedSilent,
   cancelRfpBatch,
+  classifySoaBillingTreatment,
+  computeBeforeAfterDueInfo,
   createRfpBatch,
   encodeCvOrReceipts,
   fetchBillingWorkspaceSnapshot,
+  isAutoAdvanceBillingTreatment,
   isMigratedSoaId,
   formatPesoDisplay,
   generateManualSoaId,
+  generateNextAdvanceRfpAndCvNumbers,
   getCachedBillingSnapshot,
   getLastPrfOutboundSyncStatus,
   getRfpLineCombinedTotal,
@@ -60,6 +64,7 @@ import {
   normalizeAccountKey,
   parseMoneyNumber,
   patchSnapshotAfterAppendSoa,
+  patchSnapshotAfterAutoAdvance,
   patchSnapshotAfterUpdateOnlinePayment,
   previewCancelRfpImpact,
   releaseCvAndCheque,
@@ -316,6 +321,9 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     op?: OnlinePaymentRecord;
     editIndex?: number;
     billedAmount: string;
+    dueDate?: string;
+    amountBeforeDue?: string;
+    amountAfterDue?: string;
     entry: EncodeOrEntryInput;
     confirmedPaid: boolean;
     feeChecks: Record<RfpAdditionalFeeType, { enabled: boolean; amount: string }>;
@@ -775,6 +783,16 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         soa.accountNo,
         snapshot
       );
+      const ba = computeBeforeAfterDueInfo({
+        amountBeforeDue: soa.amountBeforeDue,
+        totalDue: soa.totalDue || soa.currentDue,
+        dueDate: soa.dueDate,
+        referenceDate: rfpDate || todayIsoDate(),
+      });
+      const resolvedAmount =
+        ba.hasPositiveDiff && ba.recommendedAmountStr
+          ? ba.recommendedAmountStr
+          : soa.totalDue || soa.currentDue || '';
       return {
         soaId: soa.soaId,
         accountNo: soa.accountNo,
@@ -790,12 +808,12 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         dateTo: soa.to,
         dueDate: soa.dueDate,
         consumption: soa.consumption,
-        amount: soa.totalDue || soa.currentDue || '',
+        amount: resolvedAmount,
         rfpFormatId: inferredFormatId,
         ...(attachedFees && attachedFees.length > 0 ? { attachedFees } : {}),
       };
     },
-    [snapshot]
+    [snapshot, rfpDate]
   );
 
   const openConnectedFeesModalForBill = useCallback(
@@ -1136,7 +1154,20 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     const resolvedPayee = op.payee || matchedSoa?.payee || '';
 
     const openReceiptPopup = () => {
-      const baseBilled = op.totalDue || op.amountBeforeDue || matchedSoa?.totalDue || '';
+      const dueDateRef = op.dueDate || matchedSoa?.dueDate || '';
+      const beforeDueRef = op.amountBeforeDue || matchedSoa?.amountBeforeDue || '';
+      const afterDueRef = matchedSoa?.totalDue || op.totalDue || '';
+      const receiptDateInit = todayIsoDate();
+      const ba = computeBeforeAfterDueInfo({
+        amountBeforeDue: beforeDueRef,
+        totalDue: afterDueRef,
+        dueDate: dueDateRef,
+        referenceDate: receiptDateInit,
+      });
+      const baseBilled =
+        ba.hasPositiveDiff && ba.recommendedAmountStr
+          ? ba.recommendedAmountStr
+          : op.totalDue || op.amountBeforeDue || matchedSoa?.totalDue || '';
       const connectedSoas = findConnectedNonBillSoas(op.accountNo, op.year, op.month, op.soaId);
       const selectedConnectedSoaIds: Record<string, boolean> = {};
       for (const cs of connectedSoas) {
@@ -1146,11 +1177,14 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         mode: 'add',
         op,
         billedAmount: baseBilled,
+        dueDate: dueDateRef,
+        amountBeforeDue: beforeDueRef,
+        amountAfterDue: afterDueRef,
         entry: {
           accountNo: op.accountNo || '',
           receiptType: 'E-Payment Confirmation',
           receiptNo: '',
-          receiptDate: todayIsoDate(),
+          receiptDate: receiptDateInit,
           amount: baseBilled,
         },
         confirmedPaid: true,
@@ -1229,10 +1263,14 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
       selectedConnectedSoaIds[cs.soaId] = existingSelectedSet.has(cs.soaId.trim().toLowerCase());
     }
 
+    const matchedLineSoa = line.soaId ? soaByIdMap.get(line.soaId.trim().toLowerCase()) : undefined;
     setOnlineReceiptModal({
       mode: 'edit',
       editIndex: lineIdx,
       billedAmount: line.amount,
+      dueDate: line.dueDate || matchedLineSoa?.dueDate || '',
+      amountBeforeDue: matchedLineSoa?.amountBeforeDue || '',
+      amountAfterDue: matchedLineSoa?.totalDue || line.amount,
       entry: { ...line.onlineReceipt },
       confirmedPaid: true,
       feeChecks,
@@ -1911,27 +1949,51 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
 
   const requestSaveManualSoaConfirm = () => {
     if (!snapshot) return;
+    const treatmentInfo = classifySoaBillingTreatment({
+      type: manualSoaForm.type,
+      arrear: manualSoaForm.arrear,
+      currentDue: manualSoaForm.currentDue,
+      totalDue: manualSoaForm.totalDue,
+      isCancelled: false,
+    });
+    const willAutoAdvance = isAutoAdvanceBillingTreatment(treatmentInfo.treatment);
+    const advPreview = willAutoAdvance
+      ? generateNextAdvanceRfpAndCvNumbers(snapshot, manualSoaForm.dueDate || manualSoaForm.to)
+      : null;
+
     onRequestConfirm({
-      title: 'Save Manual SOA',
-      description: `Append manual SOA ${manualSoaForm.soaId} for Account ${manualSoaForm.accountNo} (${manualSoaForm.month} ${manualSoaForm.year}, ${formatPesoDisplay(manualSoaForm.totalDue)}) to the SOA sheet?`,
+      title: willAutoAdvance ? 'Save & Auto-Process Advance SOA' : 'Save Manual SOA',
+      description: willAutoAdvance
+        ? `Append advance-settled SOA ${manualSoaForm.soaId} and automatically generate ${advPreview?.rfpNo} / ${advPreview?.cvNumber} + ADVANCE OR in CV_OR using the Due Date?`
+        : `Append manual SOA ${manualSoaForm.soaId} for Account ${manualSoaForm.accountNo} (${manualSoaForm.month} ${manualSoaForm.year}, ${formatPesoDisplay(manualSoaForm.totalDue)}) to the SOA sheet?`,
       details: [
-        'Target: Utility Bill V2027 / SOA',
+        willAutoAdvance
+          ? 'Target: Utility Bill V2027 / SOA + RFP_Request + CV_OR'
+          : 'Target: Utility Bill V2027 / SOA',
         `SOA ID: ${manualSoaForm.soaId} · Account: ${manualSoaForm.accountNo}`,
         `Period: ${manualSoaForm.month} ${manualSoaForm.year} · Total Due: ${formatPesoDisplay(manualSoaForm.totalDue)}`,
+        ...(advPreview
+          ? [
+              `Auto-Advance RFP & CV: ${advPreview.rfpNo} · ${advPreview.cvNumber} (Pay Type: ADVANCE · OR Type: ADVANCE · All Dates: ${manualSoaForm.dueDate || manualSoaForm.to || 'Today'})`,
+            ]
+          : []),
       ],
-      confirmLabel: 'Save SOA',
+      confirmLabel: willAutoAdvance ? 'Save & Auto-Process Advance' : 'Save SOA',
       tone: 'primary',
       onConfirm: async () => {
         setBusy(true);
         setError(null);
         try {
-          const { rowIndex } = await appendSoaRecord(
+          const { rowIndex, autoAdvanced } = await appendSoaWithAutoAdvance(
             dbConfig,
             manualSoaForm,
-            undefined,
-            snapshot.soaHeaders
+            snapshot,
+            currentUser.username
           );
-          const patched = patchSnapshotAfterAppendSoa(dbConfig, snapshot, manualSoaForm, rowIndex);
+          let patched = patchSnapshotAfterAppendSoa(dbConfig, snapshot, manualSoaForm, rowIndex);
+          if (autoAdvanced) {
+            patched = patchSnapshotAfterAutoAdvance(dbConfig, patched, [autoAdvanced]);
+          }
           setSnapshot(patched);
           onSnapshotUpdated?.(patched);
           void autoSyncPrfOutboundFeedSilent(dbConfig, patched, {
@@ -1941,6 +2003,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
 
           let addedToCurrentRfp = false;
           if (
+            !autoAdvanced &&
             createSource === 'soa_regular' &&
             matchesLockedGroup(manualSoaForm.developer, manualSoaForm.payee)
           ) {
@@ -1976,7 +2039,9 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
 
           setManualSoaOpen(false);
           setStatusNotice(
-            addedToCurrentRfp
+            autoAdvanced
+              ? `Advance SOA ${manualSoaForm.soaId} saved and auto-processed as ${autoAdvanced.rfpNo} / ${autoAdvanced.cvNumber} (OR: ADVANCE, Date: ${autoAdvanced.dueDateIso}).`
+              : addedToCurrentRfp
               ? `Manual SOA ${manualSoaForm.soaId} added to SOA tab and selected for RFP.`
               : `Manual SOA ${manualSoaForm.soaId} saved to SOA tab (not added to active batch because current RFP is locked to ${lockedDeveloper || '—'} · ${lockedPayee || '—'}).`
           );
@@ -3527,6 +3592,130 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                               {line.year} · {line.soaId}
                             </div>
 
+                            {/* Automated Before vs. After Due Controls (Regular Cheque RFP) */}
+                            {createSource === 'soa_regular' && (() => {
+                              const lineSoa = line.soaId
+                                ? soaByIdMap.get(line.soaId.trim().toLowerCase())
+                                : undefined;
+                              if (!lineSoa) return null;
+                              const lineBa = computeBeforeAfterDueInfo({
+                                amountBeforeDue: lineSoa.amountBeforeDue,
+                                totalDue: lineSoa.totalDue || lineSoa.currentDue,
+                                dueDate: lineSoa.dueDate,
+                                referenceDate: rfpDate || todayIsoDate(),
+                              });
+                              if (!lineBa.hasPositiveDiff || lineBa.amountBeforeDue === null || lineBa.amountAfterDue === null) {
+                                return null;
+                              }
+                              const hasSplitPenalty = Boolean(
+                                (line.attachedFees || []).some(
+                                  (f) =>
+                                    f.createNewSoa &&
+                                    f.type === 'Penalties' &&
+                                    Math.abs((parseMoneyNumber(f.amount) ?? 0) - lineBa.difference) <= 0.05
+                                )
+                              );
+                              const isBeforeActive =
+                                !hasSplitPenalty &&
+                                Math.abs(billedNum - lineBa.amountBeforeDue) <= 0.05;
+                              const isAfterActive =
+                                !hasSplitPenalty &&
+                                Math.abs(billedNum - lineBa.amountAfterDue) <= 0.05;
+
+                              const applyLineBeforeAfter = (mode: 'before' | 'after' | 'split') => {
+                                const nextLines = selectedLines.map((l, i) => {
+                                  if (i !== idx) return l;
+                                  const otherFees = (l.attachedFees || []).filter(
+                                    (f) => !(f.createNewSoa && f.id === 'new:Penalties')
+                                  );
+                                  if (mode === 'before') {
+                                    return {
+                                      ...l,
+                                      amount: lineBa.amountBeforeDue!.toFixed(2),
+                                      attachedFees: otherFees.length > 0 ? otherFees : undefined,
+                                    };
+                                  }
+                                  if (mode === 'after') {
+                                    return {
+                                      ...l,
+                                      amount: lineBa.amountAfterDue!.toFixed(2),
+                                      attachedFees: otherFees.length > 0 ? otherFees : undefined,
+                                    };
+                                  }
+                                  const splitFee: AttachedRfpFeeInput = {
+                                    id: 'new:Penalties',
+                                    type: 'Penalties',
+                                    amount: lineBa.difference.toFixed(2),
+                                    createNewSoa: true,
+                                  };
+                                  return {
+                                    ...l,
+                                    amount: lineBa.amountBeforeDue!.toFixed(2),
+                                    attachedFees: [...otherFees, splitFee],
+                                  };
+                                });
+                                setSelectedLines(nextLines);
+                                if (pendingPrintedDraft) {
+                                  syncPendingLockWithLines(nextLines);
+                                }
+                              };
+
+                              return (
+                                <div
+                                  className={`mt-1.5 rounded border px-2 py-1 text-[10px] ${
+                                    lineBa.isPastDue
+                                      ? 'border-amber-200 bg-amber-50/70 text-amber-950'
+                                      : 'border-emerald-200 bg-emerald-50/70 text-emerald-950'
+                                  }`}
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-1">
+                                    <span className="font-semibold">
+                                      Before/After Diff: +{formatPesoDisplay(lineBa.difference)}
+                                      {lineBa.percentDiff !== null && ` (+${lineBa.percentDiff.toFixed(1)}%)`}
+                                    </span>
+                                    <span className="font-mono text-[9.5px] opacity-80">
+                                      {lineBa.isPastDue ? 'RFP Past Due' : 'RFP On/Before Due'}
+                                    </span>
+                                  </div>
+                                  <div className="mt-1 flex flex-wrap items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => applyLineBeforeAfter('before')}
+                                      className={`rounded border px-1.5 py-0.5 font-semibold transition-colors ${
+                                        isBeforeActive
+                                          ? 'border-emerald-700 bg-emerald-700 text-white'
+                                          : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                                      }`}
+                                    >
+                                      Before ({formatPesoDisplay(lineBa.amountBeforeDue)})
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => applyLineBeforeAfter('after')}
+                                      className={`rounded border px-1.5 py-0.5 font-semibold transition-colors ${
+                                        isAfterActive
+                                          ? 'border-amber-700 bg-amber-700 text-white'
+                                          : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                                      }`}
+                                    >
+                                      After ({formatPesoDisplay(lineBa.amountAfterDue)})
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => applyLineBeforeAfter('split')}
+                                      className={`rounded border px-1.5 py-0.5 font-semibold transition-colors ${
+                                        hasSplitPenalty
+                                          ? 'border-indigo-700 bg-indigo-700 text-white'
+                                          : 'border-slate-300 bg-white text-indigo-700 hover:bg-indigo-50'
+                                      }`}
+                                    >
+                                      Split +{formatPesoDisplay(lineBa.difference)} Penalties
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })()}
+
                             {/* Attached Additional Fees Summary (shown as combined total in RFP) */}
                             {line.attachedFees && line.attachedFees.length > 0 && (
                               <div className="mt-1.5 rounded border border-amber-200 bg-amber-50/70 px-2 py-1 space-y-0.5 text-[10px]">
@@ -5052,9 +5241,46 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                     <NumericDateInput
                       value={onlineReceiptModal.entry.receiptDate}
                       onChange={(v) =>
-                        setOnlineReceiptModal((prev) =>
-                          prev ? { ...prev, entry: { ...prev.entry, receiptDate: v } } : prev
-                        )
+                        setOnlineReceiptModal((prev) => {
+                          if (!prev) return prev;
+                          const prevBa = computeBeforeAfterDueInfo({
+                            amountBeforeDue: prev.amountBeforeDue,
+                            totalDue: prev.amountAfterDue,
+                            dueDate: prev.dueDate,
+                            referenceDate: prev.entry.receiptDate || todayIsoDate(),
+                          });
+                          const nextBa = computeBeforeAfterDueInfo({
+                            amountBeforeDue: prev.amountBeforeDue,
+                            totalDue: prev.amountAfterDue,
+                            dueDate: prev.dueDate,
+                            referenceDate: v || todayIsoDate(),
+                          });
+                          let nextBilled = prev.billedAmount;
+                          if (nextBa.hasPositiveDiff && nextBa.recommendedAmountStr) {
+                            const curNum = parseMoneyNumber(prev.billedAmount);
+                            const matchesBeforeOrAfter =
+                              curNum !== null &&
+                              ((prevBa.amountBeforeDue !== null &&
+                                Math.abs(curNum - prevBa.amountBeforeDue) <= 0.05) ||
+                                (prevBa.amountAfterDue !== null &&
+                                  Math.abs(curNum - prevBa.amountAfterDue) <= 0.05));
+                            const isPenaltySplitActive = Boolean(
+                              prev.feeChecks.Penalties?.enabled &&
+                                Math.abs(
+                                  (parseMoneyNumber(prev.feeChecks.Penalties.amount) ?? 0) -
+                                    nextBa.difference
+                                ) <= 0.05
+                            );
+                            if (matchesBeforeOrAfter && !isPenaltySplitActive) {
+                              nextBilled = nextBa.recommendedAmountStr;
+                            }
+                          }
+                          return {
+                            ...prev,
+                            billedAmount: nextBilled,
+                            entry: { ...prev.entry, receiptDate: v },
+                          };
+                        })
                       }
                       className="w-full px-3 py-1.5 rounded-md border border-slate-300 font-mono text-xs tabular-nums focus:outline-none focus:border-blue-600"
                     />
@@ -5075,6 +5301,149 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                     />
                   </div>
                 </div>
+
+                {/* Automated Before vs. After Due Diff Bar (reacts to Receipt Date vs. Due Date) */}
+                {(() => {
+                  const modalBa = computeBeforeAfterDueInfo({
+                    amountBeforeDue: onlineReceiptModal.amountBeforeDue,
+                    totalDue: onlineReceiptModal.amountAfterDue,
+                    dueDate: onlineReceiptModal.dueDate,
+                    referenceDate: onlineReceiptModal.entry.receiptDate || todayIsoDate(),
+                  });
+                  if (
+                    !modalBa.hasPositiveDiff ||
+                    modalBa.amountBeforeDue === null ||
+                    modalBa.amountAfterDue === null
+                  ) {
+                    return null;
+                  }
+                  const hasSplitPenalty = Boolean(
+                    onlineReceiptModal.feeChecks.Penalties?.enabled &&
+                      Math.abs(
+                        (parseMoneyNumber(onlineReceiptModal.feeChecks.Penalties.amount) ?? 0) -
+                          modalBa.difference
+                      ) <= 0.05
+                  );
+                  const isBeforeSelected =
+                    !hasSplitPenalty && Math.abs(billedNum - modalBa.amountBeforeDue) <= 0.05;
+                  const isAfterSelected =
+                    !hasSplitPenalty && Math.abs(billedNum - modalBa.amountAfterDue) <= 0.05;
+
+                  return (
+                    <div
+                      className={`rounded-lg border p-3 space-y-2 ${
+                        modalBa.isPastDue
+                          ? 'border-amber-200 bg-amber-50/80 text-amber-950'
+                          : 'border-emerald-200 bg-emerald-50/80 text-emerald-950'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold">
+                          Before vs. After Due Diff: +{formatPesoDisplay(modalBa.difference)}
+                          {modalBa.percentDiff !== null && (
+                            <span className="ml-1 font-mono text-[10.5px] opacity-80">
+                              (+{modalBa.percentDiff.toFixed(1)}%)
+                            </span>
+                          )}
+                        </span>
+                        <span className="font-mono text-[10.5px] font-semibold">
+                          {modalBa.isPastDue
+                            ? `Paid After Due (${formatDisplayDate(modalBa.dueDateIso) || '—'})`
+                            : `Paid On/Before Due (${formatDisplayDate(modalBa.dueDateIso) || '—'})`}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOnlineReceiptModal((prev) => {
+                              if (!prev) return prev;
+                              const nextChecks = { ...prev.feeChecks };
+                              if (
+                                nextChecks.Penalties?.enabled &&
+                                Math.abs(
+                                  (parseMoneyNumber(nextChecks.Penalties.amount) ?? 0) -
+                                    modalBa.difference
+                                ) <= 0.05
+                              ) {
+                                nextChecks.Penalties = { enabled: false, amount: '' };
+                              }
+                              return {
+                                ...prev,
+                                billedAmount: modalBa.amountBeforeDue!.toFixed(2),
+                                feeChecks: nextChecks,
+                              };
+                            })
+                          }
+                          className={`rounded border px-2 py-1 text-[11px] font-semibold transition-colors ${
+                            isBeforeSelected
+                              ? 'border-emerald-700 bg-emerald-700 text-white'
+                              : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          Before Due ({formatPesoDisplay(modalBa.amountBeforeDue)})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOnlineReceiptModal((prev) => {
+                              if (!prev) return prev;
+                              const nextChecks = { ...prev.feeChecks };
+                              if (
+                                nextChecks.Penalties?.enabled &&
+                                Math.abs(
+                                  (parseMoneyNumber(nextChecks.Penalties.amount) ?? 0) -
+                                    modalBa.difference
+                                ) <= 0.05
+                              ) {
+                                nextChecks.Penalties = { enabled: false, amount: '' };
+                              }
+                              return {
+                                ...prev,
+                                billedAmount: modalBa.amountAfterDue!.toFixed(2),
+                                feeChecks: nextChecks,
+                              };
+                            })
+                          }
+                          className={`rounded border px-2 py-1 text-[11px] font-semibold transition-colors ${
+                            isAfterSelected
+                              ? 'border-amber-700 bg-amber-700 text-white'
+                              : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          After Due Combined ({formatPesoDisplay(modalBa.amountAfterDue)})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOnlineReceiptModal((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    billedAmount: modalBa.amountBeforeDue!.toFixed(2),
+                                    feeChecks: {
+                                      ...prev.feeChecks,
+                                      Penalties: {
+                                        enabled: true,
+                                        amount: modalBa.difference.toFixed(2),
+                                      },
+                                    },
+                                  }
+                                : prev
+                            )
+                          }
+                          className={`rounded border px-2 py-1 text-[11px] font-semibold transition-colors ${
+                            hasSplitPenalty
+                              ? 'border-indigo-700 bg-indigo-700 text-white'
+                              : 'border-indigo-300 bg-white text-indigo-800 hover:bg-indigo-50'
+                          }`}
+                        >
+                          Split +{formatPesoDisplay(modalBa.difference)} as Penalties Fee SOA
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* Existing Connected Non-Bill SOAs in SOA Tab (if any) */}
                 {onlineReceiptModal.connectedSoas.length > 0 && (

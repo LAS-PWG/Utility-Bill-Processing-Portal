@@ -38,6 +38,7 @@ import {
   appendOnlinePaymentRecords,
   autoSyncPrfOutboundFeedSilent,
   buildDuplicateKey,
+  computeBeforeAfterDueInfo,
   fetchBillingWorkspaceSnapshot,
   isMigratedSoaId,
   fetchPrfInboundBridge,
@@ -255,9 +256,18 @@ export function OnlinePaymentWorkbench({
   const [tempSortDir, setTempSortDir] = useState<'asc' | 'desc'>('asc');
 
   const openInspectModal = (record: SoaRecord) => {
+    const ba = computeBeforeAfterDueInfo({
+      amountBeforeDue: record.amountBeforeDue,
+      totalDue: record.totalDue,
+      dueDate: record.dueDate,
+    });
+    const autoTotalDue =
+      ba.hasPositiveDiff && !ba.isPastDue && ba.recommendedAmountStr
+        ? ba.recommendedAmountStr
+        : record.totalDue;
     setInspectedSoa(record);
     setInspectOverrides({
-      totalDue: record.totalDue,
+      totalDue: autoTotalDue,
       dueDate: parseSheetDateToIso(record.dueDate) || record.dueDate,
       amountBeforeDue: record.amountBeforeDue,
       payType: record.recommendedPayType || 'Online',
@@ -707,8 +717,40 @@ export function OnlinePaymentWorkbench({
   ) => {
     if (recordsToAdd.length === 0) return;
 
+    // Auto-resolve Before Due vs. After Due for records without explicit overrides
+    const effectiveOverridesByRowIndex: Record<number, OnlinePaymentOverride> = {
+      ...(overridesByRowIndex || {}),
+    };
+    const autoBeforeDueRowSet = new Set<number>();
+    const autoBeforeDueDiffByRow = new Map<number, number>();
+    for (const r of recordsToAdd) {
+      if (!effectiveOverridesByRowIndex[r.rowIndex]) {
+        const ba = computeBeforeAfterDueInfo({
+          amountBeforeDue: r.amountBeforeDue,
+          totalDue: r.totalDue,
+          dueDate: r.dueDate,
+        });
+        if (ba.hasPositiveDiff && !ba.isPastDue && ba.recommendedAmountStr) {
+          effectiveOverridesByRowIndex[r.rowIndex] = {
+            totalDue: ba.recommendedAmountStr,
+          };
+          autoBeforeDueRowSet.add(r.rowIndex);
+          autoBeforeDueDiffByRow.set(r.rowIndex, ba.difference);
+        }
+      }
+    }
+    const finalOverridesParam =
+      Object.keys(effectiveOverridesByRowIndex).length > 0
+        ? effectiveOverridesByRowIndex
+        : undefined;
+
     const getEffective = (r: SoaRecord) => {
-      const ov = overridesByRowIndex?.[r.rowIndex];
+      const ov = effectiveOverridesByRowIndex[r.rowIndex];
+      const ba = computeBeforeAfterDueInfo({
+        amountBeforeDue: ov?.amountBeforeDue ?? r.amountBeforeDue,
+        totalDue: r.totalDue,
+        dueDate: ov?.dueDate ?? r.dueDate,
+      });
       return {
         totalDue: ov?.totalDue !== undefined ? ov.totalDue : r.totalDue,
         dueDate: ov?.dueDate !== undefined ? ov.dueDate : r.dueDate,
@@ -716,6 +758,9 @@ export function OnlinePaymentWorkbench({
           ov?.payType !== undefined && ov.payType.trim()
             ? ov.payType.trim()
             : r.recommendedPayType || 'Online',
+        ba,
+        isAutoBeforeDue: autoBeforeDueRowSet.has(r.rowIndex),
+        autoSavings: autoBeforeDueDiffByRow.get(r.rowIndex) ?? 0,
         hasOverride: Boolean(
           ov &&
             (moneyDiffers(ov.totalDue, r.totalDue) ||
@@ -732,14 +777,24 @@ export function OnlinePaymentWorkbench({
     );
 
     const hasAnyOverride = recordsToAdd.some((r) => getEffective(r).hasOverride);
+    const autoBeforeDueCount = autoBeforeDueRowSet.size;
+    const totalAutoSavings = Array.from(autoBeforeDueDiffByRow.values()).reduce(
+      (s, v) => s + v,
+      0
+    );
 
     const previewLines = recordsToAdd.slice(0, 5).map((r) => {
       const eff = getEffective(r);
+      const tag = eff.isAutoBeforeDue
+        ? ` [Auto Before Due · saves ${formatPesoDisplay(eff.autoSavings)}]`
+        : eff.hasOverride
+        ? ' [Overridden · Original SOA unchanged]'
+        : eff.ba.hasPositiveDiff && eff.ba.isPastDue
+        ? ` [After Due · +${formatPesoDisplay(eff.ba.difference)} diff]`
+        : '';
       return `${r.accountNo} (${r.month} ${r.year}) · ${r.payee || '—'} · ${
         eff.payType
-      } · Due ${eff.dueDate || '—'} · ${formatPesoDisplay(eff.totalDue)}${
-        eff.hasOverride ? ' [Overridden · Original SOA unchanged]' : ''
-      }`;
+      } · Due ${eff.dueDate || '—'} · ${formatPesoDisplay(eff.totalDue)}${tag}`;
     });
     if (recordsToAdd.length > 5) {
       previewLines.push(`…and ${recordsToAdd.length - 5} more SOA record(s)`);
@@ -750,14 +805,22 @@ export function OnlinePaymentWorkbench({
         recordsToAdd.length === 1
           ? `Add ${recordsToAdd[0].accountNo} to Online Payment`
           : `Add ${recordsToAdd.length} SOAs to Online Payment`,
-      description: hasAnyOverride
-        ? 'Appends the selected SOA(s) into Online_Payment using your overridden values. The original SOA sheet row will NOT be modified.'
-        : 'Appends the selected un-RFP’d SOA record(s) into the Online_Payment worksheet of Utility Bill V2027.',
+      description:
+        autoBeforeDueCount > 0 && !overridesByRowIndex
+          ? `Appends the selected SOA(s) into Online_Payment and automatically applies Amount Before Due for ${autoBeforeDueCount} on-time bill${autoBeforeDueCount === 1 ? '' : 's'} (saving ${formatPesoDisplay(totalAutoSavings)}). Original SOA rows remain unchanged.`
+          : hasAnyOverride
+          ? 'Appends the selected SOA(s) into Online_Payment using your overridden values. The original SOA sheet row will NOT be modified.'
+          : 'Appends the selected un-RFP’d SOA record(s) into the Online_Payment worksheet of Utility Bill V2027.',
       details: [
         `Target: Utility Bill V2027 / Online_Payment`,
         `Records: ${recordsToAdd.length} · Combined Total Due: ${formatPesoDisplay(
           totalSum.toFixed(2)
         )}`,
+        ...(autoBeforeDueCount > 0
+          ? [
+              `Before-Due Auto-Applied: ${autoBeforeDueCount} bill${autoBeforeDueCount === 1 ? '' : 's'} (total discount/savings: ${formatPesoDisplay(totalAutoSavings)})`,
+            ]
+          : []),
         ...previewLines,
       ],
       confirmLabel:
@@ -772,12 +835,16 @@ export function OnlinePaymentWorkbench({
           DEFAULT_OPERATIONAL_SPREADSHEET_ID,
           {
             needsHeaderRow: Boolean(snapshot?.onlinePaymentHeadersEmpty),
-            overridesByRowIndex,
+            overridesByRowIndex: finalOverridesParam,
           }
         );
         setStatusNotice(
           `Added ${res.createdCount} SOA record${res.createdCount === 1 ? '' : 's'} to Online_Payment${
-            hasAnyOverride ? ' (with non-destructive override; original SOA unchanged)' : ''
+            autoBeforeDueCount > 0
+              ? ` (auto-applied Before Due on ${autoBeforeDueCount} bill${autoBeforeDueCount === 1 ? '' : 's'}; original SOA unchanged)`
+              : hasAnyOverride
+              ? ' (with non-destructive override; original SOA unchanged)'
+              : ''
           }.`
         );
         if (snapshot) {
@@ -788,7 +855,7 @@ export function OnlinePaymentWorkbench({
             currentUser.username,
             res.startRowIndex,
             DEFAULT_OPERATIONAL_SPREADSHEET_ID,
-            overridesByRowIndex
+            finalOverridesParam
           );
           setSnapshot(next);
           autoSyncPrfOutboundFeedSilent(dbConfig, next, {
@@ -2021,6 +2088,23 @@ export function OnlinePaymentWorkbench({
                     );
                     const hasAnyOverride = isTotalOverridden || isDueDateOverridden;
                     const urgency = rowIsUrgent(row) ? getDueDateUrgency(row.dueDate) : null;
+                    const rowBaInfo = computeBeforeAfterDueInfo({
+                      amountBeforeDue: row.amountBeforeDue || origSoa?.amountBeforeDue,
+                      totalDue: origSoa?.totalDue || row.totalDue,
+                      dueDate: row.dueDate || origSoa?.dueDate,
+                    });
+                    const rowIsUnpaidOnline = !/paid|liquidated|rfp|cancel|moved/i.test(
+                      row.status || ''
+                    );
+                    const rowNum = parseMoneyNumber(row.totalDue);
+                    const isQueuedAtBeforeDue = Boolean(
+                      rowBaInfo.hasPositiveDiff &&
+                        rowNum !== null &&
+                        rowBaInfo.amountBeforeDue !== null &&
+                        Math.abs(rowNum - rowBaInfo.amountBeforeDue) <= 0.05
+                    );
+                    const isPastDueAtBeforeDue =
+                      rowIsUnpaidOnline && isQueuedAtBeforeDue && rowBaInfo.isPastDue;
 
                     return (
                       <tr key={`op-${row.rowIndex}-${idx}`} className="group hover:bg-slate-50">
@@ -2055,12 +2139,18 @@ export function OnlinePaymentWorkbench({
                               <td
                                 key={header}
                                 title={
-                                  isOverriddenTotalCell
+                                  isPastDueAtBeforeDue && /total/i.test(header)
+                                    ? `Past Due! Queued at Before Due (${formatPesoDisplay(row.totalDue)}), After Due is ${formatPesoDisplay(rowBaInfo.amountAfterDue ?? 0)} (+${formatPesoDisplay(rowBaInfo.difference)})`
+                                    : isOverriddenTotalCell
                                     ? `Original SOA Total Due: ${formatPesoDisplay(origSoa?.totalDue)}`
                                     : undefined
                                 }
                                 className={`px-3.5 py-2.5 text-right font-mono font-medium tabular-nums whitespace-nowrap ${
-                                  isOverriddenTotalCell ? 'text-amber-800' : 'text-slate-900'
+                                  isPastDueAtBeforeDue && /total/i.test(header)
+                                    ? 'text-red-700 font-semibold'
+                                    : isOverriddenTotalCell
+                                    ? 'text-amber-800'
+                                    : 'text-slate-900'
                                 }`}
                               >
                                 {formatted !== '—' ? formatted : rawVal}
@@ -2102,14 +2192,28 @@ export function OnlinePaymentWorkbench({
                                       Migrated
                                     </span>
                                   )}
-                                  {hasAnyOverride && (
+                                  {isPastDueAtBeforeDue ? (
+                                    <span
+                                      title={`Queued at Before Due (${formatPesoDisplay(row.totalDue)}) but now Past Due — After Due is ${formatPesoDisplay(rowBaInfo.amountAfterDue ?? 0)} (+${formatPesoDisplay(rowBaInfo.difference)}). Click Edit to switch to After Due.`}
+                                      className="rounded border border-red-300 bg-red-50 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-red-700"
+                                    >
+                                      Past Due (+{formatPesoDisplay(rowBaInfo.difference)})
+                                    </span>
+                                  ) : isQueuedAtBeforeDue && rowIsUnpaidOnline ? (
+                                    <span
+                                      title={`Queued at Before Due — saving ${formatPesoDisplay(rowBaInfo.difference)} vs After Due (${formatPesoDisplay(rowBaInfo.amountAfterDue ?? 0)})`}
+                                      className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-sans text-[10px] font-medium text-emerald-700"
+                                    >
+                                      Before Due (-{formatPesoDisplay(rowBaInfo.difference)})
+                                    </span>
+                                  ) : hasAnyOverride ? (
                                     <span
                                       title={`Overridden from SOA (Due: ${formatDisplayDate(origSoa?.dueDate) || '—'}, Total: ${formatPesoDisplay(origSoa?.totalDue)})`}
                                       className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 font-sans text-[10px] font-medium text-amber-800"
                                     >
                                       Overridden
                                     </span>
-                                  )}
+                                  ) : null}
                                 </div>
                               ) : isDueCol && urgency ? (
                                 <div className="inline-flex items-center gap-1.5">
@@ -2376,6 +2480,88 @@ export function OnlinePaymentWorkbench({
                         {inspectError}
                       </div>
                     )}
+
+                    {(() => {
+                      const inspectBa = computeBeforeAfterDueInfo({
+                        amountBeforeDue:
+                          inspectOverrides.amountBeforeDue || inspectedSoa.amountBeforeDue,
+                        totalDue: inspectedSoa.totalDue,
+                        dueDate: inspectOverrides.dueDate || inspectedSoa.dueDate,
+                      });
+                      if (!inspectBa.hasPositiveDiff) return null;
+                      const currentVal = parseMoneyNumber(inspectOverrides.totalDue);
+                      const isUsingBefore =
+                        currentVal !== null &&
+                        inspectBa.amountBeforeDue !== null &&
+                        Math.abs(currentVal - inspectBa.amountBeforeDue) <= 0.05;
+                      const isUsingAfter =
+                        currentVal !== null &&
+                        inspectBa.amountAfterDue !== null &&
+                        Math.abs(currentVal - inspectBa.amountAfterDue) <= 0.05;
+                      return (
+                        <div
+                          className={`mt-2.5 rounded-md border px-2.5 py-2 text-[11px] ${
+                            inspectBa.isPastDue
+                              ? 'border-amber-200 bg-amber-50/80 text-amber-900'
+                              : 'border-emerald-200 bg-emerald-50/80 text-emerald-900'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <span className="font-semibold">
+                              Before/After Due Diff: +{formatPesoDisplay(inspectBa.difference)}
+                              {inspectBa.percentDiff !== null && (
+                                <span className="ml-1 font-mono text-[10px] opacity-80">
+                                  (+{inspectBa.percentDiff.toFixed(1)}%)
+                                </span>
+                              )}
+                            </span>
+                            <span className="font-mono text-[10px] font-semibold">
+                              {inspectBa.isPastDue ? 'Past Due · Auto: After Due' : 'On Time · Auto: Before Due'}
+                            </span>
+                          </div>
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (inspectBa.amountBeforeDue !== null) {
+                                  setInspectOverrides((prev) => ({
+                                    ...prev,
+                                    totalDue: inspectBa.amountBeforeDue!.toFixed(2),
+                                  }));
+                                  setInspectError(null);
+                                }
+                              }}
+                              className={`rounded border px-2 py-0.5 text-[10.5px] font-semibold transition-colors ${
+                                isUsingBefore
+                                  ? 'border-emerald-700 bg-emerald-700 text-white'
+                                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                              }`}
+                            >
+                              Before Due ({formatPesoDisplay(inspectBa.amountBeforeDue ?? 0)})
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (inspectBa.amountAfterDue !== null) {
+                                  setInspectOverrides((prev) => ({
+                                    ...prev,
+                                    totalDue: inspectBa.amountAfterDue!.toFixed(2),
+                                  }));
+                                  setInspectError(null);
+                                }
+                              }}
+                              className={`rounded border px-2 py-0.5 text-[10.5px] font-semibold transition-colors ${
+                                isUsingAfter
+                                  ? 'border-amber-700 bg-amber-700 text-white'
+                                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                              }`}
+                            >
+                              After Due ({formatPesoDisplay(inspectBa.amountAfterDue ?? 0)})
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                       <div>
@@ -2946,6 +3132,93 @@ export function OnlinePaymentWorkbench({
                         </span>
                       </p>
                     )}
+                    {(() => {
+                      const editBa = computeBeforeAfterDueInfo({
+                        amountBeforeDue:
+                          editOnlineForm.amountBeforeDue ||
+                          editingOnlineRow.amountBeforeDue ||
+                          matchedOriginalSoaForEdit?.amountBeforeDue,
+                        totalDue:
+                          matchedOriginalSoaForEdit?.totalDue || editingOnlineRow.totalDue,
+                        dueDate:
+                          editOnlineForm.dueDate ||
+                          editingOnlineRow.dueDate ||
+                          matchedOriginalSoaForEdit?.dueDate,
+                      });
+                      if (!editBa.hasPositiveDiff) return null;
+                      const currentVal = parseMoneyNumber(editOnlineForm.totalDue);
+                      const isUsingBefore =
+                        currentVal !== null &&
+                        editBa.amountBeforeDue !== null &&
+                        Math.abs(currentVal - editBa.amountBeforeDue) <= 0.05;
+                      const isUsingAfter =
+                        currentVal !== null &&
+                        editBa.amountAfterDue !== null &&
+                        Math.abs(currentVal - editBa.amountAfterDue) <= 0.05;
+                      return (
+                        <div
+                          className={`mt-2 rounded-md border px-2.5 py-2 text-[11px] ${
+                            editBa.isPastDue
+                              ? 'border-amber-200 bg-amber-50/80 text-amber-900'
+                              : 'border-emerald-200 bg-emerald-50/80 text-emerald-900'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <span className="font-semibold">
+                              After-Due Diff: +{formatPesoDisplay(editBa.difference)}
+                              {editBa.percentDiff !== null && (
+                                <span className="ml-1 font-mono text-[10px] opacity-80">
+                                  (+{editBa.percentDiff.toFixed(1)}%)
+                                </span>
+                              )}
+                            </span>
+                            <span className="font-mono text-[10px] font-semibold">
+                              {editBa.isPastDue ? 'Past Due' : 'On/Before Due'}
+                            </span>
+                          </div>
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (editBa.amountBeforeDue !== null) {
+                                  setEditOnlineForm((prev) => ({
+                                    ...prev,
+                                    totalDue: editBa.amountBeforeDue!.toFixed(2),
+                                  }));
+                                  setEditOnlineError(null);
+                                }
+                              }}
+                              className={`rounded border px-2 py-0.5 text-[10.5px] font-semibold transition-colors ${
+                                isUsingBefore
+                                  ? 'border-emerald-700 bg-emerald-700 text-white'
+                                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                              }`}
+                            >
+                              Use Before Due ({formatPesoDisplay(editBa.amountBeforeDue ?? 0)})
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (editBa.amountAfterDue !== null) {
+                                  setEditOnlineForm((prev) => ({
+                                    ...prev,
+                                    totalDue: editBa.amountAfterDue!.toFixed(2),
+                                  }));
+                                  setEditOnlineError(null);
+                                }
+                              }}
+                              className={`rounded border px-2 py-0.5 text-[10.5px] font-semibold transition-colors ${
+                                isUsingAfter
+                                  ? 'border-amber-700 bg-amber-700 text-white'
+                                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                              }`}
+                            >
+                              Use After Due ({formatPesoDisplay(editBa.amountAfterDue ?? 0)})
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   {/* Due Date */}

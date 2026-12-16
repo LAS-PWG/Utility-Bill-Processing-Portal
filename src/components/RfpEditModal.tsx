@@ -454,6 +454,7 @@ export function RfpEditModal({
                   >
                     <option value="Cheque">Cheque</option>
                     <option value="E-Banking">E-Banking</option>
+                    <option value="ADVANCE">ADVANCE</option>
                   </select>
                 </div>
                 {isEbanking && (

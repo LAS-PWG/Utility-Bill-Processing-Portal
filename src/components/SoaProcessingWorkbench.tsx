@@ -23,22 +23,27 @@ import {
 } from '../types/billing';
 import { ConfirmDialogState, PortalUser } from '../types/portal';
 import {
-  appendSoaRecord,
+  appendSoaWithAutoAdvance,
+  autoProcessAdvanceSoas,
   autoSyncPrfOutboundFeedSilent,
   buildAccountHistoricalLedger,
   cancelSoaRecord,
   classifySoaBillingTreatment,
   computeAccountAdvanceSummary,
+  computeBeforeAfterDueInfo,
   fetchBillingWorkspaceSnapshot,
   findDuplicatesForForm,
   formatPesoDisplay,
   generateManualSoaId,
+  generateNextAdvanceRfpAndCvNumbers,
   getCachedBillingSnapshot,
+  isAutoAdvanceBillingTreatment,
   isOnlinePayMethod,
   lookupRecommendedPayMethod,
   normalizeAccountKey,
   parseMoneyNumber,
   patchSnapshotAfterAppendSoa,
+  patchSnapshotAfterAutoAdvance,
   patchSnapshotAfterCancelSoa,
   patchSnapshotAfterUpdateSoa,
   updateSoaRecord,
@@ -437,6 +442,16 @@ export function SoaProcessingWorkbench({
     [form.type, form.arrear, form.currentDue, form.totalDue]
   );
 
+  const liveBeforeAfterInfo = useMemo(
+    () =>
+      computeBeforeAfterDueInfo({
+        amountBeforeDue: form.amountBeforeDue,
+        totalDue: form.totalDue,
+        dueDate: form.dueDate,
+      }),
+    [form.amountBeforeDue, form.totalDue, form.dueDate]
+  );
+
   const liveTreatmentSummary = useMemo(() => {
     switch (liveTreatmentInfo.treatment) {
       case 'advance_deposit':
@@ -444,9 +459,9 @@ export function SoaProcessingWorkbench({
       case 'partial_advance':
         return `Prior credit of ${formatPesoDisplay(liveTreatmentInfo.advanceApplied)} offsets Current Due; remaining net payable of ${formatPesoDisplay(liveTreatmentInfo.netPayable)} proceeds normally to Online Payment / RFP.`;
       case 'full_advance':
-        return `Current bill of ${formatPesoDisplay(liveTreatmentInfo.currentCharge)} is fully covered by advance credit (${formatPesoDisplay(liveTreatmentInfo.advanceApplied)}). Auto-closes at SOA as Settled via Advance (skips Online Payment / RFP).`;
+        return `Current bill of ${formatPesoDisplay(liveTreatmentInfo.currentCharge)} is fully covered by advance credit (${formatPesoDisplay(liveTreatmentInfo.advanceApplied)}). Automatically generates a unique -ADV RFP, -ADV CV, and ADVANCE OR in CV_OR using the Due Date and tags as Paid.`;
       case 'overpayment_credit':
-        return `Advance credit exceeds current bill, leaving ${formatPesoDisplay(liveTreatmentInfo.creditRemaining)} credit carryover for future SOAs. Auto-closes at SOA as Credit Carryover (skips Online Payment / RFP).`;
+        return `Advance credit exceeds current bill, leaving ${formatPesoDisplay(liveTreatmentInfo.creditRemaining)} credit carryover for future SOAs. Automatically generates a unique -ADV RFP, -ADV CV, and ADVANCE OR in CV_OR using the Due Date and tags as Paid.`;
       case 'zero_bill':
         return 'Zero current charge and zero net balance. Auto-closes at SOA as Zero Bill (skips Online Payment / RFP) while preserving duplicate checks and ledger month history.';
       default:
@@ -545,6 +560,12 @@ export function SoaProcessingWorkbench({
     }
 
     const isForProcess = selection.mode === 'for_process';
+    const willAutoAdvance =
+      !isCancelledSoaType(form.type) &&
+      isAutoAdvanceBillingTreatment(liveTreatmentInfo.treatment);
+    const advPreview = willAutoAdvance
+      ? generateNextAdvanceRfpAndCvNumbers(snapshot, form.dueDate || form.to)
+      : null;
     const dupSummary =
       liveDuplicateMatches.length > 0
         ? `WARNING: Duplicate key (${form.accountNo} · ${form.year} · ${form.month} · ${form.type}) found in ${liveDuplicateMatches
@@ -554,14 +575,23 @@ export function SoaProcessingWorkbench({
 
     onRequestConfirm({
       title: isForProcess ? `Transfer ${form.soaId} to SOA` : `Add Manual SOA ${form.soaId}`,
-      description: isForProcess
+      description: willAutoAdvance
+        ? 'Appends this advance-settled SOA and automatically runs it end-to-end through RFP_Request (-ADV RFP & CV, Pay Type = ADVANCE, Paid) and CV_OR (Receipt Type = ADVANCE) using the Due Date.'
+        : isForProcess
         ? 'Appends this verified Statement of Account row into the SOA tab of Utility Bill V2027. For_Process is formula-generated and will not be modified.'
         : 'Appends this on-hand utility bill directly into the SOA tab of Utility Bill V2027.',
       details: [
-        `Target: Utility Bill V2027 / SOA`,
+        willAutoAdvance
+          ? 'Target: Utility Bill V2027 / SOA + RFP_Request + CV_OR'
+          : 'Target: Utility Bill V2027 / SOA',
         `SOA ID: ${form.soaId} · Type: ${form.type}`,
         `Payee: ${form.payee} · Account: ${form.accountNo} (${form.developer})`,
         `Period: ${form.month} ${form.year} · Current Due: ${formatPesoDisplay(form.currentDue)} · Total Due: ${formatPesoDisplay(form.totalDue)}`,
+        ...(advPreview
+          ? [
+              `Auto-Advance RFP & CV: ${advPreview.rfpNo} · ${advPreview.cvNumber} (Pay Type: ADVANCE · OR Type: ADVANCE · All Dates: ${form.dueDate || form.to || 'Today'})`,
+            ]
+          : []),
         ...(liveTreatmentInfo.treatment !== 'standard'
           ? [
               `Billing Treatment: ${liveTreatmentInfo.label} — ${liveTreatmentSummary}`,
@@ -569,28 +599,45 @@ export function SoaProcessingWorkbench({
           : []),
         dupSummary,
       ],
-      confirmLabel: isForProcess ? 'Transfer to SOA' : 'Add to SOA',
+      confirmLabel: willAutoAdvance
+        ? isForProcess
+          ? 'Transfer & Auto-Process Advance'
+          : 'Add & Auto-Process Advance'
+        : isForProcess
+        ? 'Transfer to SOA'
+        : 'Add to SOA',
       tone: liveDuplicateMatches.length > 0 ? 'danger' : 'primary',
       onConfirm: async () => {
-        const { rowIndex } = await appendSoaRecord(
+        const { rowIndex, autoAdvanced } = await appendSoaWithAutoAdvance(
           dbConfig,
           form,
-          DEFAULT_OPERATIONAL_SPREADSHEET_ID,
-          snapshot?.soaHeaders
+          snapshot,
+          currentUser.username,
+          DEFAULT_OPERATIONAL_SPREADSHEET_ID
         );
         setStatusNotice(
-          isForProcess
+          autoAdvanced
+            ? `Encoded Advance SOA ${form.soaId} and auto-generated ${autoAdvanced.rfpNo} / ${autoAdvanced.cvNumber} (OR: ADVANCE, Date: ${autoAdvanced.dueDateIso}).`
+            : isForProcess
             ? `Transferred ${form.soaId} to SOA (encoded by ${currentUser.username}).`
             : `Added manual SOA ${form.soaId} to the SOA tab.`
         );
         if (snapshot) {
-          const next = patchSnapshotAfterAppendSoa(
+          let next = patchSnapshotAfterAppendSoa(
             dbConfig,
             snapshot,
             form,
             rowIndex,
             DEFAULT_OPERATIONAL_SPREADSHEET_ID
           );
+          if (autoAdvanced) {
+            next = patchSnapshotAfterAutoAdvance(
+              dbConfig,
+              next,
+              [autoAdvanced],
+              DEFAULT_OPERATIONAL_SPREADSHEET_ID
+            );
+          }
           setSnapshot(next);
           void autoSyncPrfOutboundFeedSilent(dbConfig, next, {
             username: currentUser.username,
@@ -623,21 +670,38 @@ export function SoaProcessingWorkbench({
     }
 
     const targetRow = selection.record.rowIndex;
+    const willAutoAdvance =
+      !isCancelledSoaType(form.type) &&
+      !selection.record.hasRfp &&
+      isAutoAdvanceBillingTreatment(liveTreatmentInfo.treatment);
+    const advPreview = willAutoAdvance
+      ? generateNextAdvanceRfpAndCvNumbers(snapshot, form.dueDate || form.to)
+      : null;
+
     onRequestConfirm({
       title: `Update SOA ${form.soaId}`,
-      description: `Saves your changes to row #${targetRow} of the SOA worksheet in Utility Bill V2027.`,
+      description: willAutoAdvance
+        ? `Saves row #${targetRow} in SOA and automatically generates ${advPreview?.rfpNo} / ${advPreview?.cvNumber} + ADVANCE OR in CV_OR using the Due Date.`
+        : `Saves your changes to row #${targetRow} of the SOA worksheet in Utility Bill V2027.`,
       details: [
-        `Target: Utility Bill V2027 / SOA (Row #${targetRow})`,
+        willAutoAdvance
+          ? `Target: Utility Bill V2027 / SOA (Row #${targetRow}) + RFP_Request + CV_OR`
+          : `Target: Utility Bill V2027 / SOA (Row #${targetRow})`,
         `Type: ${form.type} · Period: ${form.month} ${form.year}`,
         `Payee: ${form.payee} · Account: ${form.accountNo} (${form.developer})`,
         `Total Due: ${formatPesoDisplay(form.totalDue)}`,
+        ...(advPreview
+          ? [
+              `Auto-Advance RFP & CV: ${advPreview.rfpNo} · ${advPreview.cvNumber} (Pay Type: ADVANCE · OR Type: ADVANCE · All Dates: ${form.dueDate || form.to || 'Today'})`,
+            ]
+          : []),
         ...(liveTreatmentInfo.treatment !== 'standard'
           ? [
               `Billing Treatment: ${liveTreatmentInfo.label} — ${liveTreatmentSummary}`,
             ]
           : []),
       ],
-      confirmLabel: 'Save SOA Update',
+      confirmLabel: willAutoAdvance ? 'Save & Auto-Process Advance' : 'Save SOA Update',
       tone: 'primary',
       onConfirm: async () => {
         await updateSoaRecord(
@@ -647,26 +711,48 @@ export function SoaProcessingWorkbench({
           DEFAULT_OPERATIONAL_SPREADSHEET_ID,
           snapshot?.soaHeaders
         );
-        setStatusNotice(`Updated SOA ${form.soaId} (row #${targetRow}).`);
         if (snapshot) {
-          const next = patchSnapshotAfterUpdateSoa(
+          let next = patchSnapshotAfterUpdateSoa(
             dbConfig,
             snapshot,
             targetRow,
             form,
             DEFAULT_OPERATIONAL_SPREADSHEET_ID
           );
+          let updatedRec = next.soaAll.find((r) => r.rowIndex === targetRow);
+          let advSummary = '';
+          if (willAutoAdvance && updatedRec && !updatedRec.hasRfp) {
+            const advRes = await autoProcessAdvanceSoas(
+              dbConfig,
+              [updatedRec],
+              next,
+              currentUser.username,
+              DEFAULT_OPERATIONAL_SPREADSHEET_ID
+            );
+            if (advRes.items.length > 0) {
+              next = patchSnapshotAfterAutoAdvance(
+                dbConfig,
+                next,
+                advRes.items,
+                DEFAULT_OPERATIONAL_SPREADSHEET_ID
+              );
+              updatedRec = next.soaAll.find((r) => r.rowIndex === targetRow);
+              const firstAdv = advRes.items[0];
+              advSummary = ` and auto-generated ${firstAdv.rfpNo} / ${firstAdv.cvNumber} (OR: ADVANCE)`;
+            }
+          }
+          setStatusNotice(`Updated SOA ${form.soaId} (row #${targetRow})${advSummary}.`);
           setSnapshot(next);
           void autoSyncPrfOutboundFeedSilent(dbConfig, next, {
             username: currentUser.username,
             role: currentUser.accessLevel,
           });
-          const updatedRec = next.soaAll.find((r) => r.rowIndex === targetRow);
           if (updatedRec) {
             setSelection({ mode: 'encoded_soa', record: updatedRec });
             setForm(buildFormFromSoaRecord(updatedRec));
           }
         } else {
+          setStatusNotice(`Updated SOA ${form.soaId} (row #${targetRow}).`);
           await loadWorkspace(true, true);
         }
       },
@@ -2119,6 +2205,77 @@ export function SoaProcessingWorkbench({
                             Left blank — AI read was UNREADABLE
                           </p>
                         )}
+                        {!isCancelledSoaType(form.type) &&
+                          liveBeforeAfterInfo.amountBeforeDue !== null && (
+                            <div
+                              className={`mt-2 rounded-md border px-3 py-2 text-[11px] leading-relaxed ${
+                                liveBeforeAfterInfo.hasPositiveDiff
+                                  ? liveBeforeAfterInfo.isPastDue
+                                    ? 'border-amber-200 bg-amber-50/80 text-amber-900'
+                                    : 'border-emerald-200 bg-emerald-50/80 text-emerald-900'
+                                  : liveBeforeAfterInfo.difference < -0.005
+                                  ? 'border-red-200 bg-red-50/80 text-red-900'
+                                  : 'border-slate-200 bg-slate-50 text-slate-700'
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-semibold">
+                                  {liveBeforeAfterInfo.hasAnyDiff ? (
+                                    <>
+                                      Before vs. After Due Diff:{' '}
+                                      <span className="font-mono tabular-nums">
+                                        {liveBeforeAfterInfo.difference >= 0 ? '+' : ''}
+                                        {formatPesoDisplay(liveBeforeAfterInfo.difference)}
+                                      </span>
+                                      {liveBeforeAfterInfo.percentDiff !== null && (
+                                        <span className="ml-1 font-mono text-[10px] opacity-80">
+                                          ({liveBeforeAfterInfo.percentDiff >= 0 ? '+' : ''}
+                                          {liveBeforeAfterInfo.percentDiff.toFixed(1)}%)
+                                        </span>
+                                      )}
+                                    </>
+                                  ) : (
+                                    'Amount Before Due matches Total Due (₱0.00 difference)'
+                                  )}
+                                </span>
+                                <div className="inline-flex flex-wrap items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const before = parseMoneyNumber(form.amountBeforeDue);
+                                      if (before !== null) {
+                                        updateField('totalDue', (before * 1.1).toFixed(2));
+                                      }
+                                    }}
+                                    className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-700 hover:bg-slate-100"
+                                  >
+                                    Set After Due (+10%)
+                                  </button>
+                                  {liveBeforeAfterInfo.difference < -0.005 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const before = parseMoneyNumber(form.amountBeforeDue);
+                                        if (before !== null) {
+                                          updateField('totalDue', before.toFixed(2));
+                                        }
+                                      }}
+                                      className="rounded border border-red-300 bg-white px-2 py-0.5 text-[10px] font-medium text-red-700 hover:bg-red-50"
+                                    >
+                                      Match Before Due
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                              {liveBeforeAfterInfo.hasPositiveDiff && (
+                                <p className="mt-0.5 opacity-90">
+                                  {liveBeforeAfterInfo.isPastDue
+                                    ? `Past Due (${liveBeforeAfterInfo.dueDateIso || 'no due date'}) — Online Pay & RFP auto-apply After Due (${formatPesoDisplay(liveBeforeAfterInfo.recommendedAmount ?? '')}).`
+                                    : `On/Before Due (${liveBeforeAfterInfo.dueDateIso || 'no due date'}) — Online Pay & RFP auto-apply Before Due (${formatPesoDisplay(liveBeforeAfterInfo.recommendedAmount ?? '')}), saving ${formatPesoDisplay(liveBeforeAfterInfo.difference)}.`}
+                                </p>
+                              )}
+                            </div>
+                          )}
                         {!isCancelledSoaType(form.type) &&
                           liveTreatmentInfo.treatment !== 'standard' && (
                             <div

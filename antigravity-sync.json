@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.20.2",
+  "version": "1.20.4",
   "syncedFrom": "AI Studio",
   "lastUpdated": "2026-12-15",
-  "status": "phase_3v_outbound_include_unrfpd_cheque_soas_immediately_v1_20_2",
+  "status": "phase_3x_temp_advance_audit_and_automated_before_after_due_v1_20_4",
   "branding": {
     "favicon": "public/favicon.svg",
     "pwaIcons": [
@@ -446,7 +446,10 @@
     "historicalArchive2026CloseoutSweepAndSeal": true,
     "onDemandHistoricalArchiveExplorerAndCsvExports": true,
     "accountLedgerAndCvReportOnDemandArchiveIntegration": true,
-    "historicalArchiveRbacPermission30Total": true
+    "historicalArchiveRbacPermission30Total": true,
+    "autoProcessAdvanceSoasWithAdvRfpCvOr": true,
+    "temporaryPreviousAdvancesAuditModal": true,
+    "automatedBeforeAfterDueDifferenceEngine": true
   },
   "accessLevels": [
     "administrator",
@@ -619,41 +622,38 @@
   "monitoredNonPrimaryCodeForRemoval": [
     {
       "id": 1,
-      "name": "Legacy 2026 Historical Migration Engine (Migrated_Bills_2026)",
-      "status": "kept_monitored",
-      "files": ["src/components/LegacyMigrationPanel.tsx", "src/services/billingService.ts", "scripts/google-apps-script/Code.gs"],
-      "purpose": "One-time ETL from POWER WATER BILLS into Migrated_Bills_2026 (4,941 rows already committed live; Migrated_Bills_2026 archive & Reports reads remain permanently)."
-    },
-    {
-      "id": 2,
       "name": "Account & Biller Migration Wizard (LUT_*)",
       "status": "kept_monitored",
       "files": ["src/components/AccountMigrationPanel.tsx", "src/services/billingService.ts", "scripts/google-apps-script/Code.gs"],
       "purpose": "One-time 4-stage migration into LUT_Billers, LUT_Accnts, LUT_AccntUsage, LUT_AccntStatus (42 billers & 737 accounts already committed live)."
     },
     {
-      "id": 3,
+      "id": 2,
       "name": "2026 Cutover Transitory Workbench (_Transitory_*)",
       "status": "kept_monitored",
       "files": ["src/components/TransitoryCutoverWorkbench.tsx", "src/services/billingService.ts", "scripts/google-apps-script/Code.gs"],
       "purpose": "Temporary cutover bridge promoting in-flight 2026 bills from Migrated_Bills_2026 into live SOA / Online_Payment / RFP_Request."
     },
     {
-      "id": 4,
+      "id": 3,
       "name": "Pre-Cutover Operational Test Data Wipe (WIPE TEST DATA)",
       "status": "kept_monitored",
-      "files": ["src/components/LegacyMigrationPanel.tsx", "src/services/billingService.ts", "scripts/google-apps-script/Code.gs"],
+      "files": ["src/services/billingService.ts", "scripts/google-apps-script/Code.gs"],
       "purpose": "One-time formula-safe wipe of test rows in SOA, Online_Payment, RFP_Request, CV_OR (42 test rows already cleared)."
+    },
+    {
+      "id": 4,
+      "name": "Temporary Previous Advances Audit Checker (Check Previous Advances)",
+      "status": "kept_monitored",
+      "files": ["src/components/TempAdvanceAuditModal.tsx", "src/components/SoaDirectoryView.tsx"],
+      "purpose": "Temporary audit & selective backfill modal to inspect previous advance SOAs, verify -ADV RFP/CV/OR tags, review deposits/legacy 2026 advances, and run 1-click Auto-Process."
     }
   ],
   "pendingUserActions": [
-    "Ensure the Google account running the Apps Script Web App has Editor access to the Historical Archive spreadsheet (1JFxI__BlBvGBoYdfp6mhghPw1qb19ptO4ENDIM0z4mc).",
-    "Republish scripts/google-apps-script/Code.gs (v2.11.0) as a new Apps Script deployment version.",
-    "Optional: Review and save Historical Archive (historical_archive) permission in Admin Console -> Role Defaults for non-Administrator roles (Administrators automatically inherit all 30 permissions).",
     "Post-Cutover Reminder (Later): Once all old 2026 bills are closed in POWER WATER BILLS, run the 2026 Closeout Sweep in Admin Console -> Migration & Cleanup to seal Archive_2026, and remove the first IMPORTRANGE from PRF Schedule!IR_RFPReq!A1 so it reads solely from Utility Bill V2027!PRF_Outbound_Feed!A:Z."
   ],
   "nextMilestones": [
     "1. Build Phase 3+ Modules (Meter Reading Validation & Tariff Computation)",
-    "Future Cleanup: Remove remaining 4 monitored temporary migration/cutover items once 2026 cutover is complete"
+    "Future Cleanup: Remove remaining 4 monitored temporary migration/cutover/audit items once 2026 cutover & advance backfill are complete"
   ]
 }

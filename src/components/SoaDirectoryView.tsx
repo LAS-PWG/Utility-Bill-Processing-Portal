@@ -9,12 +9,14 @@ import {
   Download,
   ExternalLink,
   Eye,
+  History,
   Pencil,
   RefreshCw,
   RotateCcw,
   Save,
   Search,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   BillingWorkspaceSnapshot,
@@ -27,18 +29,24 @@ import {
 } from '../types/billing';
 import { ConfirmDialogState, PortalUser } from '../types/portal';
 import {
+  autoProcessAdvanceSoas,
   autoSyncPrfOutboundFeedSilent,
   cancelSoaRecord,
+  classifySoaBillingTreatment,
+  computeBeforeAfterDueInfo,
   fetchBillingWorkspaceSnapshot,
+  isAutoAdvanceBillingTreatment,
   isMigratedSoaId,
   findDuplicatesForForm,
   formatPesoDisplay,
+  generateNextAdvanceRfpAndCvNumbers,
   getCachedBillingSnapshot,
   isOnlinePayMethod,
   lookupRecommendedPayMethod,
   normalizeAccountKey,
   parseMoneyNumber,
   parseSheetDateToIso,
+  patchSnapshotAfterAutoAdvance,
   patchSnapshotAfterCancelSoa,
   patchSnapshotAfterUpdateSoa,
   updateSoaRecord,
@@ -54,6 +62,8 @@ import {
 } from '../utils/billingUi';
 import { NumericDateInput } from './NumericDateInput';
 import { ScannedBillViewer } from './ScannedBillViewer';
+/* TEMPORARY / SAFE-TO-REMOVE CODE (Monitored Registry Item #4) */
+import { TempAdvanceAuditModal } from './TempAdvanceAuditModal';
 import { ToastBanner } from './ToastBanner';
 
 interface SoaDirectoryViewProps {
@@ -196,6 +206,8 @@ export function SoaDirectoryView({
   const [modalMode, setModalMode] = useState<ModalMode>('view');
   const [form, setForm] = useState<SoaFormValues | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  /* TEMPORARY / SAFE-TO-REMOVE CODE (Monitored Registry Item #4) */
+  const [showTempAdvanceAudit, setShowTempAdvanceAudit] = useState(false);
 
   const loadDirectory = useCallback(
     async (forceRefresh = false) => {
@@ -285,6 +297,14 @@ export function SoaDirectoryView({
       cancelled,
     };
   }, [soaAll]);
+
+  const pendingAutoAdvanceSoas = useMemo(
+    () =>
+      soaAll.filter(
+        (r) => !r.isCancelled && !r.hasRfp && isAutoAdvanceBillingTreatment(r.billingTreatment)
+      ),
+    [soaAll]
+  );
 
   const filterOptions = useMemo(() => {
     const years = new Set<string>();
@@ -475,29 +495,40 @@ export function SoaDirectoryView({
       'Date Submitted',
       'Due Date',
       'Pay Method',
+      'Amount Before Due',
       'Total Due',
+      'After-Due Diff',
       'Status',
       'RFP Ref',
       'CV No',
       'Link',
     ];
-    const rows = filteredRecords.map((r) => [
-      r.accountNo,
-      r.month,
-      r.year,
-      r.type,
-      r.payee,
-      r.site,
-      r.developer,
-      r.dateSubmitted,
-      r.dueDate,
-      r.recommendedPayType || 'Unassigned',
-      r.totalDue,
-      r.lifecycleStatus || (r.isCancelled ? 'Cancelled' : 'No RFP'),
-      r.matchedRfpRef || '',
-      r.matchedCvNo || '',
-      r.link,
-    ]);
+    const rows = filteredRecords.map((r) => {
+      const baInfo = computeBeforeAfterDueInfo({
+        amountBeforeDue: r.amountBeforeDue,
+        totalDue: r.totalDue,
+        dueDate: r.dueDate,
+      });
+      return [
+        r.accountNo,
+        r.month,
+        r.year,
+        r.type,
+        r.payee,
+        r.site,
+        r.developer,
+        r.dateSubmitted,
+        r.dueDate,
+        r.recommendedPayType || 'Unassigned',
+        r.amountBeforeDue || '',
+        r.totalDue,
+        baInfo.hasAnyDiff ? baInfo.difference.toFixed(2) : '',
+        r.lifecycleStatus || (r.isCancelled ? 'Cancelled' : 'No RFP'),
+        r.matchedRfpRef || '',
+        r.matchedCvNo || '',
+        r.link,
+      ];
+    });
     exportRowsToCsv('soa-directory.csv', headers, rows);
   };
 
@@ -589,6 +620,24 @@ export function SoaDirectoryView({
     return { expected, diff };
   }, [form]);
 
+  const selectedRecordBeforeAfterInfo = useMemo(() => {
+    if (!selectedRecord) return null;
+    return computeBeforeAfterDueInfo({
+      amountBeforeDue: selectedRecord.amountBeforeDue,
+      totalDue: selectedRecord.totalDue,
+      dueDate: selectedRecord.dueDate,
+    });
+  }, [selectedRecord]);
+
+  const liveEditBeforeAfterInfo = useMemo(() => {
+    if (!form) return null;
+    return computeBeforeAfterDueInfo({
+      amountBeforeDue: form.amountBeforeDue,
+      totalDue: form.totalDue,
+      dueDate: form.dueDate,
+    });
+  }, [form]);
+
   const openModal = (record: SoaRecord, mode: ModalMode) => {
     setSelectedRecord(record);
     setModalMode(mode === 'edit' && canEdit ? 'edit' : 'view');
@@ -619,6 +668,57 @@ export function SoaDirectoryView({
     setFormError(null);
   };
 
+  const handleBatchAutoProcessAdvances = () => {
+    if (!snapshot || !canEdit || pendingAutoAdvanceSoas.length === 0) return;
+    const targets = pendingAutoAdvanceSoas;
+    const samplePreview = generateNextAdvanceRfpAndCvNumbers(
+      snapshot,
+      targets[0].dueDate || targets[0].to
+    );
+
+    onRequestConfirm({
+      title: `Auto-Process ${targets.length} Advance SOA${targets.length === 1 ? '' : 's'}`,
+      description: `Automatically run ${targets.length} existing advance-settled SOA record${targets.length === 1 ? '' : 's'} through RFP_Request (-ADV RFP & CV, Pay Type = ADVANCE, Paid) and CV_OR (Receipt Type = ADVANCE) using each bill's Due Date, then sync PRF_Outbound_Feed.`,
+      details: [
+        'Target: Utility Bill V2027 / RFP_Request + CV_OR + PRF_Outbound_Feed',
+        `Records to process: ${targets.length} (${targets
+          .slice(0, 4)
+          .map((t) => `${t.accountNo} · ${t.month} ${t.year}`)
+          .join('; ')}${targets.length > 4 ? ` +${targets.length - 4} more` : ''})`,
+        `Format: Unique RFP (${samplePreview.rfpNo}, …) · CV (${samplePreview.cvNumber}, …) · OR Type: ADVANCE · All Dates: Bill Due Date`,
+      ],
+      confirmLabel: `Auto-Process ${targets.length} Advance${targets.length === 1 ? '' : 's'}`,
+      tone: 'primary',
+      onConfirm: async () => {
+        const res = await autoProcessAdvanceSoas(
+          dbConfig,
+          targets,
+          snapshot,
+          currentUser.username,
+          DEFAULT_OPERATIONAL_SPREADSHEET_ID
+        );
+        if (res.items.length > 0) {
+          const next = patchSnapshotAfterAutoAdvance(
+            dbConfig,
+            snapshot,
+            res.items,
+            DEFAULT_OPERATIONAL_SPREADSHEET_ID
+          );
+          setSnapshot(next);
+          void autoSyncPrfOutboundFeedSilent(dbConfig, next, {
+            username: currentUser.username,
+            role: currentUser.accessLevel,
+          });
+          setStatusNotice(
+            `Auto-processed ${res.processedCount} advance SOA(s) into RFP_Request (-ADV) and CV_OR (ADVANCE) and queued PRF_Outbound_Feed sync.`
+          );
+        } else {
+          setStatusNotice('No eligible un-RFP’d advance SOAs remained to process.');
+        }
+      },
+    });
+  };
+
   const handleSaveSoaEdit = () => {
     if (!selectedRecord || !form || !canEdit) return;
     const err = validateSoaForm(form);
@@ -628,16 +728,41 @@ export function SoaDirectoryView({
     }
 
     const targetRow = selectedRecord.rowIndex;
+    const isCancelled = isCancelledSoaType(form.type);
+    const nextTreatment = classifySoaBillingTreatment({
+      type: form.type,
+      arrear: form.arrear,
+      currentDue: form.currentDue,
+      totalDue: form.totalDue,
+      isCancelled,
+    });
+    const willAutoAdvance =
+      !isCancelled &&
+      !selectedRecord.hasRfp &&
+      isAutoAdvanceBillingTreatment(nextTreatment.treatment);
+    const advPreview = willAutoAdvance
+      ? generateNextAdvanceRfpAndCvNumbers(snapshot, form.dueDate || form.to)
+      : null;
+
     onRequestConfirm({
       title: `Update SOA ${form.soaId}`,
-      description: `Saves your changes to row #${targetRow} of the SOA worksheet in Utility Bill V2027 (edited by ${currentUser.username}).`,
+      description: willAutoAdvance
+        ? `Saves row #${targetRow} in SOA and automatically generates ${advPreview?.rfpNo} / ${advPreview?.cvNumber} + ADVANCE OR in CV_OR using the Due Date.`
+        : `Saves your changes to row #${targetRow} of the SOA worksheet in Utility Bill V2027 (edited by ${currentUser.username}).`,
       details: [
-        `Target: Utility Bill V2027 / SOA (Row #${targetRow})`,
+        willAutoAdvance
+          ? `Target: Utility Bill V2027 / SOA (Row #${targetRow}) + RFP_Request + CV_OR`
+          : `Target: Utility Bill V2027 / SOA (Row #${targetRow})`,
         `Type: ${form.type} · Period: ${form.month} ${form.year}`,
         `Payee: ${form.payee} · Account: ${form.accountNo} (${form.developer})`,
         `Due Date: ${form.dueDate || '—'} · Total Due: ${formatPesoDisplay(form.totalDue)}`,
+        ...(advPreview
+          ? [
+              `Auto-Advance RFP & CV: ${advPreview.rfpNo} · ${advPreview.cvNumber} (Pay Type: ADVANCE · OR Type: ADVANCE · All Dates: ${form.dueDate || form.to || 'Today'})`,
+            ]
+          : []),
       ],
-      confirmLabel: 'Save SOA Changes',
+      confirmLabel: willAutoAdvance ? 'Save & Auto-Process Advance' : 'Save SOA Changes',
       tone: 'primary',
       onConfirm: async () => {
         await updateSoaRecord(
@@ -647,29 +772,49 @@ export function SoaDirectoryView({
           DEFAULT_OPERATIONAL_SPREADSHEET_ID,
           snapshot?.soaHeaders
         );
-        setStatusNotice(`Updated SOA ${form.soaId} (row #${targetRow}).`);
         if (snapshot) {
-          const next = patchSnapshotAfterUpdateSoa(
+          let next = patchSnapshotAfterUpdateSoa(
             dbConfig,
             snapshot,
             targetRow,
             form,
             DEFAULT_OPERATIONAL_SPREADSHEET_ID
           );
-          setSnapshot(next);
-          const updatedRec = next.soaAll.find((r) => r.rowIndex === targetRow) || null;
-          if (updatedRec && (updatedRec.isInOnlinePayment || updatedRec.hasRfp)) {
-            void autoSyncPrfOutboundFeedSilent(dbConfig, next, {
-              username: currentUser.username,
-              role: currentUser.accessLevel,
-            });
+          let updatedRec = next.soaAll.find((r) => r.rowIndex === targetRow) || null;
+          let advSummary = '';
+          if (willAutoAdvance && updatedRec && !updatedRec.hasRfp) {
+            const advRes = await autoProcessAdvanceSoas(
+              dbConfig,
+              [updatedRec],
+              next,
+              currentUser.username,
+              DEFAULT_OPERATIONAL_SPREADSHEET_ID
+            );
+            if (advRes.items.length > 0) {
+              next = patchSnapshotAfterAutoAdvance(
+                dbConfig,
+                next,
+                advRes.items,
+                DEFAULT_OPERATIONAL_SPREADSHEET_ID
+              );
+              updatedRec = next.soaAll.find((r) => r.rowIndex === targetRow) || null;
+              const firstAdv = advRes.items[0];
+              advSummary = ` and auto-generated ${firstAdv.rfpNo} / ${firstAdv.cvNumber} (OR: ADVANCE)`;
+            }
           }
+          setStatusNotice(`Updated SOA ${form.soaId} (row #${targetRow})${advSummary}.`);
+          setSnapshot(next);
+          void autoSyncPrfOutboundFeedSilent(dbConfig, next, {
+            username: currentUser.username,
+            role: currentUser.accessLevel,
+          });
           setSelectedRecord(updatedRec);
           if (updatedRec) {
             setForm(buildFormFromSoaRecord(updatedRec));
             setModalMode('view');
           }
         } else {
+          setStatusNotice(`Updated SOA ${form.soaId} (row #${targetRow}).`);
           await loadDirectory(true);
         }
       },
@@ -707,12 +852,10 @@ export function SoaDirectoryView({
           );
           setSnapshot(next);
           const updatedRec = next.soaAll.find((r) => r.rowIndex === record.rowIndex) || null;
-          if (record.isInOnlinePayment || record.hasRfp) {
-            void autoSyncPrfOutboundFeedSilent(dbConfig, next, {
-              username: currentUser.username,
-              role: currentUser.accessLevel,
-            });
-          }
+          void autoSyncPrfOutboundFeedSilent(dbConfig, next, {
+            username: currentUser.username,
+            role: currentUser.accessLevel,
+          });
           setSelectedRecord(updatedRec);
           if (updatedRec) {
             setForm(buildFormFromSoaRecord(updatedRec));
@@ -873,7 +1016,38 @@ export function SoaDirectoryView({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {/* TEMPORARY / SAFE-TO-REMOVE CODE (Monitored Registry Item #4) */}
+          <button
+            type="button"
+            onClick={() => setShowTempAdvanceAudit(true)}
+            disabled={!snapshot || isLoading}
+            title="Temporary audit tool (Registry Item #4) — inspect previous advance SOAs, verify -ADV RFP/CV/OR tags, and backfill pending advances"
+            className="inline-flex items-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap"
+          >
+            <History className="h-3.5 w-3.5 text-amber-700" />
+            Check Previous Advances
+            <span className="rounded bg-amber-200/80 px-1 py-0.2 font-mono text-[9.5px] font-bold uppercase tracking-wider text-amber-950">
+              TEMP
+            </span>
+            {pendingAutoAdvanceSoas.length > 0 && (
+              <span className="rounded bg-indigo-600 px-1.5 py-0.2 font-mono text-[10px] font-semibold text-white tabular-nums">
+                {pendingAutoAdvanceSoas.length}
+              </span>
+            )}
+          </button>
+          {canEdit && pendingAutoAdvanceSoas.length > 0 && (
+            <button
+              type="button"
+              onClick={handleBatchAutoProcessAdvances}
+              disabled={isLoading}
+              title="Automatically generate unique -ADV RFP, -ADV CV, and ADVANCE OR (CV_OR) records using each bill's Due Date"
+              className="inline-flex items-center gap-1.5 rounded-md border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-800 transition-colors hover:bg-indigo-100 disabled:opacity-50 whitespace-nowrap"
+            >
+              <Zap className="h-3.5 w-3.5" />
+              Auto-Process Advances ({pendingAutoAdvanceSoas.length})
+            </button>
+          )}
           <button
             type="button"
             onClick={handleExportCsv}
@@ -1303,6 +1477,24 @@ export function SoaDirectoryView({
                       }`}
                     >
                       <div>{formatPesoDisplay(record.totalDue)}</div>
+                      {!record.isCancelled && (() => {
+                        const ba = computeBeforeAfterDueInfo({
+                          amountBeforeDue: record.amountBeforeDue,
+                          totalDue: record.totalDue,
+                          dueDate: record.dueDate,
+                        });
+                        if (!ba.hasPositiveDiff) return null;
+                        return (
+                          <div
+                            title={`Before Due: ${formatPesoDisplay(ba.amountBeforeDue ?? 0)} · After Due: ${formatPesoDisplay(ba.amountAfterDue ?? 0)} · Diff: +${formatPesoDisplay(ba.difference)}`}
+                            className={`font-sans text-[10px] font-medium ${
+                              ba.isPastDue ? 'text-amber-700' : 'text-emerald-700'
+                            }`}
+                          >
+                            Before: {formatPesoDisplay(ba.amountBeforeDue ?? 0)} (+{formatPesoDisplay(ba.difference)})
+                          </div>
+                        );
+                      })()}
                       {!record.isCancelled && record.billingTreatment === 'partial_advance' && (
                         <div className="font-sans text-[10px] font-medium text-blue-700">
                           Adv. -{formatPesoDisplay(record.advanceApplied)}
@@ -1628,12 +1820,45 @@ export function SoaDirectoryView({
                             </dd>
                           </div>
                           <div>
-                            <dt className="font-semibold text-slate-900">Total Due</dt>
+                            <dt className="font-semibold text-slate-900">Total Due (After Due)</dt>
                             <dd className="font-mono font-semibold text-slate-900 tabular-nums">
                               {formatPesoDisplay(selectedRecord.totalDue)}
                             </dd>
                           </div>
                         </dl>
+                        {selectedRecordBeforeAfterInfo?.hasAnyDiff && (
+                          <div
+                            className={`mt-3 rounded-md border px-3 py-2 text-[11px] ${
+                              selectedRecordBeforeAfterInfo.isPastDue
+                                ? 'border-amber-200 bg-amber-50/80 text-amber-900'
+                                : 'border-emerald-200 bg-emerald-50/80 text-emerald-900'
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-semibold">
+                                After-Due Difference:{' '}
+                                <span className="font-mono tabular-nums">
+                                  {selectedRecordBeforeAfterInfo.difference >= 0 ? '+' : ''}
+                                  {formatPesoDisplay(selectedRecordBeforeAfterInfo.difference)}
+                                </span>
+                                {selectedRecordBeforeAfterInfo.percentDiff !== null && (
+                                  <span className="ml-1 font-mono text-[10px] opacity-80">
+                                    ({selectedRecordBeforeAfterInfo.percentDiff >= 0 ? '+' : ''}
+                                    {selectedRecordBeforeAfterInfo.percentDiff.toFixed(1)}%)
+                                  </span>
+                                )}
+                              </span>
+                              <span className="font-mono text-[10.5px] font-semibold">
+                                Auto-Payable Today:{' '}
+                                {formatPesoDisplay(selectedRecordBeforeAfterInfo.recommendedAmount ?? '')} (
+                                {selectedRecordBeforeAfterInfo.recommendedBasis === 'before_due'
+                                  ? 'Before Due'
+                                  : 'After Due'}
+                                )
+                              </span>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -2005,6 +2230,55 @@ export function SoaDirectoryView({
                           onChange={(e) => updateField('totalDue', e.target.value)}
                           className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-right font-mono text-sm font-semibold text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
                         />
+                        {liveEditBeforeAfterInfo && liveEditBeforeAfterInfo.amountBeforeDue !== null && (
+                          <div
+                            className={`mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-[11px] ${
+                              liveEditBeforeAfterInfo.hasPositiveDiff
+                                ? liveEditBeforeAfterInfo.isPastDue
+                                  ? 'border-amber-200 bg-amber-50/70 text-amber-900'
+                                  : 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                                : 'border-slate-200 bg-slate-50 text-slate-700'
+                            }`}
+                          >
+                            <span>
+                              {liveEditBeforeAfterInfo.hasAnyDiff ? (
+                                <>
+                                  After-Due Diff:{' '}
+                                  <strong className="font-mono tabular-nums">
+                                    {liveEditBeforeAfterInfo.difference >= 0 ? '+' : ''}
+                                    {formatPesoDisplay(liveEditBeforeAfterInfo.difference)}
+                                  </strong>
+                                  {liveEditBeforeAfterInfo.percentDiff !== null && (
+                                    <span className="ml-1 font-mono text-[10px]">
+                                      ({liveEditBeforeAfterInfo.percentDiff >= 0 ? '+' : ''}
+                                      {liveEditBeforeAfterInfo.percentDiff.toFixed(1)}%)
+                                    </span>
+                                  )}
+                                  {' · '}Auto-payable today:{' '}
+                                  <strong className="font-mono tabular-nums">
+                                    {formatPesoDisplay(liveEditBeforeAfterInfo.recommendedAmount ?? '')}
+                                  </strong>
+                                </>
+                              ) : (
+                                <>Before Due equals Total Due (₱0.00 diff).</>
+                              )}
+                            </span>
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const before = parseMoneyNumber(form.amountBeforeDue);
+                                  if (before !== null) {
+                                    updateField('totalDue', (before * 1.1).toFixed(2));
+                                  }
+                                }}
+                                className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-700 hover:bg-slate-100"
+                              >
+                                +10% After Due
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -2073,6 +2347,23 @@ export function SoaDirectoryView({
             </div>
           </div>
         </div>
+      )}
+
+      {/* TEMPORARY / SAFE-TO-REMOVE CODE (Monitored Registry Item #4) */}
+      {showTempAdvanceAudit && snapshot && (
+        <TempAdvanceAuditModal
+          snapshot={snapshot}
+          dbConfig={dbConfig}
+          currentUser={currentUser}
+          canEdit={canEdit}
+          onRequestConfirm={onRequestConfirm}
+          onSnapshotUpdated={(next, notice) => {
+            setSnapshot(next);
+            setStatusNotice(notice);
+          }}
+          onRefresh={() => loadDirectory(true)}
+          onClose={() => setShowTempAdvanceAudit(false)}
+        />
       )}
 
       <ToastBanner message={statusNotice} onDismiss={() => setStatusNotice(null)} />

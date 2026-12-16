@@ -16,13 +16,14 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 *(Completed in `v1.9.0`: Former Plan #2 — **Account Management (`LUT_Accnts`, `LUT_AccntUsage`, `LUT_AccntStatus`) & Biller Management (`LUT_Billers`)** — effective-dated master registries with permanent `AccntID`, unified cross-account history linking, adaptive billing cadence, and 4-stage migration wizard from `POWER WATER BILLS`.)*
 *(Completed in `v1.8.4`: Former Plan #2 — **Pull Migrated Bills History (`Migrated_Bills_2025`)** — 4,941 flat historical rows committed live from `POWER WATER BILLS` and active in Reports & Ledgers.)*
 
-## Monitored Temporary / Non-Primary Code Registry (3 Active Items — Tracked for Future Removal)
+## Monitored Temporary / Non-Primary Code Registry (4 Active Items — Tracked for Future Removal)
 
-These non-primary-flow migration and cutover tools are intentionally kept for now and tracked here for clean removal once 2026 cutover is complete:
+These non-primary-flow migration, cutover, and audit tools are intentionally kept for now and tracked here for clean removal once 2026 cutover & advance backfill are complete:
 
 1. **Account & Biller Migration Wizard (`LUT_*`):** `src/components/AccountMigrationPanel.tsx` + `billingService.ts` account migration methods + `Code.gs` (`inspectAccountMigration_`, `stageAccountMigration_`, `commitAccountMigration_`, `clearAccountMigrationStage_`).
 2. **2026 Cutover Transitory Workbench (`_Transitory_*` & `Migrated_Bills_2026`):** `src/components/TransitoryCutoverWorkbench.tsx` + TopBar `2026 Cutover` route + `billingService.ts` transitory methods + `Code.gs` (`readTransitorySandbox_`, `stageTransitorySandbox_`, `clearTransitorySandbox_`, `promoteTransitoryToLive_`, `rollbackPromotedMigrated_`).
 3. **Pre-Cutover Formula-Safe Operational Test Data Wipe (`WIPE TEST DATA`):** `billingService.ts` + `Code.gs` (`wipeOperationalTestDataSafe_`).
+4. **Temporary Previous Advances Audit Checker (`Check Previous Advances`):** `src/components/TempAdvanceAuditModal.tsx` + temporary `Check Previous Advances` (`TEMP` badge) button & modal state in `src/components/SoaDirectoryView.tsx`. Safe removal: delete `TempAdvanceAuditModal.tsx` and remove the marked Item #4 block in `SoaDirectoryView.tsx`.
 
 *(Removed in `v1.18.0`: Former Monitored Item #1 — `src/components/LegacyMigrationPanel.tsx` retired in favor of `HistoricalArchiveMigrationPanel.tsx`; `Migrated_Bills_2026` sheet reads remain active until 2026 cutover closes.)*
 *(Removed in `v1.10.0`: Former Monitored Item #5 — temporary `opsInspectPrfWorkbook` / `inspectPrfTaggingWorkbook_` read-only schema analyzer removed from `Code.gs v2.9.0`.)*
@@ -38,6 +39,51 @@ These non-primary-flow migration and cutover tools are intentionally kept for no
     FILTER(allData, INDEX(allData, 0, 1) <> "")
   )
   ```
+
+---
+
+## v1.20.4 — 2026-12-15
+
+### Added — Temporary Previous Advances Audit Checker (Monitored Temporary Registry Item #4)
+- **Temporary Audit Button & Modal (`src/components/TempAdvanceAuditModal.tsx`, `src/components/SoaDirectoryView.tsx`):**
+  - Added a clearly marked **`Check Previous Advances [TEMP]`** button in **SOA Directory** (registered as **Monitored Temporary / Non-Primary Code Registry Item #4** for clean future removal).
+  - Scans all previous advance activity across `SOA`, `RFP_Request`, `CV_OR`, and `Migrated_Bills_2026` across 4 tabs:
+    1. **Needs Auto-Process:** Un-RFP'd advance-settled SOAs (`full_advance` / `overpayment_credit`) with live `-ADV` RFP/CV number previews, selective per-row checkboxes, and 1-click **`Auto-Process Selected (N)`**.
+    2. **Processed Advances:** Tag-completeness audit verifying `Pay Type = ADVANCE`, `-ADV` RFP No, `-ADV` CV No, `CV_OR!Receipt Type = ADVANCE`, and Due Date alignment, flagging any legacy advance missing tags.
+    3. **Deposits & Partial:** Upfront `Advance Payment` deposits and `Partial Advance` SOAs with applied credit and net payable details.
+    4. **Legacy 2026 Advances:** Read-only audit of advance rows in `Migrated_Bills_2026`.
+  - Includes live search, **Re-scan**, and per-tab **Export CSV**.
+
+### Improved — Automated Before vs. After Due Amount Difference Engine
+- **Centralized Calculation Engine (`src/services/billingService.ts` — `computeBeforeAfterDueInfo`):**
+  - Automatically computes the exact peso difference (`Total Due − Amount Before Due`), percentage surcharge, date-based status (`referenceDate <= dueDate` → `Before Due`; `referenceDate > dueDate` → `After Due`), and recommended payable amount.
+- **Bill Intake & SOA Directory (`SoaProcessingWorkbench.tsx`, `SoaDirectoryView.tsx`):**
+  - Displays a live **Before vs. After Due Diff** card (`+₱X.XX / +Y%`, date-based auto-payable preview, and 1-click `+10% After Due` helper) during Bill Intake and SOA Edit.
+  - Shows inline `Before: ₱X (+₱Z)` hints in the SOA table, full difference summary in the SOA View modal, and new **`Amount Before Due`** + **`After-Due Diff`** columns in SOA CSV export.
+- **Online Payment (`OnlinePaymentWorkbench.tsx`):**
+  - Automatically selects **`Amount Before Due`** when queuing on/before the Due Date (or **`After Due`** when past due) on both Inspect and 1-click/bulk Add — applied as a non-destructive `Online_Payment` override so the original `SOA` row remains untouched.
+  - Adds live Before/After Due diff controls with 1-click **`Before Due`** / **`After Due`** switches in both Inspect and Edit modals, plus **`Before Due (-₱X)`** / **`Past Due (+₱X)`** alerts on unpaid queued rows.
+- **Create RFP (`RfpDisbursementWorkbench.tsx`):**
+  - **Regular Cheque RFP:** Auto-resolves default line amount from `RFP Date` vs. `Due Date`, with inline 1-click **`Before`**, **`After`**, and **`Split +₱Z Penalties`** (keeps principal at Before Due and auto-attaches a separate `Penalties` Fee SOA for the exact difference) toggles on selected lines.
+  - **Online Liquidation RFP (`Online Payment Receipt & Additional Fees` modal):** Live-compares `Receipt Date` vs. `Due Date`, automatically switches `Billed Amount` when `Receipt Date` crosses `Due Date`, and offers 1-click **`Before Due`**, **`After Due Combined`**, and **`Split +₱Z as Penalties Fee SOA`** controls.
+
+---
+
+## v1.20.3 — 2026-12-15
+
+### Updated — Automatic End-to-End Processing for Advance-Settled Accounts (`-ADV` RFP, `-ADV` CV & `ADVANCE` OR)
+- **Auto-Advance Settlement Engine (`src/services/billingService.ts`):**
+  - Added `isAutoAdvanceBillingTreatment`, `generateNextAdvanceRfpAndCvNumbers`, `appendSoaWithAutoAdvance`, `autoProcessAdvanceSoas`, and `patchSnapshotAfterAutoAdvance`.
+  - Whenever an SOA is fully covered by a prior advance (`full_advance` or `overpayment_credit`), the portal now automatically runs it all the way through **`RFP_Request`** and **`CV_OR`** in a single atomic `opsMultiWrite` round trip:
+    - **Unique RFP Number (`-ADV`):** `YYYY-MM-NNNNNNN-ADV` (anchored to the bill's Due Date `YYYY-MM`, globally unique across `RFP_Request`, `CV_OR`, and `Migrated_Bills_2026` without touching Accounting's standard `YYYY-MM-NNNNNNN` sequence).
+    - **Unique CV Number (`-ADV`):** `CV-YYYY-MM-NNNNNNN-ADV` (matching sequence, globally unique).
+    - **All Generated Dates = Due Date:** `RFP Date`, `CV Date`, `Date Received`, `Payment Date`, and `CV_OR!Receipt Date` all use the bill's `Due Date`.
+    - **Tags & Fields:** `RFP_Request` sets `Pay Type = "ADVANCE"`, `Type = "Regular"`, `RFP Status = "Paid"`, `RFP Amount = Total Due` (preserving exact advance credit carryover in Account Ledgers); `CV_OR` writes clean `Receipt Type = "ADVANCE"`.
+    - **Outbound Compatibility (`PRF_Outbound_Feed`):** Syncs automatically with `Pay Type = "Regular"` (keeping advance bills out of teammates' `PRF` online payment queue), blank `Expected PRF Replenish`, and populated `RFP No`, `RFP Date`, `RFP Status = Paid`, `CV Helper`, `CV Date`, and `Payment Date`.
+- **Bill Intake, Manual SOA & SOA Directory (`SoaProcessingWorkbench.tsx`, `RfpDisbursementWorkbench.tsx`, `SoaDirectoryView.tsx`, `RfpEditModal.tsx`):**
+  - Wired automatic end-to-end `-ADV` creation directly into **Bill Intake** (Transfer & Manual), **Create RFP → Manual SOA**, and **SOA Edit** (when an un-RFP'd SOA is updated into an advance-settled bill).
+  - Added a one-click **`Auto-Process Advances (N)`** button in **SOA Directory** to retroactively generate `-ADV` RFP + CV + `ADVANCE` OR rows for any previously encoded un-RFP'd advance SOAs in one atomic batch.
+  - Added `ADVANCE` to `RfpEditModal` Pay Type options so editing an `-ADV` RFP preserves its payment method tag.
 
 ---
 
