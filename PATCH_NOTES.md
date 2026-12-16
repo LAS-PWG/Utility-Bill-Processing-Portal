@@ -53,6 +53,24 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
 
 ---
 
+## v1.22.1 — 2026-12-17 (`Code.gs v2.13.2`)
+
+### Improved — Online Payment Desk UI, Source Fund Tracking, Grouping & Batch Replenishment
+- **Tab 1 (`To Pay Online`):**
+  - Added **`Group by: Due Date → Payee`** toggle (default ON) with per-Due-Date & per-Payee subtotals and 1-click Payee group selection.
+  - Added **Arrears** badges on rows (`Arrears: ₱X`) alongside multi-month consolidation badges.
+  - Upgraded **`View SOA`** into a **Split Encoded SOA Details + Attachment Preview Modal** (showing `SOA ID`, `Account No`, `Period`, `Payee`, `Site`, `Developer`, `Cycle From–To`, `Due Date`, `Grace Period`, `Consumption`, `Arrear`, `Current Due`, `Amount Before Due`, `Total Due`, `CoveredPeriods`, live `ScannedBillViewer`, and direct `Mark Paid Online` CTA).
+  - Upgraded **`Mark Paid Online`** modal with **per-bill editable `Actual Amount Paid (₱)`** (saved to additive `Actual Amount Paid` column without overwriting encoded SOA `Total Due`; auto-carried into `Create RFP → From Online Payment`), plus dedicated **`Source Fund`** selector (`EO Funds`, `Rej GCash`, `E Louie`, + custom).
+- **Tab 2 (`For RFP`):**
+  - Renamed from `Paid Online · Awaiting RFP` → **`2. For RFP`**.
+  - Added **`Group by: Date Paid → Payee`** toggle (default ON) with per-Date-Paid & per-Payee subtotals, Source Fund filter/badges, and `Actual Paid` vs `Encoded SOA` variance display.
+- **Tab 3 (`Fund Liquidation & GL Tracker`):**
+  - Added multi-select checkboxes + **`Tag Selected Replenished (N)`** batch action (`Code.gs v2.13.2` batch `deskTagReplenished` + fixed PascalCase `RfpKey` upsert payload).
+  - Under-the-hood **`Source Fund`** resolution from linked `Online_Payment` rows, displayed on each RFP row, filterable by Source Fund, and saved to additive **`SourceFund`** column on `Online_Replenishment`.
+- **Apps Script (`Code.gs v2.13.1`–`v2.13.2`):** Fixed `deskReadWorkspace` (`readOperationalSheet_`), `deskMarkPaidOnline` (`syncMissingHeaders_` + `Actual Amount Paid` + `Source Fund`), and `deskTagReplenished` / `commitPrfScheduleImport` (`{ items: [...] }` with exact PascalCase header keys).
+
+---
+
 ## v1.22.0 — 2026-12-17 (`Code.gs v2.13.0`)
 
 ### Added — Online Payment Desk (3-Tab Inside Fork + Admin-Managed Per-PIC Links + `GL_Tracker` Timeline)

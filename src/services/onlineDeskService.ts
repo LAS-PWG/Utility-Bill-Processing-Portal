@@ -224,6 +224,7 @@ export async function fetchOnlineDeskWorkspace(
       if (!soaId) continue;
       soaById[soaId.toLowerCase()] = {
         soaId,
+        type: getVal(r, h, ['Type', 'Transaction Type']) || 'Bills',
         accountNo: getVal(r, h, ['Account No', 'Account_No', 'AccountNo']),
         payee: getVal(r, h, ['Payee', 'Biller']),
         site: getVal(r, h, ['Site', 'Site Code']),
@@ -231,6 +232,10 @@ export async function fetchOnlineDeskWorkspace(
         year: getVal(r, h, ['Year']),
         month: getVal(r, h, ['Month']),
         dueDate: parseSheetDateToIso(getVal(r, h, ['Due Date'])) || getVal(r, h, ['Due Date']),
+        gracePeriod: parseSheetDateToIso(getVal(r, h, ['Grace Period'])) || getVal(r, h, ['Grace Period']),
+        arrear: getVal(r, h, ['Arrear', 'Arrears']),
+        currentDue: getVal(r, h, ['Current Due', 'Current Amount']),
+        amountBeforeDue: getVal(r, h, ['Amount Before Due']),
         totalDue: getVal(r, h, ['Total Due', 'Total Amount']),
         link: getVal(r, h, ['Link', 'Drive Folder Link'], true),
         consumption: getVal(r, h, ['Consumption']),
@@ -275,8 +280,10 @@ export async function fetchOnlineDeskWorkspace(
         dateAdded: getVal(r, h, ['Date Added', 'Added Date']),
         addedBy: getVal(r, h, ['Added By']),
         paymentDate: parseSheetDateToIso(payDateRaw) || payDateRaw,
+        actualAmountPaid: getVal(r, h, ['Actual Amount Paid', 'Actual Paid', 'Amount Paid']),
         transactionFee: getVal(r, h, ['Transaction Fee', 'Tx Fee']),
         transferFee: getVal(r, h, ['Transfer Fee', 'Transfer Fees']),
+        sourceFund: getVal(r, h, ['Source Fund', 'SourceFund']),
         channelSourceFund: getVal(r, h, ['Channel / Source Fund', 'Channel', 'Source Fund']),
         paymentRef: getVal(r, h, ['Payment Ref / OR', 'Payment Ref', 'OR No']),
         paidBy: getVal(r, h, ['Paid By']),
@@ -312,6 +319,7 @@ export async function fetchOnlineDeskWorkspace(
         syncSource: getVal(r, h, ['SyncSource']),
         remarks: getVal(r, h, ['Remarks']),
         updatedAt: getVal(r, h, ['UpdatedAt']),
+        sourceFund: getVal(r, h, ['SourceFund', 'Source Fund']),
       });
     }
   }
@@ -441,8 +449,10 @@ export async function submitDeskMarkPaidOnline(
     soaId: string;
     accountNo: string;
     paymentDate: string;
+    actualAmountPaid: string;
     transactionFee: string;
     transferFee: string;
+    sourceFund: string;
     channelSourceFund: string;
     paymentRef: string;
   }>
@@ -481,19 +491,18 @@ export async function submitDeskTagReplenished(
   appsScriptUrl: string,
   token: string,
   params: {
-    group: RfpBatchGroup;
+    groups: RfpBatchGroup[];
     dateReplenished: string;
     remarks: string;
+    sourceFundByGroupKey?: Record<string, string>;
   }
 ): Promise<unknown> {
-  const { group, dateReplenished, remarks } = params;
-  const coveredLines = group.rows
-    .map((r) => `${normalizeMonthName(r.month)}_${normalizeYearValue(r.year)}_${r.accountNo}`)
-    .join(' | ');
-  return postBridgeJson(appsScriptUrl, {
-    action: 'deskTagReplenished',
-    token,
-    record: {
+  const { groups, dateReplenished, remarks, sourceFundByGroupKey } = params;
+  const records = groups.map((group) => {
+    const coveredLines = group.rows
+      .map((r) => `${normalizeMonthName(r.month)}_${normalizeYearValue(r.year)}_${r.accountNo}`)
+      .join(' | ');
+    return {
       rfpKey: group.groupKey,
       developer: group.developer,
       rfpNo: group.rfpNo,
@@ -508,7 +517,13 @@ export async function submitDeskTagReplenished(
       dateReplenished: formatIsoToSheetDate(dateReplenished),
       expectedDate: formatIsoToSheetDate(group.expectedEbanking),
       remarks,
-    },
+      sourceFund: sourceFundByGroupKey?.[group.groupKey.toLowerCase()] || '',
+    };
+  });
+  return postBridgeJson(appsScriptUrl, {
+    action: 'deskTagReplenished',
+    token,
+    records,
   });
 }
 
@@ -692,34 +707,36 @@ export async function commitPrfScheduleImport(
     onlinePaymentsUpdated = updates.length;
   }
 
-  // 2. Backfill Online_Replenishment dates
-  for (const rep of preview.replenishmentMatches) {
-    const dashIdx = rep.rfpKey.indexOf('-');
-    const dev = dashIdx > 0 ? rep.rfpKey.slice(0, dashIdx) : '';
+  // 2. Backfill Online_Replenishment dates in one batched upsert (exact PascalCase header keys)
+  if (preview.replenishmentMatches.length > 0) {
+    const repItems = preview.replenishmentMatches.map((rep) => {
+      const dashIdx = rep.rfpKey.indexOf('-');
+      const dev = dashIdx > 0 ? rep.rfpKey.slice(0, dashIdx) : '';
+      return {
+        RfpKey: rep.rfpKey,
+        Developer: dev,
+        'RFP No': rep.rfpNo,
+        'RFP Date': rep.rfpDate,
+        RfpTotalAmount: rep.amount,
+        ReplenishmentStatus: 'Replenished',
+        DateReplenished: rep.dateReceived,
+        ExpectedDate: rep.expectedDate,
+        SyncSource: 'PRF Schedule Import',
+        Remarks: rep.remarks,
+      };
+    });
     await postBridgeJson(dbConfig.appsScriptUrl, {
       action: 'opsUpsertOnlineReplenishment',
       spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
-      record: {
-        rfpKey: rep.rfpKey,
-        developer: dev,
-        rfpNo: rep.rfpNo,
-        rfpDate: rep.rfpDate,
-        rfpTotalAmount: rep.amount,
-        replenishmentStatus: 'Replenished',
-        dateReplenished: rep.dateReceived,
-        expectedDate: rep.expectedDate,
-        syncSource: 'PRF Schedule Import',
-        remarks: rep.remarks,
-      },
+      items: repItems,
       auditMeta: {
         actorUsername,
         moduleSource: 'PRF Schedule One-Time Import',
         actionType: 'UPDATE',
-        recordKey: rep.rfpKey,
-        summary: `Imported replenishment date (${rep.dateReceived}) for ${rep.rfpKey}`,
+        summary: `Imported ${repItems.length} replenishment date(s) from PRF Schedule`,
       },
     });
-    replenishmentsUpdated += 1;
+    replenishmentsUpdated = repItems.length;
   }
 
   // 3. Import GL_Tracker milestone rows (deduplicated server-side)

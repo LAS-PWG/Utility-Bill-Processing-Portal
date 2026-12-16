@@ -137,8 +137,10 @@ export const DEFAULT_ONLINE_PAYMENT_HEADERS = [
   'Date Added',
   'Added By',
   'Payment Date',
+  'Actual Amount Paid',
   'Transaction Fee',
   'Transfer Fee',
+  'Source Fund',
   'Channel / Source Fund',
   'Payment Ref / OR',
   'Paid By',
@@ -306,8 +308,10 @@ export interface OnlinePaymentRecord {
   dateAdded: string;
   addedBy: string;
   paymentDate?: string;
+  actualAmountPaid?: string;
   transactionFee?: string;
   transferFee?: string;
+  sourceFund?: string;
   channelSourceFund?: string;
   paymentRef?: string;
   paidBy?: string;
@@ -1162,6 +1166,7 @@ export interface OnlineReplenishmentRecord {
   syncSource: string;
   remarks: string;
   updatedAt: string;
+  sourceFund?: string;
 }
 
 export interface PrfInboundPaidRow {
@@ -1239,6 +1244,12 @@ export interface GlTrackerRecord {
   encodedBy: string;
 }
 
+export const SOURCE_FUND_PRESETS = [
+  'EO Funds',
+  'Rej GCash',
+  'E Louie',
+] as const;
+
 export const GL_STATUS_PRESETS = [
   'RECEIVED - ACCTNG',
   'RECEIVED BY ACCNT STAFF',
@@ -1264,6 +1275,7 @@ export interface OnlineDeskWorkspaceData {
   glTrackerRows: GlTrackerRecord[];
   soaById: Record<string, {
     soaId: string;
+    type: string;
     accountNo: string;
     payee: string;
     site: string;
@@ -1271,6 +1283,10 @@ export interface OnlineDeskWorkspaceData {
     year: string;
     month: string;
     dueDate: string;
+    gracePeriod: string;
+    arrear: string;
+    currentDue: string;
+    amountBeforeDue: string;
     totalDue: string;
     link: string;
     consumption: string;

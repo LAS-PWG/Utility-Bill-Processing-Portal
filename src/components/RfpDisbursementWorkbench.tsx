@@ -1173,10 +1173,12 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         dueDate: dueDateRef,
         referenceDate: receiptDateInit,
       });
+      const nativeActualPaid = (op.actualAmountPaid || '').trim();
       const baseBilled =
-        ba.hasPositiveDiff && ba.recommendedAmountStr
+        nativeActualPaid ||
+        (ba.hasPositiveDiff && ba.recommendedAmountStr
           ? ba.recommendedAmountStr
-          : op.totalDue || op.amountBeforeDue || matchedSoa?.totalDue || '';
+          : op.totalDue || op.amountBeforeDue || matchedSoa?.totalDue || '');
       const connectedSoas = findConnectedNonBillSoas(op.accountNo, op.year, op.month, op.soaId);
       const selectedConnectedSoaIds: Record<string, boolean> = {};
       for (const cs of connectedSoas) {

@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.22.0",
+  "version": "1.22.1",
   "syncedFrom": "Antigravity",
   "lastUpdated": "2026-12-17",
-  "status": "online_payment_desk_inside_fork_and_gl_tracker_v1_22_0",
+  "status": "online_payment_desk_ui_grouping_source_fund_and_batch_replenishment_v1_22_1",
   "branding": {
     "favicon": "public/favicon.svg",
     "pwaIcons": [

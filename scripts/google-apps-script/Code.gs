@@ -1,5 +1,5 @@
 /**
- * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.13.0)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.13.2)
  *
  * Single Web App deployment serving FOUR writable + TWO strictly read-only Google Spreadsheets:
  *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
@@ -81,8 +81,10 @@ var ONLINE_DESK_ACCESS_HEADERS = [
 
 var ONLINE_PAYMENT_NATIVE_EXTRA_HEADERS = [
   'Payment Date',
+  'Actual Amount Paid',
   'Transaction Fee',
   'Transfer Fee',
+  'Source Fund',
   'Channel / Source Fund',
   'Payment Ref / OR',
   'Paid By'
@@ -134,7 +136,8 @@ var ONLINE_REPLENISHMENT_HEADERS = [
   'ExpectedDate',
   'SyncSource',
   'Remarks',
-  'UpdatedAt'
+  'UpdatedAt',
+  'SourceFund'
 ];
 
 var DEFAULT_USERS_SHEET = 'Users';
@@ -586,7 +589,7 @@ function doGet(e) {
       ok: true,
       data: {
         service: 'Utility Bills Processing Portal Unified Sheets Bridge',
-        version: '2.13.0',
+        version: '2.13.2',
         supportsOnlinePaymentDesk: true,
         supportsGlTracker: true,
         supportsDrivePdfBase64: true,
@@ -9367,11 +9370,17 @@ function handleOnlineDeskAction_(userSs, billingSs, action, body) {
       } catch (_) {}
 
       // Strictly scoped read: ONLY Online_Payment, Online_Replenishment, GL_Tracker, RFP_Request, SOA (for scan links/details)
-      var tabs = readMultipleOperationalSheets_(
-        billingSs,
-        ['Online_Payment', 'Online_Replenishment', 'RFP_Request', 'SOA'],
-        {}
-      );
+      var deskTabNames = ['Online_Payment', 'Online_Replenishment', 'RFP_Request', 'SOA'];
+      var tabs = {};
+      for (var ti = 0; ti < deskTabNames.length; ti++) {
+        var tName = deskTabNames[ti];
+        try {
+          var wantLinks = tName === 'Online_Payment' || tName === 'SOA';
+          tabs[tName] = readOperationalSheet_(billingSs, tName, 0, 0, 0, wantLinks);
+        } catch (_) {
+          tabs[tName] = { sheetName: tName, headers: [], rows: [] };
+        }
+      }
       var glRows = readGlTrackerRows_(billingSs);
 
       return jsonResponse_({
@@ -9395,7 +9404,10 @@ function handleOnlineDeskAction_(userSs, billingSs, action, body) {
       if (items.length === 0) throw new Error('Select at least one Online Payment row to mark paid.');
 
       // Ensure additive native payment headers exist on Online_Payment
-      syncMissingHeaders_(billingSs, 'Online_Payment', ONLINE_PAYMENT_NATIVE_EXTRA_HEADERS, 1);
+      var opSheetForDesk = findSheetCaseInsensitive_(billingSs, 'Online_Payment');
+      if (opSheetForDesk) {
+        syncMissingHeaders_(opSheetForDesk, 1, ONLINE_PAYMENT_NATIVE_EXTRA_HEADERS);
+      }
 
       var updates = [];
       for (var i = 0; i < items.length; i++) {
@@ -9411,8 +9423,10 @@ function handleOnlineDeskAction_(userSs, billingSs, action, body) {
           record: {
             'Status': 'Paid Online',
             'Payment Date': String(it.paymentDate || '').trim(),
+            'Actual Amount Paid': it.actualAmountPaid !== undefined && it.actualAmountPaid !== '' ? it.actualAmountPaid : '',
             'Transaction Fee': it.transactionFee !== undefined && it.transactionFee !== '' ? it.transactionFee : '',
             'Transfer Fee': it.transferFee !== undefined && it.transferFee !== '' ? it.transferFee : '',
+            'Source Fund': String(it.sourceFund || '').trim(),
             'Channel / Source Fund': String(it.channelSourceFund || '').trim(),
             'Payment Ref / OR': String(it.paymentRef || '').trim(),
             'Paid By': payer.picName
@@ -9474,36 +9488,46 @@ function handleOnlineDeskAction_(userSs, billingSs, action, body) {
 
     case 'deskTagReplenished': {
       var liqPic = validateOnlineDeskToken_(userSs, token, ['liquidation_gl', 'all']);
-      var liqPayload = body.record || body;
-      if (!String(liqPayload.rfpKey || '').trim()) {
-        throw new Error('RFP Key (Developer-RFPNo) is required to tag replenishment.');
+      var rawList = Array.isArray(body.records)
+        ? body.records
+        : [body.record || body];
+      var repItems = [];
+      for (var ri = 0; ri < rawList.length; ri++) {
+        var liqPayload = rawList[ri] || {};
+        var rk = String(liqPayload.rfpKey || liqPayload.RfpKey || '').trim();
+        if (!rk) continue;
+        repItems.push({
+          RfpKey: rk,
+          Developer: String(liqPayload.developer || '').trim(),
+          'RFP No': String(liqPayload.rfpNo || '').trim(),
+          'RFP Date': String(liqPayload.rfpDate || '').trim(),
+          AccountCount: Number(liqPayload.accountCount || 0),
+          CoveredLines: String(liqPayload.coveredLines || ''),
+          RfpTotalAmount: Number(liqPayload.rfpTotalAmount || 0),
+          OnlinePaidPrincipal: Number(liqPayload.onlinePaidPrincipal || 0),
+          OnlinePaidFees: Number(liqPayload.onlinePaidFees || 0),
+          VarianceAmount: Number(liqPayload.varianceAmount || 0),
+          CheckStatus: String(liqPayload.checkStatus || 'VERIFIED'),
+          ReplenishmentStatus: 'Replenished',
+          DateReplenished: String(liqPayload.dateReplenished || '').trim(),
+          ExpectedDate: String(liqPayload.expectedDate || '').trim(),
+          SyncSource: 'Online Payment Desk (' + liqPic.picName + ')',
+          Remarks: String(liqPayload.remarks || '').trim(),
+          SourceFund: String(liqPayload.sourceFund || '').trim()
+        });
+      }
+      if (repItems.length === 0) {
+        throw new Error('At least one valid RFP Key (Developer-RFPNo) is required to tag replenishment.');
       }
       var repRes = upsertOnlineReplenishment_(
         billingSs,
-        {
-          rfpKey: String(liqPayload.rfpKey || '').trim(),
-          developer: String(liqPayload.developer || '').trim(),
-          rfpNo: String(liqPayload.rfpNo || '').trim(),
-          rfpDate: String(liqPayload.rfpDate || '').trim(),
-          accountCount: Number(liqPayload.accountCount || 0),
-          coveredLines: String(liqPayload.coveredLines || ''),
-          rfpTotalAmount: Number(liqPayload.rfpTotalAmount || 0),
-          onlinePaidPrincipal: Number(liqPayload.onlinePaidPrincipal || 0),
-          onlinePaidFees: Number(liqPayload.onlinePaidFees || 0),
-          varianceAmount: Number(liqPayload.varianceAmount || 0),
-          checkStatus: String(liqPayload.checkStatus || 'VERIFIED'),
-          replenishmentStatus: 'Replenished',
-          dateReplenished: String(liqPayload.dateReplenished || '').trim(),
-          expectedDate: String(liqPayload.expectedDate || '').trim(),
-          syncSource: 'Online Payment Desk (' + liqPic.picName + ')',
-          remarks: String(liqPayload.remarks || '').trim()
-        },
+        { items: repItems },
         {
           actorUsername: 'PIC:' + liqPic.picName,
           moduleSource: 'Online Payment Desk (Liquidation)',
           actionType: 'UPDATE',
-          recordKey: String(liqPayload.rfpKey || '').trim(),
-          summary: 'Tagged ' + String(liqPayload.rfpKey || '').trim() + ' Replenished on ' + String(liqPayload.dateReplenished || '') + ' by ' + liqPic.picName
+          recordKey: repItems.length === 1 ? repItems[0].RfpKey : ('BATCH_REPL_' + repItems.length),
+          summary: 'Tagged ' + repItems.length + ' RFP(s) Replenished by ' + liqPic.picName
         }
       );
       return jsonResponse_({ ok: true, data: repRes });
