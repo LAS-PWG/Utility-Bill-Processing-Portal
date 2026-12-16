@@ -10,7 +10,6 @@ import {
   ExternalLink,
   Eye,
   Landmark,
-  Layers,
   Lock,
   Moon,
   Plus,
@@ -20,6 +19,8 @@ import {
   X,
 } from 'lucide-react';
 import {
+  DESK_ADDON_FEE_TYPES,
+  EARLY_CUTOFF_PAYEES_2D,
   GL_STATUS_PRESETS,
   GlTrackerRecord,
   OnlineDeskWorkspaceData,
@@ -55,6 +56,56 @@ import { ScannedBillViewer } from '../components/ScannedBillViewer';
 
 type DeskTab = 'to_pay' | 'for_rfp' | 'liquidation_gl';
 
+const MONTH_INDEX: Record<string, number> = {
+  january: 1,
+  february: 2,
+  march: 3,
+  april: 4,
+  may: 5,
+  june: 6,
+  july: 7,
+  august: 8,
+  september: 9,
+  october: 10,
+  november: 11,
+  december: 12,
+};
+
+function periodSortKey(year: string, month: string): number {
+  const y = Number(normalizeYearValue(year)) || 0;
+  const m = MONTH_INDEX[normalizeMonthName(month).toLowerCase()] || 0;
+  return y * 100 + m;
+}
+
+function shiftIsoDateDays(iso: string, deltaDays: number): string {
+  const norm = parseSheetDateToIso(iso);
+  if (!norm) return '';
+  const d = new Date(`${norm}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return norm;
+  d.setDate(d.getDate() + deltaDays);
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function getEffectivePayByDate(row: OnlinePaymentRecord): {
+  effectiveDue: string;
+  originalDue: string;
+  cutoffDays: number;
+} {
+  const orig = parseSheetDateToIso(row.dueDate) || '';
+  if (!orig) return { effectiveDue: '', originalDue: '', cutoffDays: 0 };
+  const payeeNorm = (row.payee || '').trim().toLowerCase();
+  const isEarly = EARLY_CUTOFF_PAYEES_2D.some(
+    (p) => payeeNorm === p.toLowerCase() || payeeNorm.includes(p.toLowerCase())
+  );
+  if (isEarly) {
+    return { effectiveDue: shiftIsoDateDays(orig, -2), originalDue: orig, cutoffDays: 2 };
+  }
+  return { effectiveDue: orig, originalDue: orig, cutoffDays: 0 };
+}
+
 function daysBetweenIso(fromIso: string, toIso: string): number | null {
   const a = parseSheetDateToIso(fromIso);
   const b = parseSheetDateToIso(toIso);
@@ -67,13 +118,14 @@ function daysBetweenIso(fromIso: string, toIso: string): number | null {
 
 function isRowPaidOnline(row: OnlinePaymentRecord): boolean {
   if (isMovedToChequeStatus(row.status)) return false;
+  if (/consolidated into/i.test(row.status || '')) return false;
   if (row.paymentDate && row.paymentDate.trim() !== '') return true;
   return /^paid/i.test((row.status || '').trim());
 }
 
 function isRowQueuedToPay(row: OnlinePaymentRecord): boolean {
   if (isMovedToChequeStatus(row.status)) return false;
-  if (/rfp created|cancel|paid/i.test(row.status || '')) return false;
+  if (/rfp created|cancel|paid|consolidated into/i.test(row.status || '')) return false;
   if (row.paymentDate && row.paymentDate.trim() !== '') return false;
   return true;
 }
@@ -94,15 +146,17 @@ function resolveRowSourceFund(row: OnlinePaymentRecord): string {
   return cs;
 }
 
-interface NestedGroup<T> {
-  primaryKey: string;
-  primaryLabel: string;
-  primaryTotal: number;
-  primaryCount: number;
-  subGroups: Array<{
-    payeeKey: string;
-    payeeLabel: string;
-    subtotal: number;
+interface FlexibleGroup<T> {
+  key: string;
+  label: string;
+  isUrgent?: boolean;
+  total: number;
+  count: number;
+  rows?: T[];
+  subGroups?: Array<{
+    key: string;
+    label: string;
+    total: number;
     rows: T[];
   }>;
 }
@@ -128,21 +182,30 @@ export function OnlinePaymentDeskApp() {
   const [devFilter, setDevFilter] = useState('ALL');
   const [sourceFundFilter, setSourceFundFilter] = useState('ALL');
 
-  // Grouping toggles
-  const [toPayGroupMode, setToPayGroupMode] = useState<'due_payee' | 'flat'>('due_payee');
-  const [forRfpGroupMode, setForRfpGroupMode] = useState<'paid_payee' | 'flat'>('paid_payee');
+  // Independent Checkbox Group-By Controls + Collapsible Group State
+  const [toPayGroupDue, setToPayGroupDue] = useState(true);
+  const [toPayGroupPayee, setToPayGroupPayee] = useState(true);
+  const [forRfpGroupPaid, setForRfpGroupPaid] = useState(true);
+  const [forRfpGroupPayee, setForRfpGroupPayee] = useState(true);
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
 
   // Tab 1: Selection & Mark Paid Modal
   const [selectedRowIndices, setSelectedRowIndices] = useState<Set<number>>(new Set());
   const [markPaidRows, setMarkPaidRows] = useState<OnlinePaymentRecord[] | null>(null);
+  const [consolidateMultiMonth, setConsolidateMultiMonth] = useState(false);
   const [actualAmountsByRow, setActualAmountsByRow] = useState<Record<number, string>>({});
+  const [consolidatedActualAmount, setConsolidatedActualAmount] = useState<string>('');
   const [payDate, setPayDate] = useState<string>(getTodayIsoDate());
-  const [txFee, setTxFee] = useState<string>('');
-  const [transferFee, setTransferFee] = useState<string>('');
   const [sourceFundPreset, setSourceFundPreset] = useState<string>(SOURCE_FUND_PRESETS[0]);
   const [sourceFundCustom, setSourceFundCustom] = useState<string>('');
   const [channelText, setChannelText] = useState<string>('GCash');
   const [paymentRef, setPaymentRef] = useState<string>('');
+  const [discrepancyReason, setDiscrepancyReason] = useState<string>('');
+  const [addOnFeeChecks, setAddOnFeeChecks] = useState<
+    Record<string, { enabled: boolean; amount: string }>
+  >(() =>
+    Object.fromEntries(DESK_ADDON_FEE_TYPES.map((t) => [t, { enabled: false, amount: '' }]))
+  );
   const [submitting, setSubmitting] = useState(false);
 
   // Split SOA Details + Attachment Viewer Modal
@@ -171,8 +234,17 @@ export function OnlinePaymentDeskApp() {
     try {
       window.localStorage.setItem('ubpp_theme', next ? 'dark' : 'light');
     } catch {
-      // ignore storage errors
+      // ignore
     }
+  };
+
+  const toggleGroupCollapse = (key: string) => {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
   };
 
   const loadWorkspace = useCallback(async () => {
@@ -214,7 +286,7 @@ export function OnlinePaymentDeskApp() {
   const canTab1 = data ? data.pic.roleScope === 'online_payer' || data.pic.roleScope === 'all' : false;
   const canTab3 = data ? data.pic.roleScope === 'liquidation_gl' || data.pic.roleScope === 'all' : false;
 
-  // Derived Tab 1 rows (Queued Online, not paid, not in active RFP)
+  // Derived Tab 1 rows (Queued Online, sorted by Effective Pay-By Date -> Payee)
   const toPayRows = useMemo(() => {
     if (!data) return [];
     const q = search.trim().toLowerCase();
@@ -233,44 +305,96 @@ export function OnlinePaymentDeskApp() {
         );
       })
       .sort((a, b) => {
-        const d = (a.dueDate || '9999-99-99').localeCompare(b.dueDate || '9999-99-99');
-        if (d !== 0) return d;
+        const da = getEffectivePayByDate(a).effectiveDue || '9999-99-99';
+        const db = getEffectivePayByDate(b).effectiveDue || '9999-99-99';
+        if (da !== db) return da.localeCompare(db);
         return (a.payee || '').localeCompare(b.payee || '');
       });
   }, [data, search, devFilter]);
 
-  // Nested grouping for Tab 1: Due Date -> Payee
-  const toPayNestedGroups = useMemo<NestedGroup<OnlinePaymentRecord>[]>(() => {
-    const byDue = new Map<string, Map<string, OnlinePaymentRecord[]>>();
+  // Count multi-month queued bills per account (so PIC sees at a glance when an account has 2+ months)
+  const multiMonthCountByAccount = useMemo(() => {
+    const m = new Map<string, number>();
     for (const r of toPayRows) {
-      const dueKey = r.dueDate || 'NO_DUE_DATE';
-      const payeeKey = (r.payee || 'Unassigned Payee').trim();
-      if (!byDue.has(dueKey)) byDue.set(dueKey, new Map());
-      const pMap = byDue.get(dueKey)!;
-      const list = pMap.get(payeeKey) || [];
-      list.push(r);
-      pMap.set(payeeKey, list);
+      const k = normalizeAccountKey(r.accountNo);
+      if (!k) continue;
+      m.set(k, (m.get(k) || 0) + 1);
     }
-    return Array.from(byDue.entries())
-      .sort(([a], [b]) => (a === 'NO_DUE_DATE' ? '9999-99-99' : a).localeCompare(b === 'NO_DUE_DATE' ? '9999-99-99' : b))
-      .map(([dueKey, pMap]) => {
-        const subGroups = Array.from(pMap.entries())
-          .sort(([a], [b]) => a.localeCompare(b))
-          .map(([payeeLabel, rows]) => ({
-            payeeKey: `${dueKey}|${payeeLabel}`,
-            payeeLabel,
-            subtotal: rows.reduce((s, x) => s + (parseMoneyNumber(x.totalDue) ?? 0), 0),
-            rows,
-          }));
-        return {
-          primaryKey: dueKey,
-          primaryLabel: dueKey === 'NO_DUE_DATE' ? 'No Due Date' : formatDisplayDate(dueKey),
-          primaryTotal: subGroups.reduce((s, g) => s + g.subtotal, 0),
-          primaryCount: subGroups.reduce((s, g) => s + g.rows.length, 0),
-          subGroups,
-        };
-      });
+    return m;
   }, [toPayRows]);
+
+  // Flexible grouping for Tab 1 (Due Date, Payee, Both, or Flat)
+  const toPayGroups = useMemo<FlexibleGroup<OnlinePaymentRecord>[]>(() => {
+    if (!toPayGroupDue && !toPayGroupPayee) return [];
+    if (toPayGroupDue && toPayGroupPayee) {
+      const byDue = new Map<string, Map<string, OnlinePaymentRecord[]>>();
+      for (const r of toPayRows) {
+        const eff = getEffectivePayByDate(r).effectiveDue || 'NO_DUE';
+        const payee = (r.payee || 'Unassigned Payee').trim();
+        if (!byDue.has(eff)) byDue.set(eff, new Map());
+        const pm = byDue.get(eff)!;
+        const list = pm.get(payee) || [];
+        list.push(r);
+        pm.set(payee, list);
+      }
+      return Array.from(byDue.entries())
+        .sort(([a], [b]) => (a === 'NO_DUE' ? '9999-99-99' : a).localeCompare(b === 'NO_DUE' ? '9999-99-99' : b))
+        .map(([dueKey, pm]) => {
+          const subGroups = Array.from(pm.entries())
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([payeeLabel, rows]) => ({
+              key: `tp|${dueKey}|${payeeLabel}`,
+              label: payeeLabel,
+              total: rows.reduce((s, x) => s + (parseMoneyNumber(x.totalDue) ?? 0), 0),
+              rows,
+            }));
+          return {
+            key: `tp|${dueKey}`,
+            label: dueKey === 'NO_DUE' ? 'No Due Date' : `Pay By: ${formatDisplayDate(dueKey)}`,
+            isUrgent: dueKey !== 'NO_DUE' && isUrgentDueDate(dueKey),
+            total: subGroups.reduce((s, g) => s + g.total, 0),
+            count: subGroups.reduce((s, g) => s + g.rows.length, 0),
+            subGroups,
+          };
+        });
+    }
+    if (toPayGroupDue) {
+      const byDue = new Map<string, OnlinePaymentRecord[]>();
+      for (const r of toPayRows) {
+        const eff = getEffectivePayByDate(r).effectiveDue || 'NO_DUE';
+        const list = byDue.get(eff) || [];
+        list.push(r);
+        byDue.set(eff, list);
+      }
+      return Array.from(byDue.entries())
+        .sort(([a], [b]) => (a === 'NO_DUE' ? '9999-99-99' : a).localeCompare(b === 'NO_DUE' ? '9999-99-99' : b))
+        .map(([dueKey, rows]) => ({
+          key: `tp|${dueKey}`,
+          label: dueKey === 'NO_DUE' ? 'No Due Date' : `Pay By: ${formatDisplayDate(dueKey)}`,
+          isUrgent: dueKey !== 'NO_DUE' && isUrgentDueDate(dueKey),
+          total: rows.reduce((s, x) => s + (parseMoneyNumber(x.totalDue) ?? 0), 0),
+          count: rows.length,
+          rows,
+        }));
+    }
+    // Payee only
+    const byPayee = new Map<string, OnlinePaymentRecord[]>();
+    for (const r of toPayRows) {
+      const payee = (r.payee || 'Unassigned Payee').trim();
+      const list = byPayee.get(payee) || [];
+      list.push(r);
+      byPayee.set(payee, list);
+    }
+    return Array.from(byPayee.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([payeeLabel, rows]) => ({
+        key: `tp-payee|${payeeLabel}`,
+        label: `Payee: ${payeeLabel}`,
+        total: rows.reduce((s, x) => s + (parseMoneyNumber(x.totalDue) ?? 0), 0),
+        count: rows.length,
+        rows,
+      }));
+  }, [toPayRows, toPayGroupDue, toPayGroupPayee]);
 
   // Derived Tab 2 rows (For RFP — Paid Online, NOT in active RFP)
   const forRfpRows = useMemo(() => {
@@ -302,45 +426,81 @@ export function OnlinePaymentDeskApp() {
       });
   }, [data, search, devFilter, sourceFundFilter]);
 
-  // Nested grouping for Tab 2: Date Paid -> Payee
-  const forRfpNestedGroups = useMemo<NestedGroup<OnlinePaymentRecord>[]>(() => {
-    const byPaid = new Map<string, Map<string, OnlinePaymentRecord[]>>();
-    for (const r of forRfpRows) {
-      const paidKey = r.paymentDate || 'NO_PAID_DATE';
-      const payeeKey = (r.payee || 'Unassigned Payee').trim();
-      if (!byPaid.has(paidKey)) byPaid.set(paidKey, new Map());
-      const pMap = byPaid.get(paidKey)!;
-      const list = pMap.get(payeeKey) || [];
-      list.push(r);
-      pMap.set(payeeKey, list);
+  // Flexible grouping for Tab 2 (Date Paid, Payee, Both, or Flat)
+  const forRfpGroups = useMemo<FlexibleGroup<OnlinePaymentRecord>[]>(() => {
+    if (!forRfpGroupPaid && !forRfpGroupPayee) return [];
+    const rowTotal = (x: OnlinePaymentRecord) =>
+      getEffectivePaidPrincipal(x) +
+      (parseMoneyNumber(x.transactionFee) ?? 0) +
+      (parseMoneyNumber(x.transferFee) ?? 0);
+
+    if (forRfpGroupPaid && forRfpGroupPayee) {
+      const byPaid = new Map<string, Map<string, OnlinePaymentRecord[]>>();
+      for (const r of forRfpRows) {
+        const pd = r.paymentDate || 'NO_PAID_DATE';
+        const payee = (r.payee || 'Unassigned Payee').trim();
+        if (!byPaid.has(pd)) byPaid.set(pd, new Map());
+        const pm = byPaid.get(pd)!;
+        const list = pm.get(payee) || [];
+        list.push(r);
+        pm.set(payee, list);
+      }
+      return Array.from(byPaid.entries())
+        .sort(([a], [b]) => (a === 'NO_PAID_DATE' ? '9999-99-99' : a).localeCompare(b === 'NO_PAID_DATE' ? '9999-99-99' : b))
+        .map(([paidKey, pm]) => {
+          const subGroups = Array.from(pm.entries())
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([payeeLabel, rows]) => ({
+              key: `fr|${paidKey}|${payeeLabel}`,
+              label: payeeLabel,
+              total: rows.reduce((s, x) => s + rowTotal(x), 0),
+              rows,
+            }));
+          return {
+            key: `fr|${paidKey}`,
+            label: paidKey === 'NO_PAID_DATE' ? 'No Date Paid' : `Date Paid: ${formatDisplayDate(paidKey)}`,
+            total: subGroups.reduce((s, g) => s + g.total, 0),
+            count: subGroups.reduce((s, g) => s + g.rows.length, 0),
+            subGroups,
+          };
+        });
     }
-    return Array.from(byPaid.entries())
-      .sort(([a], [b]) => (a === 'NO_PAID_DATE' ? '9999-99-99' : a).localeCompare(b === 'NO_PAID_DATE' ? '9999-99-99' : b))
-      .map(([paidKey, pMap]) => {
-        const subGroups = Array.from(pMap.entries())
-          .sort(([a], [b]) => a.localeCompare(b))
-          .map(([payeeLabel, rows]) => ({
-            payeeKey: `${paidKey}|${payeeLabel}`,
-            payeeLabel,
-            subtotal: rows.reduce(
-              (s, x) =>
-                s +
-                getEffectivePaidPrincipal(x) +
-                (parseMoneyNumber(x.transactionFee) ?? 0) +
-                (parseMoneyNumber(x.transferFee) ?? 0),
-              0
-            ),
-            rows,
-          }));
-        return {
-          primaryKey: paidKey,
-          primaryLabel: paidKey === 'NO_PAID_DATE' ? 'No Date Paid' : formatDisplayDate(paidKey),
-          primaryTotal: subGroups.reduce((s, g) => s + g.subtotal, 0),
-          primaryCount: subGroups.reduce((s, g) => s + g.rows.length, 0),
-          subGroups,
-        };
-      });
-  }, [forRfpRows]);
+    if (forRfpGroupPaid) {
+      const byPaid = new Map<string, OnlinePaymentRecord[]>();
+      for (const r of forRfpRows) {
+        const pd = r.paymentDate || 'NO_PAID_DATE';
+        const list = byPaid.get(pd) || [];
+        list.push(r);
+        byPaid.set(pd, list);
+      }
+      return Array.from(byPaid.entries())
+        .sort(([a], [b]) => (a === 'NO_PAID_DATE' ? '9999-99-99' : a).localeCompare(b === 'NO_PAID_DATE' ? '9999-99-99' : b))
+        .map(([paidKey, rows]) => ({
+          key: `fr|${paidKey}`,
+          label: paidKey === 'NO_PAID_DATE' ? 'No Date Paid' : `Date Paid: ${formatDisplayDate(paidKey)}`,
+          total: rows.reduce((s, x) => s + rowTotal(x), 0),
+          count: rows.length,
+          rows,
+        }));
+    }
+    // Payee only
+    const byPayee = new Map<string, OnlinePaymentRecord[]>();
+    for (const r of forRfpRows) {
+      const payee = (r.payee || 'Unassigned Payee').trim();
+      const list = byPayee.get(payee) || [];
+      list.push(r);
+      byPayee.set(payee, list);
+    }
+    return Array.from(byPayee.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([payeeLabel, rows]) => ({
+        key: `fr-payee|${payeeLabel}`,
+        label: `Payee: ${payeeLabel}`,
+        total: rows.reduce((s, x) => s + rowTotal(x), 0),
+        count: rows.length,
+        rows,
+      }));
+  }, [forRfpRows, forRfpGroupPaid, forRfpGroupPayee]);
 
   // Index Online_Replenishment & GL_Tracker by rfpKey
   const replenishmentByKey = useMemo(() => {
@@ -351,7 +511,6 @@ export function OnlinePaymentDeskApp() {
     return m;
   }, [data]);
 
-  // Resolve Source Fund under the hood for every Online RFP from its linked Online_Payment rows or Online_Replenishment
   const rfpSourceFundMap = useMemo<Record<string, string>>(() => {
     const out: Record<string, string> = {};
     if (!data) return out;
@@ -406,7 +565,6 @@ export function OnlinePaymentDeskApp() {
     return m;
   }, [data]);
 
-  // Derived Tab 3 RFPs + Exposure & Aging Buckets
   const tab3Metrics = useMemo(() => {
     const paidNoRfpTotal = forRfpRows.reduce(
       (sum, r) =>
@@ -515,21 +673,71 @@ export function OnlinePaymentDeskApp() {
     return Array.from(s);
   }, [data, rfpSourceFundMap]);
 
+  // Helper: check if all rows in markPaidRows belong to the exact same Account No (multi-month consolidation candidate)
+  const canConsolidateMarkPaid = useMemo(() => {
+    if (!markPaidRows || markPaidRows.length < 2) return false;
+    const accounts = new Set(markPaidRows.map((r) => normalizeAccountKey(r.accountNo)).filter(Boolean));
+    return accounts.size === 1;
+  }, [markPaidRows]);
+
+  const latestMarkPaidRow = useMemo(() => {
+    if (!markPaidRows || markPaidRows.length === 0) return null;
+    return [...markPaidRows].sort(
+      (a, b) => periodSortKey(b.year, b.month) - periodSortKey(a.year, a.month)
+    )[0];
+  }, [markPaidRows]);
+
+  // Check unexplained discrepancy (Actual Paid != Encoded SOA)
+  const hasUnexplainedDiscrepancy = useMemo(() => {
+    if (!markPaidRows || markPaidRows.length === 0) return false;
+    if (canConsolidateMarkPaid && consolidateMultiMonth && latestMarkPaidRow) {
+      const encodedLatest = parseMoneyNumber(latestMarkPaidRow.totalDue) ?? 0;
+      const sumAll = markPaidRows.reduce((s, r) => s + (parseMoneyNumber(r.totalDue) ?? 0), 0);
+      const actual = parseMoneyNumber(consolidatedActualAmount) ?? 0;
+      return Math.abs(actual - encodedLatest) > 0.01 && Math.abs(actual - sumAll) > 0.01;
+    }
+    return markPaidRows.some((r) => {
+      const enc = parseMoneyNumber(r.totalDue) ?? 0;
+      const act = parseMoneyNumber(actualAmountsByRow[r.rowIndex] || '') ?? 0;
+      return Math.abs(act - enc) > 0.01;
+    });
+  }, [
+    markPaidRows,
+    canConsolidateMarkPaid,
+    consolidateMultiMonth,
+    latestMarkPaidRow,
+    consolidatedActualAmount,
+    actualAmountsByRow,
+  ]);
+
   const openMarkPaidModal = (rows: OnlinePaymentRecord[]) => {
-    setMarkPaidRows(rows);
+    const sorted = [...rows].sort(
+      (a, b) => periodSortKey(a.year, a.month) - periodSortKey(b.year, b.month)
+    );
+    setMarkPaidRows(sorted);
+    const accounts = new Set(sorted.map((r) => normalizeAccountKey(r.accountNo)).filter(Boolean));
+    const isSameAccountMulti = sorted.length >= 2 && accounts.size === 1;
+    setConsolidateMultiMonth(isSameAccountMulti);
+
     const initAmounts: Record<number, string> = {};
-    rows.forEach((r) => {
+    sorted.forEach((r) => {
       const num = parseMoneyNumber(r.totalDue) ?? 0;
       initAmounts[r.rowIndex] = num > 0 ? num.toFixed(2) : '';
     });
     setActualAmountsByRow(initAmounts);
+    const latest = sorted[sorted.length - 1];
+    const latestAmt = parseMoneyNumber(latest?.totalDue || '') ?? 0;
+    setConsolidatedActualAmount(latestAmt > 0 ? latestAmt.toFixed(2) : '');
+
     setPayDate(getTodayIsoDate());
-    setTxFee('');
-    setTransferFee('');
     setSourceFundPreset(SOURCE_FUND_PRESETS[0]);
     setSourceFundCustom('');
     setChannelText('GCash');
     setPaymentRef('');
+    setDiscrepancyReason('');
+    setAddOnFeeChecks(
+      Object.fromEntries(DESK_ADDON_FEE_TYPES.map((t) => [t, { enabled: false, amount: '' }]))
+    );
   };
 
   const handleConfirmMarkPaid = async (e: React.FormEvent) => {
@@ -538,36 +746,94 @@ export function OnlinePaymentDeskApp() {
     const resolvedSourceFund =
       sourceFundPreset === '__CUSTOM__' ? sourceFundCustom.trim() : sourceFundPreset;
     if (!resolvedSourceFund) return;
+    if (hasUnexplainedDiscrepancy && !discrepancyReason.trim()) return;
+
     setSubmitting(true);
     setToast(null);
     try {
-      const txNum = parseMoneyNumber(txFee) ?? 0;
-      const trNum = parseMoneyNumber(transferFee) ?? 0;
+      const txFeeNum = addOnFeeChecks['Transaction Fee']?.enabled
+        ? parseMoneyNumber(addOnFeeChecks['Transaction Fee'].amount) ?? 0
+        : 0;
+      const trFeeNum = addOnFeeChecks['Transfer Fee']?.enabled
+        ? parseMoneyNumber(addOnFeeChecks['Transfer Fee'].amount) ?? 0
+        : 0;
       const combinedChannelSource = [channelText.trim(), resolvedSourceFund]
         .filter(Boolean)
         .join(' · ');
-      const payload = markPaidRows.map((r, idx) => {
-        const rawActual = (actualAmountsByRow[r.rowIndex] || '').trim();
-        const actualNum = parseMoneyNumber(rawActual);
-        return {
-          rowIndex: r.rowIndex,
-          soaId: r.soaId,
-          accountNo: r.accountNo,
-          paymentDate: payDate,
-          actualAmountPaid: actualNum !== null && actualNum > 0 ? actualNum.toFixed(2) : '',
-          transactionFee: idx === 0 && txNum > 0 ? String(txNum) : '',
-          transferFee: idx === 0 && trNum > 0 ? String(trNum) : '',
-          sourceFund: resolvedSourceFund,
-          channelSourceFund: combinedChannelSource,
-          paymentRef: paymentRef.trim(),
-        };
-      });
-      const res = await submitDeskMarkPaidOnline(appsScriptUrl, token, payload);
+
+      const anchorRow = latestMarkPaidRow || markPaidRows[0];
+      const addOnFees = DESK_ADDON_FEE_TYPES.filter(
+        (ft) => addOnFeeChecks[ft]?.enabled && (parseMoneyNumber(addOnFeeChecks[ft].amount) ?? 0) > 0
+      ).map((ft) => ({
+        type: ft,
+        amount: parseMoneyNumber(addOnFeeChecks[ft].amount) ?? 0,
+        accountNo: anchorRow.accountNo,
+        year: anchorRow.year,
+        month: anchorRow.month,
+        developer: anchorRow.developer,
+        payee: anchorRow.payee,
+        dueDate: anchorRow.dueDate || payDate,
+        link: anchorRow.link || '',
+      }));
+
+      let payload: Parameters<typeof submitDeskMarkPaidOnline>[2] = [];
+
+      if (canConsolidateMarkPaid && consolidateMultiMonth && latestMarkPaidRow) {
+        const coveredStr = markPaidRows
+          .map((r) => `${r.month} ${r.year}`.trim())
+          .join(', ');
+        const latestLabel = `${latestMarkPaidRow.month} ${latestMarkPaidRow.year}`.trim();
+        const actNum = parseMoneyNumber(consolidatedActualAmount) ?? 0;
+
+        payload = markPaidRows.map((r) => {
+          const isLatest = r.rowIndex === latestMarkPaidRow.rowIndex;
+          return {
+            rowIndex: r.rowIndex,
+            soaId: r.soaId,
+            accountNo: r.accountNo,
+            status: isLatest ? 'Paid Online' : `Consolidated into ${latestLabel}`,
+            paymentDate: payDate,
+            actualAmountPaid: isLatest && actNum > 0 ? actNum.toFixed(2) : '',
+            transactionFee: isLatest && txFeeNum > 0 ? String(txFeeNum) : '',
+            transferFee: isLatest && trFeeNum > 0 ? String(trFeeNum) : '',
+            sourceFund: resolvedSourceFund,
+            channelSourceFund: combinedChannelSource,
+            paymentRef: paymentRef.trim(),
+            paymentRemarks: discrepancyReason.trim(),
+            coveredPeriods: isLatest ? coveredStr : '',
+            summary: isLatest
+              ? `Consolidated ${markPaidRows.length} months (${coveredStr}) & Marked Paid Online`
+              : `Consolidated into ${latestLabel} (${latestMarkPaidRow.soaId})`,
+          };
+        });
+      } else {
+        payload = markPaidRows.map((r, idx) => {
+          const actNum = parseMoneyNumber(actualAmountsByRow[r.rowIndex] || '');
+          return {
+            rowIndex: r.rowIndex,
+            soaId: r.soaId,
+            accountNo: r.accountNo,
+            status: 'Paid Online',
+            paymentDate: payDate,
+            actualAmountPaid: actNum !== null && actNum > 0 ? actNum.toFixed(2) : '',
+            transactionFee: idx === 0 && txFeeNum > 0 ? String(txFeeNum) : '',
+            transferFee: idx === 0 && trFeeNum > 0 ? String(trFeeNum) : '',
+            sourceFund: resolvedSourceFund,
+            channelSourceFund: combinedChannelSource,
+            paymentRef: paymentRef.trim(),
+            paymentRemarks: discrepancyReason.trim(),
+          };
+        });
+      }
+
+      const res = await submitDeskMarkPaidOnline(appsScriptUrl, token, payload, addOnFees);
       setMarkPaidRows(null);
       setInspectRow(null);
       setToast({
         tone: 'success',
-        text: `Marked ${res.updatedCount} bill(s) Paid Online (${resolvedSourceFund} · ${res.picName}). Moved to "For RFP".`,
+        text: `Saved ${res.updatedCount} row(s) (${resolvedSourceFund} · ${res.picName})${
+          res.createdFeeSoas ? ` + auto-created ${res.createdFeeSoas} separate Add-On Fee SOA(s)` : ''
+        }.`,
       });
       await loadWorkspace();
     } catch (err) {
@@ -656,9 +922,9 @@ export function OnlinePaymentDeskApp() {
       'Total Paid',
       'Days Awaiting RFP',
       'Source Fund',
-      'Channel / Source Fund',
       'Payment Ref / OR',
       'Paid By',
+      'Discrepancy / Remarks',
     ];
     const rows = forRfpRows.map((r) => {
       const encoded = parseMoneyNumber(r.totalDue) ?? 0;
@@ -679,20 +945,45 @@ export function OnlinePaymentDeskApp() {
         (actual + tx + tr).toFixed(2),
         days !== null ? String(days) : '',
         resolveRowSourceFund(r),
-        r.channelSourceFund || '',
         r.paymentRef || '',
         r.paidBy || '',
+        r.paymentRemarks || '',
       ];
     });
     exportRowsToCsv(`For_RFP_Online_Paid_${todayIso}.csv`, headers, rows);
   };
 
+  const handleCollapseToggleAll = (groups: FlexibleGroup<OnlinePaymentRecord>[]) => {
+    const allKeys: string[] = [];
+    groups.forEach((g) => {
+      allKeys.push(g.key);
+      g.subGroups?.forEach((s) => allKeys.push(s.key));
+    });
+    const anyExpanded = allKeys.some((k) => !collapsedGroups.has(k));
+    if (anyExpanded) {
+      setCollapsedGroups((prev) => {
+        const next = new Set(prev);
+        allKeys.forEach((k) => next.add(k));
+        return next;
+      });
+    } else {
+      setCollapsedGroups((prev) => {
+        const next = new Set(prev);
+        allKeys.forEach((k) => next.delete(k));
+        return next;
+      });
+    }
+  };
+
   const renderToPayRow = (r: OnlinePaymentRecord) => {
-    const urgent = isUrgentDueDate(r.dueDate);
+    const { effectiveDue, originalDue, cutoffDays } = getEffectivePayByDate(r);
+    const urgent = isUrgentDueDate(effectiveDue);
     const checked = selectedRowIndices.has(r.rowIndex);
     const coveredPeriods = r.cells?.CoveredPeriods || '';
     const soaInfo = r.soaId ? data?.soaById[r.soaId.toLowerCase()] : undefined;
     const arrearNum = parseMoneyNumber(soaInfo?.arrear || '') ?? 0;
+    const gracePeriod = (soaInfo?.gracePeriod || '').trim();
+    const acctMultiCount = multiMonthCountByAccount.get(normalizeAccountKey(r.accountNo)) || 0;
 
     return (
       <tr key={r.rowIndex} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
@@ -727,6 +1018,21 @@ export function OnlinePaymentDeskApp() {
                 Multi-month: {coveredPeriods}
               </span>
             )}
+            {acctMultiCount >= 2 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const sameAcct = toPayRows.filter(
+                    (x) => normalizeAccountKey(x.accountNo) === normalizeAccountKey(r.accountNo)
+                  );
+                  openMarkPaidModal(sameAcct);
+                }}
+                className="inline-block rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-semibold text-violet-800 hover:bg-violet-200 dark:bg-violet-900/50 dark:text-violet-200"
+                title="Consolidate all queued months for this account onto the most current SOA"
+              >
+                {acctMultiCount} mos queued · Consolidate
+              </button>
+            )}
             {arrearNum > 0 && (
               <span className="inline-block rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-900 dark:bg-amber-900/40 dark:text-amber-200">
                 Arrears: {formatPesoDisplay(arrearNum)}
@@ -747,8 +1053,20 @@ export function OnlinePaymentDeskApp() {
             }`}
           >
             {urgent && <AlertTriangle className="h-3 w-3" />}
-            {r.dueDate ? formatDisplayDate(r.dueDate) : '—'}
+            {effectiveDue ? formatDisplayDate(effectiveDue) : '—'}
           </span>
+          <div className="mt-0.5 flex flex-wrap gap-1">
+            {cutoffDays > 0 && originalDue && (
+              <span className="inline-block rounded bg-orange-100 px-1.5 py-0.2 font-mono text-[9.5px] font-bold text-orange-900 dark:bg-orange-900/50 dark:text-orange-200">
+                -2d cutoff (Bill: {formatDisplayDate(originalDue)})
+              </span>
+            )}
+            {gracePeriod && (
+              <span className="inline-block rounded bg-emerald-100 px-1.5 py-0.2 font-mono text-[9.5px] font-bold text-emerald-900 dark:bg-emerald-900/50 dark:text-emerald-200">
+                Grace: {formatDisplayDate(gracePeriod)}
+              </span>
+            )}
+          </div>
         </td>
         <td className="px-3 py-2.5 text-right font-mono font-bold text-slate-900 dark:text-white">
           {formatPesoDisplay(r.totalDue)}
@@ -789,6 +1107,7 @@ export function OnlinePaymentDeskApp() {
           <div className="font-mono font-semibold">{r.accountNo}</div>
           <div className="text-[11px] text-slate-500">
             {r.month} {r.year}
+            {r.cells?.CoveredPeriods ? ` · ${r.cells.CoveredPeriods}` : ''}
           </div>
         </td>
         <td className="px-3 py-2.5">
@@ -836,6 +1155,11 @@ export function OnlinePaymentDeskApp() {
           <div className="mt-0.5 text-slate-500">
             {[r.paymentRef, r.paidBy].filter(Boolean).join(' · ') || '—'}
           </div>
+          {r.paymentRemarks && (
+            <div className="mt-0.5 text-[10px] italic text-amber-800 dark:text-amber-300">
+              Note: {r.paymentRemarks}
+            </div>
+          )}
         </td>
       </tr>
     );
@@ -866,6 +1190,7 @@ export function OnlinePaymentDeskApp() {
   }
 
   const inspectSoa = inspectRow?.soaId ? data?.soaById[inspectRow.soaId.toLowerCase()] : undefined;
+  const inspectCutoff = inspectRow ? getEffectivePayByDate(inspectRow) : null;
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
@@ -983,7 +1308,7 @@ export function OnlinePaymentDeskApp() {
           </div>
         )}
 
-        {/* Shared Search, Filter & Grouping Toolbar */}
+        {/* Shared Search, Filter & Checkbox Group-By Toolbar */}
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative">
@@ -993,7 +1318,7 @@ export function OnlinePaymentDeskApp() {
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search account, payee, RFP No, fund, GL…"
-                className="w-64 rounded-md border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-3 text-xs text-slate-900 focus:border-indigo-400 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                className="w-60 rounded-md border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-3 text-xs text-slate-900 focus:border-indigo-400 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
               />
             </div>
             <select
@@ -1027,20 +1352,34 @@ export function OnlinePaymentDeskApp() {
           <div className="flex flex-wrap items-center gap-2">
             {activeTab === 'to_pay' && (
               <>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setToPayGroupMode((m) => (m === 'due_payee' ? 'flat' : 'due_payee'))
-                  }
-                  className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-semibold ${
-                    toPayGroupMode === 'due_payee'
-                      ? 'border-indigo-300 bg-indigo-50 text-indigo-800 dark:border-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-200'
-                      : 'border-slate-200 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                  }`}
-                >
-                  <Layers className="h-3.5 w-3.5" />
-                  {toPayGroupMode === 'due_payee' ? 'Grouped: Due Date → Payee' : 'Group: Due Date → Payee'}
-                </button>
+                <div className="inline-flex items-center gap-2.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800">
+                  <span className="font-semibold text-slate-500">Group by:</span>
+                  <label className="inline-flex cursor-pointer items-center gap-1 font-medium">
+                    <input
+                      type="checkbox"
+                      checked={toPayGroupDue}
+                      onChange={(e) => setToPayGroupDue(e.target.checked)}
+                    />
+                    Due Date
+                  </label>
+                  <label className="inline-flex cursor-pointer items-center gap-1 font-medium">
+                    <input
+                      type="checkbox"
+                      checked={toPayGroupPayee}
+                      onChange={(e) => setToPayGroupPayee(e.target.checked)}
+                    />
+                    Payee
+                  </label>
+                </div>
+                {(toPayGroupDue || toPayGroupPayee) && toPayGroups.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleCollapseToggleAll(toPayGroups)}
+                    className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                  >
+                    Collapse / Expand All
+                  </button>
+                )}
                 {selectedRowIndices.size > 0 && (
                   <button
                     type="button"
@@ -1058,20 +1397,34 @@ export function OnlinePaymentDeskApp() {
 
             {activeTab === 'for_rfp' && (
               <>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setForRfpGroupMode((m) => (m === 'paid_payee' ? 'flat' : 'paid_payee'))
-                  }
-                  className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-semibold ${
-                    forRfpGroupMode === 'paid_payee'
-                      ? 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-200'
-                      : 'border-slate-200 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                  }`}
-                >
-                  <Layers className="h-3.5 w-3.5" />
-                  {forRfpGroupMode === 'paid_payee' ? 'Grouped: Date Paid → Payee' : 'Group: Date Paid → Payee'}
-                </button>
+                <div className="inline-flex items-center gap-2.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800">
+                  <span className="font-semibold text-slate-500">Group by:</span>
+                  <label className="inline-flex cursor-pointer items-center gap-1 font-medium">
+                    <input
+                      type="checkbox"
+                      checked={forRfpGroupPaid}
+                      onChange={(e) => setForRfpGroupPaid(e.target.checked)}
+                    />
+                    Date Paid
+                  </label>
+                  <label className="inline-flex cursor-pointer items-center gap-1 font-medium">
+                    <input
+                      type="checkbox"
+                      checked={forRfpGroupPayee}
+                      onChange={(e) => setForRfpGroupPayee(e.target.checked)}
+                    />
+                    Payee
+                  </label>
+                </div>
+                {(forRfpGroupPaid || forRfpGroupPayee) && forRfpGroups.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleCollapseToggleAll(forRfpGroups)}
+                    className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                  >
+                    Collapse / Expand All
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleExportForRfpCsv}
@@ -1148,7 +1501,7 @@ export function OnlinePaymentDeskApp() {
                   <th className="px-3 py-2.5 text-left">Account No</th>
                   <th className="px-3 py-2.5 text-left">Period &amp; Arrears</th>
                   <th className="px-3 py-2.5 text-left">Payee &amp; Developer</th>
-                  <th className="px-3 py-2.5 text-left">Due Date</th>
+                  <th className="px-3 py-2.5 text-left">Pay-By / Cutoff &amp; Grace</th>
                   <th className="px-3 py-2.5 text-right">Amount Due</th>
                   <th className="px-3 py-2.5 text-center">Details &amp; Scan</th>
                   <th className="px-3 py-2.5 text-right">Action</th>
@@ -1161,79 +1514,121 @@ export function OnlinePaymentDeskApp() {
                       {loading ? 'Loading bills to pay online…' : 'All queued online bills are paid!'}
                     </td>
                   </tr>
-                ) : toPayGroupMode === 'flat' ? (
+                ) : !toPayGroupDue && !toPayGroupPayee ? (
                   toPayRows.map(renderToPayRow)
                 ) : (
-                  toPayNestedGroups.map((dueGrp) => {
-                    const urgentDue =
-                      dueGrp.primaryKey !== 'NO_DUE_DATE' && isUrgentDueDate(dueGrp.primaryKey);
+                  toPayGroups.map((grp) => {
+                    const isCollapsed = collapsedGroups.has(grp.key);
+                    const grpRows = grp.rows || grp.subGroups?.flatMap((s) => s.rows) || [];
+                    const allGrpSelected =
+                      grpRows.length > 0 && grpRows.every((x) => selectedRowIndices.has(x.rowIndex));
+
                     return (
-                      <Fragment key={dueGrp.primaryKey}>
+                      <Fragment key={grp.key}>
                         <tr className="bg-slate-100/90 dark:bg-slate-800/80">
-                          <td colSpan={8} className="px-3 py-2">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
+                          <td className="px-3 py-2 text-center">
+                            <input
+                              type="checkbox"
+                              checked={allGrpSelected}
+                              onChange={(e) => {
+                                setSelectedRowIndices((prev) => {
+                                  const next = new Set(prev);
+                                  grpRows.forEach((x) => {
+                                    if (e.target.checked) next.add(x.rowIndex);
+                                    else next.delete(x.rowIndex);
+                                  });
+                                  return next;
+                                });
+                              }}
+                            />
+                          </td>
+                          <td colSpan={7} className="px-3 py-2">
+                            <button
+                              type="button"
+                              onClick={() => toggleGroupCollapse(grp.key)}
+                              className="flex w-full flex-wrap items-center justify-between gap-2 text-left"
+                            >
                               <div className="flex items-center gap-2">
+                                {isCollapsed ? (
+                                  <ChevronRight className="h-4 w-4 text-slate-500" />
+                                ) : (
+                                  <ChevronDown className="h-4 w-4 text-slate-500" />
+                                )}
                                 <span
                                   className={`rounded px-2 py-0.5 font-mono text-[11px] font-bold ${
-                                    urgentDue
+                                    grp.isUrgent
                                       ? 'bg-rose-100 text-rose-800 dark:bg-rose-900/50 dark:text-rose-200'
                                       : 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/50 dark:text-indigo-200'
                                   }`}
                                 >
-                                  Due: {dueGrp.primaryLabel}
+                                  {grp.label}
                                 </span>
                                 <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
-                                  {dueGrp.primaryCount} bill{dueGrp.primaryCount === 1 ? '' : 's'}
+                                  {grp.count} bill{grp.count === 1 ? '' : 's'}
                                 </span>
                               </div>
                               <span className="font-mono text-xs font-bold text-slate-900 dark:text-white">
-                                {formatPesoDisplay(dueGrp.primaryTotal)}
+                                {formatPesoDisplay(grp.total)}
                               </span>
-                            </div>
+                            </button>
                           </td>
                         </tr>
-                        {dueGrp.subGroups.map((sub) => {
-                          const allSubSelected = sub.rows.every((x) =>
-                            selectedRowIndices.has(x.rowIndex)
-                          );
-                          return (
-                            <Fragment key={sub.payeeKey}>
-                              <tr className="bg-indigo-50/40 dark:bg-indigo-950/20">
-                                <td className="px-3 py-1.5 text-center">
-                                  <input
-                                    type="checkbox"
-                                    checked={allSubSelected}
-                                    title={`Select all ${sub.payeeLabel} bills for ${dueGrp.primaryLabel}`}
-                                    onChange={(e) => {
-                                      setSelectedRowIndices((prev) => {
-                                        const next = new Set(prev);
-                                        sub.rows.forEach((x) => {
-                                          if (e.target.checked) next.add(x.rowIndex);
-                                          else next.delete(x.rowIndex);
+
+                        {!isCollapsed && grp.rows && grp.rows.map(renderToPayRow)}
+
+                        {!isCollapsed &&
+                          grp.subGroups &&
+                          grp.subGroups.map((sub) => {
+                            const subCollapsed = collapsedGroups.has(sub.key);
+                            const allSubSelected = sub.rows.every((x) =>
+                              selectedRowIndices.has(x.rowIndex)
+                            );
+                            return (
+                              <Fragment key={sub.key}>
+                                <tr className="bg-indigo-50/40 dark:bg-indigo-950/20">
+                                  <td className="px-3 py-1.5 text-center">
+                                    <input
+                                      type="checkbox"
+                                      checked={allSubSelected}
+                                      onChange={(e) => {
+                                        setSelectedRowIndices((prev) => {
+                                          const next = new Set(prev);
+                                          sub.rows.forEach((x) => {
+                                            if (e.target.checked) next.add(x.rowIndex);
+                                            else next.delete(x.rowIndex);
+                                          });
+                                          return next;
                                         });
-                                        return next;
-                                      });
-                                    }}
-                                  />
-                                </td>
-                                <td colSpan={7} className="px-3 py-1.5">
-                                  <div className="flex items-center justify-between">
-                                    <span className="text-[11px] font-bold text-indigo-900 dark:text-indigo-200">
-                                      ↳ Payee: {sub.payeeLabel}{' '}
-                                      <span className="font-normal text-slate-500">
-                                        ({sub.rows.length})
+                                      }}
+                                    />
+                                  </td>
+                                  <td colSpan={7} className="px-3 py-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleGroupCollapse(sub.key)}
+                                      className="flex w-full items-center justify-between text-left"
+                                    >
+                                      <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-indigo-900 dark:text-indigo-200">
+                                        {subCollapsed ? (
+                                          <ChevronRight className="h-3.5 w-3.5" />
+                                        ) : (
+                                          <ChevronDown className="h-3.5 w-3.5" />
+                                        )}
+                                        Payee: {sub.label}{' '}
+                                        <span className="font-normal text-slate-500">
+                                          ({sub.rows.length})
+                                        </span>
                                       </span>
-                                    </span>
-                                    <span className="font-mono text-[11px] font-semibold text-indigo-800 dark:text-indigo-300">
-                                      Subtotal: {formatPesoDisplay(sub.subtotal)}
-                                    </span>
-                                  </div>
-                                </td>
-                              </tr>
-                              {sub.rows.map(renderToPayRow)}
-                            </Fragment>
-                          );
-                        })}
+                                      <span className="font-mono text-[11px] font-semibold text-indigo-800 dark:text-indigo-300">
+                                        Subtotal: {formatPesoDisplay(sub.total)}
+                                      </span>
+                                    </button>
+                                  </td>
+                                </tr>
+                                {!subCollapsed && sub.rows.map(renderToPayRow)}
+                              </Fragment>
+                            );
+                          })}
                       </Fragment>
                     );
                   })
@@ -1277,50 +1672,79 @@ export function OnlinePaymentDeskApp() {
                         Zero left-behind bills — every paid online SOA already has an active RFP!
                       </td>
                     </tr>
-                  ) : forRfpGroupMode === 'flat' ? (
+                  ) : !forRfpGroupPaid && !forRfpGroupPayee ? (
                     forRfpRows.map(renderForRfpRow)
                   ) : (
-                    forRfpNestedGroups.map((paidGrp) => (
-                      <Fragment key={paidGrp.primaryKey}>
-                        <tr className="bg-amber-50/90 dark:bg-amber-950/40">
-                          <td colSpan={7} className="px-3 py-2">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="flex items-center gap-2">
-                                <span className="rounded bg-amber-200/80 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-950 dark:bg-amber-900/60 dark:text-amber-200">
-                                  Date Paid: {paidGrp.primaryLabel}
-                                </span>
-                                <span className="text-[11px] font-medium text-amber-900 dark:text-amber-300">
-                                  {paidGrp.primaryCount} bill{paidGrp.primaryCount === 1 ? '' : 's'}
-                                </span>
-                              </div>
-                              <span className="font-mono text-xs font-bold text-amber-950 dark:text-amber-100">
-                                {formatPesoDisplay(paidGrp.primaryTotal)}
-                              </span>
-                            </div>
-                          </td>
-                        </tr>
-                        {paidGrp.subGroups.map((sub) => (
-                          <Fragment key={sub.payeeKey}>
-                            <tr className="bg-slate-50/90 dark:bg-slate-800/50">
-                              <td colSpan={7} className="px-4 py-1.5">
-                                <div className="flex items-center justify-between">
-                                  <span className="text-[11px] font-bold text-slate-800 dark:text-slate-200">
-                                    ↳ Payee: {sub.payeeLabel}{' '}
-                                    <span className="font-normal text-slate-500">
-                                      ({sub.rows.length})
-                                    </span>
+                    forRfpGroups.map((grp) => {
+                      const isCollapsed = collapsedGroups.has(grp.key);
+                      return (
+                        <Fragment key={grp.key}>
+                          <tr className="bg-amber-50/90 dark:bg-amber-950/40">
+                            <td colSpan={7} className="px-3 py-2">
+                              <button
+                                type="button"
+                                onClick={() => toggleGroupCollapse(grp.key)}
+                                className="flex w-full flex-wrap items-center justify-between gap-2 text-left"
+                              >
+                                <div className="flex items-center gap-2">
+                                  {isCollapsed ? (
+                                    <ChevronRight className="h-4 w-4 text-amber-800" />
+                                  ) : (
+                                    <ChevronDown className="h-4 w-4 text-amber-800" />
+                                  )}
+                                  <span className="rounded bg-amber-200/80 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-950 dark:bg-amber-900/60 dark:text-amber-200">
+                                    {grp.label}
                                   </span>
-                                  <span className="font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                                    Subtotal: {formatPesoDisplay(sub.subtotal)}
+                                  <span className="text-[11px] font-medium text-amber-900 dark:text-amber-300">
+                                    {grp.count} bill{grp.count === 1 ? '' : 's'}
                                   </span>
                                 </div>
-                              </td>
-                            </tr>
-                            {sub.rows.map(renderForRfpRow)}
-                          </Fragment>
-                        ))}
-                      </Fragment>
-                    ))
+                                <span className="font-mono text-xs font-bold text-amber-950 dark:text-amber-100">
+                                  {formatPesoDisplay(grp.total)}
+                                </span>
+                              </button>
+                            </td>
+                          </tr>
+
+                          {!isCollapsed && grp.rows && grp.rows.map(renderForRfpRow)}
+
+                          {!isCollapsed &&
+                            grp.subGroups &&
+                            grp.subGroups.map((sub) => {
+                              const subCollapsed = collapsedGroups.has(sub.key);
+                              return (
+                                <Fragment key={sub.key}>
+                                  <tr className="bg-slate-50/90 dark:bg-slate-800/50">
+                                    <td colSpan={7} className="px-4 py-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleGroupCollapse(sub.key)}
+                                        className="flex w-full items-center justify-between text-left"
+                                      >
+                                        <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-800 dark:text-slate-200">
+                                          {subCollapsed ? (
+                                            <ChevronRight className="h-3.5 w-3.5" />
+                                          ) : (
+                                            <ChevronDown className="h-3.5 w-3.5" />
+                                          )}
+                                          Payee: {sub.label}{' '}
+                                          <span className="font-normal text-slate-500">
+                                            ({sub.rows.length})
+                                          </span>
+                                        </span>
+                                        <span className="font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                                          Subtotal: {formatPesoDisplay(sub.total)}
+                                        </span>
+                                      </button>
+                                    </td>
+                                  </tr>
+                                  {!subCollapsed && sub.rows.map(renderForRfpRow)}
+                                </Fragment>
+                              );
+                            })}
+                        </Fragment>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
@@ -1576,7 +2000,6 @@ export function OnlinePaymentDeskApp() {
                             </td>
                           </tr>
 
-                          {/* Expanded GL_Tracker Milestone Timeline + Covered SOAs */}
                           {isExpanded && (
                             <tr className="bg-slate-50/70 dark:bg-slate-800/30">
                               <td colSpan={8} className="px-5 py-4">
@@ -1709,7 +2132,6 @@ export function OnlinePaymentDeskApp() {
             </div>
 
             <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-slate-200 overflow-hidden lg:grid-cols-12 lg:divide-x lg:divide-y-0 dark:divide-slate-800">
-              {/* Left: Encoded SOA Details */}
               <div className="overflow-y-auto p-4 lg:col-span-5">
                 <div className="space-y-3 text-xs">
                   <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/40">
@@ -1758,7 +2180,7 @@ export function OnlinePaymentDeskApp() {
 
                   <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/40">
                     <div className="text-[10.5px] font-bold uppercase tracking-wide text-slate-500">
-                      Dates &amp; Consumption
+                      Dates, Cutoff &amp; Consumption
                     </div>
                     <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-2">
                       <div>
@@ -1774,24 +2196,31 @@ export function OnlinePaymentDeskApp() {
                         </dd>
                       </div>
                       <div>
-                        <dt className="text-[10.5px] text-slate-500">Due Date</dt>
+                        <dt className="text-[10.5px] text-slate-500">Effective Pay-By Date</dt>
                         <dd className="font-mono font-bold text-rose-700 dark:text-rose-300">
-                          {inspectRow.dueDate ? formatDisplayDate(inspectRow.dueDate) : '—'}
+                          {inspectCutoff?.effectiveDue ? formatDisplayDate(inspectCutoff.effectiveDue) : '—'}
+                          {inspectCutoff && inspectCutoff.cutoffDays > 0 && (
+                            <span className="ml-1 rounded bg-orange-100 px-1 py-0.2 text-[9.5px] text-orange-900">
+                              -2d cutoff
+                            </span>
+                          )}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-[10.5px] text-slate-500">Printed Bill Due Date</dt>
+                        <dd className="font-mono">
+                          {inspectCutoff?.originalDue ? formatDisplayDate(inspectCutoff.originalDue) : '—'}
                         </dd>
                       </div>
                       <div>
                         <dt className="text-[10.5px] text-slate-500">Grace Period</dt>
-                        <dd className="font-mono">
-                          {inspectSoa?.gracePeriod ? formatDisplayDate(inspectSoa.gracePeriod) : '—'}
+                        <dd className="font-mono font-semibold text-emerald-700 dark:text-emerald-300">
+                          {inspectSoa?.gracePeriod ? formatDisplayDate(inspectSoa.gracePeriod) : 'None'}
                         </dd>
                       </div>
                       <div>
                         <dt className="text-[10.5px] text-slate-500">Consumption</dt>
                         <dd className="font-mono">{inspectSoa?.consumption || '—'}</dd>
-                      </div>
-                      <div>
-                        <dt className="text-[10.5px] text-slate-500">Pay Method</dt>
-                        <dd className="font-semibold">{inspectRow.payType || 'Online'}</dd>
                       </div>
                     </dl>
                   </div>
@@ -1832,7 +2261,6 @@ export function OnlinePaymentDeskApp() {
                 </div>
               </div>
 
-              {/* Right: Embedded Attachment Preview */}
               <div className="min-h-0 overflow-auto bg-slate-100/60 p-3 lg:col-span-7 dark:bg-slate-950">
                 {inspectRow.link ? (
                   <ScannedBillViewer
@@ -1856,7 +2284,7 @@ export function OnlinePaymentDeskApp() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
           <form
             onSubmit={handleConfirmMarkPaid}
-            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+            className="max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-700 dark:bg-slate-900"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-bold text-slate-900 dark:text-white">
@@ -1867,52 +2295,163 @@ export function OnlinePaymentDeskApp() {
               </button>
             </div>
 
-            {/* Per-Bill Editable Actual Amount Paid */}
+            {/* Multi-Month Arrears Consolidation Toggle (same Account No) */}
+            {canConsolidateMarkPaid && latestMarkPaidRow && (
+              <label className="mt-3 flex cursor-pointer items-start gap-2.5 rounded-lg border border-violet-200 bg-violet-50/70 p-3 text-xs text-violet-950 dark:border-violet-800 dark:bg-violet-950/40 dark:text-violet-200">
+                <input
+                  type="checkbox"
+                  checked={consolidateMultiMonth}
+                  onChange={(e) => setConsolidateMultiMonth(e.target.checked)}
+                  className="mt-0.5"
+                />
+                <div>
+                  <div className="font-bold">
+                    Consolidate {markPaidRows.length} months into Most Current SOA (
+                    {latestMarkPaidRow.month} {latestMarkPaidRow.year})
+                  </div>
+                  <div className="mt-0.5 text-[11px] opacity-85">
+                    Records the single payment on {latestMarkPaidRow.month} {latestMarkPaidRow.year} with{' '}
+                    <code>CoveredPeriods</code> and marks older month(s) as consolidated.
+                  </div>
+                </div>
+              </label>
+            )}
+
+            {/* Actual Amount Paid Section */}
             <div className="mt-3 space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-700 dark:bg-slate-800/60">
               <div className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
-                Actual Amount Paid per Bill (Editable if different from Encoded SOA)
+                Actual Principal Paid (Excluding Add-On Fees Below)
               </div>
-              {markPaidRows.map((r) => {
-                const encoded = parseMoneyNumber(r.totalDue) ?? 0;
-                const curVal = actualAmountsByRow[r.rowIndex] ?? '';
-                const curNum = parseMoneyNumber(curVal) ?? 0;
-                const diff = curNum - encoded;
-                return (
-                  <div
-                    key={r.rowIndex}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-900"
-                  >
-                    <div>
-                      <div className="font-mono font-semibold">{r.accountNo}</div>
-                      <div className="text-[10.5px] text-slate-500">
-                        {r.month} {r.year} · Encoded: {formatPesoDisplay(encoded)}
-                      </div>
+              {canConsolidateMarkPaid && consolidateMultiMonth && latestMarkPaidRow ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-900">
+                  <div>
+                    <div className="font-mono font-bold">
+                      {latestMarkPaidRow.accountNo} · {latestMarkPaidRow.month} {latestMarkPaidRow.year}
                     </div>
-                    <div className="flex items-center gap-2">
-                      {Math.abs(diff) > 0.009 && (
-                        <span className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-900">
-                          {diff > 0 ? '+' : ''}
-                          {diff.toFixed(2)}
-                        </span>
-                      )}
-                      <input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        value={curVal}
-                        onChange={(e) =>
-                          setActualAmountsByRow((prev) => ({
-                            ...prev,
-                            [r.rowIndex]: e.target.value,
-                          }))
-                        }
-                        required
-                        className="w-28 rounded-md border border-slate-300 bg-white px-2 py-1 text-right font-mono text-xs font-semibold dark:border-slate-700 dark:bg-slate-800"
-                      />
+                    <div className="text-[10.5px] text-slate-500">
+                      Covers: {markPaidRows.map((r) => `${r.month} ${r.year}`).join(', ')} · Latest SOA Due:{' '}
+                      {formatPesoDisplay(latestMarkPaidRow.totalDue)}
                     </div>
                   </div>
-                );
-              })}
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={consolidatedActualAmount}
+                    onChange={(e) => setConsolidatedActualAmount(e.target.value)}
+                    required
+                    className="w-32 rounded-md border border-slate-300 bg-white px-2 py-1 text-right font-mono text-xs font-bold dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+              ) : (
+                markPaidRows.map((r) => {
+                  const encoded = parseMoneyNumber(r.totalDue) ?? 0;
+                  const curVal = actualAmountsByRow[r.rowIndex] ?? '';
+                  const curNum = parseMoneyNumber(curVal) ?? 0;
+                  const diff = curNum - encoded;
+                  return (
+                    <div
+                      key={r.rowIndex}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-900"
+                    >
+                      <div>
+                        <div className="font-mono font-semibold">{r.accountNo}</div>
+                        <div className="text-[10.5px] text-slate-500">
+                          {r.month} {r.year} · Encoded: {formatPesoDisplay(encoded)}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {Math.abs(diff) > 0.009 && (
+                          <span className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-900">
+                            {diff > 0 ? '+' : ''}
+                            {diff.toFixed(2)}
+                          </span>
+                        )}
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={curVal}
+                          onChange={(e) =>
+                            setActualAmountsByRow((prev) => ({
+                              ...prev,
+                              [r.rowIndex]: e.target.value,
+                            }))
+                          }
+                          required
+                          className="w-28 rounded-md border border-slate-300 bg-white px-2 py-1 text-right font-mono text-xs font-semibold dark:border-slate-700 dark:bg-slate-800"
+                        />
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Unexplained Discrepancy Reason (shown when Actual != Encoded) */}
+            {hasUnexplainedDiscrepancy && (
+              <div className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs dark:border-amber-700 dark:bg-amber-950/40">
+                <label className="block font-bold text-amber-950 dark:text-amber-200">
+                  Discrepancy Reason (Actual Paid ≠ Encoded SOA — Required)
+                </label>
+                <input
+                  type="text"
+                  value={discrepancyReason}
+                  onChange={(e) => setDiscrepancyReason(e.target.value)}
+                  placeholder="e.g., Biller adjusted bill / credit applied / rounding difference"
+                  required
+                  className="mt-1.5 w-full rounded-md border border-amber-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-amber-700 dark:bg-slate-900 dark:text-white"
+                />
+              </div>
+            )}
+
+            {/* Add-On Fees (Auto-Creates Separate SOA Entry) */}
+            <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-700 dark:bg-slate-800/40">
+              <div className="text-[11px] font-bold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+                Add-On Fees (Auto-Creates Separate SOA Entry for RFP)
+              </div>
+              <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {DESK_ADDON_FEE_TYPES.map((ft) => {
+                  const st = addOnFeeChecks[ft] || { enabled: false, amount: '' };
+                  return (
+                    <div
+                      key={ft}
+                      className="flex items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+                    >
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium">
+                        <input
+                          type="checkbox"
+                          checked={st.enabled}
+                          onChange={(e) =>
+                            setAddOnFeeChecks((prev) => ({
+                              ...prev,
+                              [ft]: { ...st, enabled: e.target.checked },
+                            }))
+                          }
+                        />
+                        <span>{ft}</span>
+                      </label>
+                      {st.enabled && (
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={st.amount}
+                          onChange={(e) =>
+                            setAddOnFeeChecks((prev) => ({
+                              ...prev,
+                              [ft]: { ...st, amount: e.target.value },
+                            }))
+                          }
+                          placeholder="0.00"
+                          required
+                          className="w-20 rounded border border-slate-300 px-1.5 py-0.5 text-right font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
 
             <div className="mt-3 space-y-3">
@@ -1961,37 +2500,6 @@ export function OnlinePaymentDeskApp() {
                   />
                 </div>
               )}
-
-              <div className="grid grid-cols-2 gap-2.5">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
-                    Transaction Fee (₱)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={txFee}
-                    onChange={(e) => setTxFee(e.target.value)}
-                    placeholder="0.00"
-                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
-                    Transfer Fee (₱)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={transferFee}
-                    onChange={(e) => setTransferFee(e.target.value)}
-                    placeholder="0.00"
-                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
-                  />
-                </div>
-              </div>
 
               <div className="grid grid-cols-2 gap-2.5">
                 <div>

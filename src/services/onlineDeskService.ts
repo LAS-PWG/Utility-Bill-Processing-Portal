@@ -287,6 +287,7 @@ export async function fetchOnlineDeskWorkspace(
         channelSourceFund: getVal(r, h, ['Channel / Source Fund', 'Channel', 'Source Fund']),
         paymentRef: getVal(r, h, ['Payment Ref / OR', 'Payment Ref', 'OR No']),
         paidBy: getVal(r, h, ['Paid By']),
+        paymentRemarks: getVal(r, h, ['Payment Remarks', 'Remarks']),
         cells,
       });
     }
@@ -448,6 +449,7 @@ export async function submitDeskMarkPaidOnline(
     rowIndex: number;
     soaId: string;
     accountNo: string;
+    status?: string;
     paymentDate: string;
     actualAmountPaid: string;
     transactionFee: string;
@@ -455,14 +457,32 @@ export async function submitDeskMarkPaidOnline(
     sourceFund: string;
     channelSourceFund: string;
     paymentRef: string;
+    paymentRemarks?: string;
+    coveredPeriods?: string;
+    summary?: string;
+  }>,
+  addOnFees?: Array<{
+    type: string;
+    amount: number;
+    accountNo: string;
+    year: string;
+    month: string;
+    developer: string;
+    payee: string;
+    dueDate: string;
+    link: string;
   }>
-): Promise<{ updatedCount: number; picName: string }> {
+): Promise<{ updatedCount: number; createdFeeSoas?: number; picName: string }> {
   return postBridgeJson(appsScriptUrl, {
     action: 'deskMarkPaidOnline',
     token,
     items: items.map((it) => ({
       ...it,
       paymentDate: formatIsoToSheetDate(it.paymentDate),
+    })),
+    addOnFees: (addOnFees || []).map((f) => ({
+      ...f,
+      dueDate: formatIsoToSheetDate(f.dueDate),
     })),
   });
 }

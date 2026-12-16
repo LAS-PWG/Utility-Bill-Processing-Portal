@@ -315,6 +315,7 @@ export interface OnlinePaymentRecord {
   channelSourceFund?: string;
   paymentRef?: string;
   paidBy?: string;
+  paymentRemarks?: string;
   cells: Record<string, string>;
 }
 
@@ -1248,6 +1249,21 @@ export const SOURCE_FUND_PRESETS = [
   'EO Funds',
   'Rej GCash',
   'E Louie',
+] as const;
+
+export const EARLY_CUTOFF_PAYEES_2D = [
+  'MWPV South Luzon Water Corp',
+  'City of San Fernando Water District',
+  'Teresa Water District',
+] as const;
+
+export const DESK_ADDON_FEE_TYPES = [
+  'Transaction Fee',
+  'Transfer Fee',
+  'Surcharge',
+  'Penalties',
+  'Recon Fee',
+  'Membership Fee',
 ] as const;
 
 export const GL_STATUS_PRESETS = [

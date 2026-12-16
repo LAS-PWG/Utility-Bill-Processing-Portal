@@ -53,6 +53,21 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
 
 ---
 
+## v1.22.2 — 2026-12-17 (`Code.gs v2.13.3`)
+
+### Added — Online Payment Desk Multi-Month Consolidation, Auto Fee-SOA Creation, `-2d` Cutoff, Grace Badges & Collapsible Checkbox Group-By
+- **Independent Checkbox Group-By (Both, Either, or Flat) + Collapsible Groups (`Collapse / Expand All`):**
+  - **Tab 1 (`To Pay Online`):** `[x] Due Date` and `[x] Payee` checkboxes — supports all 4 combinations with collapsible header bands and group selection checkboxes.
+  - **Tab 2 (`For RFP`):** `[x] Date Paid` and `[x] Payee` checkboxes — supports all 4 combinations with collapsible header bands.
+- **Custom `-2 Days` Payment-Center Cutoff Due Date:** Automatically computes `Pay-By Date = Due Date - 2 days` for **`MWPV South Luzon Water Corp`**, **`City of San Fernando Water District`**, and **`Teresa Water District`** (used for sorting, grouping, urgency, and badged `-2d cutoff (Bill: <OrigDue>)`).
+- **Grace Period Badges:** Displays emerald **`Grace: <Date>`** indicators on `To Pay Online` rows and inside the **View SOA** modal whenever an SOA has a Grace Period.
+- **Multi-Month Arrears Consolidation + Auto Add-On Fee SOA Generation (`Code.gs v2.13.3`):**
+  - Accounts with 2+ queued months show a 1-click **`N mos queued · Consolidate`** pill; `Mark Paid Online` consolidates them onto the **most current SOA** (`CoveredPeriods`) and marks older months `Consolidated into <Latest Month Year>`.
+  - Specified add-on fees (`Transaction Fee`, `Transfer Fee`, `Surcharge`, `Penalties`, `Recon Fee`, `Membership Fee`) automatically create separate `SOA-FEE-...` entries in `SOA` for RFP generation.
+  - When `Actual Amount Paid` still differs from `Encoded SOA` (unexplained discrepancy), prompts for a required **Discrepancy Reason** saved to `Payment Remarks`.
+
+---
+
 ## v1.22.1 — 2026-12-17 (`Code.gs v2.13.2`)
 
 ### Improved — Online Payment Desk UI, Source Fund Tracking, Grouping & Batch Replenishment

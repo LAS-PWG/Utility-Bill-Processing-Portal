@@ -1,5 +1,5 @@
 /**
- * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.13.2)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.13.3)
  *
  * Single Web App deployment serving FOUR writable + TWO strictly read-only Google Spreadsheets:
  *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
@@ -87,7 +87,9 @@ var ONLINE_PAYMENT_NATIVE_EXTRA_HEADERS = [
   'Source Fund',
   'Channel / Source Fund',
   'Payment Ref / OR',
-  'Paid By'
+  'Paid By',
+  'Payment Remarks',
+  'CoveredPeriods'
 ];
 
 var PRF_OUTBOUND_FEED_HEADERS = [
@@ -589,7 +591,7 @@ function doGet(e) {
       ok: true,
       data: {
         service: 'Utility Bills Processing Portal Unified Sheets Bridge',
-        version: '2.13.2',
+        version: '2.13.3',
         supportsOnlinePaymentDesk: true,
         supportsGlTracker: true,
         supportsDrivePdfBase64: true,
@@ -9414,23 +9416,28 @@ function handleOnlineDeskAction_(userSs, billingSs, action, body) {
         var it = items[i] || {};
         var rowIndex = Number(it.rowIndex || 0);
         if (rowIndex < 2) continue;
+        var rowRec = {
+          'Status': String(it.status || 'Paid Online').trim() || 'Paid Online',
+          'Payment Date': String(it.paymentDate || '').trim(),
+          'Actual Amount Paid': it.actualAmountPaid !== undefined && it.actualAmountPaid !== '' ? it.actualAmountPaid : '',
+          'Transaction Fee': it.transactionFee !== undefined && it.transactionFee !== '' ? it.transactionFee : '',
+          'Transfer Fee': it.transferFee !== undefined && it.transferFee !== '' ? it.transferFee : '',
+          'Source Fund': String(it.sourceFund || '').trim(),
+          'Channel / Source Fund': String(it.channelSourceFund || '').trim(),
+          'Payment Ref / OR': String(it.paymentRef || '').trim(),
+          'Paid By': payer.picName,
+          'Payment Remarks': String(it.paymentRemarks || '').trim()
+        };
+        if (it.coveredPeriods) {
+          rowRec['CoveredPeriods'] = String(it.coveredPeriods).trim();
+        }
         updates.push({
           rowIndex: rowIndex,
           expectedKeyColumn: it.soaId ? 'SOA ID' : '',
           expectedKeyValue: String(it.soaId || ''),
           recordKey: String(it.soaId || it.accountNo || ('Row #' + rowIndex)),
-          summary: 'Marked Paid Online via Online Payment Desk (' + payer.picName + ')',
-          record: {
-            'Status': 'Paid Online',
-            'Payment Date': String(it.paymentDate || '').trim(),
-            'Actual Amount Paid': it.actualAmountPaid !== undefined && it.actualAmountPaid !== '' ? it.actualAmountPaid : '',
-            'Transaction Fee': it.transactionFee !== undefined && it.transactionFee !== '' ? it.transactionFee : '',
-            'Transfer Fee': it.transferFee !== undefined && it.transferFee !== '' ? it.transferFee : '',
-            'Source Fund': String(it.sourceFund || '').trim(),
-            'Channel / Source Fund': String(it.channelSourceFund || '').trim(),
-            'Payment Ref / OR': String(it.paymentRef || '').trim(),
-            'Paid By': payer.picName
-          }
+          summary: String(it.summary || ('Marked Paid Online via Online Payment Desk (' + payer.picName + ')')),
+          record: rowRec
         });
       }
       if (updates.length === 0) throw new Error('No valid Online_Payment row indices provided.');
@@ -9462,8 +9469,64 @@ function handleOnlineDeskAction_(userSs, billingSs, action, body) {
           })
         );
       }
+
+      // Optional auto-generated separate SOA entries for specified add-on fees (Transaction Fee, Transfer Fee, Surcharge, Penalties, etc.)
+      var addOnFees = Array.isArray(body.addOnFees) ? body.addOnFees : [];
+      var createdFeeSoas = 0;
+      if (addOnFees.length > 0) {
+        var feeRecords = [];
+        var tsTag = Utilities.formatDate(new Date(), 'Asia/Manila', 'yyyyMMddHHmmss');
+        for (var fi = 0; fi < addOnFees.length; fi++) {
+          var fee = addOnFees[fi] || {};
+          var fAmt = Number(fee.amount || 0);
+          var fType = String(fee.type || '').trim();
+          var fAcc = String(fee.accountNo || '').trim();
+          if (!fType || !fAcc || !(fAmt > 0)) continue;
+          var feeSoaId = 'SOA-FEE-' + tsTag + '-' + (fi + 1);
+          feeRecords.push({
+            'SOA ID': feeSoaId,
+            'Type': fType,
+            'Year': String(fee.year || '').trim(),
+            'Month': String(fee.month || '').trim(),
+            'Account No': fAcc,
+            'Payee': String(fee.payee || '').trim(),
+            'Developer': String(fee.developer || '').trim(),
+            'Link': String(fee.link || '').trim(),
+            'Due Date': String(fee.dueDate || '').trim(),
+            'Current Due': fAmt,
+            'Total Due': fAmt
+          });
+        }
+        if (feeRecords.length > 0) {
+          var feeAppendRes = batchAppendOperationalRows_(billingSs, 'SOA', null, feeRecords, 1);
+          invalidateCachedTabPayload_(billingSs.getId(), 'SOA');
+          createdFeeSoas = feeRecords.length;
+          auditEntries.push(
+            buildAuditEntry_({
+              auditMeta: auditMetaPaid,
+              dbScope: 'billing_db',
+              sheetName: 'SOA',
+              actionType: 'CREATE',
+              recordKey: feeRecords[0]['SOA ID'],
+              targetRowIndex: (feeAppendRes && feeAppendRes.startRow) || 2,
+              batchId: batchId,
+              summary: 'Auto-created ' + feeRecords.length + ' add-on fee SOA row(s) via Online Payment Desk (' + payer.picName + ')',
+              beforeObj: null,
+              afterObj: { count: feeRecords.length, types: feeRecords.map(function (r) { return r['Type']; }) }
+            })
+          );
+        }
+      }
+
       appendAuditLogsSafe_(auditEntries);
-      return jsonResponse_({ ok: true, data: { updatedCount: updates.length, picName: payer.picName } });
+      return jsonResponse_({
+        ok: true,
+        data: {
+          updatedCount: updates.length,
+          createdFeeSoas: createdFeeSoas,
+          picName: payer.picName
+        }
+      });
     }
 
     case 'deskLogGlStatus': {
