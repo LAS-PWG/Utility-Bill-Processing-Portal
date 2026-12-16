@@ -1,5 +1,5 @@
 /**
- * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.11.1)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.13.0)
  *
  * Single Web App deployment serving FOUR writable + TWO strictly read-only Google Spreadsheets:
  *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
@@ -54,8 +54,39 @@ var LEGACY_MIGRATION_SPREADSHEET_ID = '1gXmyP3pctlwR75ry9-x3bTwpGqRNZDQ5TK_pAten
 var PRF_TAGGING_SPREADSHEET_ID = '1M321Iz_6KMhUMzGKlWAu8fvIPeH3um3i3oH61SbA1bI'; // STRICTLY READ-ONLY (Inbound Compatibility Adapter)
 var PRF_OUTBOUND_FEED_SHEET = 'PRF_Outbound_Feed';
 var ONLINE_REPLENISHMENT_SHEET = 'Online_Replenishment';
+var GL_TRACKER_SHEET = 'GL_Tracker';
+var ONLINE_DESK_ACCESS_SHEET = 'Online_Desk_Access';
 var ARCHIVE_MANIFEST_SHEET = '_Archive_Manifest';
 var ARCHIVE_TAB_PREFIX = 'Archive_';
+
+var GL_TRACKER_HEADERS = [
+  'Date',
+  'RFP',
+  'GL Date',
+  'GL Status',
+  'Encoded By'
+];
+
+var ONLINE_DESK_ACCESS_HEADERS = [
+  'access_id',
+  'pic_name',
+  'role_scope',
+  'token',
+  'status',
+  'created_at',
+  'created_by',
+  'last_used_at',
+  'notes'
+];
+
+var ONLINE_PAYMENT_NATIVE_EXTRA_HEADERS = [
+  'Payment Date',
+  'Transaction Fee',
+  'Transfer Fee',
+  'Channel / Source Fund',
+  'Payment Ref / OR',
+  'Paid By'
+];
 
 var PRF_OUTBOUND_FEED_HEADERS = [
   'Account Number',
@@ -340,7 +371,16 @@ var READ_ONLY_ACTIONS = {
   archiveInspectSources: true,
   archivePreviewYear: true,
   archiveCheckChanges: true,
-  archiveAuditCloseout2026: true
+  archiveAuditCloseout2026: true,
+  deskAccessList: true,
+  deskReadWorkspace: true
+};
+
+var DESK_ACTIONS = {
+  deskReadWorkspace: true,
+  deskMarkPaidOnline: true,
+  deskLogGlStatus: true,
+  deskTagReplenished: true
 };
 
 var BILLING_ACTIONS = {
@@ -372,7 +412,8 @@ var BILLING_ACTIONS = {
   opsBatchUpdateRows: true,
   opsMultiWrite: true,
   opsDeleteRow: true,
-  opsSyncHeaders: true
+  opsSyncHeaders: true,
+  opsAppendGlTrackerRows: true
 };
 
 var AUDIT_ACTIONS = {
@@ -545,7 +586,9 @@ function doGet(e) {
       ok: true,
       data: {
         service: 'Utility Bills Processing Portal Unified Sheets Bridge',
-        version: '2.12.2',
+        version: '2.13.0',
+        supportsOnlinePaymentDesk: true,
+        supportsGlTracker: true,
         supportsDrivePdfBase64: true,
         supportsStablePrfOutboundUpsert: true,
         supportsFastArchiveCloseoutSync: true,
@@ -606,8 +649,12 @@ function doPost(e) {
 
     var response;
 
-    // Route Dedicated Historical Archive DB actions (strictly pinned to HISTORICAL_ARCHIVE_SPREADSHEET_ID)
-    if (ARCHIVE_ACTIONS[action]) {
+    // Route Scope-Locked Online Payment Desk actions (token-authenticated against User DB, restricted to Online tabs)
+    if (DESK_ACTIONS[action]) {
+      var deskUserSs = openSpreadsheetFast_(USER_DB_SPREADSHEET_ID);
+      var deskBillingSs = openSpreadsheetFast_(BILLING_DB_SPREADSHEET_ID);
+      response = handleOnlineDeskAction_(deskUserSs, deskBillingSs, action, body);
+    } else if (ARCHIVE_ACTIONS[action]) {
       var archiveId = String(body.archiveSpreadsheetId || body.spreadsheetId || HISTORICAL_ARCHIVE_SPREADSHEET_ID);
       if (archiveId !== HISTORICAL_ARCHIVE_SPREADSHEET_ID) {
         throw new Error('Historical archive actions are restricted to spreadsheet ' + HISTORICAL_ARCHIVE_SPREADSHEET_ID + '.');
@@ -766,6 +813,24 @@ function handleUserDbAction_(ss, usersSheetName, action, body) {
       var defResp = { updated: true };
       if (auditWarnDef) defResp.auditWarning = auditWarnDef;
       return jsonResponse_({ ok: true, data: defResp });
+    }
+
+    case 'deskAccessList':
+      return jsonResponse_({ ok: true, data: listOnlineDeskAccess_(ss) });
+
+    case 'deskAccessCreate': {
+      var createdDesk = createOnlineDeskAccess_(ss, body, auditMeta);
+      return jsonResponse_({ ok: true, data: createdDesk });
+    }
+
+    case 'deskAccessUpdate': {
+      var updatedDesk = updateOnlineDeskAccess_(ss, body, auditMeta);
+      return jsonResponse_({ ok: true, data: updatedDesk });
+    }
+
+    case 'deskAccessRotateToken': {
+      var rotatedDesk = rotateOnlineDeskAccessToken_(ss, body, auditMeta);
+      return jsonResponse_({ ok: true, data: rotatedDesk });
     }
 
     default:
@@ -1423,6 +1488,11 @@ function handleBillingAction_(ss, action, body) {
     case 'opsPromoteTransitoryToLive': {
       var promoteRes = promoteTransitoryToLive_(ss, body, auditMeta);
       return jsonResponse_({ ok: true, data: promoteRes });
+    }
+
+    case 'opsAppendGlTrackerRows': {
+      var glRowsRes = appendGlTrackerRows_(ss, Array.isArray(body.rows) ? body.rows : [], auditMeta);
+      return jsonResponse_({ ok: true, data: glRowsRes });
     }
 
     default:
@@ -2981,6 +3051,7 @@ function batchUpdateOperationalRows_(ss, sheetName, updates, headerRowOverride, 
     soa: true,
     online_payment: true,
     online_replenishment: true,
+    gl_tracker: true,
     cv_or: true,
     lut_billers: true,
     lut_accnts: true,
@@ -6265,6 +6336,7 @@ function readPrfInboundBridge_(prfSs) {
   var toPayData = readNonEmptyByColA_('PRF To Pay V2', 19);
   var forRfpData = readNonEmptyByColA_('For RFP V2', 13);
   var liqData = readNonEmptyByColA_('Liquidation V2', 10);
+  var glTrackerData = readNonEmptyByColA_('GL_Tracker', 5);
 
   // Index For RFP V2 by Helper (Col A) for quick RFP No / Total / Status enrichment
   var forRfpByHelper = {};
@@ -6328,6 +6400,23 @@ function readPrfInboundBridge_(prfSs) {
     });
   }
 
+  var glTrackerRows = [];
+  for (var gi = 0; gi < glTrackerData.rows.length; gi++) {
+    var gr = glTrackerData.rows[gi];
+    var gDate = String(gr[0] || '').trim();
+    var gRfp = String(gr[1] || '').trim();
+    var gGlDate = String(gr[2] || '').trim();
+    var gStatus = String(gr[3] || '').trim();
+    if (!gRfp && !gStatus) continue;
+    glTrackerRows.push({
+      dateChecked: gDate,
+      rfpKey: gRfp,
+      glDate: gGlDate,
+      glStatus: gStatus,
+      encodedBy: String(gr[4] || '').trim()
+    });
+  }
+
   return {
     loadedAt: new Date().toISOString(),
     sourceSpreadsheetId: prfSs.getId(),
@@ -6336,10 +6425,12 @@ function readPrfInboundBridge_(prfSs) {
       toPayTotal: paidRows.length,
       paidOnlineCount: paidRows.filter(function (r) { return r.paymentDate !== ''; }).length,
       liquidationTotal: liquidationRows.length,
-      replenishedCount: liquidationRows.filter(function (r) { return r.dateReceived !== ''; }).length
+      replenishedCount: liquidationRows.filter(function (r) { return r.dateReceived !== ''; }).length,
+      glTrackerCount: glTrackerRows.length
     },
     paidRows: paidRows,
-    liquidationRows: liquidationRows
+    liquidationRows: liquidationRows,
+    glTrackerRows: glTrackerRows
   };
 }
 
@@ -8950,6 +9041,477 @@ function setArchiveYearLock_(archiveSs, targetYear, locked, auditMeta) {
   ]);
 
   return { updated: true, manifestEntry: updated };
+}
+
+/* ==================== ONLINE PAYMENT DESK & GL_TRACKER (v2.13.0) ==================== */
+
+function generateDeskToken_() {
+  var raw = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '').slice(0, 8);
+  return 'odk_' + raw.toLowerCase();
+}
+
+function ensureOnlineDeskAccessSheet_(userSs) {
+  var sheet = userSs.getSheetByName(ONLINE_DESK_ACCESS_SHEET);
+  if (!sheet) {
+    sheet = userSs.insertSheet(ONLINE_DESK_ACCESS_SHEET);
+    sheet.getRange(1, 1, 1, ONLINE_DESK_ACCESS_HEADERS.length).setValues([ONLINE_DESK_ACCESS_HEADERS]);
+    sheet.setFrozenRows(1);
+  } else {
+    var existing = sheet.getRange(1, 1, 1, Math.max(1, sheet.getLastColumn())).getDisplayValues()[0];
+    if (!existing[0]) {
+      sheet.getRange(1, 1, 1, ONLINE_DESK_ACCESS_HEADERS.length).setValues([ONLINE_DESK_ACCESS_HEADERS]);
+      sheet.setFrozenRows(1);
+    }
+  }
+  return sheet;
+}
+
+function listOnlineDeskAccess_(userSs) {
+  var sheet = ensureOnlineDeskAccessSheet_(userSs);
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) return [];
+  var vals = sheet.getRange(2, 1, lastRow - 1, ONLINE_DESK_ACCESS_HEADERS.length).getDisplayValues();
+  var out = [];
+  for (var i = 0; i < vals.length; i++) {
+    var r = vals[i];
+    if (!String(r[0] || '').trim() && !String(r[3] || '').trim()) continue;
+    out.push({
+      rowIndex: i + 2,
+      accessId: String(r[0] || '').trim(),
+      picName: String(r[1] || '').trim(),
+      roleScope: String(r[2] || 'all').trim(),
+      token: String(r[3] || '').trim(),
+      status: String(r[4] || 'active').trim().toLowerCase(),
+      createdAt: String(r[5] || '').trim(),
+      createdBy: String(r[6] || '').trim(),
+      lastUsedAt: String(r[7] || '').trim(),
+      notes: String(r[8] || '').trim()
+    });
+  }
+  return out;
+}
+
+function createOnlineDeskAccess_(userSs, body, auditMeta) {
+  var picName = String(body.picName || '').trim();
+  if (!picName) throw new Error('PIC Name is required.');
+  var roleScope = String(body.roleScope || 'all').trim().toLowerCase();
+  if (roleScope !== 'online_payer' && roleScope !== 'liquidation_gl' && roleScope !== 'all') {
+    roleScope = 'all';
+  }
+  var notes = String(body.notes || '').trim();
+  var actor = String((auditMeta && auditMeta.actorUsername) || body.createdBy || 'administrator');
+  var nowIso = new Date().toISOString();
+  var accessId = 'PIC-' + Utilities.formatDate(new Date(), 'Asia/Manila', 'yyyyMMdd-HHmmss') + '-' + Math.floor(100 + Math.random() * 900);
+  var token = generateDeskToken_();
+  var sheet = ensureOnlineDeskAccessSheet_(userSs);
+  sheet.appendRow([accessId, picName, roleScope, token, 'active', nowIso, actor, '', notes]);
+  var newRowIdx = sheet.getLastRow();
+  var rec = {
+    rowIndex: newRowIdx,
+    accessId: accessId,
+    picName: picName,
+    roleScope: roleScope,
+    token: token,
+    status: 'active',
+    createdAt: nowIso,
+    createdBy: actor,
+    lastUsedAt: '',
+    notes: notes
+  };
+  appendAuditLogsSafe_([
+    buildAuditEntry_({
+      auditMeta: auditMeta,
+      dbScope: 'user_db',
+      sheetName: ONLINE_DESK_ACCESS_SHEET,
+      actionType: 'CREATE',
+      recordKey: accessId,
+      targetRowIndex: newRowIdx,
+      summary: 'Created Online Payment Desk access for ' + picName + ' (' + roleScope + ')',
+      beforeObj: null,
+      afterObj: { accessId: accessId, picName: picName, roleScope: roleScope, status: 'active' }
+    })
+  ]);
+  return rec;
+}
+
+function updateOnlineDeskAccess_(userSs, body, auditMeta) {
+  var accessId = String(body.accessId || '').trim();
+  if (!accessId) throw new Error('accessId is required.');
+  var sheet = ensureOnlineDeskAccessSheet_(userSs);
+  var list = listOnlineDeskAccess_(userSs);
+  var target = null;
+  for (var i = 0; i < list.length; i++) {
+    if (list[i].accessId === accessId) {
+      target = list[i];
+      break;
+    }
+  }
+  if (!target) throw new Error('Desk access record "' + accessId + '" not found.');
+  var nextPicName = body.picName !== undefined ? String(body.picName || '').trim() || target.picName : target.picName;
+  var nextScope = body.roleScope !== undefined ? String(body.roleScope || '').trim().toLowerCase() : target.roleScope;
+  if (nextScope !== 'online_payer' && nextScope !== 'liquidation_gl' && nextScope !== 'all') nextScope = target.roleScope;
+  var nextStatus = body.status !== undefined ? String(body.status || '').trim().toLowerCase() : target.status;
+  if (nextStatus !== 'active' && nextStatus !== 'revoked') nextStatus = target.status;
+  var nextNotes = body.notes !== undefined ? String(body.notes || '').trim() : target.notes;
+
+  sheet.getRange(target.rowIndex, 1, 1, ONLINE_DESK_ACCESS_HEADERS.length).setValues([[
+    target.accessId,
+    nextPicName,
+    nextScope,
+    target.token,
+    nextStatus,
+    target.createdAt,
+    target.createdBy,
+    target.lastUsedAt,
+    nextNotes
+  ]]);
+  var updated = {
+    rowIndex: target.rowIndex,
+    accessId: target.accessId,
+    picName: nextPicName,
+    roleScope: nextScope,
+    token: target.token,
+    status: nextStatus,
+    createdAt: target.createdAt,
+    createdBy: target.createdBy,
+    lastUsedAt: target.lastUsedAt,
+    notes: nextNotes
+  };
+  appendAuditLogsSafe_([
+    buildAuditEntry_({
+      auditMeta: auditMeta,
+      dbScope: 'user_db',
+      sheetName: ONLINE_DESK_ACCESS_SHEET,
+      actionType: 'UPDATE',
+      recordKey: target.accessId,
+      targetRowIndex: target.rowIndex,
+      summary: 'Updated Online Payment Desk access for ' + nextPicName + ' (status=' + nextStatus + ', scope=' + nextScope + ')',
+      beforeObj: { picName: target.picName, roleScope: target.roleScope, status: target.status },
+      afterObj: { picName: nextPicName, roleScope: nextScope, status: nextStatus }
+    })
+  ]);
+  return updated;
+}
+
+function rotateOnlineDeskAccessToken_(userSs, body, auditMeta) {
+  var accessId = String(body.accessId || '').trim();
+  if (!accessId) throw new Error('accessId is required.');
+  var sheet = ensureOnlineDeskAccessSheet_(userSs);
+  var list = listOnlineDeskAccess_(userSs);
+  var target = null;
+  for (var i = 0; i < list.length; i++) {
+    if (list[i].accessId === accessId) {
+      target = list[i];
+      break;
+    }
+  }
+  if (!target) throw new Error('Desk access record "' + accessId + '" not found.');
+  var newToken = generateDeskToken_();
+  sheet.getRange(target.rowIndex, 4).setValue(newToken);
+  sheet.getRange(target.rowIndex, 5).setValue('active');
+  appendAuditLogsSafe_([
+    buildAuditEntry_({
+      auditMeta: auditMeta,
+      dbScope: 'user_db',
+      sheetName: ONLINE_DESK_ACCESS_SHEET,
+      actionType: 'UPDATE',
+      recordKey: target.accessId,
+      targetRowIndex: target.rowIndex,
+      summary: 'Rotated Online Payment Desk token for ' + target.picName,
+      beforeObj: { status: target.status },
+      afterObj: { status: 'active', tokenRotated: true }
+    })
+  ]);
+  target.token = newToken;
+  target.status = 'active';
+  return target;
+}
+
+function validateOnlineDeskToken_(userSs, rawToken, requiredScopes) {
+  var tok = String(rawToken || '').trim();
+  if (!tok) {
+    throw new Error('Missing Online Payment Desk access token. Please open your personal desk bookmark link.');
+  }
+  var list = listOnlineDeskAccess_(userSs);
+  var match = null;
+  for (var i = 0; i < list.length; i++) {
+    if (list[i].token === tok) {
+      match = list[i];
+      break;
+    }
+  }
+  if (!match) {
+    throw new Error('Invalid Online Payment Desk link. Please request a valid bookmark from your Administrator.');
+  }
+  if (match.status !== 'active') {
+    throw new Error('This Online Payment Desk link has been revoked. Please contact your Administrator.');
+  }
+  if (requiredScopes && requiredScopes.length > 0) {
+    var allowed = false;
+    for (var s = 0; s < requiredScopes.length; s++) {
+      if (match.roleScope === requiredScopes[s]) {
+        allowed = true;
+        break;
+      }
+    }
+    if (!allowed) {
+      throw new Error('Your Online Payment Desk link (' + match.roleScope + ') is not authorized for this action.');
+    }
+  }
+  return match;
+}
+
+function ensureGlTrackerSheet_(billingSs) {
+  var sheet = billingSs.getSheetByName(GL_TRACKER_SHEET);
+  if (!sheet) {
+    sheet = billingSs.insertSheet(GL_TRACKER_SHEET);
+    sheet.getRange(1, 1, 1, GL_TRACKER_HEADERS.length).setValues([GL_TRACKER_HEADERS]);
+    sheet.setFrozenRows(1);
+  } else {
+    var existing = sheet.getRange(1, 1, 1, Math.max(1, sheet.getLastColumn())).getDisplayValues()[0];
+    if (!existing[0]) {
+      sheet.getRange(1, 1, 1, GL_TRACKER_HEADERS.length).setValues([GL_TRACKER_HEADERS]);
+      sheet.setFrozenRows(1);
+    }
+  }
+  return sheet;
+}
+
+function readGlTrackerRows_(billingSs) {
+  var sheet = billingSs.getSheetByName(GL_TRACKER_SHEET);
+  if (!sheet || sheet.getLastRow() < 2) return [];
+  var cols = Math.min(sheet.getLastColumn(), GL_TRACKER_HEADERS.length);
+  var vals = sheet.getRange(2, 1, sheet.getLastRow() - 1, cols).getDisplayValues();
+  var out = [];
+  for (var i = 0; i < vals.length; i++) {
+    var r = vals[i];
+    var rfpKey = String(r[1] || '').trim();
+    var glStatus = String(r[3] || '').trim();
+    if (!rfpKey && !glStatus) continue;
+    out.push({
+      rowIndex: i + 2,
+      dateChecked: String(r[0] || '').trim(),
+      rfpKey: rfpKey,
+      glDate: String(r[2] || '').trim(),
+      glStatus: glStatus,
+      encodedBy: String(r[4] || '').trim()
+    });
+  }
+  return out;
+}
+
+function appendGlTrackerRows_(billingSs, rows, auditMeta) {
+  var sheet = ensureGlTrackerSheet_(billingSs);
+  if (!Array.isArray(rows) || rows.length === 0) return { appended: 0, skippedDuplicates: 0 };
+
+  var existing = readGlTrackerRows_(billingSs);
+  var seen = {};
+  for (var e = 0; e < existing.length; e++) {
+    var ek = [
+      existing[e].rfpKey.toLowerCase(),
+      existing[e].glDate.toLowerCase(),
+      existing[e].glStatus.toLowerCase()
+    ].join('|');
+    seen[ek] = true;
+  }
+
+  var toAppend = [];
+  var skipped = 0;
+  for (var i = 0; i < rows.length; i++) {
+    var item = rows[i] || {};
+    var dateChecked = String(item.dateChecked || '').trim();
+    var rfpKey = String(item.rfpKey || '').trim();
+    var glDate = String(item.glDate || '').trim();
+    var glStatus = String(item.glStatus || '').trim();
+    var encodedBy = String(item.encodedBy || (auditMeta && auditMeta.actorUsername) || '').trim();
+    if (!rfpKey || !glStatus) continue;
+    var dk = [rfpKey.toLowerCase(), glDate.toLowerCase(), glStatus.toLowerCase()].join('|');
+    if (seen[dk]) {
+      skipped += 1;
+      continue;
+    }
+    seen[dk] = true;
+    toAppend.push([dateChecked, rfpKey, glDate, glStatus, encodedBy]);
+  }
+
+  if (toAppend.length > 0) {
+    var startRow = sheet.getLastRow() + 1;
+    sheet.getRange(startRow, 1, toAppend.length, GL_TRACKER_HEADERS.length).setValues(toAppend);
+    invalidateCachedTabPayload_(billingSs.getId(), GL_TRACKER_SHEET);
+    appendAuditLogsSafe_([
+      buildAuditEntry_({
+        auditMeta: auditMeta,
+        dbScope: 'billing_db',
+        sheetName: GL_TRACKER_SHEET,
+        actionType: 'CREATE',
+        recordKey: toAppend.length === 1 ? toAppend[0][1] : ('GL_BATCH_' + toAppend.length),
+        targetRowIndex: startRow,
+        summary: (auditMeta && auditMeta.summary) || ('Logged ' + toAppend.length + ' GL_Tracker milestone row(s)'),
+        beforeObj: null,
+        afterObj: { appended: toAppend.length, sample: toAppend[0] }
+      })
+    ]);
+  }
+  return { appended: toAppend.length, skippedDuplicates: skipped };
+}
+
+function handleOnlineDeskAction_(userSs, billingSs, action, body) {
+  var token = String(body.token || '').trim();
+  switch (action) {
+    case 'deskReadWorkspace': {
+      var pic = validateOnlineDeskToken_(userSs, token, null);
+      // Opportunistically stamp last_used_at without failing read
+      try {
+        var accSheet = ensureOnlineDeskAccessSheet_(userSs);
+        accSheet.getRange(pic.rowIndex, 8).setValue(new Date().toISOString());
+      } catch (_) {}
+
+      // Strictly scoped read: ONLY Online_Payment, Online_Replenishment, GL_Tracker, RFP_Request, SOA (for scan links/details)
+      var tabs = readMultipleOperationalSheets_(
+        billingSs,
+        ['Online_Payment', 'Online_Replenishment', 'RFP_Request', 'SOA'],
+        {}
+      );
+      var glRows = readGlTrackerRows_(billingSs);
+
+      return jsonResponse_({
+        ok: true,
+        data: {
+          loadedAt: new Date().toISOString(),
+          pic: {
+            accessId: pic.accessId,
+            picName: pic.picName,
+            roleScope: pic.roleScope
+          },
+          tables: tabs,
+          glTrackerRows: glRows
+        }
+      });
+    }
+
+    case 'deskMarkPaidOnline': {
+      var payer = validateOnlineDeskToken_(userSs, token, ['online_payer', 'all']);
+      var items = Array.isArray(body.items) ? body.items : [];
+      if (items.length === 0) throw new Error('Select at least one Online Payment row to mark paid.');
+
+      // Ensure additive native payment headers exist on Online_Payment
+      syncMissingHeaders_(billingSs, 'Online_Payment', ONLINE_PAYMENT_NATIVE_EXTRA_HEADERS, 1);
+
+      var updates = [];
+      for (var i = 0; i < items.length; i++) {
+        var it = items[i] || {};
+        var rowIndex = Number(it.rowIndex || 0);
+        if (rowIndex < 2) continue;
+        updates.push({
+          rowIndex: rowIndex,
+          expectedKeyColumn: it.soaId ? 'SOA ID' : '',
+          expectedKeyValue: String(it.soaId || ''),
+          recordKey: String(it.soaId || it.accountNo || ('Row #' + rowIndex)),
+          summary: 'Marked Paid Online via Online Payment Desk (' + payer.picName + ')',
+          record: {
+            'Status': 'Paid Online',
+            'Payment Date': String(it.paymentDate || '').trim(),
+            'Transaction Fee': it.transactionFee !== undefined && it.transactionFee !== '' ? it.transactionFee : '',
+            'Transfer Fee': it.transferFee !== undefined && it.transferFee !== '' ? it.transferFee : '',
+            'Channel / Source Fund': String(it.channelSourceFund || '').trim(),
+            'Payment Ref / OR': String(it.paymentRef || '').trim(),
+            'Paid By': payer.picName
+          }
+        });
+      }
+      if (updates.length === 0) throw new Error('No valid Online_Payment row indices provided.');
+
+      var auditMetaPaid = {
+        actorUsername: 'PIC:' + payer.picName,
+        moduleSource: 'Online Payment Desk',
+        actionType: 'UPDATE',
+        summary: 'Marked ' + updates.length + ' bill(s) Paid Online by ' + payer.picName
+      };
+      var batchRes = batchUpdateOperationalRows_(billingSs, 'Online_Payment', updates, 1);
+      invalidateCachedTabPayload_(billingSs.getId(), 'Online_Payment');
+      var auditEntries = [];
+      var batchId = 'DESK-PAID-' + Date.now();
+      for (var bi = 0; bi < (batchRes.items || []).length; bi++) {
+        var bItem = batchRes.items[bi];
+        auditEntries.push(
+          buildAuditEntry_({
+            auditMeta: auditMetaPaid,
+            dbScope: 'billing_db',
+            sheetName: 'Online_Payment',
+            actionType: 'UPDATE',
+            recordKey: bItem.recordKey || ('Row #' + bItem.rowIndex),
+            targetRowIndex: bItem.rowIndex,
+            batchId: batchId,
+            summary: bItem.summary || auditMetaPaid.summary,
+            beforeObj: bItem.beforeObj,
+            afterObj: bItem.afterObj
+          })
+        );
+      }
+      appendAuditLogsSafe_(auditEntries);
+      return jsonResponse_({ ok: true, data: { updatedCount: updates.length, picName: payer.picName } });
+    }
+
+    case 'deskLogGlStatus': {
+      var glPic = validateOnlineDeskToken_(userSs, token, ['liquidation_gl', 'all']);
+      var rfpKey = String(body.rfpKey || '').trim();
+      var glStatus = String(body.glStatus || '').trim();
+      if (!rfpKey || !glStatus) throw new Error('RFP Key and GL Status are required.');
+      var dateChecked = String(body.dateChecked || '').trim() || Utilities.formatDate(new Date(), 'Asia/Manila', 'M/d/yyyy');
+      var glDate = String(body.glDate || '').trim() || dateChecked;
+      var resGl = appendGlTrackerRows_(
+        billingSs,
+        [{ dateChecked: dateChecked, rfpKey: rfpKey, glDate: glDate, glStatus: glStatus, encodedBy: glPic.picName }],
+        {
+          actorUsername: 'PIC:' + glPic.picName,
+          moduleSource: 'Online Payment Desk (GL Tracker)',
+          actionType: 'CREATE',
+          summary: 'Logged GL Status "' + glStatus + '" for ' + rfpKey + ' (GL Date: ' + glDate + ')'
+        }
+      );
+      return jsonResponse_({ ok: true, data: resGl });
+    }
+
+    case 'deskTagReplenished': {
+      var liqPic = validateOnlineDeskToken_(userSs, token, ['liquidation_gl', 'all']);
+      var liqPayload = body.record || body;
+      if (!String(liqPayload.rfpKey || '').trim()) {
+        throw new Error('RFP Key (Developer-RFPNo) is required to tag replenishment.');
+      }
+      var repRes = upsertOnlineReplenishment_(
+        billingSs,
+        {
+          rfpKey: String(liqPayload.rfpKey || '').trim(),
+          developer: String(liqPayload.developer || '').trim(),
+          rfpNo: String(liqPayload.rfpNo || '').trim(),
+          rfpDate: String(liqPayload.rfpDate || '').trim(),
+          accountCount: Number(liqPayload.accountCount || 0),
+          coveredLines: String(liqPayload.coveredLines || ''),
+          rfpTotalAmount: Number(liqPayload.rfpTotalAmount || 0),
+          onlinePaidPrincipal: Number(liqPayload.onlinePaidPrincipal || 0),
+          onlinePaidFees: Number(liqPayload.onlinePaidFees || 0),
+          varianceAmount: Number(liqPayload.varianceAmount || 0),
+          checkStatus: String(liqPayload.checkStatus || 'VERIFIED'),
+          replenishmentStatus: 'Replenished',
+          dateReplenished: String(liqPayload.dateReplenished || '').trim(),
+          expectedDate: String(liqPayload.expectedDate || '').trim(),
+          syncSource: 'Online Payment Desk (' + liqPic.picName + ')',
+          remarks: String(liqPayload.remarks || '').trim()
+        },
+        {
+          actorUsername: 'PIC:' + liqPic.picName,
+          moduleSource: 'Online Payment Desk (Liquidation)',
+          actionType: 'UPDATE',
+          recordKey: String(liqPayload.rfpKey || '').trim(),
+          summary: 'Tagged ' + String(liqPayload.rfpKey || '').trim() + ' Replenished on ' + String(liqPayload.dateReplenished || '') + ' by ' + liqPic.picName
+        }
+      );
+      return jsonResponse_({ ok: true, data: repRes });
+    }
+
+    default:
+      throw new Error('Unsupported Online Payment Desk action: ' + action);
+  }
 }
 
 function jsonResponse_(payload) {

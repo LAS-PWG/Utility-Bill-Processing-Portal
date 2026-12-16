@@ -655,7 +655,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         const stLow = (op.status || '').toLowerCase();
         if (stLow.includes('liquidat') || stLow.includes('rfp created')) return false;
         if (op.soaId && activeRfpSoaIds.has(op.soaId.trim().toLowerCase())) return false;
-        if (onlinePaidOnly && !isPaidOnlineStatus(op.status)) return false;
+        if (onlinePaidOnly && !isPaidOnlineStatus(op.status) && !(op.paymentDate && op.paymentDate.trim())) return false;
         if (sourceOriginFilter === 'migrated' && !isMigratedSoaId(op.soaId)) return false;
         if (sourceOriginFilter === 'fresh' && isMigratedSoaId(op.soaId)) return false;
         if (!q) return true;
@@ -1166,7 +1166,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
       const dueDateRef = op.dueDate || matchedSoa?.dueDate || '';
       const beforeDueRef = op.amountBeforeDue || matchedSoa?.amountBeforeDue || '';
       const afterDueRef = matchedSoa?.totalDue || op.totalDue || '';
-      const receiptDateInit = todayIsoDate();
+      const receiptDateInit = (op.paymentDate && op.paymentDate.trim()) || todayIsoDate();
       const ba = computeBeforeAfterDueInfo({
         amountBeforeDue: beforeDueRef,
         totalDue: afterDueRef,
@@ -1182,6 +1182,15 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
       for (const cs of connectedSoas) {
         selectedConnectedSoaIds[cs.soaId] = true;
       }
+      const initialFeeChecks = buildEmptyFeeChecks();
+      const nativeTxNum = parseMoneyNumber(op.transactionFee || '') ?? 0;
+      const nativeTrNum = parseMoneyNumber(op.transferFee || '') ?? 0;
+      if (nativeTxNum > 0) {
+        initialFeeChecks['Transaction Fee'] = { enabled: true, amount: String(nativeTxNum) };
+      }
+      if (nativeTrNum > 0) {
+        initialFeeChecks['Transfer Fee'] = { enabled: true, amount: String(nativeTrNum) };
+      }
       setOnlineReceiptModal({
         mode: 'add',
         op,
@@ -1192,12 +1201,12 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         entry: {
           accountNo: op.accountNo || '',
           receiptType: 'E-Payment Confirmation',
-          receiptNo: '',
+          receiptNo: (op.paymentRef || '').trim(),
           receiptDate: receiptDateInit,
           amount: baseBilled,
         },
         confirmedPaid: true,
-        feeChecks: buildEmptyFeeChecks(),
+        feeChecks: initialFeeChecks,
         connectedSoas,
         selectedConnectedSoaIds,
       });

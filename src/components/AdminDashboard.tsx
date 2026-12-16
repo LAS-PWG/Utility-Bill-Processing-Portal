@@ -49,10 +49,11 @@ import { HISTORICAL_ARCHIVE_SPREADSHEET_ID } from '../types/archive';
 import { hashPassword } from '../utils/crypto';
 import { AccountMigrationPanel } from './AccountMigrationPanel';
 import { HistoricalArchiveMigrationPanel } from './HistoricalArchiveMigrationPanel';
+import { OnlineDeskAccessPanel } from './OnlineDeskAccessPanel';
 import { PasswordResetModal } from './PasswordResetModal';
 import { UserEditorModal } from './UserEditorModal';
 
-export type AdminTab = 'users' | 'defaults' | 'migration' | 'workbooks' | 'scripts';
+export type AdminTab = 'users' | 'defaults' | 'online_desk' | 'migration' | 'workbooks' | 'scripts';
 
 type ScriptTabKey = 'apps_script' | 'setup_guide';
 
@@ -106,6 +107,12 @@ const ADMIN_NAV_GROUPS: AdminNavSection[] = [
         label: 'Role Defaults',
         subtitle: 'Module access by access level',
         icon: Shield,
+      },
+      {
+        key: 'online_desk',
+        label: 'Online Desk Access',
+        subtitle: 'Per-PIC no-login links & PRF import',
+        icon: KeyRound,
       },
     ],
   },
@@ -439,6 +446,11 @@ export function AdminDashboard({
       subtitle: isFullAdmin
         ? 'Configure the baseline modules inherited by each access level.'
         : 'Read-only view. Only an Administrator can modify default modules per access level.',
+    },
+    online_desk: {
+      title: 'Online Payment Desk Access & Import',
+      subtitle:
+        'Generate/revoke per-PIC no-login bookmark links for the Online Payment Desk and run non-destructive PRF Schedule imports.',
     },
     migration: {
       title: 'Migration & Cleanup',
@@ -1056,6 +1068,18 @@ export function AdminDashboard({
                   </tbody>
                 </table>
               </div>
+            </section>
+          )}
+
+          {/* SECTION 2B: Online Payment Desk Access */}
+          {activeTab === 'online_desk' && (
+            <section>
+              <OnlineDeskAccessPanel
+                currentUser={currentUser}
+                dbConfig={dbConfig}
+                isFullAdmin={isFullAdmin}
+                onRequestConfirm={onRequestConfirm}
+              />
             </section>
           )}
 

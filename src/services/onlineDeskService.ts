@@ -1,0 +1,751 @@
+import {
+  BillingWorkspaceSnapshot,
+  GlTrackerRecord,
+  OnlineDeskAccessRecord,
+  OnlineDeskRoleScope,
+  OnlineDeskWorkspaceData,
+  OnlinePaymentRecord,
+  OnlineReplenishmentRecord,
+  PrfInboundBridgeSnapshot,
+  RfpBatchGroup,
+  RfpRecord,
+} from '../types/billing';
+import {
+  DatabaseConfig,
+  DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+} from './sheetsDatabase';
+import {
+  addBusinessDaysIso,
+  fetchPrfInboundBridge,
+  normalizeAccountKey,
+  normalizeMonthName,
+  normalizeYearValue,
+  parseMoneyNumber,
+  parseSheetDateToIso,
+} from './billingService';
+
+const REQUEST_TIMEOUT_MS = 45000;
+
+async function postBridgeJson<T>(
+  appsScriptUrl: string,
+  payload: Record<string, unknown>
+): Promise<T> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const res = await fetch(appsScriptUrl, {
+      method: 'POST',
+      redirect: 'follow',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    const text = await res.text();
+    let parsed: { ok?: boolean; data?: T; error?: string };
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new Error(
+        'Unexpected response from Apps Script bridge. Ensure Code.gs v2.13.0+ is deployed as a New Version.'
+      );
+    }
+    if (!parsed.ok) {
+      throw new Error(parsed.error || 'Apps Script request failed.');
+    }
+    return parsed.data as T;
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('Request timed out after 45s. Please try again.');
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+/* ==================== ADMIN ONLINE DESK ACCESS MANAGEMENT ==================== */
+
+export function buildOnlineDeskUrl(token: string): string {
+  const basePath = (import.meta.env.BASE_URL || '/').replace(/\/+$/, '');
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  return `${origin}${basePath}/online-desk.html?k=${encodeURIComponent(token)}`;
+}
+
+export async function listOnlineDeskAccess(
+  dbConfig: DatabaseConfig
+): Promise<OnlineDeskAccessRecord[]> {
+  if (dbConfig.mode !== 'apps_script' || !dbConfig.appsScriptUrl) {
+    throw new Error('Apps Script bridge URL is required.');
+  }
+  return postBridgeJson<OnlineDeskAccessRecord[]>(dbConfig.appsScriptUrl, {
+    action: 'deskAccessList',
+    spreadsheetId: dbConfig.spreadsheetId,
+  });
+}
+
+export async function createOnlineDeskAccess(
+  dbConfig: DatabaseConfig,
+  params: {
+    picName: string;
+    roleScope: OnlineDeskRoleScope;
+    notes?: string;
+    actorUsername: string;
+  }
+): Promise<OnlineDeskAccessRecord> {
+  if (dbConfig.mode !== 'apps_script' || !dbConfig.appsScriptUrl) {
+    throw new Error('Apps Script bridge URL is required.');
+  }
+  return postBridgeJson<OnlineDeskAccessRecord>(dbConfig.appsScriptUrl, {
+    action: 'deskAccessCreate',
+    spreadsheetId: dbConfig.spreadsheetId,
+    picName: params.picName,
+    roleScope: params.roleScope,
+    notes: params.notes || '',
+    createdBy: params.actorUsername,
+    auditMeta: {
+      actorUsername: params.actorUsername,
+      moduleSource: 'Admin Console (Online Desk Access)',
+    },
+  });
+}
+
+export async function updateOnlineDeskAccess(
+  dbConfig: DatabaseConfig,
+  params: {
+    accessId: string;
+    picName?: string;
+    roleScope?: OnlineDeskRoleScope;
+    status?: 'active' | 'revoked';
+    notes?: string;
+    actorUsername: string;
+  }
+): Promise<OnlineDeskAccessRecord> {
+  if (dbConfig.mode !== 'apps_script' || !dbConfig.appsScriptUrl) {
+    throw new Error('Apps Script bridge URL is required.');
+  }
+  return postBridgeJson<OnlineDeskAccessRecord>(dbConfig.appsScriptUrl, {
+    action: 'deskAccessUpdate',
+    spreadsheetId: dbConfig.spreadsheetId,
+    accessId: params.accessId,
+    picName: params.picName,
+    roleScope: params.roleScope,
+    status: params.status,
+    notes: params.notes,
+    auditMeta: {
+      actorUsername: params.actorUsername,
+      moduleSource: 'Admin Console (Online Desk Access)',
+    },
+  });
+}
+
+export async function rotateOnlineDeskAccessToken(
+  dbConfig: DatabaseConfig,
+  accessId: string,
+  actorUsername: string
+): Promise<OnlineDeskAccessRecord> {
+  if (dbConfig.mode !== 'apps_script' || !dbConfig.appsScriptUrl) {
+    throw new Error('Apps Script bridge URL is required.');
+  }
+  return postBridgeJson<OnlineDeskAccessRecord>(dbConfig.appsScriptUrl, {
+    action: 'deskAccessRotateToken',
+    spreadsheetId: dbConfig.spreadsheetId,
+    accessId,
+    auditMeta: {
+      actorUsername,
+      moduleSource: 'Admin Console (Online Desk Access)',
+    },
+  });
+}
+
+/* ==================== STANDALONE ONLINE PAYMENT DESK RUNTIME ==================== */
+
+interface RawSheetTable {
+  headers: string[];
+  rows: Array<{ rowIndex: number; values: string[]; links?: Record<number, string> }>;
+}
+
+function makeHeaderIndex(headers: string[]): Map<string, number> {
+  const map = new Map<string, number>();
+  headers.forEach((h, idx) => {
+    const k = String(h || '').trim().toLowerCase();
+    if (k && !map.has(k)) map.set(k, idx);
+  });
+  return map;
+}
+
+function getVal(
+  row: { values: string[]; links?: Record<number, string> },
+  hIdx: Map<string, number>,
+  aliases: string[],
+  preferLink = false
+): string {
+  for (const a of aliases) {
+    const idx = hIdx.get(a.toLowerCase());
+    if (idx !== undefined) {
+      if (preferLink && row.links && row.links[idx]) {
+        return String(row.links[idx]).trim();
+      }
+      const v = String(row.values[idx] ?? '').trim();
+      if (v) return v;
+    }
+  }
+  return '';
+}
+
+function formatIsoToSheetDate(isoOrRaw: string): string {
+  const iso = parseSheetDateToIso(isoOrRaw);
+  if (!iso) return isoOrRaw.trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!m) return iso;
+  return `${Number(m[2])}/${Number(m[3])}/${m[1]}`;
+}
+
+export async function fetchOnlineDeskWorkspace(
+  appsScriptUrl: string,
+  token: string
+): Promise<OnlineDeskWorkspaceData> {
+  const raw = await postBridgeJson<{
+    loadedAt: string;
+    pic: { accessId: string; picName: string; roleScope: OnlineDeskRoleScope };
+    tables: Record<string, RawSheetTable>;
+    glTrackerRows: GlTrackerRecord[];
+  }>(appsScriptUrl, {
+    action: 'deskReadWorkspace',
+    token,
+  });
+
+  // 1. Parse SOA lookup map (for scan links & details)
+  const soaById: OnlineDeskWorkspaceData['soaById'] = {};
+  const soaTable = raw.tables?.SOA;
+  if (soaTable && Array.isArray(soaTable.rows)) {
+    const h = makeHeaderIndex(soaTable.headers || []);
+    for (const r of soaTable.rows) {
+      const soaId = getVal(r, h, ['SOA ID', 'Request ID']);
+      if (!soaId) continue;
+      soaById[soaId.toLowerCase()] = {
+        soaId,
+        accountNo: getVal(r, h, ['Account No', 'Account_No', 'AccountNo']),
+        payee: getVal(r, h, ['Payee', 'Biller']),
+        site: getVal(r, h, ['Site', 'Site Code']),
+        developer: getVal(r, h, ['Developer', 'Company']),
+        year: getVal(r, h, ['Year']),
+        month: getVal(r, h, ['Month']),
+        dueDate: parseSheetDateToIso(getVal(r, h, ['Due Date'])) || getVal(r, h, ['Due Date']),
+        totalDue: getVal(r, h, ['Total Due', 'Total Amount']),
+        link: getVal(r, h, ['Link', 'Drive Folder Link'], true),
+        consumption: getVal(r, h, ['Consumption']),
+        dateFrom: parseSheetDateToIso(getVal(r, h, ['From', 'Date From'])) || getVal(r, h, ['From', 'Date From']),
+        dateTo: parseSheetDateToIso(getVal(r, h, ['To', 'Date To'])) || getVal(r, h, ['To', 'Date To']),
+      };
+    }
+  }
+
+  // 2. Parse Online_Payment rows
+  const onlinePaymentRows: OnlinePaymentRecord[] = [];
+  const opTable = raw.tables?.Online_Payment;
+  if (opTable && Array.isArray(opTable.rows)) {
+    const h = makeHeaderIndex(opTable.headers || []);
+    for (const r of opTable.rows) {
+      const soaId = getVal(r, h, ['SOA ID', 'Request ID']);
+      const accountNo = getVal(r, h, ['Account No', 'Account_No', 'AccountNo']);
+      const totalDue = getVal(r, h, ['Total Due', 'Total Amount', 'Amount']);
+      if (!soaId && !accountNo && !totalDue) continue;
+      const soaRef = soaId ? soaById[soaId.toLowerCase()] : undefined;
+      const dueRaw = getVal(r, h, ['Due Date']);
+      const payDateRaw = getVal(r, h, ['Payment Date', 'Paid Date', 'Date Paid']);
+      const cells: Record<string, string> = {};
+      (opTable.headers || []).forEach((hdr, i) => {
+        if (hdr) cells[hdr] = String(r.values[i] ?? '').trim();
+      });
+      onlinePaymentRows.push({
+        rowIndex: r.rowIndex,
+        soaId,
+        type: getVal(r, h, ['Type', 'Transaction Type']) || 'Bills',
+        year: getVal(r, h, ['Year']) || soaRef?.year || '',
+        month: getVal(r, h, ['Month']) || soaRef?.month || '',
+        accountNo: accountNo || soaRef?.accountNo || '',
+        payee: getVal(r, h, ['Payee', 'Biller']) || soaRef?.payee || '',
+        developer: getVal(r, h, ['Developer', 'Company']) || soaRef?.developer || '',
+        dueDate: parseSheetDateToIso(dueRaw) || dueRaw || soaRef?.dueDate || '',
+        amountBeforeDue: getVal(r, h, ['Amount Before Due']),
+        totalDue: totalDue || soaRef?.totalDue || '',
+        payType: getVal(r, h, ['Pay Type', 'Payment Type']) || 'Online',
+        status: getVal(r, h, ['Status', 'Payment Status']),
+        link: getVal(r, h, ['Link', 'Drive Folder Link'], true) || soaRef?.link || '',
+        dateAdded: getVal(r, h, ['Date Added', 'Added Date']),
+        addedBy: getVal(r, h, ['Added By']),
+        paymentDate: parseSheetDateToIso(payDateRaw) || payDateRaw,
+        transactionFee: getVal(r, h, ['Transaction Fee', 'Tx Fee']),
+        transferFee: getVal(r, h, ['Transfer Fee', 'Transfer Fees']),
+        channelSourceFund: getVal(r, h, ['Channel / Source Fund', 'Channel', 'Source Fund']),
+        paymentRef: getVal(r, h, ['Payment Ref / OR', 'Payment Ref', 'OR No']),
+        paidBy: getVal(r, h, ['Paid By']),
+        cells,
+      });
+    }
+  }
+
+  // 3. Parse Online_Replenishment rows
+  const onlineReplenishmentRows: OnlineReplenishmentRecord[] = [];
+  const repTable = raw.tables?.Online_Replenishment;
+  if (repTable && Array.isArray(repTable.rows)) {
+    const h = makeHeaderIndex(repTable.headers || []);
+    for (const r of repTable.rows) {
+      const rfpKey = getVal(r, h, ['RfpKey', 'RFPHelper', 'RFP Key']);
+      if (!rfpKey) continue;
+      onlineReplenishmentRows.push({
+        rowIndex: r.rowIndex,
+        rfpKey,
+        developer: getVal(r, h, ['Developer']),
+        rfpNo: getVal(r, h, ['RFP No', 'RFP No.']),
+        rfpDate: parseSheetDateToIso(getVal(r, h, ['RFP Date'])) || getVal(r, h, ['RFP Date']),
+        accountCount: Number(getVal(r, h, ['AccountCount']) || 0),
+        coveredLines: getVal(r, h, ['CoveredLines']).split('|').map((s) => s.trim()).filter(Boolean),
+        rfpTotalAmount: parseMoneyNumber(getVal(r, h, ['RfpTotalAmount'])) ?? 0,
+        onlinePaidPrincipal: parseMoneyNumber(getVal(r, h, ['OnlinePaidPrincipal'])) ?? 0,
+        onlinePaidFees: parseMoneyNumber(getVal(r, h, ['OnlinePaidFees'])) ?? 0,
+        varianceAmount: parseMoneyNumber(getVal(r, h, ['VarianceAmount'])) ?? 0,
+        checkStatus: getVal(r, h, ['CheckStatus']) || 'VERIFIED',
+        replenishmentStatus: getVal(r, h, ['ReplenishmentStatus']) || 'For Replenishment',
+        dateReplenished: parseSheetDateToIso(getVal(r, h, ['DateReplenished'])) || getVal(r, h, ['DateReplenished']),
+        expectedDate: parseSheetDateToIso(getVal(r, h, ['ExpectedDate'])) || getVal(r, h, ['ExpectedDate']),
+        syncSource: getVal(r, h, ['SyncSource']),
+        remarks: getVal(r, h, ['Remarks']),
+        updatedAt: getVal(r, h, ['UpdatedAt']),
+      });
+    }
+  }
+
+  // 4. Parse active RFP_Request rows (for Left-Behind check & Tab 3 Online RFPs)
+  const activeRfpSoaIds = new Set<string>();
+  const rfpGroupsMap = new Map<string, RfpBatchGroup>();
+  const rfpTable = raw.tables?.RFP_Request;
+  if (rfpTable && Array.isArray(rfpTable.rows)) {
+    const h = makeHeaderIndex(rfpTable.headers || []);
+    for (const r of rfpTable.rows) {
+      const rfpNo = getVal(r, h, ['RFP No', 'RFP ID']);
+      const rfpCancel = getVal(r, h, ['RFP Cancel']);
+      const rfpStatus = getVal(r, h, ['RFP Status', 'Status']);
+      const isCancelled =
+        /cancel|void/i.test(rfpCancel) || /cancel|void/i.test(rfpStatus);
+      const requestId = getVal(r, h, ['Request ID', 'SOA ID']);
+      if (!isCancelled && requestId && rfpNo) {
+        activeRfpSoaIds.add(requestId.toLowerCase());
+      }
+      if (isCancelled || !rfpNo) continue;
+
+      const payType = getVal(r, h, ['Pay Type', 'Payment Type']);
+      const rfpCat = getVal(r, h, ['Type']);
+      const isOnline =
+        /online|prf|e-?bank|gcash|maya|liquidat/i.test(payType) ||
+        /online|liquidat/i.test(rfpCat);
+      if (!isOnline) continue;
+
+      const developer = getVal(r, h, ['Developer', 'Company']).toUpperCase();
+      const rfpDate = parseSheetDateToIso(getVal(r, h, ['RFP Date'])) || getVal(r, h, ['RFP Date']);
+      const cvDate = parseSheetDateToIso(getVal(r, h, ['CV Date'])) || getVal(r, h, ['CV Date']);
+      const cvNumber = getVal(r, h, ['CV Number', 'CV No']);
+      const amtNum = parseMoneyNumber(getVal(r, h, ['RFP Amount', 'Amount'])) ?? 0;
+
+      const rec: RfpRecord = {
+        rowIndex: r.rowIndex,
+        requestId,
+        accountNo: getVal(r, h, ['Account_No', 'Account No', 'AccountNo']),
+        year: getVal(r, h, ['Year']),
+        month: getVal(r, h, ['Month']),
+        transactionType: getVal(r, h, ['Transaction Type']) || 'Bills',
+        accountStatus: getVal(r, h, ['Account Status']),
+        biller: getVal(r, h, ['Biller', 'Payee']),
+        site: getVal(r, h, ['Site']),
+        developer,
+        rfpCategory: rfpCat,
+        submitted: getVal(r, h, ['Submitted']),
+        link: getVal(r, h, ['Link'], true),
+        dateFrom: parseSheetDateToIso(getVal(r, h, ['Date From'])) || getVal(r, h, ['Date From']),
+        dateTo: parseSheetDateToIso(getVal(r, h, ['Date To'])) || getVal(r, h, ['Date To']),
+        dueDate: parseSheetDateToIso(getVal(r, h, ['Due Date'])) || getVal(r, h, ['Due Date']),
+        consumption: getVal(r, h, ['Consumption']),
+        payType,
+        rfpNo,
+        rfpDate,
+        rfpAmount: getVal(r, h, ['RFP Amount', 'Amount']),
+        rfpCancel,
+        rfpStatus,
+        cvNumber,
+        cvDate,
+        cvReceivedDate: parseSheetDateToIso(getVal(r, h, ['Date Received'])) || '',
+        paymentDate: parseSheetDateToIso(getVal(r, h, ['Payment Date'])) || '',
+        expectedEbanking: addBusinessDaysIso(rfpDate, 4),
+        isCancelled: false,
+        isOnlineLiquidation: true,
+      };
+
+      const groupKey = `${developer}-${rfpNo}`;
+      const existing = rfpGroupsMap.get(groupKey);
+      if (!existing) {
+        rfpGroupsMap.set(groupKey, {
+          groupKey,
+          rfpNo,
+          rfpDate,
+          developer,
+          billerSummary: rec.biller || 'Online Bills',
+          payType,
+          isOnlineLiquidation: true,
+          isCancelled: false,
+          isMultiAccount: false,
+          accountCount: 1,
+          totalAmount: amtNum,
+          cvNumber,
+          cvDate,
+          cvReceivedDate: rec.cvReceivedDate,
+          paymentDate: rec.paymentDate,
+          expectedEbanking: addBusinessDaysIso(rfpDate, 4),
+          cancelReason: '',
+          stage: cvNumber || cvDate ? 'Paid & Liquidated' : 'Pending CV',
+          rows: [rec],
+          orReceipts: [],
+        });
+      } else {
+        existing.rows.push(rec);
+        existing.accountCount = existing.rows.length;
+        existing.isMultiAccount = existing.rows.length > 1;
+        existing.totalAmount += amtNum;
+        if (!existing.cvNumber && cvNumber) existing.cvNumber = cvNumber;
+        if (!existing.cvDate && cvDate) existing.cvDate = cvDate;
+        if (existing.cvNumber || existing.cvDate) existing.stage = 'Paid & Liquidated';
+      }
+    }
+  }
+
+  const onlineRfpGroups = Array.from(rfpGroupsMap.values()).sort((a, b) =>
+    (b.rfpDate || '').localeCompare(a.rfpDate || '')
+  );
+
+  return {
+    loadedAt: raw.loadedAt,
+    pic: raw.pic,
+    onlinePaymentRows,
+    onlineRfpGroups,
+    onlineReplenishmentRows,
+    glTrackerRows: raw.glTrackerRows || [],
+    soaById,
+    activeRfpSoaIds,
+  };
+}
+
+export async function submitDeskMarkPaidOnline(
+  appsScriptUrl: string,
+  token: string,
+  items: Array<{
+    rowIndex: number;
+    soaId: string;
+    accountNo: string;
+    paymentDate: string;
+    transactionFee: string;
+    transferFee: string;
+    channelSourceFund: string;
+    paymentRef: string;
+  }>
+): Promise<{ updatedCount: number; picName: string }> {
+  return postBridgeJson(appsScriptUrl, {
+    action: 'deskMarkPaidOnline',
+    token,
+    items: items.map((it) => ({
+      ...it,
+      paymentDate: formatIsoToSheetDate(it.paymentDate),
+    })),
+  });
+}
+
+export async function submitDeskLogGlStatus(
+  appsScriptUrl: string,
+  token: string,
+  params: {
+    rfpKey: string;
+    dateChecked: string;
+    glDate: string;
+    glStatus: string;
+  }
+): Promise<{ appended: number; skippedDuplicates: number }> {
+  return postBridgeJson(appsScriptUrl, {
+    action: 'deskLogGlStatus',
+    token,
+    rfpKey: params.rfpKey,
+    dateChecked: formatIsoToSheetDate(params.dateChecked),
+    glDate: formatIsoToSheetDate(params.glDate),
+    glStatus: params.glStatus,
+  });
+}
+
+export async function submitDeskTagReplenished(
+  appsScriptUrl: string,
+  token: string,
+  params: {
+    group: RfpBatchGroup;
+    dateReplenished: string;
+    remarks: string;
+  }
+): Promise<unknown> {
+  const { group, dateReplenished, remarks } = params;
+  const coveredLines = group.rows
+    .map((r) => `${normalizeMonthName(r.month)}_${normalizeYearValue(r.year)}_${r.accountNo}`)
+    .join(' | ');
+  return postBridgeJson(appsScriptUrl, {
+    action: 'deskTagReplenished',
+    token,
+    record: {
+      rfpKey: group.groupKey,
+      developer: group.developer,
+      rfpNo: group.rfpNo,
+      rfpDate: formatIsoToSheetDate(group.rfpDate),
+      accountCount: group.accountCount,
+      coveredLines,
+      rfpTotalAmount: Number(group.totalAmount.toFixed(2)),
+      onlinePaidPrincipal: Number(group.totalAmount.toFixed(2)),
+      onlinePaidFees: 0,
+      varianceAmount: 0,
+      checkStatus: 'VERIFIED',
+      dateReplenished: formatIsoToSheetDate(dateReplenished),
+      expectedDate: formatIsoToSheetDate(group.expectedEbanking),
+      remarks,
+    },
+  });
+}
+
+/* ==================== NON-DESTRUCTIVE ONE-TIME IMPORT FROM PRF SCHEDULE ==================== */
+
+export interface PrfScheduleImportPreview {
+  sourceTitle: string;
+  loadedAt: string;
+  onlinePaymentMatches: Array<{
+    rowIndex: number;
+    soaId: string;
+    accountNo: string;
+    period: string;
+    paymentDate: string;
+    transactionFee: string;
+    transferFee: string;
+    channelSourceFund: string;
+    paidBy: string;
+  }>;
+  skippedAlreadyNativePaid: number;
+  replenishmentMatches: Array<{
+    rfpKey: string;
+    rfpNo: string;
+    rfpDate: string;
+    amount: number;
+    expectedDate: string;
+    dateReceived: string;
+    remarks: string;
+  }>;
+  skippedAlreadyReplenished: number;
+  glTrackerRowsToImport: GlTrackerRecord[];
+  inboundSnapshot: PrfInboundBridgeSnapshot;
+}
+
+export async function previewPrfScheduleImport(
+  dbConfig: DatabaseConfig,
+  snapshot: BillingWorkspaceSnapshot
+): Promise<PrfScheduleImportPreview> {
+  const inbound = await fetchPrfInboundBridge(dbConfig);
+
+  // Index PRF paid rows by Month_Year_AccountNo
+  const paidByHelper = new Map<string, (typeof inbound.paidRows)[number]>();
+  for (const pr of inbound.paidRows || []) {
+    if (!pr.paymentDate) continue;
+    const key = `${normalizeMonthName(pr.month).toLowerCase()}_${normalizeYearValue(pr.year)}_${normalizeAccountKey(pr.accountNo)}`;
+    if (!paidByHelper.has(key)) paidByHelper.set(key, pr);
+  }
+
+  const onlinePaymentMatches: PrfScheduleImportPreview['onlinePaymentMatches'] = [];
+  let skippedAlreadyNativePaid = 0;
+
+  for (const op of snapshot.onlinePaymentRows || []) {
+    const key = `${normalizeMonthName(op.month).toLowerCase()}_${normalizeYearValue(op.year)}_${normalizeAccountKey(op.accountNo)}`;
+    const matched = paidByHelper.get(key);
+    if (!matched) continue;
+    if (op.paymentDate && op.paymentDate.trim() !== '') {
+      skippedAlreadyNativePaid += 1;
+      continue;
+    }
+    const channelSource = [matched.channel, matched.sourceFund].filter(Boolean).join(' · ');
+    onlinePaymentMatches.push({
+      rowIndex: op.rowIndex,
+      soaId: op.soaId,
+      accountNo: op.accountNo,
+      period: `${op.month} ${op.year}`.trim(),
+      paymentDate: matched.paymentDate,
+      transactionFee: matched.transactionFee,
+      transferFee: matched.transferFees,
+      channelSourceFund: channelSource,
+      paidBy: matched.userEmail || 'PRF Schedule Import',
+    });
+  }
+
+  // Index existing Online_Replenishment by rfpKey
+  const existingRepByKey = new Map<string, OnlineReplenishmentRecord>();
+  for (const rep of snapshot.onlineReplenishmentRows || []) {
+    existingRepByKey.set(rep.rfpKey.trim().toLowerCase(), rep);
+  }
+
+  const replenishmentMatches: PrfScheduleImportPreview['replenishmentMatches'] = [];
+  let skippedAlreadyReplenished = 0;
+  for (const liq of inbound.liquidationRows || []) {
+    if (!liq.dateReceived) continue;
+    const existing = existingRepByKey.get(liq.rfpKey.trim().toLowerCase());
+    if (existing && existing.dateReplenished) {
+      skippedAlreadyReplenished += 1;
+      continue;
+    }
+    replenishmentMatches.push({
+      rfpKey: liq.rfpKey,
+      rfpNo: liq.rfpNo,
+      rfpDate: liq.rfpDate,
+      amount: parseMoneyNumber(liq.amount) ?? 0,
+      expectedDate: liq.expectedDate,
+      dateReceived: liq.dateReceived,
+      remarks: liq.remarks || 'Imported from PRF Schedule Liquidation V2',
+    });
+  }
+
+  const glTrackerRowsToImport: GlTrackerRecord[] = (inbound.glTrackerRows || []).map((g) => ({
+    dateChecked: g.dateChecked,
+    rfpKey: g.rfpKey,
+    glDate: g.glDate,
+    glStatus: g.glStatus,
+    encodedBy: g.encodedBy || 'PRF Schedule Import',
+  }));
+
+  return {
+    sourceTitle: inbound.sourceTitle,
+    loadedAt: inbound.loadedAt,
+    onlinePaymentMatches,
+    skippedAlreadyNativePaid,
+    replenishmentMatches,
+    skippedAlreadyReplenished,
+    glTrackerRowsToImport,
+    inboundSnapshot: inbound,
+  };
+}
+
+export async function commitPrfScheduleImport(
+  dbConfig: DatabaseConfig,
+  preview: PrfScheduleImportPreview,
+  actorUsername: string
+): Promise<{
+  onlinePaymentsUpdated: number;
+  replenishmentsUpdated: number;
+  glRowsAppended: number;
+  glRowsSkipped: number;
+}> {
+  if (dbConfig.mode !== 'apps_script' || !dbConfig.appsScriptUrl) {
+    throw new Error('Apps Script bridge URL is required.');
+  }
+
+  let onlinePaymentsUpdated = 0;
+  let replenishmentsUpdated = 0;
+  let glRowsAppended = 0;
+  let glRowsSkipped = 0;
+
+  // 1. Backfill Online_Payment native payment columns (only rows without native Payment Date)
+  if (preview.onlinePaymentMatches.length > 0) {
+    await postBridgeJson(dbConfig.appsScriptUrl, {
+      action: 'opsSyncHeaders',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+      sheetName: 'Online_Payment',
+      requiredHeaders: [
+        'Payment Date',
+        'Transaction Fee',
+        'Transfer Fee',
+        'Channel / Source Fund',
+        'Payment Ref / OR',
+        'Paid By',
+      ],
+    });
+    const updates = preview.onlinePaymentMatches.map((m) => ({
+      rowIndex: m.rowIndex,
+      expectedKeyColumn: m.soaId ? 'SOA ID' : '',
+      expectedKeyValue: m.soaId,
+      recordKey: m.soaId || m.accountNo,
+      summary: `Imported payment date & fees from PRF Schedule (${m.accountNo})`,
+      record: {
+        'Status': 'Paid Online',
+        'Payment Date': m.paymentDate,
+        'Transaction Fee': m.transactionFee,
+        'Transfer Fee': m.transferFee,
+        'Channel / Source Fund': m.channelSourceFund,
+        'Paid By': m.paidBy,
+      },
+    }));
+    await postBridgeJson(dbConfig.appsScriptUrl, {
+      action: 'opsBatchUpdateRows',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+      sheetName: 'Online_Payment',
+      updates,
+      auditMeta: {
+        actorUsername,
+        moduleSource: 'PRF Schedule One-Time Import',
+        actionType: 'UPDATE',
+        summary: `Imported ${updates.length} online payment fee/date row(s) from PRF Schedule`,
+      },
+    });
+    onlinePaymentsUpdated = updates.length;
+  }
+
+  // 2. Backfill Online_Replenishment dates
+  for (const rep of preview.replenishmentMatches) {
+    const dashIdx = rep.rfpKey.indexOf('-');
+    const dev = dashIdx > 0 ? rep.rfpKey.slice(0, dashIdx) : '';
+    await postBridgeJson(dbConfig.appsScriptUrl, {
+      action: 'opsUpsertOnlineReplenishment',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+      record: {
+        rfpKey: rep.rfpKey,
+        developer: dev,
+        rfpNo: rep.rfpNo,
+        rfpDate: rep.rfpDate,
+        rfpTotalAmount: rep.amount,
+        replenishmentStatus: 'Replenished',
+        dateReplenished: rep.dateReceived,
+        expectedDate: rep.expectedDate,
+        syncSource: 'PRF Schedule Import',
+        remarks: rep.remarks,
+      },
+      auditMeta: {
+        actorUsername,
+        moduleSource: 'PRF Schedule One-Time Import',
+        actionType: 'UPDATE',
+        recordKey: rep.rfpKey,
+        summary: `Imported replenishment date (${rep.dateReceived}) for ${rep.rfpKey}`,
+      },
+    });
+    replenishmentsUpdated += 1;
+  }
+
+  // 3. Import GL_Tracker milestone rows (deduplicated server-side)
+  if (preview.glTrackerRowsToImport.length > 0) {
+    const glRes = await postBridgeJson<{ appended: number; skippedDuplicates: number }>(
+      dbConfig.appsScriptUrl,
+      {
+        action: 'opsAppendGlTrackerRows',
+        spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+        rows: preview.glTrackerRowsToImport,
+        auditMeta: {
+          actorUsername,
+          moduleSource: 'PRF Schedule One-Time Import',
+          actionType: 'CREATE',
+          summary: `Imported GL_Tracker rows from PRF Schedule`,
+        },
+      }
+    );
+    glRowsAppended = glRes.appended || 0;
+    glRowsSkipped = glRes.skippedDuplicates || 0;
+  }
+
+  return {
+    onlinePaymentsUpdated,
+    replenishmentsUpdated,
+    glRowsAppended,
+    glRowsSkipped,
+  };
+}

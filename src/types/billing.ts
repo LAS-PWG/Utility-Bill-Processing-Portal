@@ -136,6 +136,12 @@ export const DEFAULT_ONLINE_PAYMENT_HEADERS = [
   'Status',
   'Date Added',
   'Added By',
+  'Payment Date',
+  'Transaction Fee',
+  'Transfer Fee',
+  'Channel / Source Fund',
+  'Payment Ref / OR',
+  'Paid By',
 ] as const;
 
 export type DuplicateSourceTab = 'RFP_Request' | 'Migrated_Bills_2026' | 'SOA';
@@ -299,6 +305,12 @@ export interface OnlinePaymentRecord {
   link: string;
   dateAdded: string;
   addedBy: string;
+  paymentDate?: string;
+  transactionFee?: string;
+  transferFee?: string;
+  channelSourceFund?: string;
+  paymentRef?: string;
+  paidBy?: string;
   cells: Record<string, string>;
 }
 
@@ -1194,9 +1206,78 @@ export interface PrfInboundBridgeSnapshot {
     paidOnlineCount: number;
     liquidationTotal: number;
     replenishedCount: number;
+    glTrackerCount?: number;
   };
   paidRows: PrfInboundPaidRow[];
   liquidationRows: PrfInboundLiquidationRow[];
+  glTrackerRows?: GlTrackerRecord[];
+}
+
+/* ==================== ONLINE PAYMENT DESK & GL_TRACKER (v1.22.0) ==================== */
+
+export type OnlineDeskRoleScope = 'online_payer' | 'liquidation_gl' | 'all';
+
+export interface OnlineDeskAccessRecord {
+  rowIndex: number;
+  accessId: string;
+  picName: string;
+  roleScope: OnlineDeskRoleScope;
+  token: string;
+  status: 'active' | 'revoked';
+  createdAt: string;
+  createdBy: string;
+  lastUsedAt: string;
+  notes: string;
+}
+
+export interface GlTrackerRecord {
+  rowIndex?: number;
+  dateChecked: string;
+  rfpKey: string; // Developer-RFPNo
+  glDate: string;
+  glStatus: string;
+  encodedBy: string;
+}
+
+export const GL_STATUS_PRESETS = [
+  'RECEIVED - ACCTNG',
+  'RECEIVED BY ACCNT STAFF',
+  'PROCESSING SCHEDULE',
+  'CASH SECTION',
+  'FOR BANK CREDIT',
+  'CREDITED / REPLENISHED',
+  'ON HOLD / FOR CLARIFICATION',
+] as const;
+
+export interface OnlineDeskPicProfile {
+  accessId: string;
+  picName: string;
+  roleScope: OnlineDeskRoleScope;
+}
+
+export interface OnlineDeskWorkspaceData {
+  loadedAt: string;
+  pic: OnlineDeskPicProfile;
+  onlinePaymentRows: OnlinePaymentRecord[];
+  onlineRfpGroups: RfpBatchGroup[];
+  onlineReplenishmentRows: OnlineReplenishmentRecord[];
+  glTrackerRows: GlTrackerRecord[];
+  soaById: Record<string, {
+    soaId: string;
+    accountNo: string;
+    payee: string;
+    site: string;
+    developer: string;
+    year: string;
+    month: string;
+    dueDate: string;
+    totalDue: string;
+    link: string;
+    consumption: string;
+    dateFrom: string;
+    dateTo: string;
+  }>;
+  activeRfpSoaIds: Set<string>;
 }
 
 export interface TwoLevelRfpCheckLine {

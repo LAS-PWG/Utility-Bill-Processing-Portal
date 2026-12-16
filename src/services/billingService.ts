@@ -2033,6 +2033,12 @@ function buildBillingSnapshotFromTabs(
         'Date',
       ]);
       const addedBy = getCellByAliases(row, hIdx, ['Added By', 'Encoded By', 'Prepared By', 'User']);
+      const paymentDateRaw = getCellByAliases(row, hIdx, ['Payment Date', 'Paid Date', 'Date Paid']);
+      const transactionFee = getCellByAliases(row, hIdx, ['Transaction Fee', 'Tx Fee', 'Convenience Fee']);
+      const transferFee = getCellByAliases(row, hIdx, ['Transfer Fee', 'Transfer Fees', 'Bank Fee']);
+      const channelSourceFund = getCellByAliases(row, hIdx, ['Channel / Source Fund', 'Channel', 'Source Fund']);
+      const paymentRef = getCellByAliases(row, hIdx, ['Payment Ref / OR', 'Payment Ref', 'OR No', 'Reference No']);
+      const paidBy = getCellByAliases(row, hIdx, ['Paid By', 'Payer']);
 
       if (!soaId && !accountNo && !payee && !totalDue) continue;
 
@@ -2053,6 +2059,12 @@ function buildBillingSnapshotFromTabs(
         link,
         dateAdded,
         addedBy,
+        paymentDate: parseSheetDateToIso(paymentDateRaw) || paymentDateRaw,
+        transactionFee,
+        transferFee,
+        channelSourceFund,
+        paymentRef,
+        paidBy,
         cells,
       };
       onlinePaymentRows.push(opRec);
