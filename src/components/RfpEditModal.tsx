@@ -17,7 +17,6 @@ import {
 import { ConfirmDialogState, PortalUser } from '../types/portal';
 import {
   addSoasToExistingRfp,
-  autoSyncPrfOutboundFeedSilent,
   isMovedToChequeStatus,
   isPaidOnlineStatus,
   normalizeAccountKey,
@@ -261,12 +260,6 @@ export function RfpEditModal({
             snapshot,
             currentUser.username
           );
-          if (group.isOnlineLiquidation) {
-            void autoSyncPrfOutboundFeedSilent(dbConfig, patched, {
-              username: currentUser.username,
-              role: currentUser.accessLevel,
-            });
-          }
           await onMutated(`Updated RFP ${group.rfpNo} details successfully.`, patched);
           onClose();
         } catch (err) {
@@ -300,12 +293,6 @@ export function RfpEditModal({
             snapshot,
             currentUser.username
           );
-          if (group.isOnlineLiquidation) {
-            void autoSyncPrfOutboundFeedSilent(dbConfig, null, {
-              username: currentUser.username,
-              role: currentUser.accessLevel,
-            });
-          }
           await onMutated(`Added ${picked.length} SOA(s) to RFP ${group.rfpNo}.`);
           onClose();
         } catch (err) {
@@ -346,12 +333,6 @@ export function RfpEditModal({
             snapshot,
             currentUser.username
           );
-          if (group.isOnlineLiquidation) {
-            void autoSyncPrfOutboundFeedSilent(dbConfig, null, {
-              username: currentUser.username,
-              role: currentUser.accessLevel,
-            });
-          }
           await onMutated(
             `Removed ${row.accountNo} (${row.month} ${row.year}) from RFP ${group.rfpNo} — archived as ${group.rfpNo}-REMOVED.`
           );

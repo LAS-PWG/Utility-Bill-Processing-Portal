@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.20.0",
-  "syncedFrom": "Antigravity",
+  "version": "1.20.1",
+  "syncedFrom": "AI Studio",
   "lastUpdated": "2026-12-15",
-  "status": "phase_3t_read_write_speed_overhaul_core6_and_2phase_load_v1_20_0",
+  "status": "phase_3u_outbound_include_cheques_as_regular_v1_20_1",
   "branding": {
     "favicon": "public/favicon.svg",
     "pwaIcons": [

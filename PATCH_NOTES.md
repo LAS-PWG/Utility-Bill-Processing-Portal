@@ -41,6 +41,18 @@ These non-primary-flow migration and cutover tools are intentionally kept for no
 
 ---
 
+## v1.20.1 — 2026-12-15
+
+### Updated — Re-Include Cheques in `PRF_Outbound_Feed` Mapped as `Pay Type = "Regular"`
+- **Outbound Payload Builder (`src/services/billingService.ts` — `buildPrfOutboundFeedPayload`):**
+  - Removed the Cheque/Check exclusion filter so all Regular/Cheque `RFP_Request` rows are synced back into `PRF_Outbound_Feed` alongside Online/PRF rows.
+  - Mapped Cheque / Check / Regular RFPs to **`Pay Type = "Regular"`** (never `"Cheque"`, matching `PRF Schedule!IR_RFPReq` conventions) and left `Expected PRF Replenish` blank for `Regular` rows while keeping `+4 business days` for `PRF` rows.
+- **Edit RFP Outbound Auto-Sync (`src/components/RfpEditModal.tsx`, `src/components/RfpDisbursementWorkbench.tsx`):**
+  - Ensured Edit RFP Details, Add SOA, and Remove SOA mutations automatically trigger `PRF_Outbound_Feed` sync with the live snapshot for **both Regular and Online Liquidation RFPs** (previously skipped Regular RFPs and passed `null` on Add/Remove).
+- **Architecture Docs (`SYSTEM_ARCHITECTURE_AND_DATA_FLOW.md`):** Updated outbound feed flow diagrams and notes to reflect `PRF` + `Regular` syncing.
+
+---
+
 ## v1.20.0 — 2026-12-15
 
 ### Improved — Full Read & Write Speed Optimization (`R1`, `R2`, `W1`, `W2`, `W3` — `Code.gs v2.12.2`) & System Architecture Documentation

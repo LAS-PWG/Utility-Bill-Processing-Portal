@@ -56,7 +56,7 @@ flowchart TD
   L_CHQ["Cheque Lane\nCreate RFP (From SOA)\nSame Developer + Same Payee Lock"]
   L_ONL["Online Pay Lane\nOnline_Payment Sheet\nNon-Destructive Overrides · Multi-Month Support"]
 
-  OUT["PRF_Outbound_Feed\nStable-Row Upsert (Non-Cheque Only)\nClickable View Links · +4 Biz Day Replenish Date"]
+  OUT["PRF_Outbound_Feed\nStable-Row Upsert (PRF + Regular)\nClickable View Links · +4 Biz Day Replenish Date (PRF)"]
   EXT["External PRF Schedule\n(Teammates pay online & tag replenishment)"]
 
   RFP["RFP_Request Sheet\nActive RFPs + Auto-Created Fee SOAs\nApp-Wide Official RFP # Lock · Multi-Page PDF Print\nEdit Details / Add SOA / Remove SOA (-REMOVED History)"]
@@ -78,7 +78,7 @@ flowchart TD
   EXT -.->|"Read-Only Inbound Sync"| L_ONL
   L_CHQ --> RFP
   L_ONL -->|"Paid Online -> Liquidation RFP"| RFP
-  RFP -->|"Auto-Sync Non-Cheque"| OUT
+  RFP -->|"Auto-Sync (PRF & Regular)"| OUT
   RFP -->|"Cheque RFP"| CV_CHQ --> OR
   RFP -->|"Online Liquidation RFP"| CV_ONL
   RFP -->|"Independent of CV"| REP
@@ -105,9 +105,9 @@ flowchart TD
 - **Inputs:** Un-RFP'd payable SOAs (default filtered to `Online` via `LUT_Dropdown H:I`), live `Online_Payment` rows, and optional read-only inbound sync from external `PRF Schedule` (`opsReadPrfInboundBridge`).
 - **Non-Destructive Overrides:** Editing `Total Due`, `Due Date`, `Amount Before Due`, `Pay Type`, `Target Month/Year`, or `Status` writes **only** to `Online_Payment` — the original `SOA` row is never altered, and modified rows display an **Overridden** badge.
 - **Outbound Sync (`PRF_Outbound_Feed`):**
-  - Strictly **non-Cheque rows only** (Cheque / Check rows excluded).
+  - Includes **both Online/PRF rows (`Pay Type = "PRF"`) and Cheque/Regular RFP rows (`Pay Type = "Regular"`, never `"Cheque"`)** to match `PRF Schedule!IR_RFPReq` conventions.
   - **Stable-Row In-Place Upsert (`Code.gs v2.12.0`):** Keyed by `(Helper + RFP No)` / `(Helper with blank RFP No)` — updates existing rows at their exact row index only when changed, appends new rows strictly at the bottom, and marks retired rows `REMOVED` / `Cancel` in place so external `IMPORTRANGE` formulas never shift or break.
-  - Writes clickable `=HYPERLINK(url, "View")` in Col J and computes **`Expected PRF Replenish`** = **RFP Date + 4 business days** (skipping weekends).
+  - Writes clickable `=HYPERLINK(url, "View")` in Col J and computes **`Expected PRF Replenish`** = **RFP Date + 4 business days** (skipping weekends) for `PRF` rows (blank for `Regular` rows).
 
 ### Stage 3 — RFP Creation, Printing, Editing, CV Release, OR & Replenishment
 - **Create RFP (`RfpDisbursementWorkbench`):**

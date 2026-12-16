@@ -490,15 +490,17 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   const [cancelReasonInput, setCancelReasonInput] = useState('');
 
   const syncWorkspace = useCallback(
-    async (forceRefresh = false) => {
+    async (forceRefresh = false): Promise<BillingWorkspaceSnapshot | null> => {
       setLoading(true);
       setError(null);
       try {
         const fresh = await fetchBillingWorkspaceSnapshot(dbConfig, undefined, { forceRefresh });
         setSnapshot(fresh);
         onSnapshotUpdated?.(fresh);
+        return fresh;
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Unable to load operational billing data.');
+        return null;
       } finally {
         setLoading(false);
       }
@@ -4191,7 +4193,9 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           dbConfig={dbConfig}
           snapshot={snapshot}
           canTag={canTagReplenishment}
-          onRefreshSnapshot={() => syncWorkspace(true)}
+          onRefreshSnapshot={async () => {
+            await syncWorkspace(true);
+          }}
         />
       )}
 
@@ -5770,8 +5774,18 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
             if (patchedSnapshot) {
               setSnapshot(patchedSnapshot);
               onSnapshotUpdated?.(patchedSnapshot);
+              void autoSyncPrfOutboundFeedSilent(dbConfig, patchedSnapshot, {
+                username: currentUser.username,
+                role: currentUser.accessLevel,
+              });
             } else {
-              await syncWorkspace(true);
+              const fresh = await syncWorkspace(true);
+              if (fresh) {
+                void autoSyncPrfOutboundFeedSilent(dbConfig, fresh, {
+                  username: currentUser.username,
+                  role: currentUser.accessLevel,
+                });
+              }
             }
           }}
           onClose={() => setEditingRfpGroup(null)}

@@ -7300,18 +7300,14 @@ export function buildPrfOutboundFeedPayload(
     });
   }
 
-  // 2. Include all non-Cheque RFP_Request rows (only exclude Cheque / Check pay types) not already emitted from Online_Payment.
+  // 2. Include ALL RFP_Request rows (both Online/PRF and Regular/Cheque) not already emitted from Online_Payment.
+  //    Cheque / Check / Regular RFPs are emitted with Pay Type = 'Regular' (matching PRF Schedule!IR_RFPReq convention, never 'Cheque'),
+  //    while Online / E-Banking / PRF RFPs are emitted with Pay Type = 'PRF'.
   //    Sort active RFPs ahead of cancelled RFPs and dedupe by (Helper + RFP No) so a cancelled RFP never shadows its active replacement.
-  const orderedRfps = [...(snapshot.rfpAll || [])]
-    .filter((r) => {
-      const pt = (r.payType || '').trim().toLowerCase();
-      if (pt.includes('cheque') || pt.includes('check')) return false;
-      return true;
-    })
-    .sort((a, b) => {
-      if (a.isCancelled !== b.isCancelled) return a.isCancelled ? 1 : -1;
-      return a.rowIndex - b.rowIndex;
-    });
+  const orderedRfps = [...(snapshot.rfpAll || [])].sort((a, b) => {
+    if (a.isCancelled !== b.isCancelled) return a.isCancelled ? 1 : -1;
+    return a.rowIndex - b.rowIndex;
+  });
 
   for (const rfp of orderedRfps) {
     const soa = rfp.requestId ? soaById.get(rfp.requestId.trim().toLowerCase()) : undefined;
@@ -7348,6 +7344,17 @@ export function buildPrfOutboundFeedPayload(
     const lookup = lookupByNormAcc.get(normalizeAccountKey(accNo));
     const dev = (rfp.developer || soa?.developer || lookup?.developer || '').trim().toUpperCase();
     const cvHelper = rfpNoClean && dev ? buildPrfRfpKey(dev, rfpNoClean) : '';
+    const ptLow = (rfp.payType || '').trim().toLowerCase();
+    const isRegularOutbound =
+      ptLow.includes('cheque') ||
+      ptLow.includes('check') ||
+      ptLow === 'regular' ||
+      (!rfp.isOnlineLiquidation &&
+        !ptLow.includes('prf') &&
+        !ptLow.includes('online') &&
+        !ptLow.includes('bank') &&
+        !ptLow.includes('gcash'));
+    const outboundPayType = isRegularOutbound ? 'Regular' : 'PRF';
 
     out.push({
       'Account Number': accNo,
@@ -7365,7 +7372,7 @@ export function buildPrfOutboundFeedPayload(
       'Date To': formatIsoDateForSheet(rfp.dateTo || soa?.to || ''),
       'Due Date': formatIsoDateForSheet(rfp.dueDate || soa?.dueDate || ''),
       Consumption: rfp.consumption || soa?.consumption || '',
-      'Pay Type': 'PRF',
+      'Pay Type': outboundPayType,
       'RFP No': rfpNoClean,
       'RFP Date': formatIsoDateForSheet(rfp.rfpDate || ''),
       'RFP Amount': rfp.rfpAmount || soa?.totalDue || '',
@@ -7374,9 +7381,10 @@ export function buildPrfOutboundFeedPayload(
       'CV Helper': cvHelper,
       'CV Date': formatIsoDateForSheet(rfp.cvDate || ''),
       'Payment Date': formatIsoDateForSheet(rfp.paymentDate || ''),
-      'Expected PRF Replenish': rfp.rfpDate
-        ? formatIsoDateForSheet(addBusinessDaysIso(rfp.rfpDate, 4))
-        : '',
+      'Expected PRF Replenish':
+        !isRegularOutbound && rfp.rfpDate
+          ? formatIsoDateForSheet(addBusinessDaysIso(rfp.rfpDate, 4))
+          : '',
       Duplicate_Checker: '',
     });
   }
