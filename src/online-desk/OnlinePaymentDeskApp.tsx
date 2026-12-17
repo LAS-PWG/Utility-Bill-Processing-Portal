@@ -211,10 +211,10 @@ export function OnlinePaymentDeskApp() {
   // Split SOA Details + Attachment Viewer Modal
   const [inspectRow, setInspectRow] = useState<OnlinePaymentRecord | null>(null);
 
-  // Tab 3: Liquidation & GL_Tracker (incl. multi-select batch tag)
+  // Tab 3: Liquidation & GL_Tracker (incl. multi-select batch tag & multi-expand)
   const [liqStatusFilter, setLiqStatusFilter] = useState<'pending' | 'replenished' | 'all'>('pending');
   const [selectedRfpKeys, setSelectedRfpKeys] = useState<Set<string>>(new Set());
-  const [expandedRfpKey, setExpandedRfpKey] = useState<string | null>(null);
+  const [expandedRfpKeys, setExpandedRfpKeys] = useState<Set<string>>(new Set());
   const [glModalGroup, setGlModalGroup] = useState<RfpBatchGroup | null>(null);
   const [glDateChecked, setGlDateChecked] = useState<string>(getTodayIsoDate());
   const [glMilestoneDate, setGlMilestoneDate] = useState<string>(getTodayIsoDate());
@@ -641,6 +641,45 @@ export function OnlinePaymentDeskApp() {
     });
   }, [data, replenishmentByKey, glTimelineByKey, rfpSourceFundMap, liqStatusFilter, devFilter, sourceFundFilter, search]);
 
+  const toPayTotals = useMemo(() => {
+    let visibleTotal = 0;
+    let selectedTotal = 0;
+    let selectedCount = 0;
+    for (const r of toPayRows) {
+      const amt = parseMoneyNumber(r.totalDue) ?? 0;
+      visibleTotal += amt;
+      if (selectedRowIndices.has(r.rowIndex)) {
+        selectedTotal += amt;
+        selectedCount += 1;
+      }
+    }
+    return { visibleTotal, selectedTotal, selectedCount };
+  }, [toPayRows, selectedRowIndices]);
+
+  const forRfpTotals = useMemo(() => {
+    let principal = 0;
+    let fees = 0;
+    for (const r of forRfpRows) {
+      principal += getEffectivePaidPrincipal(r);
+      fees += (parseMoneyNumber(r.transactionFee) ?? 0) + (parseMoneyNumber(r.transferFee) ?? 0);
+    }
+    return { principal, fees, grandTotal: principal + fees };
+  }, [forRfpRows]);
+
+  const tab3SelectionTotals = useMemo(() => {
+    let filteredTotal = 0;
+    let selectedTotal = 0;
+    let selectedCount = 0;
+    for (const g of filteredRfpGroups) {
+      filteredTotal += g.totalAmount;
+      if (selectedRfpKeys.has(g.groupKey)) {
+        selectedTotal += g.totalAmount;
+        selectedCount += 1;
+      }
+    }
+    return { filteredTotal, selectedTotal, selectedCount };
+  }, [filteredRfpGroups, selectedRfpKeys]);
+
   const selectablePendingRfpGroups = useMemo(
     () =>
       filteredRfpGroups.filter((g) => {
@@ -953,26 +992,30 @@ export function OnlinePaymentDeskApp() {
     exportRowsToCsv(`For_RFP_Online_Paid_${todayIso}.csv`, headers, rows);
   };
 
-  const handleCollapseToggleAll = (groups: FlexibleGroup<OnlinePaymentRecord>[]) => {
+  const handleCollapseAllGroups = (groups: FlexibleGroup<OnlinePaymentRecord>[]) => {
     const allKeys: string[] = [];
     groups.forEach((g) => {
       allKeys.push(g.key);
       g.subGroups?.forEach((s) => allKeys.push(s.key));
     });
-    const anyExpanded = allKeys.some((k) => !collapsedGroups.has(k));
-    if (anyExpanded) {
-      setCollapsedGroups((prev) => {
-        const next = new Set(prev);
-        allKeys.forEach((k) => next.add(k));
-        return next;
-      });
-    } else {
-      setCollapsedGroups((prev) => {
-        const next = new Set(prev);
-        allKeys.forEach((k) => next.delete(k));
-        return next;
-      });
-    }
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      allKeys.forEach((k) => next.add(k));
+      return next;
+    });
+  };
+
+  const handleExpandAllGroups = (groups: FlexibleGroup<OnlinePaymentRecord>[]) => {
+    const allKeys: string[] = [];
+    groups.forEach((g) => {
+      allKeys.push(g.key);
+      g.subGroups?.forEach((s) => allKeys.push(s.key));
+    });
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      allKeys.forEach((k) => next.delete(k));
+      return next;
+    });
   };
 
   const renderToPayRow = (r: OnlinePaymentRecord) => {
@@ -1372,13 +1415,22 @@ export function OnlinePaymentDeskApp() {
                   </label>
                 </div>
                 {(toPayGroupDue || toPayGroupPayee) && toPayGroups.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => handleCollapseToggleAll(toPayGroups)}
-                    className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
-                  >
-                    Collapse / Expand All
-                  </button>
+                  <div className="inline-flex rounded-md border border-slate-200 bg-white text-xs dark:border-slate-700 dark:bg-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => handleCollapseAllGroups(toPayGroups)}
+                      className="rounded-l-md px-2.5 py-1.5 font-medium text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-700"
+                    >
+                      Collapse All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleExpandAllGroups(toPayGroups)}
+                      className="rounded-r-md border-l border-slate-200 px-2.5 py-1.5 font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-700"
+                    >
+                      Expand All
+                    </button>
+                  </div>
                 )}
                 {selectedRowIndices.size > 0 && (
                   <button
@@ -1389,7 +1441,7 @@ export function OnlinePaymentDeskApp() {
                     className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
                   >
                     <CheckCircle2 className="h-3.5 w-3.5" />
-                    Mark Selected Paid ({selectedRowIndices.size})
+                    Mark Selected Paid ({toPayTotals.selectedCount} · {formatPesoDisplay(toPayTotals.selectedTotal)})
                   </button>
                 )}
               </>
@@ -1417,13 +1469,22 @@ export function OnlinePaymentDeskApp() {
                   </label>
                 </div>
                 {(forRfpGroupPaid || forRfpGroupPayee) && forRfpGroups.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => handleCollapseToggleAll(forRfpGroups)}
-                    className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
-                  >
-                    Collapse / Expand All
-                  </button>
+                  <div className="inline-flex rounded-md border border-slate-200 bg-white text-xs dark:border-slate-700 dark:bg-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => handleCollapseAllGroups(forRfpGroups)}
+                      className="rounded-l-md px-2.5 py-1.5 font-medium text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-700"
+                    >
+                      Collapse All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleExpandAllGroups(forRfpGroups)}
+                      className="rounded-r-md border-l border-slate-200 px-2.5 py-1.5 font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-700"
+                    >
+                      Expand All
+                    </button>
+                  </div>
                 )}
                 <button
                   type="button"
@@ -1439,6 +1500,26 @@ export function OnlinePaymentDeskApp() {
 
             {activeTab === 'liquidation_gl' && (
               <>
+                {filteredRfpGroups.length > 0 && (
+                  <div className="inline-flex rounded-md border border-slate-200 bg-white text-xs dark:border-slate-700 dark:bg-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => setExpandedRfpKeys(new Set())}
+                      className="rounded-l-md px-2.5 py-1.5 font-medium text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-700"
+                    >
+                      Collapse All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedRfpKeys(new Set(filteredRfpGroups.map((g) => g.groupKey)))
+                      }
+                      className="rounded-r-md border-l border-slate-200 px-2.5 py-1.5 font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-700"
+                    >
+                      Expand All
+                    </button>
+                  </div>
+                )}
                 {selectedRfpKeys.size > 0 && (
                   <button
                     type="button"
@@ -1455,7 +1536,8 @@ export function OnlinePaymentDeskApp() {
                     className="inline-flex items-center gap-1.5 rounded-md bg-teal-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-700"
                   >
                     <CheckCircle2 className="h-3.5 w-3.5" />
-                    Tag Selected Replenished ({selectedRfpKeys.size})
+                    Tag Selected Replenished ({tab3SelectionTotals.selectedCount} ·{' '}
+                    {formatPesoDisplay(tab3SelectionTotals.selectedTotal)})
                   </button>
                 )}
                 <div className="inline-flex rounded-md border border-slate-200 bg-slate-50 p-0.5 text-[11px] dark:border-slate-700 dark:bg-slate-800">
@@ -1481,7 +1563,22 @@ export function OnlinePaymentDeskApp() {
 
         {/* ==================== TAB 1: TO PAY ONLINE ==================== */}
         {activeTab === 'to_pay' && canTab1 && (
-          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900">
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-4 py-2.5 text-xs text-indigo-950 dark:border-indigo-800/60 dark:bg-indigo-950/30 dark:text-indigo-200">
+              <div className="font-mono font-bold">
+                Total To Pay: {formatPesoDisplay(toPayTotals.visibleTotal)}{' '}
+                <span className="font-sans font-normal opacity-80">
+                  ({toPayRows.length} bill{toPayRows.length === 1 ? '' : 's'})
+                </span>
+              </div>
+              <div className="font-mono font-bold text-emerald-800 dark:text-emerald-300">
+                Selected: {formatPesoDisplay(toPayTotals.selectedTotal)}{' '}
+                <span className="font-sans font-normal opacity-80">
+                  ({toPayTotals.selectedCount} bill{toPayTotals.selectedCount === 1 ? '' : 's'})
+                </span>
+              </div>
+            </div>
+            <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900">
             <table className="min-w-full divide-y divide-slate-200 text-xs dark:divide-slate-800">
               <thead className="bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:bg-slate-800/60 dark:text-slate-400">
                 <tr>
@@ -1636,6 +1733,7 @@ export function OnlinePaymentDeskApp() {
               </tbody>
             </table>
           </div>
+          </div>
         )}
 
         {/* ==================== TAB 2: FOR RFP ==================== */}
@@ -1647,8 +1745,14 @@ export function OnlinePaymentDeskApp() {
                 <strong>Paid Online</strong> that have <strong>no active RFP yet</strong> in{' '}
                 <code>RFP_Request</code>.
               </div>
-              <div className="font-mono font-bold">
-                Total For RFP: {formatPesoDisplay(tab3Metrics.paidNoRfpTotal)} ({forRfpRows.length} bills)
+              <div className="flex flex-wrap items-center gap-3 font-mono font-bold">
+                <span className="font-normal opacity-85">
+                  Principal: {formatPesoDisplay(forRfpTotals.principal)} + Fees:{' '}
+                  {formatPesoDisplay(forRfpTotals.fees)}
+                </span>
+                <span>
+                  Total For RFP: {formatPesoDisplay(forRfpTotals.grandTotal)} ({forRfpRows.length} bills)
+                </span>
               </div>
             </div>
 
@@ -1809,6 +1913,22 @@ export function OnlinePaymentDeskApp() {
               </div>
             </div>
 
+            {/* Filtered & Selected Totals Strip */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-teal-200 bg-teal-50/60 px-4 py-2.5 text-xs text-teal-950 dark:border-teal-800/60 dark:bg-teal-950/30 dark:text-teal-200">
+              <div className="font-mono font-bold">
+                Filtered RFPs Total: {formatPesoDisplay(tab3SelectionTotals.filteredTotal)}{' '}
+                <span className="font-sans font-normal opacity-80">
+                  ({filteredRfpGroups.length} RFP{filteredRfpGroups.length === 1 ? '' : 's'})
+                </span>
+              </div>
+              <div className="font-mono font-bold text-teal-800 dark:text-teal-300">
+                Selected: {formatPesoDisplay(tab3SelectionTotals.selectedTotal)}{' '}
+                <span className="font-sans font-normal opacity-80">
+                  ({tab3SelectionTotals.selectedCount} RFP{tab3SelectionTotals.selectedCount === 1 ? '' : 's'})
+                </span>
+              </div>
+            </div>
+
             {/* Online RFPs & GL_Tracker Table */}
             <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900">
               <table className="min-w-full divide-y divide-slate-200 text-xs dark:divide-slate-800">
@@ -1864,7 +1984,7 @@ export function OnlinePaymentDeskApp() {
                       const daysSinceCheck = latestGl
                         ? daysBetweenIso(latestGl.dateChecked || latestGl.glDate, todayIso)
                         : null;
-                      const isExpanded = expandedRfpKey === g.groupKey;
+                      const isExpanded = expandedRfpKeys.has(g.groupKey);
                       const resolvedSf = rfpSourceFundMap[g.groupKey.toLowerCase()] || '';
 
                       return (
@@ -1890,7 +2010,12 @@ export function OnlinePaymentDeskApp() {
                               <button
                                 type="button"
                                 onClick={() =>
-                                  setExpandedRfpKey(isExpanded ? null : g.groupKey)
+                                  setExpandedRfpKeys((prev) => {
+                                    const next = new Set(prev);
+                                    if (next.has(g.groupKey)) next.delete(g.groupKey);
+                                    else next.add(g.groupKey);
+                                    return next;
+                                  })
                                 }
                                 className="rounded p-1 text-slate-400 hover:text-slate-700"
                               >
