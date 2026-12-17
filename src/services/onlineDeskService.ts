@@ -24,6 +24,8 @@ import {
   parseSheetDateToIso,
 } from './billingService';
 
+export type OnlineDeskTab = 'to_pay' | 'for_rfp' | 'liquidation_gl';
+
 const REQUEST_TIMEOUT_MS = 45000;
 
 async function postBridgeJson<T>(
@@ -200,19 +202,33 @@ function formatIsoToSheetDate(isoOrRaw: string): string {
   return `${Number(m[2])}/${Number(m[3])}/${m[1]}`;
 }
 
-export async function fetchOnlineDeskWorkspace(
-  appsScriptUrl: string,
-  token: string
-): Promise<OnlineDeskWorkspaceData> {
-  const raw = await postBridgeJson<{
-    loadedAt: string;
-    pic: { accessId: string; picName: string; roleScope: OnlineDeskRoleScope };
-    tables: Record<string, RawSheetTable>;
-    glTrackerRows: GlTrackerRecord[];
-  }>(appsScriptUrl, {
-    action: 'deskReadWorkspace',
-    token,
-  });
+function parseGlTrackerTable(table?: RawSheetTable): GlTrackerRecord[] {
+  if (!table || !Array.isArray(table.rows)) return [];
+  const h = makeHeaderIndex(table.headers || []);
+  const out: GlTrackerRecord[] = [];
+  for (const r of table.rows) {
+    const rfpKey = getVal(r, h, ['RFP Key', 'RfpKey', 'RFPHelper']);
+    const glStatus = getVal(r, h, ['GL Status', 'Status', 'GL Accounting Status']);
+    if (!rfpKey && !glStatus) continue;
+    out.push({
+      rowIndex: r.rowIndex,
+      dateChecked: getVal(r, h, ['Date Checked', 'Checked Date']),
+      rfpKey,
+      glDate: getVal(r, h, ['GL Date', 'Milestone Date']),
+      glStatus,
+      encodedBy: getVal(r, h, ['Encoded By', 'Logged By', 'User']),
+    });
+  }
+  return out;
+}
+
+function buildOnlineDeskWorkspaceFromTables(params: {
+  loadedAt: string;
+  pic: { accessId: string; picName: string; roleScope: OnlineDeskRoleScope };
+  tables: Record<string, RawSheetTable>;
+  glTrackerRows: GlTrackerRecord[];
+}): OnlineDeskWorkspaceData {
+  const raw = params;
 
   // 1. Parse SOA lookup map (for scan links & details)
   const soaById: OnlineDeskWorkspaceData['soaById'] = {};
@@ -442,6 +458,42 @@ export async function fetchOnlineDeskWorkspace(
   };
 }
 
+export async function fetchOnlineDeskWorkspace(
+  appsScriptUrl: string,
+  token: string
+): Promise<OnlineDeskWorkspaceData> {
+  const raw = await postBridgeJson<{
+    loadedAt: string;
+    pic: { accessId: string; picName: string; roleScope: OnlineDeskRoleScope };
+    tables: Record<string, RawSheetTable>;
+    glTrackerRows: GlTrackerRecord[];
+  }>(appsScriptUrl, {
+    action: 'deskReadWorkspace',
+    token,
+  });
+  return buildOnlineDeskWorkspaceFromTables(raw);
+}
+
+export async function fetchPortalOnlineDeskWorkspace(
+  appsScriptUrl: string,
+  pic: { accessId: string; picName: string; roleScope: OnlineDeskRoleScope }
+): Promise<OnlineDeskWorkspaceData> {
+  const tables = await postBridgeJson<Record<string, RawSheetTable>>(appsScriptUrl, {
+    action: 'opsReadMultiple',
+    spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+    sheetNames: ['Online_Payment', 'Online_Replenishment', 'RFP_Request', 'SOA', 'GL_Tracker'],
+    linkSheets: ['Online_Payment', 'SOA'],
+    bypassCache: true,
+  });
+  const glTrackerRows = parseGlTrackerTable(tables?.GL_Tracker);
+  return buildOnlineDeskWorkspaceFromTables({
+    loadedAt: new Date().toISOString(),
+    pic,
+    tables: tables || {},
+    glTrackerRows,
+  });
+}
+
 export async function submitDeskMarkPaidOnline(
   appsScriptUrl: string,
   token: string,
@@ -544,6 +596,193 @@ export async function submitDeskTagReplenished(
     action: 'deskTagReplenished',
     token,
     records,
+  });
+}
+
+/* ==================== MAIN PORTAL EMBEDDED DESK WRITES (ZERO Code.gs CHANGES) ==================== */
+
+export async function submitPortalMarkPaidOnline(
+  appsScriptUrl: string,
+  actor: { picName: string; username: string },
+  items: Parameters<typeof submitDeskMarkPaidOnline>[2],
+  addOnFees?: Parameters<typeof submitDeskMarkPaidOnline>[3]
+): Promise<{ updatedCount: number; createdFeeSoas?: number; picName: string }> {
+  await postBridgeJson(appsScriptUrl, {
+    action: 'opsSyncHeaders',
+    spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+    sheetName: 'Online_Payment',
+    requiredHeaders: [
+      'Payment Date',
+      'Actual Amount Paid',
+      'Transaction Fee',
+      'Transfer Fee',
+      'Source Fund',
+      'Channel / Source Fund',
+      'Payment Ref / OR',
+      'Paid By',
+      'Payment Remarks',
+      'CoveredPeriods',
+    ],
+  });
+
+  const updates = items.map((it) => {
+    const record: Record<string, string> = {
+      Status: (it.status || 'Paid Online').trim() || 'Paid Online',
+      'Payment Date': formatIsoToSheetDate(it.paymentDate),
+      'Actual Amount Paid': it.actualAmountPaid || '',
+      'Transaction Fee': it.transactionFee || '',
+      'Transfer Fee': it.transferFee || '',
+      'Source Fund': it.sourceFund || '',
+      'Channel / Source Fund': it.channelSourceFund || '',
+      'Payment Ref / OR': it.paymentRef || '',
+      'Paid By': actor.picName,
+      'Payment Remarks': it.paymentRemarks || '',
+    };
+    if (it.coveredPeriods) {
+      record.CoveredPeriods = it.coveredPeriods;
+    }
+    return {
+      rowIndex: it.rowIndex,
+      expectedKeyColumn: it.soaId ? 'SOA ID' : '',
+      expectedKeyValue: it.soaId || '',
+      recordKey: it.soaId || it.accountNo || `Row #${it.rowIndex}`,
+      summary: it.summary || `Marked Paid Online via Main Portal Desk (${actor.picName})`,
+      record,
+    };
+  });
+
+  await postBridgeJson(appsScriptUrl, {
+    action: 'opsBatchUpdateRows',
+    spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+    sheetName: 'Online_Payment',
+    updates,
+    auditMeta: {
+      actorUsername: actor.username,
+      moduleSource: 'Online Payment Desk (Main Portal)',
+      actionType: 'UPDATE',
+      summary: `Marked ${updates.length} bill(s) Paid Online by ${actor.picName}`,
+    },
+  });
+
+  let createdFeeSoas = 0;
+  const validFees = (addOnFees || []).filter((f) => f.type && f.accountNo && f.amount > 0);
+  if (validFees.length > 0) {
+    const tsTag = new Date()
+      .toISOString()
+      .replace(/[-:TZ.]/g, '')
+      .slice(0, 14);
+    const feeRecords = validFees.map((fee, idx) => ({
+      'SOA ID': `SOA-FEE-${tsTag}-${idx + 1}`,
+      Type: fee.type,
+      Year: fee.year || '',
+      Month: fee.month || '',
+      'Account No': fee.accountNo,
+      Payee: fee.payee || '',
+      Developer: fee.developer || '',
+      Link: fee.link || '',
+      'Due Date': formatIsoToSheetDate(fee.dueDate),
+      'Current Due': fee.amount,
+      'Total Due': fee.amount,
+    }));
+    await postBridgeJson(appsScriptUrl, {
+      action: 'opsBatchAppendRows',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+      sheetName: 'SOA',
+      records: feeRecords,
+      auditMeta: {
+        actorUsername: actor.username,
+        moduleSource: 'Online Payment Desk (Main Portal)',
+        actionType: 'CREATE',
+        summary: `Auto-created ${feeRecords.length} add-on fee SOA row(s) via Main Portal Desk (${actor.picName})`,
+      },
+    });
+    createdFeeSoas = feeRecords.length;
+  }
+
+  return {
+    updatedCount: updates.length,
+    createdFeeSoas,
+    picName: actor.picName,
+  };
+}
+
+export async function submitPortalLogGlStatus(
+  appsScriptUrl: string,
+  actor: { picName: string; username: string },
+  params: {
+    rfpKey: string;
+    dateChecked: string;
+    glDate: string;
+    glStatus: string;
+  }
+): Promise<{ appended: number; skippedDuplicates: number }> {
+  return postBridgeJson(appsScriptUrl, {
+    action: 'opsAppendGlTrackerRows',
+    spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+    rows: [
+      {
+        dateChecked: formatIsoToSheetDate(params.dateChecked),
+        rfpKey: params.rfpKey,
+        glDate: formatIsoToSheetDate(params.glDate),
+        glStatus: params.glStatus,
+        encodedBy: actor.picName,
+      },
+    ],
+    auditMeta: {
+      actorUsername: actor.username,
+      moduleSource: 'Online Payment Desk (GL Tracker)',
+      actionType: 'CREATE',
+      summary: `Logged GL Status "${params.glStatus}" for ${params.rfpKey} (GL Date: ${formatIsoToSheetDate(params.glDate)})`,
+    },
+  });
+}
+
+export async function submitPortalTagReplenished(
+  appsScriptUrl: string,
+  actor: { picName: string; username: string },
+  params: {
+    groups: RfpBatchGroup[];
+    dateReplenished: string;
+    remarks: string;
+    sourceFundByGroupKey?: Record<string, string>;
+  }
+): Promise<unknown> {
+  const { groups, dateReplenished, remarks, sourceFundByGroupKey } = params;
+  const items = groups.map((group) => {
+    const coveredLines = group.rows
+      .map((r) => `${normalizeMonthName(r.month)}_${normalizeYearValue(r.year)}_${r.accountNo}`)
+      .join(' | ');
+    return {
+      RfpKey: group.groupKey,
+      Developer: group.developer,
+      'RFP No': group.rfpNo,
+      'RFP Date': formatIsoToSheetDate(group.rfpDate),
+      AccountCount: group.accountCount,
+      CoveredLines: coveredLines,
+      RfpTotalAmount: Number(group.totalAmount.toFixed(2)),
+      OnlinePaidPrincipal: Number(group.totalAmount.toFixed(2)),
+      OnlinePaidFees: 0,
+      VarianceAmount: 0,
+      CheckStatus: 'VERIFIED',
+      ReplenishmentStatus: 'Replenished',
+      DateReplenished: formatIsoToSheetDate(dateReplenished),
+      ExpectedDate: formatIsoToSheetDate(group.expectedEbanking),
+      SyncSource: `Main Portal Desk (${actor.picName})`,
+      Remarks: remarks,
+      SourceFund: sourceFundByGroupKey?.[group.groupKey.toLowerCase()] || '',
+    };
+  });
+  return postBridgeJson(appsScriptUrl, {
+    action: 'opsUpsertOnlineReplenishment',
+    spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+    items,
+    auditMeta: {
+      actorUsername: actor.username,
+      moduleSource: 'Online Payment Desk (Liquidation)',
+      actionType: 'UPDATE',
+      recordKey: items.length === 1 ? items[0].RfpKey : `BATCH_REPL_${items.length}`,
+      summary: `Tagged ${items.length} RFP(s) Replenished by ${actor.picName}`,
+    },
   });
 }
 

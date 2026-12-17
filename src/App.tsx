@@ -68,6 +68,11 @@ const OnlinePaymentWorkbench = lazy(() =>
     default: m.OnlinePaymentWorkbench,
   }))
 );
+const OnlinePaymentDeskApp = lazy(() =>
+  import('./online-desk/OnlinePaymentDeskApp').then((m) => ({
+    default: m.OnlinePaymentDeskApp,
+  }))
+);
 const ReportsView = lazy(() =>
   import('./components/ReportsView').then((m) => ({ default: m.ReportsView }))
 );
@@ -201,6 +206,7 @@ const PERSISTABLE_ROUTES = new Set<PortalRoute>([
   'soa_processing',
   'soa_directory',
   'online_payment',
+  'online_desk',
   'rfp_disbursement',
   'legacy_cutover',
   'reports',
@@ -214,6 +220,7 @@ const ROUTE_AUDIT_LABELS: Record<PortalRoute, string> = {
   soa_processing: 'SOA Processing',
   soa_directory: 'SOA Directory',
   online_payment: 'Online Payment',
+  online_desk: 'Online Payment Desk',
   rfp_disbursement: 'RFP & CV Disbursement',
   legacy_cutover: 'Legacy Cutover (Transitory)',
   reports: 'Reports',
@@ -268,6 +275,9 @@ export default function App() {
   const [activeReportTab, setActiveReportTab] = useState<
     'account_ledger' | 'cv_report' | 'historical_archive'
   >('account_ledger');
+  const [activeDeskTab, setActiveDeskTab] = useState<
+    'to_pay' | 'for_rfp' | 'liquidation_gl'
+  >('to_pay');
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -415,6 +425,21 @@ export default function App() {
       }
       setActiveReportTab(tab);
       setActiveRoute('reports');
+    },
+    [pendingRfpLock]
+  );
+
+  const handleSelectDeskTabGuarded = useCallback(
+    (tab: 'to_pay' | 'for_rfp' | 'liquidation_gl') => {
+      if (pendingRfpLock) {
+        setLockoutModalState({
+          reason: 'navigation',
+          blockedTargetLabel: 'Online Payment Desk',
+        });
+        return;
+      }
+      setActiveDeskTab(tab);
+      setActiveRoute('online_desk');
     },
     [pendingRfpLock]
   );
@@ -726,12 +751,27 @@ export default function App() {
     userHasModule(activeUser, defaultsMap, ModuleKey.AdminUsers) ||
     userHasModule(activeUser, defaultsMap, ModuleKey.AdminRoles);
 
+  // 5b. Integrated Online Payment Desk (derived from existing Online Pay & Replenishment permissions)
+  const canViewDeskToPay = canAccessOnlinePayment;
+  const canViewDeskLiquidation = canViewReplenishment || canTagReplenishment;
+  const canViewDeskForRfp = canViewDeskToPay || canViewDeskLiquidation;
+  const canAccessOnlineDesk = canViewDeskToPay || canViewDeskLiquidation;
+  const deskRoleScope: 'online_payer' | 'liquidation_gl' | 'all' =
+    canViewDeskToPay && canViewDeskLiquidation
+      ? 'all'
+      : canViewDeskToPay
+      ? 'online_payer'
+      : 'liquidation_gl';
+  const deskReadOnly =
+    isViewer || (!canQueueOnlinePay && !canSyncOnlinePrf && !canTagReplenishment);
+
   // Guard module routes strictly by effective module access
   const resolvedRoute: PortalRoute =
     (activeRoute === 'admin' && !canAccessAdmin) ||
     (activeRoute === 'soa_processing' && !canAccessSoa) ||
     (activeRoute === 'soa_directory' && !canAccessSoaDirectory) ||
     (activeRoute === 'online_payment' && !canAccessOnlinePayment) ||
+    (activeRoute === 'online_desk' && !canAccessOnlineDesk) ||
     (activeRoute === 'rfp_disbursement' && !canAccessRfp) ||
     (activeRoute === 'legacy_cutover' && !canAccessLegacyCutover) ||
     (activeRoute === 'reports' && !canAccessReports) ||
@@ -748,6 +788,12 @@ export default function App() {
         canAccessSoa={canAccessSoa}
         canAccessSoaDirectory={canAccessSoaDirectory}
         canAccessOnlinePayment={canAccessOnlinePayment}
+        canAccessOnlineDesk={canAccessOnlineDesk}
+        canViewDeskToPay={canViewDeskToPay}
+        canViewDeskForRfp={canViewDeskForRfp}
+        canViewDeskLiquidation={canViewDeskLiquidation}
+        activeDeskTab={activeDeskTab}
+        onSelectDeskTab={handleSelectDeskTabGuarded}
         canAccessRfp={canAccessRfp}
         canAccessLegacyCutover={canAccessLegacyCutover}
         canAccessReports={canAccessReports}
@@ -809,6 +855,20 @@ export default function App() {
           canSyncPrf={canSyncOnlinePrf}
           initialSearch={routeIntent?.route === 'online_payment' ? routeIntent.search : undefined}
           onRequestConfirm={setConfirmDialog}
+        />
+      )}
+
+      {resolvedRoute === 'online_desk' && canAccessOnlineDesk && (
+        <OnlinePaymentDeskApp
+          portalMode={{
+            currentUserName: activeUser.fullName || activeUser.username,
+            actorUsername: activeUser.username,
+            appsScriptUrl: dbConfig.appsScriptUrl,
+            roleScope: deskRoleScope,
+            activeTabOverride: activeDeskTab,
+            onTabChange: setActiveDeskTab,
+            readOnly: deskReadOnly,
+          }}
         />
       )}
 

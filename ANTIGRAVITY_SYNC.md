@@ -3,8 +3,8 @@
 > **Purpose:** Keep this file synced to GitHub so **Antigravity** can immediately read the current architecture, spreadsheet boundaries, verified operational schemas, authentication rules, completed milestones, and pending handoff tasks from Google AI Studio without re-discovering context.
 
 - **Project Name:** Utility Bills Processing Portal
-- **Current Version:** `v1.22.2` (`Code.gs v2.13.3` — Online Payment Desk `online-desk.html` with collapsible checkbox group-by, `-2d` payment-center cutoff for MWPV/San Fernando/Teresa Water District, Grace Period badges, multi-month arrears consolidation onto most current SOA, auto separate add-on fee SOA creation, unexplained discrepancy notes, Source Fund tracking, and `GL_Tracker` Timeline)
-- **Last Updated (Antigravity):** `2026-12-17`
+- **Current Version:** `v1.22.4` (`Code.gs v2.13.3` unchanged — Main Portal `Online Desk` dropdown tab & embedded mode + Historical GL Entries explorer in Fund Liquidation & GL Tracker, alongside standalone `online-desk.html` PIC workbench)
+- **Last Updated (AI Studio):** `2026-12-17`
 - **Frontend Stack:** React 19 + TypeScript + Vite 8 + Tailwind CSS v4 (Apps Script Bridge · User-List-Only Login)
 - **GitHub Sync & Hosting Status:** Live on GitHub Pages (`https://las-pwg.github.io/Utility-Bill-Processing-Portal/`)
 

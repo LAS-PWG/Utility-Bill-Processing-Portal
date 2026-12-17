@@ -3,10 +3,13 @@ import {
   Archive,
   ArrowRightLeft,
   ChevronDown,
+  Clock,
+  CreditCard,
   FileSpreadsheet,
   History,
   Home,
   KeyRound,
+  Landmark,
   LogOut,
   Menu,
   Moon,
@@ -17,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { ACCESS_LEVEL_BY_KEY } from '../config/modules';
+import { OnlineDeskTab } from '../services/onlineDeskService';
 import { VISUAL_THEMES, VisualThemeId } from '../themes/themeRegistry';
 import { PortalRoute } from '../types/navigation';
 import { PortalUser } from '../types/portal';
@@ -29,6 +33,12 @@ interface TopBarProps {
   canAccessSoa: boolean;
   canAccessSoaDirectory: boolean;
   canAccessOnlinePayment: boolean;
+  canAccessOnlineDesk?: boolean;
+  canViewDeskToPay?: boolean;
+  canViewDeskForRfp?: boolean;
+  canViewDeskLiquidation?: boolean;
+  activeDeskTab?: OnlineDeskTab;
+  onSelectDeskTab?: (tab: OnlineDeskTab) => void;
   canAccessRfp: boolean;
   canAccessLegacyCutover: boolean;
   canAccessReports: boolean;
@@ -75,6 +85,12 @@ export function TopBar({
   canAccessSoa,
   canAccessSoaDirectory,
   canAccessOnlinePayment,
+  canAccessOnlineDesk = false,
+  canViewDeskToPay = false,
+  canViewDeskForRfp = false,
+  canViewDeskLiquidation = false,
+  activeDeskTab = 'to_pay',
+  onSelectDeskTab,
   canAccessRfp,
   canAccessLegacyCutover,
   canAccessReports,
@@ -94,7 +110,7 @@ export function TopBar({
   onNavigate,
   onSignOut,
 }: TopBarProps) {
-  const [openMenu, setOpenMenu] = useState<'reports' | 'tools' | 'appearance' | 'account' | 'mobile' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'desk' | 'reports' | 'tools' | 'appearance' | 'account' | 'mobile' | null>(null);
   const headerRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
@@ -180,6 +196,51 @@ export function TopBar({
     activeRoute === 'reports'
       ? reportItems.find((item) => item.tab === activeReportTab) || reportItems[0] || null
       : null;
+
+  const allDeskItems: Array<{
+    tab: OnlineDeskTab;
+    label: string;
+    description: string;
+    icon: typeof CreditCard;
+    visible: boolean;
+  }> = [
+    {
+      tab: 'to_pay',
+      label: '1. To Pay Online',
+      description: 'Queued bills by due date & payee, mark paid online',
+      icon: CreditCard,
+      visible: canViewDeskToPay,
+    },
+    {
+      tab: 'for_rfp',
+      label: '2. For RFP',
+      description: 'Paid online bills awaiting RFP creation & CSV export',
+      icon: Clock,
+      visible: canViewDeskForRfp,
+    },
+    {
+      tab: 'liquidation_gl',
+      label: '3. Fund Liquidation & GL',
+      description: 'GL milestones, historical GL entries & tag replenished',
+      icon: Landmark,
+      visible: canViewDeskLiquidation,
+    },
+  ];
+  const deskItems = allDeskItems.filter((item) => item.visible);
+
+  const activeDeskItem =
+    activeRoute === 'online_desk'
+      ? deskItems.find((item) => item.tab === activeDeskTab) || deskItems[0] || null
+      : null;
+
+  const handleSelectDeskItem = (tab: OnlineDeskTab) => {
+    setOpenMenu(null);
+    if (onSelectDeskTab) {
+      onSelectDeskTab(tab);
+    } else {
+      onNavigate('online_desk');
+    }
+  };
 
   const handleSelectReportItem = (tab: 'account_ledger' | 'cv_report' | 'historical_archive') => {
     setOpenMenu(null);
@@ -286,6 +347,73 @@ export function TopBar({
               </button>
             );
           })}
+
+          {/* Online Desk Dropdown */}
+          {canAccessOnlineDesk && deskItems.length > 0 && (
+            <div className="relative">
+              <button
+                type="button"
+                aria-haspopup="menu"
+                aria-expanded={openMenu === 'desk'}
+                onClick={() => setOpenMenu((prev) => (prev === 'desk' ? null : 'desk'))}
+                className={`relative inline-flex items-center gap-1 py-4.5 text-sm font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-700 ${
+                  activeDeskItem || openMenu === 'desk'
+                    ? 'text-slate-950'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <span>Online Desk</span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 text-slate-400 transition-transform ${
+                    openMenu === 'desk' ? 'rotate-180' : ''
+                  }`}
+                />
+                {activeDeskItem && (
+                  <span
+                    className="absolute right-0 bottom-0 left-0 h-0.5 bg-blue-700"
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
+
+              {openMenu === 'desk' && (
+                <div
+                  role="menu"
+                  className="absolute left-0 top-full mt-1 w-72 rounded-lg border border-slate-200 bg-white p-1.5 shadow-lg"
+                >
+                  {deskItems.map((item) => {
+                    const Icon = item.icon;
+                    const isActive = activeRoute === 'online_desk' && activeDeskTab === item.tab;
+                    return (
+                      <button
+                        key={item.tab}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => handleSelectDeskItem(item.tab)}
+                        className={`flex w-full items-start gap-2.5 rounded-md px-3 py-2 text-left transition-colors ${
+                          isActive
+                            ? 'bg-blue-50/70 text-blue-700'
+                            : 'text-slate-700 hover:bg-slate-50 hover:text-slate-950'
+                        }`}
+                      >
+                        <Icon
+                          className={`mt-0.5 h-4 w-4 shrink-0 ${
+                            isActive ? 'text-blue-700' : 'text-slate-400'
+                          }`}
+                        />
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold leading-snug">{item.label}</div>
+                          <div className="mt-0.5 text-[11px] text-slate-500">
+                            {item.description}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Reports Dropdown */}
           {canAccessReports && reportItems.length > 0 && (
@@ -716,6 +844,32 @@ export function TopBar({
               </button>
             )}
           </div>
+
+          {canAccessOnlineDesk && deskItems.length > 0 && (
+            <div className="mt-3 space-y-1 border-t border-slate-100 pt-3">
+              <p className="px-2.5 pb-1 text-[11px] font-medium text-slate-500">Online Desk</p>
+              {deskItems.map((item) => {
+                const isActive = activeRoute === 'online_desk' && activeDeskTab === item.tab;
+                return (
+                  <button
+                    key={item.tab}
+                    type="button"
+                    onClick={() => handleSelectDeskItem(item.tab)}
+                    className={`flex w-full items-center justify-between rounded-md px-2.5 py-2 text-left text-sm font-medium ${
+                      isActive
+                        ? 'bg-blue-50/70 text-blue-700'
+                        : 'text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <span>{item.label}</span>
+                    <span className="text-[11px] font-normal text-slate-400">
+                      {item.description.split(',')[0].trim()}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           {canAccessReports && reportItems.length > 0 && (
             <div className="mt-3 space-y-1 border-t border-slate-100 pt-3">

@@ -53,6 +53,33 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
 
 ---
 
+## v1.22.4 — 2026-12-17 *(Frontend Only — `Code.gs v2.13.3` Unchanged)*
+
+### Added — Main Portal `Online Desk` Dropdown Tab & Integrated Desk Mode
+- **TopBar `Online Desk` Dropdown (`src/components/TopBar.tsx` + `src/App.tsx`):** Added an **`Online Desk`** navigation tab with a dropdown selector (desktop TopBar + mobile navigation drawer) modeled after `Reports`, letting authenticated portal users jump directly into:
+  1. **1. To Pay Online**
+  2. **2. For RFP**
+  3. **3. Fund Liquidation & GL** *(includes the `Historical GL Entries` explorer)*
+- **Embedded Main-Portal Mode (`src/online-desk/OnlinePaymentDeskApp.tsx` + `src/services/onlineDeskService.ts`):**
+  - Runs the full Online Payment Desk directly inside the Main Portal (`online_desk` lazy-loaded route) using the logged-in user's identity and existing Online Pay / Replenishment RBAC permissions (including read-only enforcement for Viewer roles) with zero PIC bookmark token required.
+  - Uses existing `Code.gs v2.13.3` `ops*` actions (`opsReadMultiple`, `opsSyncHeaders`, `opsBatchUpdateRows`, `opsBatchAppendRows`, `opsAppendGlTrackerRows`, `opsUpsertOnlineReplenishment`) so **no Apps Script republish is needed**.
+  - Standalone `online-desk.html?k=<token>` links for external PICs remain 100% unchanged and fully operational.
+
+---
+
+## v1.22.3 — 2026-12-17 *(Frontend Only — `Code.gs v2.13.3` Unchanged)*
+
+### Added — Historical GL Entries Explorer in Fund Liquidation & GL Tracker
+- **`Historical GL Entries (N)` Button (`src/online-desk/OnlinePaymentDeskApp.tsx`):** Added directly in the **3. Fund Liquidation & GL Tracker** toolbar with a live count of all `GL_Tracker` rows (including logged updates for pending/replenished RFPs as well as historical/imported `PRF Schedule` entries no longer in active `RFP_Request`).
+- **`HistoricalGlEntriesModal` (`src/online-desk/HistoricalGlEntriesModal.tsx`):**
+  - **KPI Summary Strip:** Matching entries vs. total, unique RFPs tracked, Pending / Replenished / Archived breakdown, and latest GL milestone date.
+  - **Filtering & Search:** Live search across `RFP Key`, `Developer`, `GL Status`, `Logged By`, `Source Fund`, and dates; dropdown filters for **Developer**, **GL Status**, and **RFP Scope** (`All`, `Pending RFPs`, `Replenished RFPs`, `Historical / Unlinked`), plus `MM-DD-YYYY` **GL Date From–To** range filter and 1-click Reset.
+  - **Dual View Modes:** Switch seamlessly between **Chronological** log (newest first, with per-stage elapsed day deltas `+Nd from RFP / prev`, RFP amount, source fund, and replenishment status) and **Grouped by RFP** timeline cards.
+  - **CSV Export:** Exports the currently filtered historical GL entries (`Historical_GL_Entries_YYYY-MM-DD.csv`).
+- **Zero Backend Changes:** Reuses the complete `glTrackerRows` payload already returned by `deskReadWorkspace` in `Code.gs v2.13.3`.
+
+---
+
 ## v1.22.2 — 2026-12-17 (`Code.gs v2.13.3`)
 
 ### Added — Online Payment Desk Multi-Month Consolidation, Auto Fee-SOA Creation, `-2d` Cutoff, Grace Badges & Collapsible Checkbox Group-By

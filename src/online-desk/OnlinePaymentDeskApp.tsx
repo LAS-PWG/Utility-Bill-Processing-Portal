@@ -9,6 +9,7 @@ import {
   Download,
   ExternalLink,
   Eye,
+  History,
   Landmark,
   Lock,
   Moon,
@@ -23,6 +24,7 @@ import {
   EARLY_CUTOFF_PAYEES_2D,
   GL_STATUS_PRESETS,
   GlTrackerRecord,
+  OnlineDeskRoleScope,
   OnlineDeskWorkspaceData,
   OnlinePaymentRecord,
   RfpBatchGroup,
@@ -30,10 +32,15 @@ import {
 } from '../types/billing';
 import { getInitialDatabaseConfig } from '../services/sheetsDatabase';
 import {
+  OnlineDeskTab,
   fetchOnlineDeskWorkspace,
+  fetchPortalOnlineDeskWorkspace,
   submitDeskLogGlStatus,
   submitDeskMarkPaidOnline,
   submitDeskTagReplenished,
+  submitPortalLogGlStatus,
+  submitPortalMarkPaidOnline,
+  submitPortalTagReplenished,
 } from '../services/onlineDeskService';
 import {
   formatPesoDisplay,
@@ -53,8 +60,23 @@ import {
 import { NumericDateInput } from '../components/NumericDateInput';
 import { PortalLogo } from '../components/PortalLogo';
 import { ScannedBillViewer } from '../components/ScannedBillViewer';
+import { HistoricalGlEntriesModal } from './HistoricalGlEntriesModal';
 
-type DeskTab = 'to_pay' | 'for_rfp' | 'liquidation_gl';
+type DeskTab = OnlineDeskTab;
+
+export interface OnlinePaymentDeskPortalMode {
+  currentUserName: string;
+  actorUsername: string;
+  appsScriptUrl: string;
+  roleScope: OnlineDeskRoleScope;
+  activeTabOverride?: DeskTab;
+  onTabChange?: (tab: DeskTab) => void;
+  readOnly?: boolean;
+}
+
+interface OnlinePaymentDeskAppProps {
+  portalMode?: OnlinePaymentDeskPortalMode;
+}
 
 const MONTH_INDEX: Record<string, number> = {
   january: 1,
@@ -161,13 +183,18 @@ interface FlexibleGroup<T> {
   }>;
 }
 
-export function OnlinePaymentDeskApp() {
+export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps = {}) {
+  const isEmbedded = Boolean(portalMode);
+  const isReadOnly = Boolean(portalMode?.readOnly);
+
   const [token] = useState<string>(() => {
+    if (portalMode) return '';
     const params = new URLSearchParams(window.location.search);
     return (params.get('k') || params.get('token') || '').trim();
   });
 
-  const [appsScriptUrl] = useState<string>(() => getInitialDatabaseConfig().appsScriptUrl);
+  const [fallbackAppsScriptUrl] = useState<string>(() => getInitialDatabaseConfig().appsScriptUrl);
+  const appsScriptUrl = portalMode?.appsScriptUrl || fallbackAppsScriptUrl;
   const [darkMode, setDarkMode] = useState<boolean>(() =>
     typeof document !== 'undefined' ? document.documentElement.classList.contains('dark') : false
   );
@@ -177,10 +204,25 @@ export function OnlinePaymentDeskApp() {
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
 
-  const [activeTab, setActiveTab] = useState<DeskTab>('to_pay');
+  const [activeTab, setActiveTab] = useState<DeskTab>(() => portalMode?.activeTabOverride || 'to_pay');
   const [search, setSearch] = useState('');
   const [devFilter, setDevFilter] = useState('ALL');
   const [sourceFundFilter, setSourceFundFilter] = useState('ALL');
+
+  // Keep embedded tab synchronized when selected from Main Portal TopBar dropdown
+  useEffect(() => {
+    if (portalMode?.activeTabOverride) {
+      setActiveTab(portalMode.activeTabOverride);
+    }
+  }, [portalMode?.activeTabOverride]);
+
+  const handleSelectDeskTab = useCallback(
+    (nextTab: DeskTab) => {
+      setActiveTab(nextTab);
+      portalMode?.onTabChange?.(nextTab);
+    },
+    [portalMode]
+  );
 
   // Independent Checkbox Group-By Controls + Collapsible Group State
   const [toPayGroupDue, setToPayGroupDue] = useState(true);
@@ -224,6 +266,7 @@ export function OnlinePaymentDeskApp() {
   const [repModalGroups, setRepModalGroups] = useState<RfpBatchGroup[] | null>(null);
   const [repDateReceived, setRepDateReceived] = useState<string>(getTodayIsoDate());
   const [repRemarks, setRepRemarks] = useState<string>('');
+  const [showGlHistoryModal, setShowGlHistoryModal] = useState<boolean>(false);
 
   const todayIso = getTodayIsoDate();
 
@@ -248,7 +291,7 @@ export function OnlinePaymentDeskApp() {
   };
 
   const loadWorkspace = useCallback(async () => {
-    if (!token) {
+    if (!portalMode && !token) {
       setError(
         'Missing Online Payment Desk access link token (?k=...). Please open the private bookmark link provided by your Administrator.'
       );
@@ -263,7 +306,13 @@ export function OnlinePaymentDeskApp() {
     setLoading(true);
     setError(null);
     try {
-      const ws = await fetchOnlineDeskWorkspace(appsScriptUrl, token);
+      const ws = portalMode
+        ? await fetchPortalOnlineDeskWorkspace(appsScriptUrl, {
+            accessId: `PORTAL-${portalMode.actorUsername}`,
+            picName: portalMode.currentUserName,
+            roleScope: portalMode.roleScope,
+          })
+        : await fetchOnlineDeskWorkspace(appsScriptUrl, token);
       setData(ws);
       setSelectedRowIndices(new Set());
       setSelectedRfpKeys(new Set());
@@ -277,14 +326,15 @@ export function OnlinePaymentDeskApp() {
     } finally {
       setLoading(false);
     }
-  }, [appsScriptUrl, token]);
+  }, [appsScriptUrl, token, portalMode?.actorUsername, portalMode?.currentUserName, portalMode?.roleScope, isEmbedded]);
 
   useEffect(() => {
     void loadWorkspace();
   }, [loadWorkspace]);
 
-  const canTab1 = data ? data.pic.roleScope === 'online_payer' || data.pic.roleScope === 'all' : false;
-  const canTab3 = data ? data.pic.roleScope === 'liquidation_gl' || data.pic.roleScope === 'all' : false;
+  const effectiveScope = data?.pic.roleScope || portalMode?.roleScope;
+  const canTab1 = effectiveScope === 'online_payer' || effectiveScope === 'all';
+  const canTab3 = effectiveScope === 'liquidation_gl' || effectiveScope === 'all';
 
   // Derived Tab 1 rows (Queued Online, sorted by Effective Pay-By Date -> Payee)
   const toPayRows = useMemo(() => {
@@ -865,7 +915,14 @@ export function OnlinePaymentDeskApp() {
         });
       }
 
-      const res = await submitDeskMarkPaidOnline(appsScriptUrl, token, payload, addOnFees);
+      const res = portalMode
+        ? await submitPortalMarkPaidOnline(
+            appsScriptUrl,
+            { picName: portalMode.currentUserName, username: portalMode.actorUsername },
+            payload,
+            addOnFees
+          )
+        : await submitDeskMarkPaidOnline(appsScriptUrl, token, payload, addOnFees);
       setMarkPaidRows(null);
       setInspectRow(null);
       setToast({
@@ -893,12 +950,19 @@ export function OnlinePaymentDeskApp() {
     setSubmitting(true);
     setToast(null);
     try {
-      const res = await submitDeskLogGlStatus(appsScriptUrl, token, {
+      const glPayload = {
         rfpKey: glModalGroup.groupKey,
         dateChecked: glDateChecked,
         glDate: glMilestoneDate,
         glStatus: statusText,
-      });
+      };
+      const res = portalMode
+        ? await submitPortalLogGlStatus(
+            appsScriptUrl,
+            { picName: portalMode.currentUserName, username: portalMode.actorUsername },
+            glPayload
+          )
+        : await submitDeskLogGlStatus(appsScriptUrl, token, glPayload);
       setGlModalGroup(null);
       setToast({
         tone: 'success',
@@ -924,12 +988,21 @@ export function OnlinePaymentDeskApp() {
     setSubmitting(true);
     setToast(null);
     try {
-      await submitDeskTagReplenished(appsScriptUrl, token, {
+      const repPayload = {
         groups: repModalGroups,
         dateReplenished: repDateReceived,
         remarks: repRemarks.trim(),
         sourceFundByGroupKey: rfpSourceFundMap,
-      });
+      };
+      if (portalMode) {
+        await submitPortalTagReplenished(
+          appsScriptUrl,
+          { picName: portalMode.currentUserName, username: portalMode.actorUsername },
+          repPayload
+        );
+      } else {
+        await submitDeskTagReplenished(appsScriptUrl, token, repPayload);
+      }
       const count = repModalGroups.length;
       setRepModalGroups(null);
       setToast({
@@ -1124,13 +1197,17 @@ export function OnlinePaymentDeskApp() {
           </button>
         </td>
         <td className="px-3 py-2.5 text-right">
-          <button
-            type="button"
-            onClick={() => openMarkPaidModal([r])}
-            className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700"
-          >
-            <CheckCircle2 className="h-3 w-3" /> Mark Paid
-          </button>
+          {!isReadOnly ? (
+            <button
+              type="button"
+              onClick={() => openMarkPaidModal([r])}
+              className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700"
+            >
+              <CheckCircle2 className="h-3 w-3" /> Mark Paid
+            </button>
+          ) : (
+            <span className="text-[11px] text-slate-400">View only</span>
+          )}
         </td>
       </tr>
     );
@@ -1236,18 +1313,36 @@ export function OnlinePaymentDeskApp() {
   const inspectCutoff = inspectRow ? getEffectivePayByDate(inspectRow) : null;
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      {/* Focused Header */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur dark:border-slate-800 dark:bg-slate-900/95">
-        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+    <div
+      className={
+        isEmbedded
+          ? 'bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100'
+          : 'min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100'
+      }
+    >
+      {/* Focused Header (Standalone sticky header vs. compact embedded sub-header in Main Portal) */}
+      <header
+        className={
+          isEmbedded
+            ? 'border-b border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900'
+            : 'sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur dark:border-slate-800 dark:bg-slate-900/95'
+        }
+      >
+        <div
+          className={`mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 sm:px-6 ${
+            isEmbedded ? 'py-2.5' : 'py-3'
+          }`}
+        >
           <div className="flex items-center gap-2.5">
-            <PortalLogo className="h-8 w-8" />
+            {!isEmbedded && <PortalLogo className="h-8 w-8" />}
             <div>
               <h1 className="text-sm font-bold tracking-tight text-slate-900 dark:text-white sm:text-base">
                 Online Payment Desk
               </h1>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Utility Bills · Simplified PIC Workbench
+                {isEmbedded
+                  ? 'Integrated Main Portal View · Online Payments, Awaiting RFP & Fund Liquidation / GL Tracker'
+                  : 'Utility Bills · Simplified PIC Workbench'}
               </p>
             </div>
           </div>
@@ -1255,9 +1350,9 @@ export function OnlinePaymentDeskApp() {
           <div className="flex flex-wrap items-center gap-2">
             {data && (
               <div className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
-                <span>PIC: {data.pic.picName}</span>
+                <span>{isEmbedded ? 'User' : 'PIC'}: {data.pic.picName}</span>
                 <span className="text-[10px] font-normal opacity-75">
-                  ({data.pic.roleScope === 'online_payer' ? 'Payer' : data.pic.roleScope === 'liquidation_gl' ? 'Liquidation/GL' : 'Full'})
+                  ({isReadOnly ? 'View Only' : data.pic.roleScope === 'online_payer' ? 'Payer' : data.pic.roleScope === 'liquidation_gl' ? 'Liquidation/GL' : 'Full'})
                 </span>
               </div>
             )}
@@ -1270,14 +1365,16 @@ export function OnlinePaymentDeskApp() {
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
               Refresh
             </button>
-            <button
-              type="button"
-              onClick={toggleDarkMode}
-              className="inline-flex items-center justify-center rounded-md border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
-              aria-label="Toggle theme"
-            >
-              {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-            </button>
+            {!isEmbedded && (
+              <button
+                type="button"
+                onClick={toggleDarkMode}
+                className="inline-flex items-center justify-center rounded-md border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                aria-label="Toggle theme"
+              >
+                {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              </button>
+            )}
           </div>
         </div>
 
@@ -1286,7 +1383,7 @@ export function OnlinePaymentDeskApp() {
           {canTab1 && (
             <button
               type="button"
-              onClick={() => setActiveTab('to_pay')}
+              onClick={() => handleSelectDeskTab('to_pay')}
               className={`inline-flex items-center gap-2 border-b-2 px-3 py-2.5 text-xs font-semibold whitespace-nowrap transition-colors ${
                 activeTab === 'to_pay'
                   ? 'border-indigo-600 text-indigo-700 dark:border-indigo-400 dark:text-indigo-300'
@@ -1302,7 +1399,7 @@ export function OnlinePaymentDeskApp() {
           )}
           <button
             type="button"
-            onClick={() => setActiveTab('for_rfp')}
+            onClick={() => handleSelectDeskTab('for_rfp')}
             className={`inline-flex items-center gap-2 border-b-2 px-3 py-2.5 text-xs font-semibold whitespace-nowrap transition-colors ${
               activeTab === 'for_rfp'
                 ? 'border-amber-600 text-amber-800 dark:border-amber-400 dark:text-amber-300'
@@ -1318,7 +1415,7 @@ export function OnlinePaymentDeskApp() {
           {canTab3 && (
             <button
               type="button"
-              onClick={() => setActiveTab('liquidation_gl')}
+              onClick={() => handleSelectDeskTab('liquidation_gl')}
               className={`inline-flex items-center gap-2 border-b-2 px-3 py-2.5 text-xs font-semibold whitespace-nowrap transition-colors ${
                 activeTab === 'liquidation_gl'
                   ? 'border-teal-600 text-teal-800 dark:border-teal-400 dark:text-teal-300'
@@ -1432,7 +1529,7 @@ export function OnlinePaymentDeskApp() {
                     </button>
                   </div>
                 )}
-                {selectedRowIndices.size > 0 && (
+                {!isReadOnly && selectedRowIndices.size > 0 && (
                   <button
                     type="button"
                     onClick={() =>
@@ -1500,6 +1597,18 @@ export function OnlinePaymentDeskApp() {
 
             {activeTab === 'liquidation_gl' && (
               <>
+                <button
+                  type="button"
+                  onClick={() => setShowGlHistoryModal(true)}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-indigo-200 bg-indigo-50/80 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200 dark:hover:bg-indigo-900/60"
+                  title="View all historical GL_Tracker entries across pending, replenished, and archived RFPs"
+                >
+                  <History className="h-3.5 w-3.5" />
+                  Historical GL Entries
+                  <span className="rounded-full bg-indigo-100 px-1.5 py-0.2 font-mono text-[10.5px] font-bold text-indigo-800 dark:bg-indigo-900/70 dark:text-indigo-200">
+                    {data?.glTrackerRows?.length ?? 0}
+                  </span>
+                </button>
                 {filteredRfpGroups.length > 0 && (
                   <div className="inline-flex rounded-md border border-slate-200 bg-white text-xs dark:border-slate-700 dark:bg-slate-800">
                     <button
@@ -1520,7 +1629,7 @@ export function OnlinePaymentDeskApp() {
                     </button>
                   </div>
                 )}
-                {selectedRfpKeys.size > 0 && (
+                {!isReadOnly && selectedRfpKeys.size > 0 && (
                   <button
                     type="button"
                     onClick={() => {
@@ -2094,34 +2203,38 @@ export function OnlinePaymentDeskApp() {
                               )}
                             </td>
                             <td className="px-3 py-2.5 text-right">
-                              <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setGlModalGroup(g);
-                                    setGlDateChecked(todayIso);
-                                    setGlMilestoneDate(todayIso);
-                                    setGlStatusPreset(GL_STATUS_PRESETS[0]);
-                                    setGlStatusCustom('');
-                                  }}
-                                  className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200"
-                                >
-                                  <Plus className="h-3 w-3" /> Log GL
-                                </button>
-                                {!isReplenished && (
+                              {!isReadOnly ? (
+                                <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
                                   <button
                                     type="button"
                                     onClick={() => {
-                                      setRepModalGroups([g]);
-                                      setRepDateReceived(todayIso);
-                                      setRepRemarks('');
+                                      setGlModalGroup(g);
+                                      setGlDateChecked(todayIso);
+                                      setGlMilestoneDate(todayIso);
+                                      setGlStatusPreset(GL_STATUS_PRESETS[0]);
+                                      setGlStatusCustom('');
                                     }}
-                                    className="inline-flex items-center gap-1 rounded-md bg-teal-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-teal-700"
+                                    className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200"
                                   >
-                                    <CheckCircle2 className="h-3 w-3" /> Tag Replenished
+                                    <Plus className="h-3 w-3" /> Log GL
                                   </button>
-                                )}
-                              </div>
+                                  {!isReplenished && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setRepModalGroups([g]);
+                                        setRepDateReceived(todayIso);
+                                        setRepRemarks('');
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded-md bg-teal-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-teal-700"
+                                    >
+                                      <CheckCircle2 className="h-3 w-3" /> Tag Replenished
+                                    </button>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="text-[11px] text-slate-400">View only</span>
+                              )}
                             </td>
                           </tr>
 
@@ -2239,13 +2352,15 @@ export function OnlinePaymentDeskApp() {
                     <ExternalLink className="h-3.5 w-3.5" /> Open Scan
                   </a>
                 )}
-                <button
-                  type="button"
-                  onClick={() => openMarkPaidModal([inspectRow])}
-                  className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
-                >
-                  <CheckCircle2 className="h-3.5 w-3.5" /> Mark Paid Online
-                </button>
+                {!isReadOnly && (
+                  <button
+                    type="button"
+                    onClick={() => openMarkPaidModal([inspectRow])}
+                    className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" /> Mark Paid Online
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setInspectRow(null)}
@@ -2831,6 +2946,16 @@ export function OnlinePaymentDeskApp() {
           </form>
         </div>
       )}
+      {/* ==================== HISTORICAL GL ENTRIES MODAL ==================== */}
+      <HistoricalGlEntriesModal
+        open={showGlHistoryModal}
+        onClose={() => setShowGlHistoryModal(false)}
+        glTrackerRows={data?.glTrackerRows || []}
+        onlineRfpGroups={data?.onlineRfpGroups || []}
+        onlineReplenishmentRows={data?.onlineReplenishmentRows || []}
+        rfpSourceFundMap={rfpSourceFundMap}
+        initialDeveloper={devFilter}
+      />
     </div>
   );
 }

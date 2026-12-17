@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.22.2",
-  "syncedFrom": "Antigravity",
+  "version": "1.22.4",
+  "syncedFrom": "AI Studio",
   "lastUpdated": "2026-12-17",
-  "status": "online_payment_desk_consolidation_fee_soas_cutoffs_and_collapsible_groups_v1_22_2",
+  "status": "main_portal_online_desk_dropdown_tab_and_embedded_mode_v1_22_4",
   "branding": {
     "favicon": "public/favicon.svg",
     "pwaIcons": [
@@ -449,7 +449,9 @@
     "historicalArchiveRbacPermission30Total": true,
     "autoProcessAdvanceSoasWithAdvRfpCvOr": true,
     "temporaryPreviousAdvancesAuditModal": true,
-    "automatedBeforeAfterDueDifferenceEngine": true
+    "automatedBeforeAfterDueDifferenceEngine": true,
+    "historicalGlEntriesExplorer": true,
+    "mainPortalOnlineDeskDropdownTab": true
   },
   "accessLevels": [
     "administrator",
