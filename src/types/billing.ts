@@ -144,6 +144,8 @@ export const DEFAULT_ONLINE_PAYMENT_HEADERS = [
   'Channel / Source Fund',
   'Payment Ref / OR',
   'Paid By',
+  'Payment Remarks',
+  'CoveredPeriods',
 ] as const;
 
 export type DuplicateSourceTab = 'RFP_Request' | 'Migrated_Bills_2026' | 'SOA';

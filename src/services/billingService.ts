@@ -7475,6 +7475,9 @@ export function buildTransitoryCutoverPayloads(
         { aliases: ['Status', 'Payment Status'], value: prfStatus },
         { aliases: ['Date Added', 'Added Date', 'Date'], value: todayFormatted },
         { aliases: ['Added By', 'Encoded By'], value: options.actorUsername },
+        ...(rec.paymentDate
+          ? [{ aliases: ['Payment Date'], value: formatIsoDateForSheet(rec.paymentDate) }]
+          : []),
       ]);
     }
 

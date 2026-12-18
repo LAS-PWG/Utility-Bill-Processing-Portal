@@ -53,6 +53,17 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
 
 ---
 
+## v1.23.1 — 2026-12-17 *(Frontend Only — `Code.gs v2.13.3` Unchanged)*
+
+### Fixed — Missing `Online_Payment → Payment Date` Column & `"No Date Paid"` Rows (`src/services/onlineDeskService.ts`, `src/services/billingService.ts`, `src/types/billing.ts`)
+- **`opsSyncHeaders` Parameter Bug (`requiredHeaders` → `headers`):** Fixed both **`submitPortalMarkPaidOnline`** (Main Portal embedded Online Desk) and **`commitPrfScheduleImport`** (Admin → Online Desk → Non-Destructive PRF Schedule Import) in `src/services/onlineDeskService.ts`, which were sending `requiredHeaders` instead of `headers` to `Code.gs` `opsSyncHeaders`. Because `Code.gs` expects `body.headers`, the additive columns (`Payment Date`, `Actual Amount Paid`, `Transaction Fee`, `Transfer Fee`, `Source Fund`, `Channel / Source Fund`, `Payment Ref / OR`, `Paid By`, `Payment Remarks`, `CoveredPeriods`) were never appended to `Online_Payment` — causing `opsBatchUpdateRows` to write `Status = "Paid Online"` while silently dropping `Payment Date` and tagging imported/paid rows as **`No Date Paid`** in `2. For RFP`.
+- **Defense-in-Depth Header Sync on Batch Updates:** Added `headers: ONLINE_PAYMENT_NATIVE_EXTRA_HEADERS` to both `opsSyncHeaders` and `opsBatchUpdateRows` payloads so `Online_Payment` headers are guaranteed to sync before writing.
+- **Complete PRF Schedule Backfill (`previewPrfScheduleImport` / `commitPrfScheduleImport`):** Added normalized `Helper` fallback matching alongside `Month_Year_AccountNo`, standardized `Payment Date` formatting, and carried over `Actual Amount Paid`, `Source Fund`, and `Payment Remarks` from `PRF To Pay V2`. Re-running **Admin → Online Desk → Dry-Run Preview Import → Commit Non-Destructive Import** now creates the missing `Online_Payment` columns automatically and backfills all previously dropped Payment Dates, Fees, Channels, and Source Funds from `PRF Schedule`.
+- **2026 Cutover `PRF without RFP` & Schema Sync:** Updated `buildTransitoryWritePayloads` (`src/services/billingService.ts`) to copy `Migrated_Bills_2026!Payment Date` into `Online_Payment!Payment Date` when present, and added `Payment Remarks` + `CoveredPeriods` to `DEFAULT_ONLINE_PAYMENT_HEADERS` (`src/types/billing.ts`).
+- **Zero Backend Changes:** `Code.gs v2.13.3` unchanged — no Apps Script republish or manual Google Sheet edits required.
+
+---
+
 ## v1.23.0 — 2026-12-17 *(Frontend Only — `Code.gs v2.13.3` Unchanged)*
 
 ### Added — RFP Cancellation "Transfer to New RFP" Workflow (`src/components/RfpTransferModal.tsx`, `src/services/billingService.ts`, `src/components/RfpDisbursementWorkbench.tsx`)

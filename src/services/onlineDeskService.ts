@@ -626,6 +626,19 @@ export async function submitDeskTagReplenished(
 
 /* ==================== MAIN PORTAL EMBEDDED DESK WRITES (ZERO Code.gs CHANGES) ==================== */
 
+const ONLINE_PAYMENT_NATIVE_EXTRA_HEADERS = [
+  'Payment Date',
+  'Actual Amount Paid',
+  'Transaction Fee',
+  'Transfer Fee',
+  'Source Fund',
+  'Channel / Source Fund',
+  'Payment Ref / OR',
+  'Paid By',
+  'Payment Remarks',
+  'CoveredPeriods',
+];
+
 export async function submitPortalMarkPaidOnline(
   appsScriptUrl: string,
   actor: { picName: string; username: string },
@@ -636,18 +649,7 @@ export async function submitPortalMarkPaidOnline(
     action: 'opsSyncHeaders',
     spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
     sheetName: 'Online_Payment',
-    requiredHeaders: [
-      'Payment Date',
-      'Actual Amount Paid',
-      'Transaction Fee',
-      'Transfer Fee',
-      'Source Fund',
-      'Channel / Source Fund',
-      'Payment Ref / OR',
-      'Paid By',
-      'Payment Remarks',
-      'CoveredPeriods',
-    ],
+    headers: ONLINE_PAYMENT_NATIVE_EXTRA_HEADERS,
   });
 
   const updates = items.map((it) => {
@@ -680,6 +682,7 @@ export async function submitPortalMarkPaidOnline(
     action: 'opsBatchUpdateRows',
     spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
     sheetName: 'Online_Payment',
+    headers: ONLINE_PAYMENT_NATIVE_EXTRA_HEADERS,
     updates,
     auditMeta: {
       actorUsername: actor.username,
@@ -822,10 +825,13 @@ export interface PrfScheduleImportPreview {
     accountNo: string;
     period: string;
     paymentDate: string;
+    actualAmountPaid: string;
     transactionFee: string;
     transferFee: string;
+    sourceFund: string;
     channelSourceFund: string;
     paidBy: string;
+    paymentRemarks: string;
   }>;
   skippedAlreadyNativePaid: number;
   replenishmentMatches: Array<{
@@ -848,12 +854,14 @@ export async function previewPrfScheduleImport(
 ): Promise<PrfScheduleImportPreview> {
   const inbound = await fetchPrfInboundBridge(dbConfig);
 
-  // Index PRF paid rows by Month_Year_AccountNo
+  // Index PRF paid rows by canonical Month_Year_AccountNo (plus raw Helper fallback)
   const paidByHelper = new Map<string, (typeof inbound.paidRows)[number]>();
   for (const pr of inbound.paidRows || []) {
-    if (!pr.paymentDate) continue;
+    if (!pr.paymentDate || !pr.paymentDate.trim()) continue;
     const key = `${normalizeMonthName(pr.month).toLowerCase()}_${normalizeYearValue(pr.year)}_${normalizeAccountKey(pr.accountNo)}`;
     if (!paidByHelper.has(key)) paidByHelper.set(key, pr);
+    const rawHelper = String(pr.helper || '').trim().toLowerCase().replace(/\s+/g, '');
+    if (rawHelper && !paidByHelper.has(rawHelper)) paidByHelper.set(rawHelper, pr);
   }
 
   const onlinePaymentMatches: PrfScheduleImportPreview['onlinePaymentMatches'] = [];
@@ -861,7 +869,8 @@ export async function previewPrfScheduleImport(
 
   for (const op of snapshot.onlinePaymentRows || []) {
     const key = `${normalizeMonthName(op.month).toLowerCase()}_${normalizeYearValue(op.year)}_${normalizeAccountKey(op.accountNo)}`;
-    const matched = paidByHelper.get(key);
+    const rawFallbackKey = `${String(op.month || '').trim().toLowerCase()}_${String(op.year || '').trim()}_${String(op.accountNo || '').trim().toLowerCase()}`.replace(/\s+/g, '');
+    const matched = paidByHelper.get(key) || paidByHelper.get(rawFallbackKey);
     if (!matched) continue;
     if (op.paymentDate && op.paymentDate.trim() !== '') {
       skippedAlreadyNativePaid += 1;
@@ -874,10 +883,13 @@ export async function previewPrfScheduleImport(
       accountNo: op.accountNo,
       period: `${op.month} ${op.year}`.trim(),
       paymentDate: matched.paymentDate,
+      actualAmountPaid: matched.amount || '',
       transactionFee: matched.transactionFee,
       transferFee: matched.transferFees,
+      sourceFund: matched.sourceFund || '',
       channelSourceFund: channelSource,
       paidBy: matched.userEmail || 'PRF Schedule Import',
+      paymentRemarks: matched.remarks || '',
     });
   }
 
@@ -952,14 +964,7 @@ export async function commitPrfScheduleImport(
       action: 'opsSyncHeaders',
       spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
       sheetName: 'Online_Payment',
-      requiredHeaders: [
-        'Payment Date',
-        'Transaction Fee',
-        'Transfer Fee',
-        'Channel / Source Fund',
-        'Payment Ref / OR',
-        'Paid By',
-      ],
+      headers: ONLINE_PAYMENT_NATIVE_EXTRA_HEADERS,
     });
     const updates = preview.onlinePaymentMatches.map((m) => ({
       rowIndex: m.rowIndex,
@@ -968,18 +973,22 @@ export async function commitPrfScheduleImport(
       recordKey: m.soaId || m.accountNo,
       summary: `Imported payment date & fees from PRF Schedule (${m.accountNo})`,
       record: {
-        'Status': 'Paid Online',
-        'Payment Date': m.paymentDate,
+        Status: 'Paid Online',
+        'Payment Date': formatIsoToSheetDate(m.paymentDate),
+        ...(m.actualAmountPaid ? { 'Actual Amount Paid': m.actualAmountPaid } : {}),
         'Transaction Fee': m.transactionFee,
         'Transfer Fee': m.transferFee,
+        ...(m.sourceFund ? { 'Source Fund': m.sourceFund } : {}),
         'Channel / Source Fund': m.channelSourceFund,
         'Paid By': m.paidBy,
+        ...(m.paymentRemarks ? { 'Payment Remarks': m.paymentRemarks } : {}),
       },
     }));
     await postBridgeJson(dbConfig.appsScriptUrl, {
       action: 'opsBatchUpdateRows',
       spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
       sheetName: 'Online_Payment',
+      headers: ONLINE_PAYMENT_NATIVE_EXTRA_HEADERS,
       updates,
       auditMeta: {
         actorUsername,
