@@ -53,6 +53,15 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
 
 ---
 
+## v1.23.2 — 2026-12-18 *(Frontend Only — `Code.gs v2.13.3` Unchanged)*
+
+### Added — Optional Non-Bill Ledger Toggle in RFP Print Customize Fields (`src/components/RfpPrintableModal.tsx`)
+- **Opt-In `Include Non-Bill Ledger` Toggle:** Added an **`Include Non-Bill Ledger`** checkbox inside the RFP Print Window's **Customize Fields** panel (off by default, remembered in `localStorage` via `ubpp_print_include_non_bill_ledger_v1`) showing the live count of non-bill entries across the accounts in the RFP.
+- **Consistent Ledger Totals & Automatic 2-Up Re-Packing:** When unchecked, hides the Non-Bill SOA Entries (Fees, Surcharges & Other Charges) sub-table and keeps the ledger footer aligned strictly to the visible 12-month bill rows (`Total Requested`, `Total Paid`, `Total Bill Amount`), automatically re-measuring ledger heights for optimal Smart Pack 2-up Letter page packing.
+- **Zero Backend Changes:** `Code.gs v2.13.3` unchanged — no Apps Script republish or Google Sheet edits required.
+
+---
+
 ## v1.23.1 — 2026-12-17 *(Frontend Only — `Code.gs v2.13.3` Unchanged)*
 
 ### Fixed — Missing `Online_Payment → Payment Date` Column & `"No Date Paid"` Rows (`src/services/onlineDeskService.ts`, `src/services/billingService.ts`, `src/types/billing.ts`)

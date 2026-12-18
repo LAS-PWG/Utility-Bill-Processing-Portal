@@ -1140,6 +1140,23 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
 
   // Attachment selection checkboxes
   const [includeSummary, setIncludeSummary] = useState(isEffectiveMultiEntry);
+  const [includeNonBillLedger, setIncludeNonBillLedger] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('ubpp_print_include_non_bill_ledger_v1') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        'ubpp_print_include_non_bill_ledger_v1',
+        includeNonBillLedger ? 'true' : 'false'
+      );
+    } catch {
+      // Ignore storage errors in restricted contexts
+    }
+  }, [includeNonBillLedger]);
   const [selectedLedgerKeys, setSelectedLedgerKeys] = useState<Record<string, boolean>>(() => {
     const init: Record<string, boolean> = {};
     for (const a of uniqueAccounts) init[a.accountKey] = true;
@@ -1463,9 +1480,11 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
           .sort();
         const lastSubmission = subDates.length > 0 ? subDates[subDates.length - 1] : '';
 
-        let totalRequested = 0;
-        let totalPaid = 0;
+        let totalBillRequested = 0;
+        let totalBillPaid = 0;
         let totalBillAmount = 0;
+        let totalNonBillRequested = 0;
+        let totalNonBillPaid = 0;
         let totalNonBillAmount = 0;
 
         for (const m of twelveMonths) {
@@ -1474,9 +1493,9 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
           totalBillAmount += amt;
           const stLow = (m.entry.status || '').toLowerCase();
           if (m.entry.isCurrentTarget) {
-            totalRequested += amt;
+            totalBillRequested += amt;
           } else if (stLow.includes('paid') || Boolean(m.entry.paymentDate)) {
-            totalPaid += amt;
+            totalBillPaid += amt;
           }
         }
 
@@ -1486,12 +1505,14 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
           totalNonBillAmount += amt;
           const stLow = (nb.status || '').toLowerCase();
           if (nb.isCurrentTarget) {
-            totalRequested += amt;
+            totalNonBillRequested += amt;
           } else if (stLow.includes('paid') || Boolean(nb.paymentDate)) {
-            totalPaid += amt;
+            totalNonBillPaid += amt;
           }
         }
 
+        const totalRequested = totalBillRequested + totalNonBillRequested;
+        const totalPaid = totalBillPaid + totalNonBillPaid;
         const totalCombinedAmount = totalBillAmount + totalNonBillAmount;
 
         return {
@@ -1500,6 +1521,8 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
           lastSubmission,
           twelveMonths,
           nonBillEntries,
+          totalBillRequested,
+          totalBillPaid,
           totalRequested,
           totalPaid,
           totalBillAmount,
@@ -1508,6 +1531,11 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
         };
       }),
     [uniqueAccounts, snapshot, group.rfpNo, cvOrByRfpMap]
+  );
+
+  const totalNonBillEntryCount = useMemo(
+    () => accountLedgers.reduce((sum, a) => sum + a.nonBillEntries.length, 0),
+    [accountLedgers]
   );
 
   const totalSummaryConsumption = useMemo(
@@ -1571,6 +1599,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
     dateNeeded,
     accountLedgers,
     includeSummary,
+    includeNonBillLedger,
     selectedLedgerKeys,
   ]);
 
@@ -2312,6 +2341,31 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                     className="w-full px-1.5 py-1 rounded border border-slate-300 bg-white text-[11px]"
                   />
                 </div>
+              </div>
+              <div className="pt-1 border-t border-slate-200">
+                <label className="flex items-start gap-2 rounded border border-slate-200 bg-white px-2 py-1.5 cursor-pointer hover:bg-slate-50">
+                  <input
+                    type="checkbox"
+                    checked={includeNonBillLedger}
+                    onChange={(e) => setIncludeNonBillLedger(e.target.checked)}
+                    className="mt-0.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-[11px] font-semibold text-slate-800">
+                        Include Non-Bill Ledger
+                      </span>
+                      <span className="text-[10px] font-mono text-slate-500 shrink-0">
+                        {totalNonBillEntryCount > 0
+                          ? `${totalNonBillEntryCount} ${totalNonBillEntryCount === 1 ? 'entry' : 'entries'}`
+                          : 'None'}
+                      </span>
+                    </div>
+                    <p className="text-[10px] text-slate-500 leading-tight mt-0.5">
+                      Optional Fees, Surcharges &amp; Penalties section below each 12-month ledger
+                    </p>
+                  </div>
+                </label>
               </div>
             </div>
           </div>
@@ -3112,7 +3166,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                             </tbody>
                           </table>
 
-                          {acct.nonBillEntries.length > 0 && (
+                          {includeNonBillLedger && acct.nonBillEntries.length > 0 && (
                             <div className="mt-1.5 border border-neutral-400">
                               <div className="bg-neutral-200 text-neutral-900 px-1.5 py-0.5 flex items-center justify-between text-[8px] font-bold uppercase tracking-wide border-b border-neutral-400">
                                 <span>Non-Bill SOA Entries (Fees, Surcharges &amp; Other Charges)</span>
@@ -3194,22 +3248,32 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                           <div className="flex items-center gap-2">
                             <span>Total Requested</span>
                             <span className="tabular-nums">
-                              {formatPeso(acct.totalRequested, true)}
+                              {formatPeso(
+                                includeNonBillLedger ? acct.totalRequested : acct.totalBillRequested,
+                                true
+                              )}
                             </span>
                           </div>
                           <div className="flex items-center gap-2">
                             <span>Total Paid</span>
                             <span className="tabular-nums">
-                              {formatPeso(acct.totalPaid, true)}
+                              {formatPeso(
+                                includeNonBillLedger ? acct.totalPaid : acct.totalBillPaid,
+                                true
+                              )}
                             </span>
                           </div>
                           <div className="flex items-center gap-2">
-                            <span>{acct.nonBillEntries.length > 0 ? 'Total Bills' : 'Total Bill Amount'}</span>
+                            <span>
+                              {includeNonBillLedger && acct.nonBillEntries.length > 0
+                                ? 'Total Bills'
+                                : 'Total Bill Amount'}
+                            </span>
                             <span className="tabular-nums">
                               {formatPeso(acct.totalBillAmount, true)}
                             </span>
                           </div>
-                          {acct.nonBillEntries.length > 0 && (
+                          {includeNonBillLedger && acct.nonBillEntries.length > 0 && (
                             <>
                               <div className="flex items-center gap-2">
                                 <span>Non-Bill SOAs</span>
