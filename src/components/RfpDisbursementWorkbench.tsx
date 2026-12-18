@@ -86,6 +86,7 @@ import {
   renderRfpParticularsFromTemplate,
 } from './RfpPrintableModal';
 import { RfpEditModal } from './RfpEditModal';
+import { RfpTransferCompletedResult, RfpTransferModal } from './RfpTransferModal';
 import { DataIntegrityModal } from './DataIntegrityModal';
 import { runDataIntegrityScan } from '../services/dataIntegrityService';
 import { ToastBanner } from './ToastBanner';
@@ -275,6 +276,12 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   const [error, setError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [editingRfpGroup, setEditingRfpGroup] = useState<RfpBatchGroup | null>(null);
+  const [transferModalGroup, setTransferModalGroup] = useState<RfpBatchGroup | null>(null);
+  const [transferInitialReason, setTransferInitialReason] = useState<string>('');
+  const [recentTransferredRfps, setRecentTransferredRfps] = useState<{
+    sourceRfpNo: string;
+    rfpNos: string[];
+  } | null>(null);
   const [showDataIntegrity, setShowDataIntegrity] = useState(false);
 
   const integrityIssueCount = useMemo(
@@ -2514,9 +2521,73 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     });
   };
 
-  const openCancelRfpModal = (group: RfpBatchGroup) => {
+  const openCancelRfpModal = (group: RfpBatchGroup, initialReason = '') => {
+    setTransferModalGroup(null);
     setCancelModalGroup(group);
-    setCancelReasonInput('');
+    setCancelReasonInput(initialReason);
+  };
+
+  const openTransferRfpModal = (group: RfpBatchGroup, initialReason = '') => {
+    setCancelModalGroup(null);
+    setTransferInitialReason(initialReason);
+    setTransferModalGroup(group);
+  };
+
+  const handleRfpTransferred = async (res: RfpTransferCompletedResult) => {
+    setTransferModalGroup(null);
+    setTransferInitialReason('');
+    const fresh = await fetchBillingWorkspaceSnapshot(dbConfig, undefined, {
+      forceRefresh: true,
+    });
+    setSnapshot(fresh);
+    onSnapshotUpdated?.(fresh);
+    void autoSyncPrfOutboundFeedSilent(dbConfig, fresh, {
+      username: currentUser.username,
+      role: currentUser.accessLevel,
+    });
+
+    // Always direct to RFP List (2. RFP & CV Releasing) with filters cleared so new RFP(s) are immediately visible
+    setActiveTab('releasing');
+    setStageFilter('ALL');
+    setRfpSearch('');
+    setRfpDateFrom('');
+    setRfpDateTo('');
+
+    if (res.createdRfpNos.length === 1) {
+      setRecentTransferredRfps(null);
+      const targetNo = res.createdRfpNos[0].trim().toLowerCase();
+      const createdGroup = fresh.rfpGroups.find(
+        (g) => !g.isCancelled && g.rfpNo.trim().toLowerCase() === targetNo
+      );
+      if (createdGroup) {
+        setPrintableIsDraft(false);
+        setPrintableGroup(createdGroup);
+      }
+      setStatusNotice(
+        `Cancelled RFP ${res.sourceRfpNo} and created replacement RFP ${res.createdRfpNos[0]} (${res.createdRowCount} line${
+          res.createdRowCount === 1 ? '' : 's'
+        }${
+          res.returnedSoaCount > 0
+            ? ` · ${res.returnedSoaCount} SOA(s) returned to Without RFP`
+            : ''
+        }). Print Window is ready with "Cancelled RFP: ${res.sourceRfpNo}".`
+      );
+    } else {
+      // More than 1 RFP created: direct user to the RFP list with quick-print buttons for every new RFP
+      setRecentTransferredRfps({
+        sourceRfpNo: res.sourceRfpNo,
+        rfpNos: res.createdRfpNos,
+      });
+      setStatusNotice(
+        `Cancelled RFP ${res.sourceRfpNo} and split into ${res.createdRfpNos.length} new RFPs (${res.createdRfpNos.join(
+          ', '
+        )})${
+          res.returnedSoaCount > 0
+            ? ` · ${res.returnedSoaCount} SOA(s) returned to Without RFP`
+            : ''
+        }. Select any new RFP below to open its Print Window.`
+      );
+    }
   };
 
   const requestCancelRfpConfirm = () => {
@@ -4077,6 +4148,65 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
             </div>
           </div>
 
+          {/* Multi-RFP Transfer Quick-Print Banner */}
+          {recentTransferredRfps && recentTransferredRfps.rfpNos.length > 1 && (
+            <div className="rounded-xl border border-blue-200 bg-blue-50/90 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 text-xs font-bold text-blue-950">
+                  <ArrowRightLeft className="h-4 w-4 text-blue-700" />
+                  <span>
+                    {recentTransferredRfps.rfpNos.length} Replacement RFPs Created from Cancelled RFP{' '}
+                    <span className="font-mono">{recentTransferredRfps.sourceRfpNo}</span> — Ready to Print
+                  </span>
+                </div>
+                <p className="text-[11px] text-blue-900">
+                  Each replacement RFP automatically prints{' '}
+                  <strong className="font-mono">
+                    &quot;Cancelled RFP: {recentTransferredRfps.sourceRfpNo}&quot;
+                  </strong>{' '}
+                  at the top. Click any RFP below to open its Print Window.
+                </p>
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  {recentTransferredRfps.rfpNos.map((no) => {
+                    const matchedGroup = (snapshot?.rfpGroups || []).find(
+                      (g) => !g.isCancelled && g.rfpNo.trim().toLowerCase() === no.trim().toLowerCase()
+                    );
+                    return (
+                      <button
+                        key={no}
+                        type="button"
+                        disabled={!matchedGroup}
+                        onClick={() => {
+                          if (!matchedGroup) return;
+                          setPrintableIsDraft(false);
+                          setPrintableGroup(matchedGroup);
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-blue-300 bg-white px-2.5 py-1 font-mono text-[11px] font-bold text-blue-800 hover:bg-blue-700 hover:text-white transition-colors disabled:opacity-50"
+                      >
+                        <Printer className="h-3.5 w-3.5" />
+                        Print {no}
+                        {matchedGroup && (
+                          <span className="font-sans text-[10px] font-medium opacity-80">
+                            ({matchedGroup.accountCount} · {formatPesoDisplay(String(matchedGroup.totalAmount))})
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRecentTransferredRfps(null)}
+                className="rounded p-1 text-blue-700 hover:bg-blue-100"
+                title="Dismiss quick-print bar"
+                aria-label="Dismiss quick-print bar"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+
           {/* RFP Batch Table */}
           <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
             <div className="overflow-x-auto max-h-[65vh]">
@@ -4104,9 +4234,20 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                   ) : (
                     filteredRfpGroups.map((group) => {
                       const isExpanded = Boolean(expandedGroupKeys[group.groupKey]);
+                      const isNewlyTransferred = Boolean(
+                        recentTransferredRfps?.rfpNos.some(
+                          (no) => no.trim().toLowerCase() === group.rfpNo.trim().toLowerCase()
+                        )
+                      );
                       return (
                         <React.Fragment key={group.groupKey}>
-                          <tr className="hover:bg-slate-50/80 transition-colors">
+                          <tr
+                            className={`transition-colors ${
+                              isNewlyTransferred
+                                ? 'bg-blue-50/70 hover:bg-blue-50'
+                                : 'hover:bg-slate-50/80'
+                            }`}
+                          >
                             <td className="px-3 py-2.5">
                               <button
                                 type="button"
@@ -4142,6 +4283,15 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                                 {formatDisplayDate(group.rfpDate) || '—'} · {group.accountCount} acct
                                 {group.accountCount > 1 ? 's' : ''}
                               </div>
+                              {group.replacedCancelledRfpNos &&
+                                group.replacedCancelledRfpNos.length > 0 && (
+                                  <div
+                                    title={`Replaces cancelled RFP: ${group.replacedCancelledRfpNos.join(', ')}`}
+                                    className="mt-0.5 font-mono text-[10px] font-semibold text-amber-800"
+                                  >
+                                    Cancelled RFP: {group.replacedCancelledRfpNos.join(', ')}
+                                  </div>
+                                )}
                             </td>
                             <td className="px-3 py-2.5">
                               <div className="font-semibold text-slate-900">
@@ -4256,6 +4406,23 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                                     >
                                       <Pencil className="w-3 h-3" />
                                       Edit
+                                    </button>
+                                  )}
+
+                                {/* Cancel & Transfer to New RFP */}
+                                {canCancelRfp &&
+                                  canCreateRfp &&
+                                  !group.isCancelled &&
+                                  (group.stage === 'Pending CV' ||
+                                    group.stage === 'Cheque Released') && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openTransferRfpModal(group)}
+                                      title="Cancel & Transfer to New RFP(s) — edit before transfer, move all/some, or split"
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded border border-amber-300 bg-amber-50 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+                                    >
+                                      <ArrowRightLeft className="w-3 h-3" />
+                                      Transfer
                                     </button>
                                   )}
 
@@ -5939,22 +6106,37 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                 </div>
               </div>
 
-              <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setCancelModalGroup(null)}
-                  className="px-3.5 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                >
-                  Keep RFP Active
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={requestCancelRfpConfirm}
-                  className="px-4 py-1.5 rounded-md bg-red-700 text-xs font-semibold text-white hover:bg-red-800 disabled:opacity-50"
-                >
-                  Cancel RFP &amp; Return SOAs
-                </button>
+              <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+                {canCreateRfp ? (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => openTransferRfpModal(cancelModalGroup, cancelReasonInput)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-amber-300 bg-amber-50 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                  >
+                    <ArrowRightLeft className="w-3.5 h-3.5" />
+                    Transfer to New RFP…
+                  </button>
+                ) : (
+                  <span />
+                )}
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCancelModalGroup(null)}
+                    className="px-3.5 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Keep RFP Active
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={requestCancelRfpConfirm}
+                    className="px-4 py-1.5 rounded-md bg-red-700 text-xs font-semibold text-white hover:bg-red-800 disabled:opacity-50"
+                  >
+                    Cancel RFP &amp; Return SOAs
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -6215,6 +6397,24 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
             }
           }}
           onClose={() => setEditingRfpGroup(null)}
+        />
+      )}
+
+      {/* ==================== CANCEL & TRANSFER TO NEW RFP MODAL ==================== */}
+      {transferModalGroup && snapshot && (
+        <RfpTransferModal
+          group={transferModalGroup}
+          snapshot={snapshot}
+          dbConfig={dbConfig}
+          currentUser={currentUser}
+          initialReason={transferInitialReason}
+          onRequestConfirm={onRequestConfirm}
+          onSwitchToCancelOnly={(reason) => openCancelRfpModal(transferModalGroup, reason)}
+          onTransferred={handleRfpTransferred}
+          onClose={() => {
+            setTransferModalGroup(null);
+            setTransferInitialReason('');
+          }}
         />
       )}
 

@@ -439,6 +439,16 @@ export interface RfpBatchGroup {
   stage: RfpStage;
   rows: RfpRecord[];
   orReceipts: CvOrRecord[];
+  /** Cancelled RFP number(s) that this active RFP replaced (via Transfer or SOA re-processing). */
+  replacedCancelledRfpNos?: string[];
+}
+
+export interface TransferRfpTargetInput {
+  rfpNo: string;
+  rfpDate: string; // YYYY-MM-DD
+  payType: string;
+  expectedEbanking?: string;
+  lines: CreateRfpLineInput[];
 }
 
 export interface AccountLedgerRow {

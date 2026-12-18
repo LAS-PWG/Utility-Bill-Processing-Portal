@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.22.4",
+  "version": "1.23.0",
   "syncedFrom": "AI Studio",
   "lastUpdated": "2026-12-17",
-  "status": "main_portal_online_desk_dropdown_tab_and_embedded_mode_v1_22_4",
+  "status": "rfp_cancel_transfer_split_and_cancelled_rfp_print_header_v1_23_0",
   "branding": {
     "favicon": "public/favicon.svg",
     "pwaIcons": [
@@ -451,7 +451,9 @@
     "temporaryPreviousAdvancesAuditModal": true,
     "automatedBeforeAfterDueDifferenceEngine": true,
     "historicalGlEntriesExplorer": true,
-    "mainPortalOnlineDeskDropdownTab": true
+    "mainPortalOnlineDeskDropdownTab": true,
+    "perRowRfpGlHistoryModal": true,
+    "rfpCancelTransferSplitAndCancelledHeader": true
   },
   "accessLevels": [
     "administrator",

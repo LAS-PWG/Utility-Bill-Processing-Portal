@@ -33,6 +33,7 @@ import {
   fetchDriveFileBase64,
   normalizeAccountKey,
   parseMoneyNumber,
+  resolveCancelledRfpRefsForGroup,
   resolveDocumentPreviewUrl,
   resolveEbankingLookup,
 } from '../services/billingService';
@@ -698,6 +699,27 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
   const [hasPrintedLocallyInDraft, setHasPrintedLocallyInDraft] = useState(false);
   const [rfpRequiredPrompt, setRfpRequiredPrompt] = useState<string | null>(null);
   const [showUnsavedCloseGuard, setShowUnsavedCloseGuard] = useState(false);
+  const detectedCancelledRfpNos = useMemo(() => {
+    if (group.isCancelled) return [];
+    if (group.replacedCancelledRfpNos && group.replacedCancelledRfpNos.length > 0) {
+      return group.replacedCancelledRfpNos;
+    }
+    return resolveCancelledRfpRefsForGroup(group, snapshot.rfpAll || []);
+  }, [group, snapshot.rfpAll]);
+  const defaultCancelledRfpTopText = useMemo(
+    () =>
+      detectedCancelledRfpNos.length > 0
+        ? `Cancelled RFP: ${detectedCancelledRfpNos.join(', ')}`
+        : '',
+    [detectedCancelledRfpNos]
+  );
+  const [cancelledRfpTopText, setCancelledRfpTopText] = useState<string>(
+    () => defaultCancelledRfpTopText
+  );
+  useEffect(() => {
+    setCancelledRfpTopText(defaultCancelledRfpTopText);
+  }, [group.groupKey, defaultCancelledRfpTopText]);
+
   const draftRfpSeqInputRef = useRef<HTMLInputElement | null>(null);
   const rfpTopRef = useRef<HTMLDivElement | null>(null);
   const rfpSigRef = useRef<HTMLTableElement | null>(null);
@@ -1501,8 +1523,10 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
   const selectedAttachmentsTotal = summaryLedgerCount + selectedBillCount;
 
   // Dynamic occupied-height measurement (px) for RFP, Multi-Account Summary, and each Account Ledger
-  const [rfpOccupiedPx, setRfpOccupiedPx] = useState<number>(() =>
-    estimateRfpOccupiedPx(effectiveEntries)
+  const [rfpOccupiedPx, setRfpOccupiedPx] = useState<number>(
+    () =>
+      estimateRfpOccupiedPx(effectiveEntries) +
+      (!group.isCancelled && cancelledRfpTopText.trim() ? 22 : 0)
   );
   const [summaryOccupiedPx, setSummaryOccupiedPx] = useState<number>(() =>
     estimateSummaryOccupiedPx(consolidatedBillGroups.length)
@@ -2156,6 +2180,33 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                   </div>
                 </div>
               )}
+
+              {!group.isCancelled && (
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[10.5px] font-semibold text-slate-600">
+                      Top Header Reference (Cancelled RFP)
+                    </label>
+                    {defaultCancelledRfpTopText &&
+                      cancelledRfpTopText !== defaultCancelledRfpTopText && (
+                        <button
+                          type="button"
+                          onClick={() => setCancelledRfpTopText(defaultCancelledRfpTopText)}
+                          className="text-[10px] font-semibold text-blue-700 hover:underline"
+                        >
+                          Reset Auto
+                        </button>
+                      )}
+                  </div>
+                  <input
+                    type="text"
+                    value={cancelledRfpTopText}
+                    onChange={(e) => setCancelledRfpTopText(e.target.value)}
+                    placeholder="e.g. Cancelled RFP: 2026-04-0001234 (auto-filled when replacing)"
+                    className="w-full px-2 py-1 rounded border border-slate-300 bg-white font-mono text-[11px] text-slate-800 focus:border-blue-600 focus:outline-none"
+                  />
+                </div>
+              )}
             </div>
 
             <div className="md:col-span-5">
@@ -2547,6 +2598,11 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                         className="smart-slot-natural px-3 py-2 justify-between gap-3 text-[10.5px] leading-snug text-neutral-950 bg-white"
                       >
                         <div ref={rfpTopRef} className="space-y-2">
+                          {!group.isCancelled && cancelledRfpTopText.trim() && (
+                            <div className="border-b border-neutral-800 pb-1 text-left text-[10px] font-bold tracking-wide text-neutral-950 font-mono">
+                              {cancelledRfpTopText.trim()}
+                            </div>
+                          )}
                           <div className="relative text-center">
                             {group.isCancelled && (
                               <div className="absolute left-0 top-0 px-2 py-0.5 border border-red-700 text-red-700 font-bold text-[8.5px] uppercase tracking-wider">

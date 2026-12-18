@@ -3,7 +3,7 @@
 > **Purpose:** Keep this file synced to GitHub so **Antigravity** can immediately read the current architecture, spreadsheet boundaries, verified operational schemas, authentication rules, completed milestones, and pending handoff tasks from Google AI Studio without re-discovering context.
 
 - **Project Name:** Utility Bills Processing Portal
-- **Current Version:** `v1.22.4` (`Code.gs v2.13.3` unchanged — Main Portal `Online Desk` dropdown tab & embedded mode + Historical GL Entries explorer in Fund Liquidation & GL Tracker, alongside standalone `online-desk.html` PIC workbench)
+- **Current Version:** `v1.23.0` (`Code.gs v2.13.3` unchanged — Added Cancel & Transfer to New RFP workflow with edit-before-transfer, move-all/partial/split support, multi-RFP list print redirect, and automatic `"Cancelled RFP: [RFP Number]"` header appended to the top of replacement RFPs)
 - **Last Updated (AI Studio):** `2026-12-17`
 - **Frontend Stack:** React 19 + TypeScript + Vite 8 + Tailwind CSS v4 (Apps Script Bridge · User-List-Only Login)
 - **GitHub Sync & Hosting Status:** Live on GitHub Pages (`https://las-pwg.github.io/Utility-Bill-Processing-Portal/`)

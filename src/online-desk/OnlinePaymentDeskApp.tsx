@@ -33,8 +33,10 @@ import {
 import { getInitialDatabaseConfig } from '../services/sheetsDatabase';
 import {
   OnlineDeskTab,
+  extractBareRfpNo,
   fetchOnlineDeskWorkspace,
   fetchPortalOnlineDeskWorkspace,
+  normalizeGlRfpKey,
   submitDeskLogGlStatus,
   submitDeskMarkPaidOnline,
   submitDeskTagReplenished,
@@ -60,7 +62,10 @@ import {
 import { NumericDateInput } from '../components/NumericDateInput';
 import { PortalLogo } from '../components/PortalLogo';
 import { ScannedBillViewer } from '../components/ScannedBillViewer';
-import { HistoricalGlEntriesModal } from './HistoricalGlEntriesModal';
+import {
+  HistoricalGlEntriesModal,
+  HistoricalGlFocusRfp,
+} from './HistoricalGlEntriesModal';
 
 type DeskTab = OnlineDeskTab;
 
@@ -267,6 +272,18 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
   const [repDateReceived, setRepDateReceived] = useState<string>(getTodayIsoDate());
   const [repRemarks, setRepRemarks] = useState<string>('');
   const [showGlHistoryModal, setShowGlHistoryModal] = useState<boolean>(false);
+  const [glHistoryFocusRfp, setGlHistoryFocusRfp] = useState<HistoricalGlFocusRfp | null>(null);
+
+  const openRfpGlHistory = useCallback((g: RfpBatchGroup) => {
+    setGlHistoryFocusRfp({
+      rfpKey: g.groupKey,
+      rfpNo: g.rfpNo,
+      developer: g.developer,
+      rfpDate: g.rfpDate,
+      totalAmount: g.totalAmount,
+    });
+    setShowGlHistoryModal(true);
+  }, []);
 
   const todayIso = getTodayIsoDate();
 
@@ -552,11 +569,12 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
       }));
   }, [forRfpRows, forRfpGroupPaid, forRfpGroupPayee]);
 
-  // Index Online_Replenishment & GL_Tracker by rfpKey
+  // Index Online_Replenishment & GL_Tracker by normalized rfpKey (with bare RFP No. fallback)
   const replenishmentByKey = useMemo(() => {
     const m = new Map<string, OnlineDeskWorkspaceData['onlineReplenishmentRows'][number]>();
     for (const r of data?.onlineReplenishmentRows || []) {
-      m.set(r.rfpKey.trim().toLowerCase(), r);
+      const k = normalizeGlRfpKey(r.rfpKey);
+      if (k) m.set(k, r);
     }
     return m;
   }, [data]);
@@ -573,9 +591,11 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
     }
 
     for (const g of data.onlineRfpGroups || []) {
-      const rep = replenishmentByKey.get(g.groupKey.toLowerCase());
+      const normKey = normalizeGlRfpKey(g.groupKey);
+      const rep = replenishmentByKey.get(normKey);
       if (rep?.sourceFund && rep.sourceFund.trim()) {
         out[g.groupKey.toLowerCase()] = rep.sourceFund.trim();
+        out[normKey] = rep.sourceFund.trim();
         continue;
       }
       const funds = new Set<string>();
@@ -589,31 +609,85 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
         }
       }
       if (funds.size > 0) {
-        out[g.groupKey.toLowerCase()] = Array.from(funds).join(' / ');
+        const joined = Array.from(funds).join(' / ');
+        out[g.groupKey.toLowerCase()] = joined;
+        out[normKey] = joined;
       }
     }
     return out;
   }, [data, replenishmentByKey]);
 
-  const glTimelineByKey = useMemo(() => {
-    const m = new Map<string, GlTrackerRecord[]>();
+  const glTimelineIndex = useMemo(() => {
+    const byFullKey = new Map<string, GlTrackerRecord[]>();
+    const byBareNo = new Map<string, GlTrackerRecord[]>();
+
+    const pushTo = (map: Map<string, GlTrackerRecord[]>, key: string, item: GlTrackerRecord) => {
+      if (!key) return;
+      const list = map.get(key) || [];
+      list.push(item);
+      map.set(key, list);
+    };
+
     for (const g of data?.glTrackerRows || []) {
-      const k = g.rfpKey.trim().toLowerCase();
-      if (!k) continue;
-      const list = m.get(k) || [];
-      list.push(g);
-      m.set(k, list);
+      const fullKey = normalizeGlRfpKey(g.rfpKey);
+      if (!fullKey) continue;
+      pushTo(byFullKey, fullKey, g);
+      const bare = extractBareRfpNo(g.rfpKey);
+      if (bare) pushTo(byBareNo, bare, g);
     }
-    for (const [, list] of m.entries()) {
+
+    const sortList = (list: GlTrackerRecord[]) => {
       list.sort((a, b) => {
         const da = parseSheetDateToIso(a.glDate) || parseSheetDateToIso(a.dateChecked) || '';
         const db = parseSheetDateToIso(b.glDate) || parseSheetDateToIso(b.dateChecked) || '';
         if (da !== db) return da.localeCompare(db);
         return (a.rowIndex || 0) - (b.rowIndex || 0);
       });
-    }
-    return m;
+    };
+
+    for (const list of byFullKey.values()) sortList(list);
+    for (const list of byBareNo.values()) sortList(list);
+    return { byFullKey, byBareNo };
   }, [data]);
+
+  const getGlTimelineForGroup = useCallback(
+    (g: RfpBatchGroup): GlTrackerRecord[] => {
+      const fullKey = normalizeGlRfpKey(g.groupKey);
+      const exact = glTimelineIndex.byFullKey.get(fullKey);
+      const bareKey = normalizeGlRfpKey(g.rfpNo);
+      const bareMatches = bareKey ? glTimelineIndex.byBareNo.get(bareKey) : undefined;
+      if (!bareMatches || bareMatches.length === 0) return exact || [];
+
+      const devPrefix = (g.developer || '').trim().toLowerCase();
+      const filteredBare = bareMatches.filter((row) => {
+        const rk = normalizeGlRfpKey(row.rfpKey);
+        if (rk === fullKey || rk === bareKey) return true;
+        if (devPrefix && rk.startsWith(`${devPrefix}-`)) return true;
+        // Allow bare RFP numbers without an explicit developer prefix (e.g. 2026-04-0001234)
+        return !/^[a-z][a-z0-9]*-/.test(rk);
+      });
+
+      if (!exact || exact.length === 0) return filteredBare;
+      if (filteredBare.length <= exact.length) return exact;
+
+      const seen = new Set<string>();
+      const merged: GlTrackerRecord[] = [];
+      for (const item of [...exact, ...filteredBare]) {
+        const sig = `${item.rowIndex}|${item.rfpKey}|${item.dateChecked}|${item.glDate}|${item.glStatus}`;
+        if (seen.has(sig)) continue;
+        seen.add(sig);
+        merged.push(item);
+      }
+      merged.sort((a, b) => {
+        const da = parseSheetDateToIso(a.glDate) || parseSheetDateToIso(a.dateChecked) || '';
+        const db = parseSheetDateToIso(b.glDate) || parseSheetDateToIso(b.dateChecked) || '';
+        if (da !== db) return da.localeCompare(db);
+        return (a.rowIndex || 0) - (b.rowIndex || 0);
+      });
+      return merged;
+    },
+    [glTimelineIndex]
+  );
 
   const tab3Metrics = useMemo(() => {
     const paidNoRfpTotal = forRfpRows.reduce(
@@ -634,7 +708,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
     };
 
     for (const g of data?.onlineRfpGroups || []) {
-      const rep = replenishmentByKey.get(g.groupKey.toLowerCase());
+      const rep = replenishmentByKey.get(normalizeGlRfpKey(g.groupKey));
       const isReplenished = Boolean(rep && (rep.dateReplenished || /replenished/i.test(rep.replenishmentStatus)));
       if (!isReplenished) {
         rfpAwaitingTotal += g.totalAmount;
@@ -669,17 +743,17 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
     if (!data) return [];
     const q = search.trim().toLowerCase();
     return data.onlineRfpGroups.filter((g) => {
-      const rep = replenishmentByKey.get(g.groupKey.toLowerCase());
+      const rep = replenishmentByKey.get(normalizeGlRfpKey(g.groupKey));
       const isReplenished = Boolean(rep && (rep.dateReplenished || /replenished/i.test(rep.replenishmentStatus)));
       if (liqStatusFilter === 'pending' && isReplenished) return false;
       if (liqStatusFilter === 'replenished' && !isReplenished) return false;
       if (devFilter !== 'ALL' && g.developer.toUpperCase() !== devFilter) return false;
-      const sf = rfpSourceFundMap[g.groupKey.toLowerCase()] || '';
+      const sf = rfpSourceFundMap[normalizeGlRfpKey(g.groupKey)] || rfpSourceFundMap[g.groupKey.toLowerCase()] || '';
       if (sourceFundFilter !== 'ALL' && !sf.toLowerCase().includes(sourceFundFilter.toLowerCase())) {
         return false;
       }
       if (!q) return true;
-      const glList = glTimelineByKey.get(g.groupKey.toLowerCase()) || [];
+      const glList = getGlTimelineForGroup(g);
       return (
         g.rfpNo.toLowerCase().includes(q) ||
         g.developer.toLowerCase().includes(q) ||
@@ -689,7 +763,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
         glList.some((gl) => gl.glStatus.toLowerCase().includes(q))
       );
     });
-  }, [data, replenishmentByKey, glTimelineByKey, rfpSourceFundMap, liqStatusFilter, devFilter, sourceFundFilter, search]);
+  }, [data, replenishmentByKey, getGlTimelineForGroup, rfpSourceFundMap, liqStatusFilter, devFilter, sourceFundFilter, search]);
 
   const toPayTotals = useMemo(() => {
     let visibleTotal = 0;
@@ -733,7 +807,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
   const selectablePendingRfpGroups = useMemo(
     () =>
       filteredRfpGroups.filter((g) => {
-        const rep = replenishmentByKey.get(g.groupKey.toLowerCase());
+        const rep = replenishmentByKey.get(normalizeGlRfpKey(g.groupKey));
         return !(rep && (rep.dateReplenished || /replenished/i.test(rep.replenishmentStatus)));
       }),
     [filteredRfpGroups, replenishmentByKey]
@@ -1599,7 +1673,10 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
               <>
                 <button
                   type="button"
-                  onClick={() => setShowGlHistoryModal(true)}
+                  onClick={() => {
+                    setGlHistoryFocusRfp(null);
+                    setShowGlHistoryModal(true);
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-md border border-indigo-200 bg-indigo-50/80 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200 dark:hover:bg-indigo-900/60"
                   title="View all historical GL_Tracker entries across pending, replenished, and archived RFPs"
                 >
@@ -2079,11 +2156,11 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                     </tr>
                   ) : (
                     filteredRfpGroups.map((g) => {
-                      const rep = replenishmentByKey.get(g.groupKey.toLowerCase());
+                      const rep = replenishmentByKey.get(normalizeGlRfpKey(g.groupKey));
                       const isReplenished = Boolean(
                         rep && (rep.dateReplenished || /replenished/i.test(rep.replenishmentStatus))
                       );
-                      const glList = glTimelineByKey.get(g.groupKey.toLowerCase()) || [];
+                      const glList = getGlTimelineForGroup(g);
                       const latestGl = glList.length > 0 ? glList[glList.length - 1] : null;
                       const rfpAge = daysBetweenIso(g.rfpDate, todayIso);
                       const overdueDays =
@@ -2094,7 +2171,10 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                         ? daysBetweenIso(latestGl.dateChecked || latestGl.glDate, todayIso)
                         : null;
                       const isExpanded = expandedRfpKeys.has(g.groupKey);
-                      const resolvedSf = rfpSourceFundMap[g.groupKey.toLowerCase()] || '';
+                      const resolvedSf =
+                        rfpSourceFundMap[normalizeGlRfpKey(g.groupKey)] ||
+                        rfpSourceFundMap[g.groupKey.toLowerCase()] ||
+                        '';
 
                       return (
                         <Fragment key={g.groupKey}>
@@ -2173,15 +2253,25 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                             </td>
                             <td className="px-3 py-2.5">
                               {latestGl ? (
-                                <div>
-                                  <span className="inline-block rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10.5px] font-semibold text-indigo-800 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200">
+                                <button
+                                  type="button"
+                                  onClick={() => openRfpGlHistory(g)}
+                                  className="group text-left"
+                                  title={`View all ${glList.length} historical GL entr${glList.length === 1 ? 'y' : 'ies'} for ${g.groupKey}`}
+                                >
+                                  <span className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10.5px] font-semibold text-indigo-800 transition-colors group-hover:border-indigo-300 group-hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200 dark:group-hover:bg-indigo-900/60">
                                     {latestGl.glStatus}
+                                    {glList.length > 1 && (
+                                      <span className="rounded bg-indigo-100 px-1 font-mono text-[9.5px] font-bold text-indigo-700 dark:bg-indigo-900/80 dark:text-indigo-200">
+                                        {glList.length}
+                                      </span>
+                                    )}
                                   </span>
                                   <div className="mt-0.5 text-[10.5px] text-slate-500">
                                     GL: {latestGl.glDate ? formatDisplayDate(latestGl.glDate) : '—'}
                                     {daysSinceCheck !== null ? ` · checked ${daysSinceCheck}d ago` : ''}
                                   </div>
-                                </div>
+                                </button>
                               ) : (
                                 <span className="text-slate-400">No GL update yet</span>
                               )}
@@ -2203,38 +2293,52 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                               )}
                             </td>
                             <td className="px-3 py-2.5 text-right">
-                              {!isReadOnly ? (
-                                <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setGlModalGroup(g);
-                                      setGlDateChecked(todayIso);
-                                      setGlMilestoneDate(todayIso);
-                                      setGlStatusPreset(GL_STATUS_PRESETS[0]);
-                                      setGlStatusCustom('');
-                                    }}
-                                    className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200"
-                                  >
-                                    <Plus className="h-3 w-3" /> Log GL
-                                  </button>
-                                  {!isReplenished && (
+                              <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => openRfpGlHistory(g)}
+                                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:border-indigo-300 hover:bg-indigo-50/70 hover:text-indigo-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-indigo-700 dark:hover:bg-indigo-950/60 dark:hover:text-indigo-200"
+                                  title={`View Historical GL Entries specific to ${g.groupKey}`}
+                                >
+                                  <History className="h-3 w-3" />
+                                  History
+                                  {glList.length > 0 && (
+                                    <span className="rounded bg-slate-100 px-1 font-mono text-[10px] font-bold text-slate-700 dark:bg-slate-700 dark:text-slate-200">
+                                      {glList.length}
+                                    </span>
+                                  )}
+                                </button>
+                                {!isReadOnly && (
+                                  <>
                                     <button
                                       type="button"
                                       onClick={() => {
-                                        setRepModalGroups([g]);
-                                        setRepDateReceived(todayIso);
-                                        setRepRemarks('');
+                                        setGlModalGroup(g);
+                                        setGlDateChecked(todayIso);
+                                        setGlMilestoneDate(todayIso);
+                                        setGlStatusPreset(GL_STATUS_PRESETS[0]);
+                                        setGlStatusCustom('');
                                       }}
-                                      className="inline-flex items-center gap-1 rounded-md bg-teal-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-teal-700"
+                                      className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200"
                                     >
-                                      <CheckCircle2 className="h-3 w-3" /> Tag Replenished
+                                      <Plus className="h-3 w-3" /> Log GL
                                     </button>
-                                  )}
-                                </div>
-                              ) : (
-                                <span className="text-[11px] text-slate-400">View only</span>
-                              )}
+                                    {!isReplenished && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setRepModalGroups([g]);
+                                          setRepDateReceived(todayIso);
+                                          setRepRemarks('');
+                                        }}
+                                        className="inline-flex items-center gap-1 rounded-md bg-teal-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-teal-700"
+                                      >
+                                        <CheckCircle2 className="h-3 w-3" /> Tag Replenished
+                                      </button>
+                                    )}
+                                  </>
+                                )}
+                              </div>
                             </td>
                           </tr>
 
@@ -2243,8 +2347,17 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                               <td colSpan={8} className="px-5 py-4">
                                 <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                                   <div className="rounded-lg border border-slate-200 bg-white p-3.5 dark:border-slate-700 dark:bg-slate-900">
-                                    <div className="text-[11px] font-bold uppercase tracking-wide text-slate-600 dark:text-slate-300">
-                                      GL_Tracker Milestone Timeline ({glList.length})
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <div className="text-[11px] font-bold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+                                        GL_Tracker Milestone Timeline ({glList.length})
+                                      </div>
+                                      <button
+                                        type="button"
+                                        onClick={() => openRfpGlHistory(g)}
+                                        className="inline-flex items-center gap-1 rounded border border-indigo-200 bg-indigo-50/70 px-2 py-0.5 text-[10.5px] font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200"
+                                      >
+                                        <History className="h-3 w-3" /> Open Full History
+                                      </button>
                                     </div>
                                     {glList.length === 0 ? (
                                       <p className="mt-2 text-xs text-slate-500">
@@ -2949,12 +3062,17 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
       {/* ==================== HISTORICAL GL ENTRIES MODAL ==================== */}
       <HistoricalGlEntriesModal
         open={showGlHistoryModal}
-        onClose={() => setShowGlHistoryModal(false)}
+        onClose={() => {
+          setShowGlHistoryModal(false);
+          setGlHistoryFocusRfp(null);
+        }}
         glTrackerRows={data?.glTrackerRows || []}
         onlineRfpGroups={data?.onlineRfpGroups || []}
         onlineReplenishmentRows={data?.onlineReplenishmentRows || []}
         rfpSourceFundMap={rfpSourceFundMap}
         initialDeveloper={devFilter}
+        focusRfp={glHistoryFocusRfp}
+        onClearFocusRfp={() => setGlHistoryFocusRfp(null)}
       />
     </div>
   );

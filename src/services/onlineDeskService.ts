@@ -26,6 +26,22 @@ import {
 
 export type OnlineDeskTab = 'to_pay' | 'for_rfp' | 'liquidation_gl';
 
+export function normalizeGlRfpKey(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s*[-_]\s*/g, '-')
+    .replace(/\s+/g, '');
+}
+
+export function extractBareRfpNo(raw: string): string {
+  const norm = normalizeGlRfpKey(raw);
+  if (!norm) return '';
+  // If key starts with a non-numeric developer prefix like "tnadc-2026-08-0001234", strip the leading developer segment
+  const m = /^[a-z][a-z0-9]*-(.+)$/.exec(norm);
+  return m ? m[1] : norm;
+}
+
 const REQUEST_TIMEOUT_MS = 45000;
 
 async function postBridgeJson<T>(
@@ -207,16 +223,25 @@ function parseGlTrackerTable(table?: RawSheetTable): GlTrackerRecord[] {
   const h = makeHeaderIndex(table.headers || []);
   const out: GlTrackerRecord[] = [];
   for (const r of table.rows) {
-    const rfpKey = getVal(r, h, ['RFP Key', 'RfpKey', 'RFPHelper']);
-    const glStatus = getVal(r, h, ['GL Status', 'Status', 'GL Accounting Status']);
+    const pos = (i: number) => String(r.values[i] ?? '').trim();
+    const dateChecked =
+      getVal(r, h, ['Date', 'Date Checked', 'Checked Date']) || pos(0);
+    const rfpKey =
+      getVal(r, h, ['RFP', 'RFP Key', 'RfpKey', 'RFP No', 'RFP No.', 'RFPHelper']) || pos(1);
+    const glDate =
+      getVal(r, h, ['GL Date', 'Milestone Date']) || pos(2);
+    const glStatus =
+      getVal(r, h, ['GL Status', 'Status', 'GL Accounting Status']) || pos(3);
+    const encodedBy =
+      getVal(r, h, ['Encoded By', 'Logged By', 'User']) || pos(4);
     if (!rfpKey && !glStatus) continue;
     out.push({
       rowIndex: r.rowIndex,
-      dateChecked: getVal(r, h, ['Date Checked', 'Checked Date']),
+      dateChecked,
       rfpKey,
-      glDate: getVal(r, h, ['GL Date', 'Milestone Date']),
+      glDate,
       glStatus,
-      encodedBy: getVal(r, h, ['Encoded By', 'Logged By', 'User']),
+      encodedBy,
     });
   }
   return out;

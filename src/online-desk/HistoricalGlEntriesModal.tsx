@@ -24,6 +24,10 @@ import {
   formatDisplayDate,
   getTodayIsoDate,
 } from '../utils/billingUi';
+import {
+  extractBareRfpNo,
+  normalizeGlRfpKey,
+} from '../services/onlineDeskService';
 import { NumericDateInput } from '../components/NumericDateInput';
 
 type HistoryScope = 'all' | 'pending' | 'replenished' | 'historical';
@@ -49,6 +53,14 @@ interface EnrichedGlEntry {
   sourceFund: string;
 }
 
+export interface HistoricalGlFocusRfp {
+  rfpKey: string;
+  rfpNo: string;
+  developer: string;
+  rfpDate?: string;
+  totalAmount?: number;
+}
+
 interface HistoricalGlEntriesModalProps {
   open: boolean;
   onClose: () => void;
@@ -57,6 +69,8 @@ interface HistoricalGlEntriesModalProps {
   onlineReplenishmentRows: OnlineReplenishmentRecord[];
   rfpSourceFundMap: Record<string, string>;
   initialDeveloper?: string;
+  focusRfp?: HistoricalGlFocusRfp | null;
+  onClearFocusRfp?: () => void;
 }
 
 function daysBetweenIso(fromIso: string, toIso: string): number | null {
@@ -89,6 +103,8 @@ export function HistoricalGlEntriesModal({
   onlineReplenishmentRows,
   rfpSourceFundMap,
   initialDeveloper = 'ALL',
+  focusRfp = null,
+  onClearFocusRfp,
 }: HistoricalGlEntriesModalProps) {
   const [search, setSearch] = useState('');
   const [devFilter, setDevFilter] = useState(initialDeveloper || 'ALL');
@@ -98,12 +114,21 @@ export function HistoricalGlEntriesModal({
   const [dateTo, setDateTo] = useState('');
   const [viewMode, setViewMode] = useState<HistoryViewMode>('chronological');
 
-  // Sync developer filter if opened with a preset filter
+  // Sync filters when opening or switching between All RFPs vs. single-RFP history
   useEffect(() => {
-    if (open) {
+    if (!open) return;
+    if (focusRfp) {
+      setSearch('');
+      setDevFilter('ALL');
+      setStatusFilter('ALL');
+      setScopeFilter('all');
+      setDateFrom('');
+      setDateTo('');
+      setViewMode('chronological');
+    } else {
       setDevFilter(initialDeveloper || 'ALL');
     }
-  }, [open, initialDeveloper]);
+  }, [open, initialDeveloper, focusRfp?.rfpKey]);
 
   // Escape-to-close handler
   useEffect(() => {
@@ -120,18 +145,31 @@ export function HistoricalGlEntriesModal({
 
   const enrichedEntries = useMemo<EnrichedGlEntry[]>(() => {
     const rfpByKey = new Map<string, RfpBatchGroup>();
+    const rfpByBareNo = new Map<string, RfpBatchGroup>();
     for (const g of onlineRfpGroups || []) {
-      rfpByKey.set(g.groupKey.trim().toLowerCase(), g);
+      const nk = normalizeGlRfpKey(g.groupKey);
+      if (nk) rfpByKey.set(nk, g);
+      const bare = normalizeGlRfpKey(g.rfpNo);
+      if (bare && !rfpByBareNo.has(bare)) rfpByBareNo.set(bare, g);
     }
     const repByKey = new Map<string, OnlineReplenishmentRecord>();
+    const repByBareNo = new Map<string, OnlineReplenishmentRecord>();
     for (const r of onlineReplenishmentRows || []) {
-      repByKey.set(r.rfpKey.trim().toLowerCase(), r);
+      const nk = normalizeGlRfpKey(r.rfpKey);
+      if (nk) repByKey.set(nk, r);
+      const bare = normalizeGlRfpKey(r.rfpNo) || extractBareRfpNo(r.rfpKey);
+      if (bare && !repByBareNo.has(bare)) repByBareNo.set(bare, r);
     }
+    const normalizedSourceFund = new Map<string, string>();
+    Object.entries(rfpSourceFundMap || {}).forEach(([rk, sf]) => {
+      const nk = normalizeGlRfpKey(rk);
+      if (nk && sf) normalizedSourceFund.set(nk, sf);
+    });
 
-    // Group raw rows by rfpKey in chronological order so we can compute stage-to-stage day deltas
+    // Group raw rows by normalized rfpKey in chronological order so we can compute stage-to-stage day deltas
     const grouped = new Map<string, GlTrackerRecord[]>();
     for (const row of glTrackerRows || []) {
-      const k = (row.rfpKey || '').trim().toLowerCase() || '__unknown__';
+      const k = normalizeGlRfpKey(row.rfpKey) || '__unknown__';
       const list = grouped.get(k) || [];
       list.push(row);
       grouped.set(k, list);
@@ -146,8 +184,12 @@ export function HistoricalGlEntriesModal({
         return (a.rowIndex || 0) - (b.rowIndex || 0);
       });
 
-      const rfpGroup = rfpByKey.get(k);
-      const repRow = repByKey.get(k);
+      const bareKey = extractBareRfpNo(k);
+      const rfpGroup = rfpByKey.get(k) || (bareKey ? rfpByBareNo.get(bareKey) : undefined);
+      const repRow =
+        repByKey.get(k) ||
+        (rfpGroup ? repByKey.get(normalizeGlRfpKey(rfpGroup.groupKey)) : undefined) ||
+        (bareKey ? repByBareNo.get(bareKey) : undefined);
       const isReplenished = Boolean(
         repRow && (repRow.dateReplenished || /replenished/i.test(repRow.replenishmentStatus))
       );
@@ -166,7 +208,10 @@ export function HistoricalGlEntriesModal({
           : null;
       const dateReplenished = repRow?.dateReplenished || '';
       const sourceFund =
-        rfpSourceFundMap[k] || repRow?.sourceFund || '';
+        normalizedSourceFund.get(k) ||
+        (rfpGroup ? normalizedSourceFund.get(normalizeGlRfpKey(rfpGroup.groupKey)) : '') ||
+        repRow?.sourceFund ||
+        '';
 
       sortedAsc.forEach((rec, idx) => {
         const parsed = parseRfpKeyParts(rec.rfpKey);
@@ -242,15 +287,35 @@ export function HistoricalGlEntriesModal({
     return Array.from(s).sort();
   }, [enrichedEntries]);
 
+  const scopedEntries = useMemo(() => {
+    if (!focusRfp) return enrichedEntries;
+    const targetKey = normalizeGlRfpKey(focusRfp.rfpKey);
+    const targetBare = normalizeGlRfpKey(focusRfp.rfpNo) || extractBareRfpNo(focusRfp.rfpKey);
+    const targetDev = (focusRfp.developer || '').trim().toUpperCase();
+
+    return enrichedEntries.filter((e) => {
+      const ek = normalizeGlRfpKey(e.rfpKey);
+      if (targetKey && ek === targetKey) return true;
+      const eBare = normalizeGlRfpKey(e.rfpNo) || extractBareRfpNo(e.rfpKey);
+      if (targetBare && eBare === targetBare) {
+        // If entry also carries a developer, require it to match targetDev
+        if (!e.developer || !targetDev || e.developer.toUpperCase() === targetDev) {
+          return true;
+        }
+      }
+      return false;
+    });
+  }, [enrichedEntries, focusRfp]);
+
   const filteredEntries = useMemo(() => {
     const q = search.trim().toLowerCase();
     const fromIso = parseSheetDateToIso(dateFrom) || '';
     const toIso = parseSheetDateToIso(dateTo) || '';
 
-    return enrichedEntries.filter((e) => {
-      if (devFilter !== 'ALL' && e.developer !== devFilter) return false;
+    return scopedEntries.filter((e) => {
+      if (!focusRfp && devFilter !== 'ALL' && e.developer !== devFilter) return false;
       if (statusFilter !== 'ALL' && e.record.glStatus !== statusFilter) return false;
-      if (scopeFilter !== 'all' && e.rfpStatus !== scopeFilter) return false;
+      if (!focusRfp && scopeFilter !== 'all' && e.rfpStatus !== scopeFilter) return false;
       if (fromIso && e.effectiveDateIso && e.effectiveDateIso < fromIso) return false;
       if (fromIso && !e.effectiveDateIso) return false;
       if (toIso && e.effectiveDateIso && e.effectiveDateIso > toIso) return false;
@@ -268,7 +333,7 @@ export function HistoricalGlEntriesModal({
         e.dateCheckedIso.includes(q)
       );
     });
-  }, [enrichedEntries, search, devFilter, statusFilter, scopeFilter, dateFrom, dateTo]);
+  }, [scopedEntries, focusRfp, search, devFilter, statusFilter, scopeFilter, dateFrom, dateTo]);
 
   const groupedByRfp = useMemo(() => {
     const map = new Map<
@@ -336,7 +401,7 @@ export function HistoricalGlEntriesModal({
       }
     }
     return {
-      totalAll: enrichedEntries.length,
+      totalAll: scopedEntries.length,
       filteredCount: filteredEntries.length,
       uniqueRfpCount: uniqueRfps.size,
       pendingCount,
@@ -344,7 +409,7 @@ export function HistoricalGlEntriesModal({
       historicalCount,
       latestDate,
     };
-  }, [enrichedEntries.length, filteredEntries]);
+  }, [scopedEntries.length, filteredEntries]);
 
   const hasActiveFilters = Boolean(
     search.trim() ||
@@ -403,7 +468,10 @@ export function HistoricalGlEntriesModal({
       e.sourceFund || '',
       e.record.encodedBy || '',
     ]);
-    exportRowsToCsv(`Historical_GL_Entries_${getTodayIsoDate()}.csv`, headers, rows);
+    const filePrefix = focusRfp
+      ? `GL_History_${focusRfp.rfpKey.replace(/[^a-zA-Z0-9_-]/g, '_')}`
+      : 'Historical_GL_Entries';
+    exportRowsToCsv(`${filePrefix}_${getTodayIsoDate()}.csv`, headers, rows);
   };
 
   if (!open) return null;
@@ -449,15 +517,35 @@ export function HistoricalGlEntriesModal({
             </div>
             <div>
               <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                Historical GL Entries
+                {focusRfp ? `GL History — ${focusRfp.rfpKey}` : 'Historical GL Entries'}
               </h3>
               <p className="text-xs text-slate-500">
-                Complete audit log of all logged &amp; imported GL milestones across pending, replenished, and archived RFPs
+                {focusRfp ? (
+                  <>
+                    Showing all GL milestones for <strong className="font-mono">{focusRfp.rfpKey}</strong>
+                    {focusRfp.rfpDate ? ` · RFP Date: ${formatDisplayDate(focusRfp.rfpDate)}` : ''}
+                    {typeof focusRfp.totalAmount === 'number'
+                      ? ` · ${formatPesoDisplay(focusRfp.totalAmount)}`
+                      : ''}
+                  </>
+                ) : (
+                  'Complete audit log of all logged & imported GL milestones across pending, replenished, and archived RFPs'
+                )}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
+            {focusRfp && onClearFocusRfp && (
+              <button
+                type="button"
+                onClick={onClearFocusRfp}
+                className="inline-flex items-center gap-1.5 rounded-md border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200"
+              >
+                <Layers className="h-3.5 w-3.5" />
+                View All RFPs ({enrichedEntries.length})
+              </button>
+            )}
             <button
               type="button"
               onClick={handleExportCsv}
@@ -541,18 +629,20 @@ export function HistoricalGlEntriesModal({
               />
             </div>
 
-            <select
-              value={devFilter}
-              onChange={(e) => setDevFilter(e.target.value)}
-              className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-            >
-              <option value="ALL">All Developers</option>
-              {developerOptions.map((d) => (
-                <option key={d} value={d}>
-                  {d}
-                </option>
-              ))}
-            </select>
+            {!focusRfp && (
+              <select
+                value={devFilter}
+                onChange={(e) => setDevFilter(e.target.value)}
+                className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              >
+                <option value="ALL">All Developers</option>
+                {developerOptions.map((d) => (
+                  <option key={d} value={d}>
+                    {d}
+                  </option>
+                ))}
+              </select>
+            )}
 
             <select
               value={statusFilter}
@@ -567,16 +657,18 @@ export function HistoricalGlEntriesModal({
               ))}
             </select>
 
-            <select
-              value={scopeFilter}
-              onChange={(e) => setScopeFilter(e.target.value as HistoryScope)}
-              className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-            >
-              <option value="all">All RFP Scopes</option>
-              <option value="pending">Pending RFPs Only</option>
-              <option value="replenished">Replenished RFPs Only</option>
-              <option value="historical">Historical / Unlinked Only</option>
-            </select>
+            {!focusRfp && (
+              <select
+                value={scopeFilter}
+                onChange={(e) => setScopeFilter(e.target.value as HistoryScope)}
+                className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              >
+                <option value="all">All RFP Scopes</option>
+                <option value="pending">Pending RFPs Only</option>
+                <option value="replenished">Replenished RFPs Only</option>
+                <option value="historical">Historical / Unlinked Only</option>
+              </select>
+            )}
 
             <div className="inline-flex items-center gap-1.5 text-xs text-slate-500">
               <span>From:</span>
@@ -604,30 +696,32 @@ export function HistoricalGlEntriesModal({
             )}
           </div>
 
-          <div className="inline-flex rounded-md border border-slate-200 bg-slate-50 p-0.5 text-[11px] dark:border-slate-700 dark:bg-slate-800">
-            <button
-              type="button"
-              onClick={() => setViewMode('chronological')}
-              className={`inline-flex items-center gap-1 rounded px-2.5 py-1 font-semibold ${
-                viewMode === 'chronological'
-                  ? 'bg-white text-indigo-700 shadow-2xs dark:bg-slate-700 dark:text-indigo-200'
-                  : 'text-slate-600 dark:text-slate-400'
-              }`}
-            >
-              <List className="h-3 w-3" /> Chronological
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('grouped')}
-              className={`inline-flex items-center gap-1 rounded px-2.5 py-1 font-semibold ${
-                viewMode === 'grouped'
-                  ? 'bg-white text-indigo-700 shadow-2xs dark:bg-slate-700 dark:text-indigo-200'
-                  : 'text-slate-600 dark:text-slate-400'
-              }`}
-            >
-              <Layers className="h-3 w-3" /> Grouped by RFP ({groupedByRfp.length})
-            </button>
-          </div>
+          {!focusRfp && (
+            <div className="inline-flex rounded-md border border-slate-200 bg-slate-50 p-0.5 text-[11px] dark:border-slate-700 dark:bg-slate-800">
+              <button
+                type="button"
+                onClick={() => setViewMode('chronological')}
+                className={`inline-flex items-center gap-1 rounded px-2.5 py-1 font-semibold ${
+                  viewMode === 'chronological'
+                    ? 'bg-white text-indigo-700 shadow-2xs dark:bg-slate-700 dark:text-indigo-200'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                <List className="h-3 w-3" /> Chronological
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('grouped')}
+                className={`inline-flex items-center gap-1 rounded px-2.5 py-1 font-semibold ${
+                  viewMode === 'grouped'
+                    ? 'bg-white text-indigo-700 shadow-2xs dark:bg-slate-700 dark:text-indigo-200'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                <Layers className="h-3 w-3" /> Grouped by RFP ({groupedByRfp.length})
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Scrollable Content Body */}

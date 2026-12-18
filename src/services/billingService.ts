@@ -49,6 +49,7 @@ import {
   SoaFormValues,
   SoaLifecycleStatus,
   SoaRecord,
+  TransferRfpTargetInput,
   TransitoryClearSandboxResult,
   TransitoryCutoverBucket,
   TransitoryCutoverItem,
@@ -1817,6 +1818,16 @@ function buildBillingSnapshotFromTabs(
       rows,
       orReceipts,
     });
+  }
+
+  // Attach cancelled RFP lineage references to every active RFP group (both explicit transfers and manual cancel -> recreate)
+  for (const grp of rfpGroups) {
+    if (!grp.isCancelled) {
+      const refs = resolveCancelledRfpRefsForGroup(grp, rfpAll);
+      if (refs.length > 0) {
+        grp.replacedCancelledRfpNos = refs;
+      }
+    }
   }
 
   // Sort RFP groups newest date / highest row first
@@ -6158,6 +6169,501 @@ export async function cancelRfpBatch(
   }
 
   invalidateBillingSnapshotCache();
+}
+
+const TRANSFERRED_TO_RFP_REGEX = /\[Transferred to:\s*([^\]]+)\]/i;
+
+/**
+ * Extracts replacement RFP number(s) recorded inside a cancelled RFP's `RFP Cancel` stamp
+ * (e.g. `Cancelled (2026-04-15 by admin) [Transferred to: 2026-04-0001299, 2026-04-0001300]: ...`).
+ */
+export function parseTransferredToRfpNos(rfpCancel: string | undefined): string[] {
+  if (!rfpCancel) return [];
+  const match = TRANSFERRED_TO_RFP_REGEX.exec(rfpCancel);
+  if (!match || !match[1]) return [];
+  return match[1]
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Resolves all prior Cancelled RFP number(s) replaced by an active RFP (or draft RFP preview).
+ * Works for BOTH:
+ *  1. Direct "Cancel & Transfer to New RFP" links stamped via `[Transferred to: ...]`
+ *  2. Any SOA / Account+Year+Month+Type re-processed after a regular RFP cancellation
+ * Excludes partial single-line removals (`{rfpNo}-REMOVED`) and self-references.
+ */
+export function resolveCancelledRfpRefsForGroup(
+  group: Pick<RfpBatchGroup, 'rfpNo' | 'isCancelled' | 'rows'>,
+  rfpAll: RfpRecord[]
+): string[] {
+  if (group.isCancelled || !rfpAll || rfpAll.length === 0) return [];
+  const currentRfpLower = (group.rfpNo || '').trim().toLowerCase();
+
+  const targetSoaIds = new Set<string>();
+  const targetDupKeys = new Set<string>();
+  for (const r of group.rows || []) {
+    if (r.requestId?.trim()) targetSoaIds.add(r.requestId.trim().toLowerCase());
+    const dk = buildDuplicateKey(r.accountNo, r.year, r.month, r.transactionType || 'Bills');
+    if (dk) targetDupKeys.add(dk);
+  }
+
+  const found = new Map<string, { rfpNo: string; sortKey: number }>();
+
+  for (const rec of rfpAll) {
+    if (!rec.isCancelled) continue;
+    const recRfpNo = (rec.rfpNo || '').trim();
+    if (!recRfpNo) continue;
+    const recRfpLower = recRfpNo.toLowerCase();
+    if (recRfpLower.endsWith('-removed')) continue;
+    if (currentRfpLower && recRfpLower === currentRfpLower) continue;
+
+    let matched = false;
+
+    if (currentRfpLower && rec.rfpCancel) {
+      const transferredNos = parseTransferredToRfpNos(rec.rfpCancel);
+      if (transferredNos.some((n) => n.toLowerCase() === currentRfpLower)) {
+        matched = true;
+      }
+    }
+
+    if (!matched && rec.requestId?.trim() && targetSoaIds.has(rec.requestId.trim().toLowerCase())) {
+      matched = true;
+    }
+
+    if (!matched) {
+      const recDk = buildDuplicateKey(
+        rec.accountNo,
+        rec.year,
+        rec.month,
+        rec.transactionType || 'Bills'
+      );
+      if (recDk && targetDupKeys.has(recDk)) {
+        matched = true;
+      }
+    }
+
+    if (matched && !found.has(recRfpLower)) {
+      found.set(recRfpLower, { rfpNo: recRfpNo, sortKey: rec.rowIndex || 0 });
+    }
+  }
+
+  return Array.from(found.values())
+    .sort((a, b) => a.sortKey - b.sortKey)
+    .map((x) => x.rfpNo);
+}
+
+/**
+ * Cancels an existing RFP following all standard cancellation rules (archiving the full-detail
+ * copy in Cancelled RFPs and restoring any untransferred SOAs / Online_Payment rows) AND
+ * atomically creates 1 or more replacement RFPs (supporting move-all, move-some, split across
+ * multiple RFPs, and inline edits before transfer).
+ */
+export async function cancelAndTransferRfpBatch(
+  dbConfig: DatabaseConfig,
+  sourceGroup: RfpBatchGroup,
+  targets: TransferRfpTargetInput[],
+  snapshot: BillingWorkspaceSnapshot,
+  actorUsername: string,
+  cancelReason = '',
+  spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID
+): Promise<{ createdRfpNos: string[]; createdRowCount: number; returnedSoaCount: number }> {
+  if (dbConfig.mode !== 'apps_script' || !dbConfig.appsScriptUrl) {
+    throw new Error('Transferring an RFP requires Apps Script Bridge mode.');
+  }
+  const activeTargets = targets.filter((t) => t.lines.length > 0);
+  if (activeTargets.length === 0) {
+    throw new Error('Assign at least one line to a new RFP before transferring.');
+  }
+
+  // Validate target RFP numbers (non-empty, unique across targets, not colliding with active RFPs or source RFP)
+  const activeRfpNoSet = new Set(
+    (snapshot.rfpGroups || [])
+      .filter((g) => !g.isCancelled)
+      .map((g) => g.rfpNo.trim().toLowerCase())
+  );
+  const seenTargets = new Set<string>();
+  for (const t of activeTargets) {
+    const cleanNo = t.rfpNo.trim();
+    if (!cleanNo) {
+      throw new Error('Every replacement RFP must have an official RFP number.');
+    }
+    const low = cleanNo.toLowerCase();
+    if (low === sourceGroup.rfpNo.trim().toLowerCase()) {
+      throw new Error(`Replacement RFP number ${cleanNo} cannot be the same as the cancelled RFP.`);
+    }
+    if (seenTargets.has(low)) {
+      throw new Error(`Duplicate replacement RFP number detected: ${cleanNo}.`);
+    }
+    if (activeRfpNoSet.has(low)) {
+      throw new Error(`RFP number ${cleanNo} already exists as an active RFP.`);
+    }
+    seenTargets.add(low);
+  }
+
+  const rfpHeaders =
+    snapshot.rfpHeaders && snapshot.rfpHeaders.length > 0
+      ? snapshot.rfpHeaders
+      : Array.from(DEFAULT_RFP_HEADERS);
+  const opHeaders =
+    snapshot.onlinePaymentHeaders.length > 0
+      ? snapshot.onlinePaymentHeaders
+      : Array.from(DEFAULT_ONLINE_PAYMENT_HEADERS);
+  const cvOrHeaders =
+    snapshot.cvOrHeaders && snapshot.cvOrHeaders.length > 0
+      ? snapshot.cvOrHeaders
+      : Array.from(DEFAULT_CV_OR_HEADERS);
+
+  const createdRfpNos = activeTargets.map((t) => t.rfpNo.trim());
+  const trimmedReason = cancelReason.trim();
+  const transferTag = `[Transferred to: ${createdRfpNos.join(', ')}]`;
+  const cancelStamp = `Cancelled (${todayIsoDate()} by ${actorUsername}) ${transferTag}${
+    trimmedReason ? `: ${trimmedReason}` : ''
+  }`;
+
+  // 1. Cancel original RFP rows (identical to cancelRfpBatch rules)
+  const cancelPatch = mapCanonicalFieldsToLiveHeaders(rfpHeaders, [
+    { aliases: ['RFP Cancel', 'Cancel'], value: cancelStamp },
+    { aliases: ['RFP Status', 'Status'], value: 'Cancelled' },
+  ]);
+  const rfpCancelUpdates = sourceGroup.rows.map((r) => ({
+    rowIndex: r.rowIndex,
+    record: cancelPatch,
+    recordKey: `${sourceGroup.rfpNo} / ${r.accountNo}`,
+    expectedKeyColumn: r.rfpNo ? 'RFP No' : '',
+    expectedKeyValue: r.rfpNo || '',
+    summary: `Cancelled RFP ${sourceGroup.rfpNo} (${r.accountNo}) ${transferTag}${
+      trimmedReason ? ` — ${trimmedReason}` : ''
+    }`,
+  }));
+
+  // 2. Build replacement RFP_Request rows across all targets
+  const isOnlineLiq = sourceGroup.isOnlineLiquidation;
+  const initialStatus = isOnlineLiq ? 'For Liquidation (CV Pending)' : 'RFP Processing';
+  const rfpCategory = isOnlineLiq ? 'Online Liquidation' : 'Regular';
+
+  const newRfpRecords: Array<Record<string, string | number>> = [];
+  for (const target of activeTargets) {
+    const cleanTargetNo = target.rfpNo.trim();
+    const rfpDateSheet = formatIsoDateForSheet(target.rfpDate) || todaySheetDate();
+    const effectivePayType =
+      target.payType.trim() || sourceGroup.payType || (isOnlineLiq ? 'E-Banking' : 'Cheque');
+
+    for (const line of target.lines) {
+      const yearNum = Number(normalizeYearValue(line.year));
+      newRfpRecords.push(
+        mapCanonicalFieldsToLiveHeaders(rfpHeaders, [
+          { aliases: ['Request ID', 'SOA ID', 'SOA_ID'], value: line.soaId.trim() },
+          { aliases: ['Account_No', 'Account No', 'AccountNo'], value: line.accountNo.trim() },
+          {
+            aliases: ['Year', 'Billing Year'],
+            value: Number.isFinite(yearNum) && yearNum >= 2000 ? yearNum : line.year.trim(),
+          },
+          { aliases: ['Month', 'Billing Month'], value: normalizeMonthName(line.month) },
+          { aliases: ['Transaction Type'], value: line.transactionType.trim() || 'Bills' },
+          { aliases: ['Account Status'], value: 'Active' },
+          { aliases: ['Biller', 'Payee'], value: line.biller.trim() },
+          { aliases: ['Site', 'Site Code'], value: line.site.trim() },
+          { aliases: ['Developer', 'Company'], value: line.developer.trim() },
+          { aliases: ['Type'], value: rfpCategory },
+          {
+            aliases: ['Submitted', 'Date Submitted'],
+            value: formatIsoDateForSheet(line.submitted),
+          },
+          { aliases: ['Link', 'Drive Folder Link'], value: line.link.trim() },
+          { aliases: ['Date From', 'From'], value: formatIsoDateForSheet(line.dateFrom) },
+          { aliases: ['Date To', 'To'], value: formatIsoDateForSheet(line.dateTo) },
+          { aliases: ['Due Date'], value: formatIsoDateForSheet(line.dueDate) },
+          { aliases: ['Consumption'], value: line.consumption.trim() },
+          { aliases: ['Pay Type', 'Payment Type'], value: effectivePayType },
+          { aliases: ['RFP No', 'RFP ID'], value: cleanTargetNo },
+          { aliases: ['RFP Date'], value: rfpDateSheet },
+          { aliases: ['RFP Amount', 'Amount'], value: formatOptionalNumericForSheet(line.amount) },
+          { aliases: ['RFP Cancel'], value: '' },
+          { aliases: ['RFP Status', 'Status'], value: initialStatus },
+        ])
+      );
+    }
+  }
+
+  // 3. Reconcile Online_Payment statuses (restore untransferred lines; tag any newly added lines)
+  const transferredSoaIdSet = new Set<string>();
+  const transferredOpRowSet = new Set<number>();
+  for (const target of activeTargets) {
+    for (const line of target.lines) {
+      if (line.soaId.trim()) transferredSoaIdSet.add(line.soaId.trim().toLowerCase());
+      if (line.onlinePaymentRowIndex) transferredOpRowSet.add(line.onlinePaymentRowIndex);
+    }
+  }
+
+  const cancelImpact = previewCancelRfpImpact(sourceGroup, snapshot);
+  const opUpdates: Array<{
+    rowIndex: number;
+    record: Record<string, string | number>;
+    recordKey: string;
+    expectedKeyColumn: string;
+    expectedKeyValue: string;
+    summary: string;
+  }> = [];
+  const handledOpRowIndices = new Set<number>();
+
+  // Restore untransferred online rows to their prior status (old cancel rule)
+  for (const item of cancelImpact.onlineRestores) {
+    const soaKey = (item.op.soaId || '').trim().toLowerCase();
+    const isTransferred =
+      handledOpRowIndices.has(item.op.rowIndex) ||
+      transferredOpRowSet.has(item.op.rowIndex) ||
+      (soaKey && transferredSoaIdSet.has(soaKey));
+    if (isTransferred) {
+      handledOpRowIndices.add(item.op.rowIndex);
+      continue;
+    }
+    handledOpRowIndices.add(item.op.rowIndex);
+    opUpdates.push({
+      rowIndex: item.op.rowIndex,
+      record: buildOnlinePaymentPatchRecord({ status: item.restoreStatus }, opHeaders),
+      recordKey: item.op.soaId || item.op.accountNo,
+      expectedKeyColumn: item.op.soaId ? 'SOA ID' : '',
+      expectedKeyValue: item.op.soaId || '',
+      summary: `Returned untransferred Online_Payment ${item.op.soaId || item.op.accountNo} to ${item.restoreStatus} after cancelling ${sourceGroup.rfpNo}`,
+    });
+  }
+
+  // Tag any newly added online rows (not originally in sourceGroup) as RFP Created
+  if (isOnlineLiq) {
+    const opTagPatch = buildOnlinePaymentPatchRecord({ status: 'RFP Created' }, opHeaders);
+    for (const target of activeTargets) {
+      for (const line of target.lines) {
+        const matchedOp = line.onlinePaymentRowIndex
+          ? snapshot.onlinePaymentRows.find((r) => r.rowIndex === line.onlinePaymentRowIndex)
+          : line.soaId.trim()
+          ? snapshot.onlinePaymentRows.find(
+              (r) =>
+                !isMovedToChequeStatus(r.status) &&
+                r.soaId.trim().toLowerCase() === line.soaId.trim().toLowerCase()
+            )
+          : undefined;
+        if (!matchedOp || handledOpRowIndices.has(matchedOp.rowIndex)) continue;
+        const stLow = (matchedOp.status || '').toLowerCase();
+        if (stLow.includes('rfp created') || stLow.includes('liquidat')) continue;
+        handledOpRowIndices.add(matchedOp.rowIndex);
+        opUpdates.push({
+          rowIndex: matchedOp.rowIndex,
+          record: opTagPatch,
+          recordKey: matchedOp.soaId || matchedOp.accountNo,
+          expectedKeyColumn: matchedOp.soaId ? 'SOA ID' : '',
+          expectedKeyValue: matchedOp.soaId || '',
+          summary: `Tagged Online_Payment ${matchedOp.soaId || matchedOp.accountNo} as RFP Created (${target.rfpNo.trim()})`,
+        });
+      }
+    }
+  }
+
+  // 4. Carry over existing Online Liquidation CV_OR receipt entries to their target new RFP(s)
+  const cvOrCarryOverRecords: Array<Record<string, string | number>> = [];
+  if (isOnlineLiq && sourceGroup.orReceipts.length > 0) {
+    for (const target of activeTargets) {
+      const targetNormAccts = new Set(
+        target.lines.map((l) => normalizeAccountKey(l.accountNo)).filter(Boolean)
+      );
+      const matchingReceipts = sourceGroup.orReceipts.filter((rec) => {
+        const recAcct = normalizeAccountKey(rec.accountNo);
+        if (recAcct) return targetNormAccts.has(recAcct);
+        return activeTargets.length === 1;
+      });
+      for (const rec of matchingReceipts) {
+        cvOrCarryOverRecords.push(
+          mapCanonicalFieldsToLiveHeaders(cvOrHeaders, [
+            { aliases: ['Developer', 'Company'], value: target.lines[0]?.developer || sourceGroup.developer || rec.developer },
+            { aliases: ['RFP No', 'RFP_No', 'RFP ID'], value: target.rfpNo.trim() },
+            { aliases: ['CV No', 'CV Number', 'CV_No'], value: '' },
+            { aliases: ['CV Date'], value: '' },
+            { aliases: ['Receipt Type', 'OR Type', 'Receipt'], value: rec.receiptType },
+            {
+              aliases: ['Receipt Date', 'OR Date', 'Payment Date'],
+              value: formatIsoDateForSheet(rec.receiptDate) || rec.receiptDate,
+            },
+            { aliases: ['Account No', 'Account_No', 'AccountNo'], value: rec.accountNo },
+            { aliases: ['Receipt No', 'OR Number', 'Reference No'], value: rec.receiptNo },
+            { aliases: ['Amount', 'Receipt Amount'], value: formatOptionalNumericForSheet(rec.amount) },
+          ])
+        );
+      }
+    }
+  }
+
+  // Count how many original rows were NOT transferred (returning to Without RFP)
+  const returnedSoaCount = sourceGroup.rows.filter((origRow) => {
+    if (origRow.requestId?.trim()) {
+      return !transferredSoaIdSet.has(origRow.requestId.trim().toLowerCase());
+    }
+    const origDk = buildDuplicateKey(
+      origRow.accountNo,
+      origRow.year,
+      origRow.month,
+      origRow.transactionType || 'Bills'
+    );
+    return !activeTargets.some((t) =>
+      t.lines.some(
+        (l) =>
+          buildDuplicateKey(l.accountNo, l.year, l.month, l.transactionType || 'Bills') === origDk
+      )
+    );
+  }).length;
+
+  const cancelAuditMeta = buildAuditMeta({
+    actorUsername,
+    moduleSource: 'RFP & CV Disbursement (Cancel & Transfer)',
+    actionType: 'CANCEL',
+    recordKey: sourceGroup.rfpNo,
+    summary: `Cancelled RFP ${sourceGroup.rfpNo} and transferred to ${createdRfpNos.join(', ')}${
+      returnedSoaCount > 0 ? ` (${returnedSoaCount} SOA(s) returned to Without RFP)` : ''
+    }${trimmedReason ? ` — ${trimmedReason}` : ''}`,
+  });
+
+  const createAuditMeta = buildAuditMeta({
+    actorUsername,
+    moduleSource: 'RFP & CV Disbursement (Cancel & Transfer)',
+    actionType: 'CREATE',
+    recordKey: createdRfpNos.join(', '),
+    summary: `Created ${createdRfpNos.length} replacement RFP(s) [${createdRfpNos.join(', ')}] (${newRfpRecords.length} row(s)) from Cancelled RFP ${sourceGroup.rfpNo}`,
+  });
+
+  const urlKey = dbConfig.appsScriptUrl.trim();
+  let executedAtomically = false;
+
+  if (!legacyMultiWriteUrls.has(urlKey)) {
+    try {
+      const multiOps: Array<Record<string, unknown>> = [
+        {
+          op: 'batchUpdate',
+          sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
+          updates: rfpCancelUpdates,
+          auditMeta: cancelAuditMeta,
+        },
+        {
+          op: 'batchAppend',
+          sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
+          records: newRfpRecords,
+          headers: rfpHeaders,
+          auditMeta: createAuditMeta,
+        },
+      ];
+      if (opUpdates.length > 0) {
+        multiOps.push({
+          op: 'batchUpdate',
+          sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
+          updates: opUpdates,
+          auditMeta: buildAuditMeta({
+            actorUsername,
+            moduleSource: 'RFP & CV Disbursement (Cancel & Transfer)',
+            actionType: 'UPDATE',
+            recordKey: sourceGroup.rfpNo,
+            summary: `Reconciled ${opUpdates.length} Online_Payment row(s) during RFP transfer from ${sourceGroup.rfpNo}`,
+          }),
+        });
+      }
+      if (cvOrCarryOverRecords.length > 0) {
+        multiOps.push({
+          op: 'batchAppend',
+          sheetName: OPERATIONAL_BILLING_TABS.CV_OR,
+          records: cvOrCarryOverRecords,
+          headers: cvOrHeaders,
+          createIfMissing: true,
+          auditMeta: buildAuditMeta({
+            actorUsername,
+            moduleSource: 'RFP & CV Disbursement (Cancel & Transfer)',
+            actionType: 'CREATE',
+            recordKey: createdRfpNos.join(', '),
+            summary: `Carried over ${cvOrCarryOverRecords.length} online receipt(s) from Cancelled RFP ${sourceGroup.rfpNo} to ${createdRfpNos.join(', ')}`,
+          }),
+        });
+      }
+
+      await appsScriptPost(dbConfig.appsScriptUrl, {
+        action: 'opsMultiWrite',
+        spreadsheetId,
+        auditMeta: cancelAuditMeta,
+        operations: multiOps,
+      });
+      executedAtomically = true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('Unsupported operational action: opsMultiWrite')) {
+        legacyMultiWriteUrls.add(urlKey);
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  if (!executedAtomically) {
+    await appsScriptPost(dbConfig.appsScriptUrl, {
+      action: 'opsBatchUpdateRows',
+      spreadsheetId,
+      sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
+      updates: rfpCancelUpdates,
+      auditMeta: cancelAuditMeta,
+    });
+    await appsScriptPost(dbConfig.appsScriptUrl, {
+      action: 'opsBatchAppendRows',
+      spreadsheetId,
+      sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
+      records: newRfpRecords,
+      headers: rfpHeaders,
+      auditMeta: createAuditMeta,
+    });
+    if (opUpdates.length > 0) {
+      await appsScriptPost(dbConfig.appsScriptUrl, {
+        action: 'opsBatchUpdateRows',
+        spreadsheetId,
+        sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
+        updates: opUpdates,
+        auditMeta: cancelAuditMeta,
+      });
+    }
+    if (cvOrCarryOverRecords.length > 0) {
+      await appsScriptPost(dbConfig.appsScriptUrl, {
+        action: 'opsBatchAppendRows',
+        spreadsheetId,
+        sheetName: OPERATIONAL_BILLING_TABS.CV_OR,
+        records: cvOrCarryOverRecords,
+        headers: cvOrHeaders,
+        createIfMissing: true,
+        auditMeta: createAuditMeta,
+      });
+    }
+  }
+
+  // Migrate recorded prior Online_Payment statuses from the old RFP key to each new RFP key
+  if (isOnlineLiq) {
+    const priorBySoaId = new Map<string, string>();
+    for (const item of cancelImpact.onlineRestores) {
+      if (item.op.soaId) {
+        priorBySoaId.set(item.op.soaId.trim().toLowerCase(), item.restoreStatus);
+      }
+    }
+    for (const target of activeTargets) {
+      const priorEntries = target.lines.map((l) => ({
+        soaId: l.soaId,
+        accountNo: l.accountNo,
+        priorStatus:
+          (l.soaId && priorBySoaId.get(l.soaId.trim().toLowerCase())) ||
+          l.priorOnlineStatus ||
+          'Paid',
+      }));
+      recordOnlinePriorStatuses(target.rfpNo.trim(), priorEntries);
+    }
+    clearOnlinePriorStatusesForRfp(sourceGroup.rfpNo);
+  }
+
+  invalidateBillingSnapshotCache();
+  return {
+    createdRfpNos,
+    createdRowCount: newRfpRecords.length,
+    returnedSoaCount,
+  };
 }
 
 /* ======================= HISTORICAL ACCOUNT LEDGER BUILDER ======================= */

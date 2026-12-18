@@ -53,6 +53,35 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
 
 ---
 
+## v1.23.0 — 2026-12-17 *(Frontend Only — `Code.gs v2.13.3` Unchanged)*
+
+### Added — RFP Cancellation "Transfer to New RFP" Workflow (`src/components/RfpTransferModal.tsx`, `src/services/billingService.ts`, `src/components/RfpDisbursementWorkbench.tsx`)
+- **Cancel & Transfer to 1 or Multiple Split RFPs:** Added a dedicated **Transfer** action on eligible active RFPs (`Pending CV` / `Cheque Released`, enforcing all existing `canCancelRfp` + `canCreateRfp` rules) plus a 1-click **`Transfer to New RFP…`** switcher inside the regular Cancel RFP modal.
+- **Move All, Move Some (Partial), or Split Across RFPs:** Supports moving all original lines into 1 replacement RFP, splitting lines across multiple replacement RFPs (`+ Split into Another RFP` / `Split 1 per Line`), or leaving selected lines untransferred (`Return to Without RFP`). Also supports adding other available same-Developer/same-Payee SOAs during transfer.
+- **Edit Before Transfer:** Inline-editable `RFP Amount` per row plus expandable field editors (`Biller`, `Site`, `Month`, `Year`, `Transaction Type`, `Cycle From`, `Cycle To`, `Due Date`, `Consumption`, `Developer`) and per-target `RFP Date`, `Mode / Pay Type`, and `E-Banking Account` before committing.
+- **Strict Adherence to Old Cancellation Rules (Atomic `opsMultiWrite`):** Cancels and permanently archives the original RFP in **4. Cancelled RFPs** with `[Transferred to: ...]` stamp, restores untransferred SOAs to `Without RFP`, restores untransferred Online Liquidation `Online_Payment` rows to their exact prior statuses (via `previewCancelRfpImpact`), carries over matching `CV_OR` online receipts for transferred lines, logs full `CANCEL` + `CREATE` audit entries, and triggers `PRF_Outbound_Feed` sync.
+- **Smart Post-Transfer Printing Redirect:** When **1** replacement RFP is created, opens its **Print Window** immediately; when **2 or more** RFPs are created, directs the user to the **RFP List (`2. RFP & CV Releasing`)** with a highlighted **"Replacement RFPs Ready to Print"** quick-print bar for every new RFP.
+
+### Added — Automatic `"Cancelled RFP: [RFP Number]"` Printed Top Header (`src/components/RfpPrintableModal.tsx` + `src/services/billingService.ts`)
+- **Auto-Resolved Cancelled RFP Lineage:** Automatically detects prior cancelled RFP number(s) replaced by any active or draft RFP (both direct `[Transferred to: ...]` links and any SOA re-processed after a regular RFP cancellation) with zero sheet schema changes.
+- **Top of Printed RFP Form:** Automatically appends **`Cancelled RFP: [RFP Number]`** cleanly at the very top of the printed RFP cover slip (editable in Print Options if an override is ever needed) and displays a compact `Cancelled RFP: ...` reference beneath the RFP number in the RFP List.
+- **Zero Backend Changes:** `Code.gs v2.13.3` unchanged — no Apps Script republish or Google Sheet edits required.
+
+---
+
+## v1.22.5 — 2026-12-17 *(Frontend Only — `Code.gs v2.13.3` Unchanged)*
+
+### Fixed — Missing `Latest GL Status` in Fund Liquidation & GL Tracker (`src/services/onlineDeskService.ts` + `src/online-desk/OnlinePaymentDeskApp.tsx`)
+- **`GL_Tracker` Live Header Mapping (`parseGlTrackerTable`):** Fixed the portal-mode `GL_Tracker` reader to recognize the live sheet headers `Date` and `RFP` (in addition to `Date Checked` / `RFP Key` aliases and positional `A:E` fallbacks), resolving the bug where non-empty `GL Status` rows parsed with an empty `rfpKey` and displayed `No GL update yet`.
+- **Normalized RFP Key & Bare-Number Matching (`normalizeGlRfpKey` / `extractBareRfpNo`):** Normalized spacing/underscore variations (`DEV - RFP`, `DEV_RFP`) and added safe bare-RFP-number fallback matching across `OnlinePaymentDeskApp.tsx` and `HistoricalGlEntriesModal.tsx` so `Latest GL Status`, stage timelines, and `Online_Replenishment` lookups stay synced in both Main Portal Desk and standalone `online-desk.html`.
+
+### Added — Per-Row RFP-Specific Historical GL Entries (`src/online-desk/OnlinePaymentDeskApp.tsx` + `src/online-desk/HistoricalGlEntriesModal.tsx`)
+- **Row-Level `History` Button & Clickable `Latest GL Status` Badge:** Every RFP row in **3. Fund Liquidation & GL Tracker** now includes a **`History`** action button (with milestone count badge, also accessible in read-only mode), a clickable **`Latest GL Status`** badge, and an **`Open Full History`** shortcut inside the expanded timeline panel.
+- **Single-RFP Scoped Modal + 1-Click Switch to All RFPs:** Clicking a row opens **`HistoricalGlEntriesModal`** scoped strictly to that RFP (`GL History — <RFP Key>`) with per-RFP CSV export (`GL_History_<rfpKey>_<date>.csv`) and a **`View All RFPs (N)`** button in the modal header to expand back to the full multi-RFP history log.
+- **Zero Backend Changes:** `Code.gs v2.13.3` unchanged — no Apps Script republish or Google Sheet edits required.
+
+---
+
 ## v1.22.4 — 2026-12-17 *(Frontend Only — `Code.gs v2.13.3` Unchanged)*
 
 ### Added — Main Portal `Online Desk` Dropdown Tab & Integrated Desk Mode
