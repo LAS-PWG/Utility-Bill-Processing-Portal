@@ -1192,12 +1192,15 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         selectedConnectedSoaIds[cs.soaId] = true;
       }
       const initialFeeChecks = buildEmptyFeeChecks();
+      const existingConnectedFeeTypes = new Set(
+        connectedSoas.map((cs) => (cs.type || '').trim().toLowerCase())
+      );
       const nativeTxNum = parseMoneyNumber(op.transactionFee || '') ?? 0;
       const nativeTrNum = parseMoneyNumber(op.transferFee || '') ?? 0;
-      if (nativeTxNum > 0) {
+      if (nativeTxNum > 0 && !existingConnectedFeeTypes.has('transaction fee')) {
         initialFeeChecks['Transaction Fee'] = { enabled: true, amount: String(nativeTxNum) };
       }
-      if (nativeTrNum > 0) {
+      if (nativeTrNum > 0 && !existingConnectedFeeTypes.has('transfer fee')) {
         initialFeeChecks['Transfer Fee'] = { enabled: true, amount: String(nativeTrNum) };
       }
       setOnlineReceiptModal({

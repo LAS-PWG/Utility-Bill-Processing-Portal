@@ -1670,11 +1670,16 @@ function buildBillingSnapshotFromTabs(
         cancelLow === '1' ||
         cancelLow === 'x';
 
+      const payTypeLow = payType.toLowerCase();
       const isOnlineLiquidation =
         rfpCategory.toLowerCase().includes('online') ||
         rfpCategory.toLowerCase().includes('liquidat') ||
-        payType.toLowerCase().includes('online') ||
-        payType.toLowerCase().includes('liquidat') ||
+        payTypeLow.includes('online') ||
+        payTypeLow.includes('liquidat') ||
+        payTypeLow === 'prf' ||
+        payTypeLow.includes('prf') ||
+        payTypeLow.includes('e-bank') ||
+        payTypeLow.includes('ebank') ||
         statusLow.includes('liquidat');
 
       const rfpRec: RfpRecord = {
@@ -2618,9 +2623,11 @@ function buildBillingSnapshotFromTabs(
           lifecycleStatus = 'RFP Processing';
         }
       } else if (isInOnlinePayment) {
-        lifecycleStatus = isPaidOnlineStatus(onlinePaymentStatus)
-          ? 'Paid Online (For Liquidation)'
-          : 'Queued Online';
+        const opRecMatch = soaId ? onlinePaymentBySoaId.get(soaId.trim().toLowerCase()) : undefined;
+        lifecycleStatus =
+          isPaidOnlineStatus(onlinePaymentStatus) || Boolean(opRecMatch?.paymentDate?.trim())
+            ? 'Paid Online (For Liquidation)'
+            : 'Queued Online';
       }
 
       const reqMatch = soaId ? requestIdBillerMap.get(soaId.trim().toLowerCase()) : undefined;
@@ -3162,6 +3169,36 @@ function buildBillingSnapshotFromTabs(
         remarks: getCellByAliases(row, repIdx, ['Remarks']) || (row.values[15] || '').trim(),
         updatedAt: getCellByAliases(row, repIdx, ['UpdatedAt']) || (row.values[16] || '').trim(),
       });
+    }
+  }
+
+  // Upgrade online RFPs that are already Replenished (in Online_Replenishment) while still awaiting CV release
+  if (onlineReplenishmentRows.length > 0) {
+    const replenishedRfpKeys = new Set<string>();
+    const replenishedBareRfpNos = new Set<string>();
+    for (const rep of onlineReplenishmentRows) {
+      const isRep =
+        Boolean(rep.dateReplenished && rep.dateReplenished.trim()) ||
+        (rep.replenishmentStatus || '').trim().toLowerCase() === 'replenished';
+      if (!isRep) continue;
+      if (rep.rfpKey) {
+        replenishedRfpKeys.add(rep.rfpKey.trim().toUpperCase().replace(/\s+/g, ''));
+      }
+      if (rep.rfpNo) {
+        replenishedBareRfpNos.add(rep.rfpNo.trim().toUpperCase());
+      }
+    }
+    if (replenishedRfpKeys.size > 0 || replenishedBareRfpNos.size > 0) {
+      for (const s of soaAll) {
+        if (s.lifecycleStatus !== 'RFP Processing' || !s.matchedRfpRef) continue;
+        const devRfpKey = `${(s.developer || '').trim().toUpperCase()}-${s.matchedRfpRef.trim().toUpperCase()}`.replace(/\s+/g, '');
+        if (
+          replenishedRfpKeys.has(devRfpKey) ||
+          replenishedBareRfpNos.has(s.matchedRfpRef.trim().toUpperCase())
+        ) {
+          s.lifecycleStatus = 'Replenished (Awaiting CV)';
+        }
+      }
     }
   }
 

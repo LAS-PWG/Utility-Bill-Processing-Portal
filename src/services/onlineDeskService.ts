@@ -824,6 +824,8 @@ export interface PrfScheduleImportPreview {
     soaId: string;
     accountNo: string;
     period: string;
+    existingStatus: string;
+    preserveStatus: boolean;
     paymentDate: string;
     actualAmountPaid: string;
     transactionFee: string;
@@ -864,10 +866,19 @@ export async function previewPrfScheduleImport(
     if (rawHelper && !paidByHelper.has(rawHelper)) paidByHelper.set(rawHelper, pr);
   }
 
+  const activeRfpSoaIds = new Set<string>();
+  for (const r of snapshot.rfpAll || []) {
+    if (!r.isCancelled && r.requestId) {
+      activeRfpSoaIds.add(r.requestId.trim().toLowerCase());
+    }
+  }
+
   const onlinePaymentMatches: PrfScheduleImportPreview['onlinePaymentMatches'] = [];
   let skippedAlreadyNativePaid = 0;
 
   for (const op of snapshot.onlinePaymentRows || []) {
+    const stLow = (op.status || '').trim().toLowerCase();
+    if (stLow.includes('moved to cheque') || stLow.includes('consolidated into')) continue;
     const key = `${normalizeMonthName(op.month).toLowerCase()}_${normalizeYearValue(op.year)}_${normalizeAccountKey(op.accountNo)}`;
     const rawFallbackKey = `${String(op.month || '').trim().toLowerCase()}_${String(op.year || '').trim()}_${String(op.accountNo || '').trim().toLowerCase()}`.replace(/\s+/g, '');
     const matched = paidByHelper.get(key) || paidByHelper.get(rawFallbackKey);
@@ -876,12 +887,18 @@ export async function previewPrfScheduleImport(
       skippedAlreadyNativePaid += 1;
       continue;
     }
+    const alreadyHasRfp =
+      stLow.includes('rfp created') ||
+      stLow.includes('liquidat') ||
+      (op.soaId ? activeRfpSoaIds.has(op.soaId.trim().toLowerCase()) : false);
     const channelSource = [matched.channel, matched.sourceFund].filter(Boolean).join(' · ');
     onlinePaymentMatches.push({
       rowIndex: op.rowIndex,
       soaId: op.soaId,
       accountNo: op.accountNo,
       period: `${op.month} ${op.year}`.trim(),
+      existingStatus: op.status || '',
+      preserveStatus: alreadyHasRfp,
       paymentDate: matched.paymentDate,
       actualAmountPaid: matched.amount || '',
       transactionFee: matched.transactionFee,
@@ -893,17 +910,21 @@ export async function previewPrfScheduleImport(
     });
   }
 
-  // Index existing Online_Replenishment by rfpKey
+  // Index existing Online_Replenishment by normalized rfpKey (deduping inbound repeats too)
   const existingRepByKey = new Map<string, OnlineReplenishmentRecord>();
   for (const rep of snapshot.onlineReplenishmentRows || []) {
-    existingRepByKey.set(rep.rfpKey.trim().toLowerCase(), rep);
+    existingRepByKey.set(normalizeGlRfpKey(rep.rfpKey), rep);
   }
 
   const replenishmentMatches: PrfScheduleImportPreview['replenishmentMatches'] = [];
+  const seenInboundRepKeys = new Set<string>();
   let skippedAlreadyReplenished = 0;
   for (const liq of inbound.liquidationRows || []) {
     if (!liq.dateReceived) continue;
-    const existing = existingRepByKey.get(liq.rfpKey.trim().toLowerCase());
+    const normKey = normalizeGlRfpKey(liq.rfpKey);
+    if (!normKey || seenInboundRepKeys.has(normKey)) continue;
+    seenInboundRepKeys.add(normKey);
+    const existing = existingRepByKey.get(normKey);
     if (existing && existing.dateReplenished) {
       skippedAlreadyReplenished += 1;
       continue;
@@ -973,7 +994,7 @@ export async function commitPrfScheduleImport(
       recordKey: m.soaId || m.accountNo,
       summary: `Imported payment date & fees from PRF Schedule (${m.accountNo})`,
       record: {
-        Status: 'Paid Online',
+        ...(m.preserveStatus ? {} : { Status: 'Paid Online' }),
         'Payment Date': formatIsoToSheetDate(m.paymentDate),
         ...(m.actualAmountPaid ? { 'Actual Amount Paid': m.actualAmountPaid } : {}),
         'Transaction Fee': m.transactionFee,

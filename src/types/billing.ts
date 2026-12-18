@@ -230,6 +230,7 @@ export interface SoaBillingTreatmentInfo {
 export type SoaLifecycleStatus =
   | 'Cancelled'
   | 'Paid & Liquidated'
+  | 'Replenished (Awaiting CV)'
   | 'Paid'
   | 'Cheque Released'
   | 'RFP Processing'

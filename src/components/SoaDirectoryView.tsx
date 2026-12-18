@@ -378,6 +378,7 @@ export function SoaDirectoryView({
         (r.isCancelled ||
           r.lifecycleStatus === 'Paid' ||
           r.lifecycleStatus === 'Paid & Liquidated' ||
+          r.lifecycleStatus === 'Replenished (Awaiting CV)' ||
           isAutoClosedSoaStatus(r.lifecycleStatus) ||
           !isUrgentDueDate(r.dueDate))
       ) {
@@ -891,6 +892,18 @@ export function SoaDirectoryView({
             <span className="font-mono text-[10px] text-slate-500">
               {record.matchedCvNo || record.matchedRfpRef}
             </span>
+          )}
+        </div>
+      );
+    }
+    if (status === 'Replenished (Awaiting CV)') {
+      return (
+        <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
+          <span className="inline-flex items-center rounded border border-teal-200 bg-teal-50 px-2 py-0.5 text-[11px] font-semibold text-teal-800">
+            Replenished (Awaiting CV)
+          </span>
+          {record.matchedRfpRef && (
+            <span className="font-mono text-[10px] text-slate-500">{record.matchedRfpRef}</span>
           )}
         </div>
       );
