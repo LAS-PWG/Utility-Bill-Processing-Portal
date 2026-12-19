@@ -4462,6 +4462,9 @@ function buildOnlinePaymentRecordPayload(
     { aliases: ONLINE_PAYMENT_STATUS_ALIASES, value: effectiveStatus },
     { aliases: ['Date Added', 'Added Date', 'Created At', 'Timestamp', 'Date'], value: todayFormatted },
     { aliases: ['Added By', 'Encoded By', 'Prepared By', 'User'], value: actorUsername },
+    ...(override?.coveredPeriods && override.coveredPeriods.length > 0
+      ? [{ aliases: ['CoveredPeriods', 'Covered Periods'], value: override.coveredPeriods.join(', ') }]
+      : []),
   ];
 
   return mapCanonicalFieldsToLiveHeaders(liveHeaders, specs);

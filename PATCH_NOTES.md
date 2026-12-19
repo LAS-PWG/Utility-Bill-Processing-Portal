@@ -54,6 +54,23 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
 
 ---
 
+## v1.23.8 — 2026-12-18 *(Frontend Only — `Code.gs v2.13.3` Unchanged)*
+
+### Improved — Multi-Month Consolidation Anchored on Latest Month with Arrears Backtracking (`src/utils/onlineMultiMonth.ts`, `src/online-desk/OnlinePaymentDeskApp.tsx`, `src/online-desk/OnlineDeskMobileView.tsx`, `src/components/OnlinePaymentWorkbench.tsx`)
+- **Consolidated Latest-Month View in `1. To Pay Online`:** Accounts with 2+ queued unpaid months now automatically consolidate onto a single entry for the **most current (latest) month** in both Mobile and Desktop views, preventing separate duplicate month cards and double-counted group/header subtotals.
+- **Prior-Month Arrears Backtracking Check:** Automatically backtracks previous unpaid months (including cumulative 3+ month billing chains) against the latest SOA's encoded **`Arrear`**:
+  - When encoded arrears match the prior month(s), the consolidated payable uses **only the latest month's `Total Due`** (which already includes the arrears).
+  - When the latest SOA has `₱0` arrears encoded while prior unpaid months exist, the consolidated payable safely adds the non-double-counted prior balance and flags **`Arrears unencoded`**.
+  - When encoded arrears differ from prior months (e.g. penalty or partial credit), the latest `Total Due` is preserved with a compact **`Diff ±₱X`** indicator.
+- **Compact Month + Amount Arrear Tags:** Replaced verbose multi-month clutter in `1. To Pay Online` with compact tags showing each prior month and its amount (e.g., `Oct ₱22.00 ✓`).
+- **Online Payment Workbench Alignment:** Updated `Inspect → Consolidate Unpaid Months` in **Online Payment Workbench** to use the same arrears-backtracking calculation (eliminating double-counting), persist `CoveredPeriods`, and exclude consolidated older rows from right-pane totals.
+
+### Fixed — End-to-End Multi-Month Paid Tagging (`src/online-desk/OnlinePaymentDeskApp.tsx`, `src/components/RfpDisbursementWorkbench.tsx`, `src/components/RfpEditModal.tsx`, `src/components/RfpTransferModal.tsx`, `src/components/OperationsOverview.tsx`, `src/components/SoaDirectoryView.tsx`)
+- **Single & Batch Multi-Month Mark Paid:** Marking a consolidated latest-month entry as **Paid Online**—whether individually or inside a multi-account batch—now always tags the latest row **`Paid Online`** (with `Actual Amount Paid` + `CoveredPeriods`) AND tags every superseded older row **`Consolidated into <Latest Month>`** (with blank `Actual Amount Paid` and shared `Payment Date` / `Payment Ref` / `Source Fund` / `Paid By`).
+- **Downstream Exclusion & Status Badge:** Excluded `Consolidated into ...` rows from **Create RFP → From Online Payment**, **Edit RFP**, **Transfer RFP**, and **Operations Overview** KPI totals, and displayed a violet **`Consolidated`** badge (instead of `Queued Online`) in **SOA Directory**.
+
+---
+
 ## v1.23.7 — 2026-12-18 *(Frontend Only — `Code.gs v2.13.3` Unchanged)*
 
 ### Added — Temporary `Backfill Online RFPs` Button Next to Integrity Checker (`src/services/onlinePaymentBackfillService.ts`, `src/components/OnlinePaymentRfpBackfillModal.tsx`, `src/components/RfpDisbursementWorkbench.tsx`, `src/components/SoaDirectoryView.tsx`)

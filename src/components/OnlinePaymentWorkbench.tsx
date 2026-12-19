@@ -68,6 +68,7 @@ import {
   getDueDateUrgency,
   isUrgentDueDate,
 } from '../utils/billingUi';
+import { computeConsolidatedSoaTotal } from '../utils/onlineMultiMonth';
 import { NumericDateInput } from './NumericDateInput';
 import { ScannedBillViewer } from './ScannedBillViewer';
 import { ToastBanner } from './ToastBanner';
@@ -362,22 +363,14 @@ export function OnlinePaymentWorkbench({
   const handleConsolidateMultiMonth = () => {
     const siblings = inspectedAccountContext.siblingUnpaidSoas;
     if (siblings.length < 2) return;
-    const monthIdx = (m: string) => {
-      const idx = SOA_MONTH_OPTIONS.findIndex((opt) => opt.toLowerCase() === (m || '').trim().toLowerCase());
-      return idx >= 0 ? idx + 1 : 0;
-    };
-    const sortedByPeriod = [...siblings].sort((a, b) => {
-      const aScore = (Number(a.year) || 0) * 100 + monthIdx(a.month);
-      const bScore = (Number(b.year) || 0) * 100 + monthIdx(b.month);
-      return aScore - bScore;
-    });
-    const latest = sortedByPeriod[sortedByPeriod.length - 1];
+    const result = computeConsolidatedSoaTotal(siblings);
+    const sortedByPeriod = result.sorted;
+    const latest = sortedByPeriod[result.latestIndex];
     const latestDue = siblings
       .map((s) => parseSheetDateToIso(s.dueDate || '') || '')
       .filter(Boolean)
       .sort()
       .pop() || '';
-    const sumTotal = siblings.reduce((acc, s) => acc + (parseMoneyNumber(s.totalDue) ?? 0), 0);
 
     setInspectTargetMonth(latest.month || '');
     setInspectTargetYear(latest.year || '');
@@ -386,7 +379,7 @@ export function OnlinePaymentWorkbench({
     );
     setInspectOverrides((prev) => ({
       ...prev,
-      totalDue: sumTotal.toFixed(2),
+      totalDue: result.consolidatedTotal.toFixed(2),
       dueDate: latestDue || prev.dueDate,
     }));
   };
@@ -1097,6 +1090,10 @@ export function OnlinePaymentWorkbench({
 
   const onlineListTotalAmount = useMemo(() => {
     return filteredOnlineRows.reduce((sum, row) => {
+      const stLow = (row.status || '').toLowerCase();
+      if (isMovedToChequeStatus(row.status) || stLow.includes('consolidated into') || stLow.includes('cancel')) {
+        return sum;
+      }
       const amount = parseMoneyNumber(row.totalDue);
       return sum + (amount ?? 0);
     }, 0);

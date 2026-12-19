@@ -986,6 +986,16 @@ export function SoaDirectoryView({
       );
     }
     if (record.isInOnlinePayment || status === 'Queued Online') {
+      if ((record.onlinePaymentStatus || '').toLowerCase().includes('consolidated into')) {
+        return (
+          <span
+            title={record.onlinePaymentStatus}
+            className="inline-flex items-center rounded border border-violet-200 bg-violet-50 px-2 py-0.5 text-[11px] font-medium text-violet-800 whitespace-nowrap"
+          >
+            Consolidated
+          </span>
+        );
+      }
       return (
         <span className="inline-flex items-center rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 whitespace-nowrap">
           Queued Online

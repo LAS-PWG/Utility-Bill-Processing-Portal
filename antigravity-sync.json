@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.23.7",
+  "version": "1.23.8",
   "syncedFrom": "AI Studio",
   "lastUpdated": "2026-12-18",
-  "status": "temp_online_payment_rfp_backfill_tool_v1_23_7",
+  "status": "multi_month_latest_consolidation_and_arrears_backtracking_v1_23_8",
   "branding": {
     "favicon": "public/favicon.svg",
     "pwaIcons": [

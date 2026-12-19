@@ -245,9 +245,11 @@ export function OperationsOverview({
       else if (urg?.kind === 'today' || urg?.kind === 'soon') dueSoonSoaCount++;
     }
 
-    // 3. Online Pay queue (excluding Moved to Cheque & already RFP'd)
+    // 3. Online Pay queue (excluding Moved to Cheque, Consolidated & already RFP'd)
     const activeOnlineRows = (snapshot.onlinePaymentRows || []).filter(
-      (op) => !isMovedToChequeStatus(op.status) && !/rfp|liquidat|cancel/i.test(op.status || '')
+      (op) =>
+        !isMovedToChequeStatus(op.status) &&
+        !/rfp|liquidat|cancel|consolidated into/i.test(op.status || '')
     );
     const onlineTotal = activeOnlineRows.reduce(
       (acc, op) => acc + (parseMoneyNumber(op.totalDue) ?? 0),

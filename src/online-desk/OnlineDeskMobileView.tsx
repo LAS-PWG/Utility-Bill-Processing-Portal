@@ -28,10 +28,10 @@ import {
 import { OnlineDeskTab, normalizeGlRfpKey } from '../services/onlineDeskService';
 import {
   formatPesoDisplay,
-  normalizeAccountKey,
   parseMoneyNumber,
 } from '../services/billingService';
 import { formatDisplayDate, isUrgentDueDate } from '../utils/billingUi';
+import { ConsolidatedOnlineEntry } from '../utils/onlineMultiMonth';
 
 export interface MobileDeskFlexibleGroup<T> {
   key: string;
@@ -86,7 +86,7 @@ export interface OnlineDeskMobileViewProps {
   onToggleRowSelect: (rowIndex: number, checked: boolean) => void;
   onToggleRowsBatchSelect: (rowIndices: number[], checked: boolean) => void;
   onClearRowSelection: () => void;
-  multiMonthCountByAccount: Map<string, number>;
+  consolidatedEntryByRowIndex: Map<number, ConsolidatedOnlineEntry>;
   getEffectivePayByDate: (row: OnlinePaymentRecord) => {
     effectiveDue: string;
     originalDue: string;
@@ -170,7 +170,7 @@ export function OnlineDeskMobileView({
   onToggleRowSelect,
   onToggleRowsBatchSelect,
   onClearRowSelection,
-  multiMonthCountByAccount,
+  consolidatedEntryByRowIndex,
   getEffectivePayByDate,
   onInspectRow,
   onOpenMarkPaidModal,
@@ -287,7 +287,8 @@ export function OnlineDeskMobileView({
     const soaInfo = r.soaId ? data?.soaById[r.soaId.toLowerCase()] : undefined;
     const arrearNum = parseMoneyNumber(soaInfo?.arrear || '') ?? 0;
     const gracePeriod = (soaInfo?.gracePeriod || '').trim();
-    const acctMultiCount = multiMonthCountByAccount.get(normalizeAccountKey(r.accountNo)) || 0;
+    const entry = consolidatedEntryByRowIndex.get(r.rowIndex);
+    const displayAmount = entry ? entry.consolidatedTotal : parseMoneyNumber(r.totalDue) ?? 0;
     const copyId = `tp-${r.rowIndex}`;
     const isCopied = copiedAcctKey === copyId;
 
@@ -324,7 +325,7 @@ export function OnlineDeskMobileView({
               </div>
               <div className="shrink-0 text-right">
                 <div className="font-mono text-[13.5px] font-bold tabular-nums text-slate-900 dark:text-white">
-                  {formatPesoDisplay(r.totalDue)}
+                  {formatPesoDisplay(displayAmount)}
                 </div>
                 <div
                   className={`mt-0.5 inline-flex items-center gap-1 font-mono text-[11px] font-semibold tabular-nums ${
@@ -352,7 +353,7 @@ export function OnlineDeskMobileView({
                   <span>{soaInfo.site}</span>
                 </>
               )}
-              {arrearNum > 0 && (
+              {!entry?.isMultiMonth && arrearNum > 0 && (
                 <>
                   <span aria-hidden="true">·</span>
                   <span className="font-mono font-semibold text-amber-700 dark:text-amber-400">
@@ -362,7 +363,37 @@ export function OnlineDeskMobileView({
               )}
             </div>
 
-            {(cutoffDays > 0 || gracePeriod || coveredPeriods) && (
+            {/* Compact Arrear Month + Amount Tags (for multi-month consolidated bills) */}
+            {entry?.isMultiMonth && entry.priorArrearTags.length > 0 && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                {entry.priorArrearTags.map((tag) => (
+                  <span
+                    key={tag.rowIndex}
+                    className={`inline-flex items-center rounded px-1.5 py-0.5 font-mono text-[10.5px] font-semibold tabular-nums ${
+                      tag.matchedInLatestArrear && entry.arrearsStatus === 'matched'
+                        ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200'
+                        : 'bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200'
+                    }`}
+                  >
+                    {tag.label} {formatPesoDisplay(tag.amount)}
+                    {tag.matchedInLatestArrear && entry.arrearsStatus === 'matched' ? ' ✓' : ''}
+                  </span>
+                ))}
+                {entry.arrearsStatus === 'missing_arrears' && (
+                  <span className="inline-flex items-center rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 dark:bg-amber-900/40 dark:text-amber-200">
+                    Arrears unencoded
+                  </span>
+                )}
+                {entry.arrearsStatus === 'variance' && (
+                  <span className="inline-flex items-center rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-900 dark:bg-amber-900/40 dark:text-amber-200">
+                    Diff {entry.arrearsDelta > 0 ? '+' : ''}
+                    {formatPesoDisplay(entry.arrearsDelta)}
+                  </span>
+                )}
+              </div>
+            )}
+
+            {(cutoffDays > 0 || gracePeriod || (!entry?.isMultiMonth && coveredPeriods)) && (
               <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] text-slate-500 dark:text-slate-400">
                 {cutoffDays > 0 && originalDue && (
                   <span className="font-medium text-orange-700 dark:text-orange-400">
@@ -374,27 +405,12 @@ export function OnlineDeskMobileView({
                     Grace {formatDisplayDate(gracePeriod)}
                   </span>
                 )}
-                {coveredPeriods && (
+                {!entry?.isMultiMonth && coveredPeriods && (
                   <span className="font-medium text-indigo-700 dark:text-indigo-300">
-                    Covers: {coveredPeriods}
+                    {coveredPeriods}
                   </span>
                 )}
               </div>
-            )}
-
-            {acctMultiCount >= 2 && !isReadOnly && (
-              <button
-                type="button"
-                onClick={() => {
-                  const sameAcct = toPayRows.filter(
-                    (x) => normalizeAccountKey(x.accountNo) === normalizeAccountKey(r.accountNo)
-                  );
-                  onOpenMarkPaidModal(sameAcct);
-                }}
-                className="mt-2 inline-flex h-8 items-center rounded-lg border border-violet-200 bg-violet-50 px-2.5 text-[11px] font-semibold text-violet-800 hover:bg-violet-100 dark:border-violet-800 dark:bg-violet-950/50 dark:text-violet-200"
-              >
-                {acctMultiCount} months queued · Consolidate &amp; Pay
-              </button>
             )}
           </div>
         </div>

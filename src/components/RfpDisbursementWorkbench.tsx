@@ -670,7 +670,14 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
       .filter((op) => {
         if (isMovedToChequeStatus(op.status)) return false;
         const stLow = (op.status || '').toLowerCase();
-        if (stLow.includes('liquidat') || stLow.includes('rfp created')) return false;
+        if (
+          stLow.includes('liquidat') ||
+          stLow.includes('rfp created') ||
+          stLow.includes('consolidated into') ||
+          stLow.includes('cancel')
+        ) {
+          return false;
+        }
         if (op.soaId && activeRfpSoaIds.has(op.soaId.trim().toLowerCase())) return false;
         if (onlinePaidOnly && !isOnlinePaymentRecordPaid(op)) return false;
         if (sourceOriginFilter === 'migrated' && !isMigratedSoaId(op.soaId)) return false;

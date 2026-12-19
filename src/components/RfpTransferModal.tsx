@@ -257,7 +257,14 @@ export const RfpTransferModal: React.FC<RfpTransferModalProps> = ({
       for (const op of snapshot.onlinePaymentRows || []) {
         if (isMovedToChequeStatus(op.status)) continue;
         const stLow = (op.status || '').toLowerCase();
-        if (stLow.includes('liquidat') || stLow.includes('rfp created')) continue;
+        if (
+          stLow.includes('liquidat') ||
+          stLow.includes('rfp created') ||
+          stLow.includes('consolidated into') ||
+          stLow.includes('cancel')
+        ) {
+          continue;
+        }
         if (op.soaId && existingLineSoaIds.has(op.soaId.trim().toLowerCase())) continue;
         const soa = op.soaId ? soaById.get(op.soaId.trim().toLowerCase()) : undefined;
         const dev = (op.developer || soa?.developer || '').trim();

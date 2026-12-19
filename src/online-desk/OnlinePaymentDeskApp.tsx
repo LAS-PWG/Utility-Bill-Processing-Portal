@@ -62,6 +62,11 @@ import {
   getTodayIsoDate,
   isUrgentDueDate,
 } from '../utils/billingUi';
+import {
+  ConsolidatedOnlineEntry,
+  buildConsolidatedOnlineEntry,
+  consolidateOnlineRowsToLatest,
+} from '../utils/onlineMultiMonth';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { NumericDateInput } from '../components/NumericDateInput';
 import { PortalLogo } from '../components/PortalLogo';
@@ -91,27 +96,6 @@ export interface OnlinePaymentDeskPortalMode {
 
 interface OnlinePaymentDeskAppProps {
   portalMode?: OnlinePaymentDeskPortalMode;
-}
-
-const MONTH_INDEX: Record<string, number> = {
-  january: 1,
-  february: 2,
-  march: 3,
-  april: 4,
-  may: 5,
-  june: 6,
-  july: 7,
-  august: 8,
-  september: 9,
-  october: 10,
-  november: 11,
-  december: 12,
-};
-
-function periodSortKey(year: string, month: string): number {
-  const y = Number(normalizeYearValue(year)) || 0;
-  const m = MONTH_INDEX[normalizeMonthName(month).toLowerCase()] || 0;
-  return y * 100 + m;
 }
 
 function shiftIsoDateDays(iso: string, deltaDays: number): string {
@@ -255,12 +239,11 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
   const [forRfpGroupPayee, setForRfpGroupPayee] = useState(true);
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
 
-  // Tab 1: Selection & Mark Paid Modal
+  // Tab 1: Selection & Mark Paid Modal (consolidated per-account entries)
   const [selectedRowIndices, setSelectedRowIndices] = useState<Set<number>>(new Set());
-  const [markPaidRows, setMarkPaidRows] = useState<OnlinePaymentRecord[] | null>(null);
-  const [consolidateMultiMonth, setConsolidateMultiMonth] = useState(false);
+  const [markPaidEntries, setMarkPaidEntries] = useState<ConsolidatedOnlineEntry[] | null>(null);
+  const [consolidateMultiMonth, setConsolidateMultiMonth] = useState(true);
   const [actualAmountsByRow, setActualAmountsByRow] = useState<Record<number, string>>({});
-  const [consolidatedActualAmount, setConsolidatedActualAmount] = useState<string>('');
   const [payDate, setPayDate] = useState<string>(getTodayIsoDate());
   const [sourceFundPreset, setSourceFundPreset] = useState<string>(SOURCE_FUND_PRESETS[0]);
   const [sourceFundCustom, setSourceFundCustom] = useState<string>('');
@@ -419,44 +402,66 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
   const canTab1 = effectiveScope === 'online_payer' || effectiveScope === 'all';
   const canTab3 = effectiveScope === 'liquidation_gl' || effectiveScope === 'all';
 
-  // Derived Tab 1 rows (Queued Online, sorted by Effective Pay-By Date -> Payee)
-  const toPayRows = useMemo(() => {
+  // Derived Tab 1 consolidated entries (1 entry per account anchored on latest month,
+  // with prior-month arrears backtracking so totals never double-count encoded arrears)
+  const toPayConsolidatedEntries = useMemo<ConsolidatedOnlineEntry[]>(() => {
     if (!data) return [];
+    const queued = data.onlinePaymentRows.filter((r) => {
+      if (!isRowQueuedToPay(r)) return false;
+      if (r.soaId && data.activeRfpSoaIds.has(r.soaId.toLowerCase())) return false;
+      if (devFilter !== 'ALL' && (r.developer || '').toUpperCase() !== devFilter) return false;
+      return true;
+    });
+
+    const entries = consolidateOnlineRowsToLatest(queued, (r) =>
+      r.soaId ? data.soaById[r.soaId.toLowerCase()] : undefined
+    );
+
     const q = search.trim().toLowerCase();
-    return data.onlinePaymentRows
-      .filter((r) => {
-        if (!isRowQueuedToPay(r)) return false;
-        if (r.soaId && data.activeRfpSoaIds.has(r.soaId.toLowerCase())) return false;
-        if (devFilter !== 'ALL' && (r.developer || '').toUpperCase() !== devFilter) return false;
-        if (!q) return true;
-        return (
-          r.accountNo.toLowerCase().includes(q) ||
-          r.payee.toLowerCase().includes(q) ||
-          r.developer.toLowerCase().includes(q) ||
-          r.month.toLowerCase().includes(q) ||
-          r.soaId.toLowerCase().includes(q)
-        );
-      })
-      .sort((a, b) => {
-        const da = getEffectivePayByDate(a).effectiveDue || '9999-99-99';
-        const db = getEffectivePayByDate(b).effectiveDue || '9999-99-99';
-        if (da !== db) return da.localeCompare(db);
-        return (a.payee || '').localeCompare(b.payee || '');
-      });
+    const filtered = q
+      ? entries.filter((entry) =>
+          entry.allRows.some(
+            (r) =>
+              r.accountNo.toLowerCase().includes(q) ||
+              r.payee.toLowerCase().includes(q) ||
+              r.developer.toLowerCase().includes(q) ||
+              r.month.toLowerCase().includes(q) ||
+              r.soaId.toLowerCase().includes(q)
+          )
+        )
+      : entries;
+
+    return filtered.sort((a, b) => {
+      const da = getEffectivePayByDate(a.latestRow).effectiveDue || '9999-99-99';
+      const db = getEffectivePayByDate(b.latestRow).effectiveDue || '9999-99-99';
+      if (da !== db) return da.localeCompare(db);
+      return (a.latestRow.payee || '').localeCompare(b.latestRow.payee || '');
+    });
   }, [data, search, devFilter]);
 
-  // Count multi-month queued bills per account (so PIC sees at a glance when an account has 2+ months)
-  const multiMonthCountByAccount = useMemo(() => {
-    const m = new Map<string, number>();
-    for (const r of toPayRows) {
-      const k = normalizeAccountKey(r.accountNo);
-      if (!k) continue;
-      m.set(k, (m.get(k) || 0) + 1);
+  const consolidatedEntryByRowIndex = useMemo(() => {
+    const map = new Map<number, ConsolidatedOnlineEntry>();
+    for (const entry of toPayConsolidatedEntries) {
+      map.set(entry.latestRow.rowIndex, entry);
     }
-    return m;
-  }, [toPayRows]);
+    return map;
+  }, [toPayConsolidatedEntries]);
 
-  // Flexible grouping for Tab 1 (Due Date, Payee, Both, or Flat)
+  const toPayRows = useMemo(
+    () => toPayConsolidatedEntries.map((e) => e.latestRow),
+    [toPayConsolidatedEntries]
+  );
+
+  const getToPayDisplayAmount = useCallback(
+    (row: OnlinePaymentRecord): number => {
+      const entry = consolidatedEntryByRowIndex.get(row.rowIndex);
+      if (entry) return entry.consolidatedTotal;
+      return parseMoneyNumber(row.totalDue) ?? 0;
+    },
+    [consolidatedEntryByRowIndex]
+  );
+
+  // Flexible grouping for Tab 1 (Due Date, Payee, Both, or Flat) using consolidated amounts
   const toPayGroups = useMemo<FlexibleGroup<OnlinePaymentRecord>[]>(() => {
     if (!toPayGroupDue && !toPayGroupPayee) return [];
     if (toPayGroupDue && toPayGroupPayee) {
@@ -478,7 +483,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
             .map(([payeeLabel, rows]) => ({
               key: `tp|${dueKey}|${payeeLabel}`,
               label: payeeLabel,
-              total: rows.reduce((s, x) => s + (parseMoneyNumber(x.totalDue) ?? 0), 0),
+              total: rows.reduce((s, x) => s + getToPayDisplayAmount(x), 0),
               rows,
             }));
           return {
@@ -505,7 +510,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
           key: `tp|${dueKey}`,
           label: dueKey === 'NO_DUE' ? 'No Due Date' : `Pay By: ${formatDisplayDate(dueKey)}`,
           isUrgent: dueKey !== 'NO_DUE' && isUrgentDueDate(dueKey),
-          total: rows.reduce((s, x) => s + (parseMoneyNumber(x.totalDue) ?? 0), 0),
+          total: rows.reduce((s, x) => s + getToPayDisplayAmount(x), 0),
           count: rows.length,
           rows,
         }));
@@ -523,11 +528,11 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
       .map(([payeeLabel, rows]) => ({
         key: `tp-payee|${payeeLabel}`,
         label: `Payee: ${payeeLabel}`,
-        total: rows.reduce((s, x) => s + (parseMoneyNumber(x.totalDue) ?? 0), 0),
+        total: rows.reduce((s, x) => s + getToPayDisplayAmount(x), 0),
         count: rows.length,
         rows,
       }));
-  }, [toPayRows, toPayGroupDue, toPayGroupPayee]);
+  }, [toPayRows, toPayGroupDue, toPayGroupPayee, getToPayDisplayAmount]);
 
   // Derived Tab 2 rows (For RFP — Paid Online, NOT in active RFP)
   const forRfpRows = useMemo(() => {
@@ -836,7 +841,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
     let selectedTotal = 0;
     let selectedCount = 0;
     for (const r of toPayRows) {
-      const amt = parseMoneyNumber(r.totalDue) ?? 0;
+      const amt = getToPayDisplayAmount(r);
       visibleTotal += amt;
       if (selectedRowIndices.has(r.rowIndex)) {
         selectedTotal += amt;
@@ -844,7 +849,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
       }
     }
     return { visibleTotal, selectedTotal, selectedCount };
-  }, [toPayRows, selectedRowIndices]);
+  }, [toPayRows, selectedRowIndices, getToPayDisplayAmount]);
 
   const forRfpTotals = useMemo(() => {
     let principal = 0;
@@ -902,61 +907,82 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
     return Array.from(s);
   }, [data, rfpSourceFundMap]);
 
-  // Helper: check if all rows in markPaidRows belong to the exact same Account No (multi-month consolidation candidate)
-  const canConsolidateMarkPaid = useMemo(() => {
-    if (!markPaidRows || markPaidRows.length < 2) return false;
-    const accounts = new Set(markPaidRows.map((r) => normalizeAccountKey(r.accountNo)).filter(Boolean));
-    return accounts.size === 1;
-  }, [markPaidRows]);
+  // Derived Mark Paid helpers across single or multi-account selections
+  const markPaidMultiMonthEntries = useMemo(
+    () => (markPaidEntries || []).filter((e) => e.isMultiMonth),
+    [markPaidEntries]
+  );
 
-  const latestMarkPaidRow = useMemo(() => {
-    if (!markPaidRows || markPaidRows.length === 0) return null;
-    return [...markPaidRows].sort(
-      (a, b) => periodSortKey(b.year, b.month) - periodSortKey(a.year, a.month)
-    )[0];
-  }, [markPaidRows]);
+  const markPaidOlderRowCount = useMemo(
+    () => markPaidMultiMonthEntries.reduce((sum, e) => sum + e.olderRows.length, 0),
+    [markPaidMultiMonthEntries]
+  );
 
-  // Check unexplained discrepancy (Actual Paid != Encoded SOA)
+  const markPaidFlatRows = useMemo(
+    () => (markPaidEntries || []).flatMap((e) => e.allRows),
+    [markPaidEntries]
+  );
+
+  // Check unexplained discrepancy (Actual Paid != Expected Encoded/Consolidated SOA)
   const hasUnexplainedDiscrepancy = useMemo(() => {
-    if (!markPaidRows || markPaidRows.length === 0) return false;
-    if (canConsolidateMarkPaid && consolidateMultiMonth && latestMarkPaidRow) {
-      const encodedLatest = parseMoneyNumber(latestMarkPaidRow.totalDue) ?? 0;
-      const sumAll = markPaidRows.reduce((s, r) => s + (parseMoneyNumber(r.totalDue) ?? 0), 0);
-      const actual = parseMoneyNumber(consolidatedActualAmount) ?? 0;
-      return Math.abs(actual - encodedLatest) > 0.01 && Math.abs(actual - sumAll) > 0.01;
+    if (!markPaidEntries || markPaidEntries.length === 0) return false;
+    if (consolidateMultiMonth) {
+      return markPaidEntries.some((entry) => {
+        const act = parseMoneyNumber(actualAmountsByRow[entry.latestRow.rowIndex] || '') ?? 0;
+        const matchesConsolidated = Math.abs(act - entry.consolidatedTotal) <= 0.01;
+        const matchesLatestRaw = Math.abs(act - entry.latestTotalDue) <= 0.01;
+        const sumRaw = entry.allRows.reduce((s, r) => s + (parseMoneyNumber(r.totalDue) ?? 0), 0);
+        const matchesSumRaw = entry.isMultiMonth && Math.abs(act - sumRaw) <= 0.01;
+        return !matchesConsolidated && !matchesLatestRaw && !matchesSumRaw;
+      });
     }
-    return markPaidRows.some((r) => {
+    return markPaidFlatRows.some((r) => {
       const enc = parseMoneyNumber(r.totalDue) ?? 0;
       const act = parseMoneyNumber(actualAmountsByRow[r.rowIndex] || '') ?? 0;
       return Math.abs(act - enc) > 0.01;
     });
-  }, [
-    markPaidRows,
-    canConsolidateMarkPaid,
-    consolidateMultiMonth,
-    latestMarkPaidRow,
-    consolidatedActualAmount,
-    actualAmountsByRow,
-  ]);
+  }, [markPaidEntries, markPaidFlatRows, consolidateMultiMonth, actualAmountsByRow]);
 
   const openMarkPaidModal = (rows: OnlinePaymentRecord[]) => {
-    const sorted = [...rows].sort(
-      (a, b) => periodSortKey(a.year, a.month) - periodSortKey(b.year, b.month)
-    );
-    setMarkPaidRows(sorted);
-    const accounts = new Set(sorted.map((r) => normalizeAccountKey(r.accountNo)).filter(Boolean));
-    const isSameAccountMulti = sorted.length >= 2 && accounts.size === 1;
-    setConsolidateMultiMonth(isSameAccountMulti);
+    const entriesByKey = new Map<string, ConsolidatedOnlineEntry>();
+    for (const r of rows) {
+      const existingEntry = consolidatedEntryByRowIndex.get(r.rowIndex);
+      if (existingEntry) {
+        entriesByKey.set(existingEntry.key, existingEntry);
+      } else {
+        const normKey = normalizeAccountKey(r.accountNo);
+        const matchedByAcct = normKey
+          ? toPayConsolidatedEntries.find((e) => e.key === normKey)
+          : undefined;
+        if (matchedByAcct) {
+          entriesByKey.set(matchedByAcct.key, matchedByAcct);
+        } else {
+          const single = buildConsolidatedOnlineEntry([r], (row) =>
+            row.soaId && data ? data.soaById[row.soaId.toLowerCase()] : undefined
+          );
+          entriesByKey.set(single.key, single);
+        }
+      }
+    }
+
+    const entries = Array.from(entriesByKey.values());
+    if (entries.length === 0) return;
+
+    setMarkPaidEntries(entries);
+    setConsolidateMultiMonth(true);
 
     const initAmounts: Record<number, string> = {};
-    sorted.forEach((r) => {
-      const num = parseMoneyNumber(r.totalDue) ?? 0;
-      initAmounts[r.rowIndex] = num > 0 ? num.toFixed(2) : '';
-    });
+    for (const entry of entries) {
+      // Prefill latestRow with consolidatedTotal (backtracked latest SOA total / unencoded sum)
+      initAmounts[entry.latestRow.rowIndex] =
+        entry.consolidatedTotal > 0 ? entry.consolidatedTotal.toFixed(2) : '';
+      // Also prefill older rows in case the user toggles consolidation off
+      for (const oldRow of entry.olderRows) {
+        const num = parseMoneyNumber(oldRow.totalDue) ?? 0;
+        initAmounts[oldRow.rowIndex] = num > 0 ? num.toFixed(2) : '';
+      }
+    }
     setActualAmountsByRow(initAmounts);
-    const latest = sorted[sorted.length - 1];
-    const latestAmt = parseMoneyNumber(latest?.totalDue || '') ?? 0;
-    setConsolidatedActualAmount(latestAmt > 0 ? latestAmt.toFixed(2) : '');
 
     setPayDate(getTodayIsoDate());
     setSourceFundPreset(SOURCE_FUND_PRESETS[0]);
@@ -970,7 +996,8 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
   };
 
   const executeMarkPaidOnline = async (
-    rowsToMark: OnlinePaymentRecord[],
+    entriesToMark: ConsolidatedOnlineEntry[],
+    shouldConsolidate: boolean,
     resolvedSourceFund: string
   ) => {
     setSubmitting(true);
@@ -986,7 +1013,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
         .filter(Boolean)
         .join(' · ');
 
-      const anchorRow = latestMarkPaidRow || rowsToMark[0];
+      const anchorRow = entriesToMark[0].latestRow;
       const addOnFees = DESK_ADDON_FEE_TYPES.filter(
         (ft) => addOnFeeChecks[ft]?.enabled && (parseMoneyNumber(addOnFeeChecks[ft].amount) ?? 0) > 0
       ).map((ft) => ({
@@ -1001,54 +1028,76 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
         link: anchorRow.link || '',
       }));
 
-      let payload: Parameters<typeof submitDeskMarkPaidOnline>[2] = [];
+      const payload: Parameters<typeof submitDeskMarkPaidOnline>[2] = [];
+      let appliedFeesOnFirst = false;
 
-      if (canConsolidateMarkPaid && consolidateMultiMonth && latestMarkPaidRow) {
-        const coveredStr = rowsToMark
-          .map((r) => `${r.month} ${r.year}`.trim())
-          .join(', ');
-        const latestLabel = `${latestMarkPaidRow.month} ${latestMarkPaidRow.year}`.trim();
-        const actNum = parseMoneyNumber(consolidatedActualAmount) ?? 0;
+      for (const entry of entriesToMark) {
+        if (shouldConsolidate && entry.isMultiMonth) {
+          const latest = entry.latestRow;
+          const latestLabel = `${latest.month} ${latest.year}`.trim();
+          const actNum = parseMoneyNumber(actualAmountsByRow[latest.rowIndex] || '') ?? 0;
+          const attachFeesHere = !appliedFeesOnFirst;
+          appliedFeesOnFirst = true;
 
-        payload = rowsToMark.map((r) => {
-          const isLatest = r.rowIndex === latestMarkPaidRow.rowIndex;
-          return {
-            rowIndex: r.rowIndex,
-            soaId: r.soaId,
-            accountNo: r.accountNo,
-            status: isLatest ? 'Paid Online' : `Consolidated into ${latestLabel}`,
-            paymentDate: payDate,
-            actualAmountPaid: isLatest && actNum > 0 ? actNum.toFixed(2) : '',
-            transactionFee: isLatest && txFeeNum > 0 ? String(txFeeNum) : '',
-            transferFee: isLatest && trFeeNum > 0 ? String(trFeeNum) : '',
-            sourceFund: resolvedSourceFund,
-            channelSourceFund: combinedChannelSource,
-            paymentRef: paymentRef.trim(),
-            paymentRemarks: discrepancyReason.trim(),
-            coveredPeriods: isLatest ? coveredStr : '',
-            summary: isLatest
-              ? `Consolidated ${rowsToMark.length} months (${coveredStr}) & Marked Paid Online`
-              : `Consolidated into ${latestLabel} (${latestMarkPaidRow.soaId})`,
-          };
-        });
-      } else {
-        payload = rowsToMark.map((r, idx) => {
-          const actNum = parseMoneyNumber(actualAmountsByRow[r.rowIndex] || '');
-          return {
-            rowIndex: r.rowIndex,
-            soaId: r.soaId,
-            accountNo: r.accountNo,
+          // 1. Latest month receives Paid Online + Actual Amount Paid + CoveredPeriods
+          payload.push({
+            rowIndex: latest.rowIndex,
+            soaId: latest.soaId,
+            accountNo: latest.accountNo,
             status: 'Paid Online',
             paymentDate: payDate,
-            actualAmountPaid: actNum !== null && actNum > 0 ? actNum.toFixed(2) : '',
-            transactionFee: idx === 0 && txFeeNum > 0 ? String(txFeeNum) : '',
-            transferFee: idx === 0 && trFeeNum > 0 ? String(trFeeNum) : '',
+            actualAmountPaid: actNum > 0 ? actNum.toFixed(2) : '',
+            transactionFee: attachFeesHere && txFeeNum > 0 ? String(txFeeNum) : '',
+            transferFee: attachFeesHere && trFeeNum > 0 ? String(trFeeNum) : '',
             sourceFund: resolvedSourceFund,
             channelSourceFund: combinedChannelSource,
             paymentRef: paymentRef.trim(),
             paymentRemarks: discrepancyReason.trim(),
-          };
-        });
+            coveredPeriods: entry.coveredPeriodsStr,
+            summary: `Consolidated ${entry.allRows.length} months (${entry.coveredPeriodsStr}) & Marked Paid Online`,
+          });
+
+          // 2. Older months receive "Consolidated into <Latest>" with blank Actual Amount Paid
+          //    so they exit To Pay, stay excluded from For RFP/KPI totals, and never double-count
+          for (const oldRow of entry.olderRows) {
+            payload.push({
+              rowIndex: oldRow.rowIndex,
+              soaId: oldRow.soaId,
+              accountNo: oldRow.accountNo,
+              status: `Consolidated into ${latestLabel}`,
+              paymentDate: payDate,
+              actualAmountPaid: '',
+              transactionFee: '',
+              transferFee: '',
+              sourceFund: resolvedSourceFund,
+              channelSourceFund: combinedChannelSource,
+              paymentRef: paymentRef.trim(),
+              paymentRemarks: discrepancyReason.trim(),
+              coveredPeriods: '',
+              summary: `Consolidated into ${latestLabel} (${latest.soaId || latest.accountNo})`,
+            });
+          }
+        } else {
+          for (const r of entry.allRows) {
+            const actNum = parseMoneyNumber(actualAmountsByRow[r.rowIndex] || '');
+            const attachFeesHere = !appliedFeesOnFirst;
+            appliedFeesOnFirst = true;
+            payload.push({
+              rowIndex: r.rowIndex,
+              soaId: r.soaId,
+              accountNo: r.accountNo,
+              status: 'Paid Online',
+              paymentDate: payDate,
+              actualAmountPaid: actNum !== null && actNum > 0 ? actNum.toFixed(2) : '',
+              transactionFee: attachFeesHere && txFeeNum > 0 ? String(txFeeNum) : '',
+              transferFee: attachFeesHere && trFeeNum > 0 ? String(trFeeNum) : '',
+              sourceFund: resolvedSourceFund,
+              channelSourceFund: combinedChannelSource,
+              paymentRef: paymentRef.trim(),
+              paymentRemarks: discrepancyReason.trim(),
+            });
+          }
+        }
       }
 
       const res = portalMode
@@ -1059,11 +1108,18 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
             addOnFees
           )
         : await submitDeskMarkPaidOnline(appsScriptUrl, token, payload, addOnFees);
-      setMarkPaidRows(null);
+      setMarkPaidEntries(null);
       setInspectRow(null);
+      const consolidatedOlderCount = shouldConsolidate
+        ? entriesToMark.reduce((sum, e) => sum + e.olderRows.length, 0)
+        : 0;
       setToast({
         tone: 'success',
-        text: `Saved ${res.updatedCount} row(s) (${resolvedSourceFund} · ${res.picName})${
+        text: `Saved ${res.updatedCount} row(s)${
+          consolidatedOlderCount > 0
+            ? ` (${consolidatedOlderCount} older month${consolidatedOlderCount === 1 ? '' : 's'} tagged Consolidated)`
+            : ''
+        } (${resolvedSourceFund} · ${res.picName})${
           res.createdFeeSoas ? ` + auto-created ${res.createdFeeSoas} separate Add-On Fee SOA(s)` : ''
         }.`,
       });
@@ -1081,16 +1137,20 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
 
   const handleConfirmMarkPaid = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!markPaidRows || markPaidRows.length === 0) return;
+    if (!markPaidEntries || markPaidEntries.length === 0) return;
     const resolvedSourceFund =
       sourceFundPreset === '__CUSTOM__' ? sourceFundCustom.trim() : sourceFundPreset;
     if (!resolvedSourceFund) return;
     if (hasUnexplainedDiscrepancy && !discrepancyReason.trim()) return;
 
-    const isConsolidated = Boolean(canConsolidateMarkPaid && consolidateMultiMonth && latestMarkPaidRow);
-    const principalTotal = isConsolidated
-      ? parseMoneyNumber(consolidatedActualAmount) ?? 0
-      : markPaidRows.reduce(
+    const shouldConsolidate = consolidateMultiMonth;
+    const principalTotal = shouldConsolidate
+      ? markPaidEntries.reduce(
+          (sum, entry) =>
+            sum + (parseMoneyNumber(actualAmountsByRow[entry.latestRow.rowIndex] || '') ?? 0),
+          0
+        )
+      : markPaidFlatRows.reduce(
           (sum, r) => sum + (parseMoneyNumber(actualAmountsByRow[r.rowIndex] || '') ?? 0),
           0
         );
@@ -1099,17 +1159,28 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
       return sum + (parseMoneyNumber(addOnFeeChecks[ft].amount) ?? 0);
     }, 0);
 
-    const previewLabels = markPaidRows
-      .slice(0, 4)
-      .map((r) => `${r.payee} · ${r.accountNo} (${r.month} ${r.year})`);
-    if (markPaidRows.length > 4) {
-      previewLabels.push(`+ ${markPaidRows.length - 4} more bill(s)`);
+    const consolidatedOlderTotal = shouldConsolidate
+      ? markPaidEntries.reduce((sum, entry) => sum + entry.olderRows.length, 0)
+      : 0;
+
+    const previewLabels = markPaidEntries.slice(0, 4).map((entry) => {
+      const r = entry.latestRow;
+      if (shouldConsolidate && entry.isMultiMonth) {
+        const arrearSummary = entry.priorArrearTags
+          .map((t) => `${t.label} ${formatPesoDisplay(t.amount)}`)
+          .join(', ');
+        return `${r.payee} · ${r.accountNo} (${r.month} ${r.year}; Arrears: ${arrearSummary})`;
+      }
+      return `${r.payee} · ${r.accountNo} (${r.month} ${r.year})`;
+    });
+    if (markPaidEntries.length > 4) {
+      previewLabels.push(`+ ${markPaidEntries.length - 4} more account(s)`);
     }
 
     const details: string[] = [
-      isConsolidated
-        ? `Consolidated ${markPaidRows.length} months into ${latestMarkPaidRow?.month} ${latestMarkPaidRow?.year}`
-        : `Bills to mark Paid Online: ${markPaidRows.length}`,
+      shouldConsolidate && consolidatedOlderTotal > 0
+        ? `Payments: ${markPaidEntries.length} latest SOA(s) marked Paid Online + ${consolidatedOlderTotal} older month(s) tagged Consolidated`
+        : `Bills to mark Paid Online: ${shouldConsolidate ? markPaidEntries.length : markPaidFlatRows.length}`,
       `Bill(s): ${previewLabels.join('; ')}`,
       `Total Paid: ${formatPesoDisplay(principalTotal + addOnTotal)}${
         addOnTotal > 0
@@ -1127,7 +1198,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
       details.push(`Discrepancy Note: ${discrepancyReason.trim()}`);
     }
 
-    const rowsSnapshot = [...markPaidRows];
+    const entriesSnapshot = [...markPaidEntries];
     setConfirmDialog({
       title: 'Confirm Mark Paid Online',
       description:
@@ -1135,7 +1206,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
       confirmLabel: 'Yes, Mark Paid Online',
       tone: 'primary',
       details,
-      onConfirm: () => executeMarkPaidOnline(rowsSnapshot, resolvedSourceFund),
+      onConfirm: () => executeMarkPaidOnline(entriesSnapshot, shouldConsolidate, resolvedSourceFund),
     });
   };
 
@@ -1331,7 +1402,8 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
     const soaInfo = r.soaId ? data?.soaById[r.soaId.toLowerCase()] : undefined;
     const arrearNum = parseMoneyNumber(soaInfo?.arrear || '') ?? 0;
     const gracePeriod = (soaInfo?.gracePeriod || '').trim();
-    const acctMultiCount = multiMonthCountByAccount.get(normalizeAccountKey(r.accountNo)) || 0;
+    const entry = consolidatedEntryByRowIndex.get(r.rowIndex);
+    const displayAmount = entry ? entry.consolidatedTotal : parseMoneyNumber(r.totalDue) ?? 0;
 
     return (
       <tr key={r.rowIndex} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
@@ -1361,30 +1433,57 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
             {r.month} {r.year}
           </div>
           <div className="mt-0.5 flex flex-wrap gap-1">
-            {coveredPeriods && (
-              <span className="inline-block rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300">
-                Multi-month: {coveredPeriods}
-              </span>
-            )}
-            {acctMultiCount >= 2 && (
-              <button
-                type="button"
-                onClick={() => {
-                  const sameAcct = toPayRows.filter(
-                    (x) => normalizeAccountKey(x.accountNo) === normalizeAccountKey(r.accountNo)
-                  );
-                  openMarkPaidModal(sameAcct);
-                }}
-                className="inline-block rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-semibold text-violet-800 hover:bg-violet-200 dark:bg-violet-900/50 dark:text-violet-200"
-                title="Consolidate all queued months for this account onto the most current SOA"
-              >
-                {acctMultiCount} mos queued · Consolidate
-              </button>
-            )}
-            {arrearNum > 0 && (
-              <span className="inline-block rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-900 dark:bg-amber-900/40 dark:text-amber-200">
-                Arrears: {formatPesoDisplay(arrearNum)}
-              </span>
+            {entry?.isMultiMonth ? (
+              <>
+                {entry.priorArrearTags.map((tag) => (
+                  <span
+                    key={tag.rowIndex}
+                    title={
+                      tag.matchedInLatestArrear
+                        ? `${tag.month} ${tag.year} (${formatPesoDisplay(tag.amount)}) matched in ${r.month} encoded arrears`
+                        : `${tag.month} ${tag.year} (${formatPesoDisplay(tag.amount)}) prior unpaid bill`
+                    }
+                    className={`inline-block rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                      tag.matchedInLatestArrear && entry.arrearsStatus === 'matched'
+                        ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200'
+                        : 'bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200'
+                    }`}
+                  >
+                    {tag.label} {formatPesoDisplay(tag.amount)}
+                    {tag.matchedInLatestArrear && entry.arrearsStatus === 'matched' ? ' ✓' : ''}
+                  </span>
+                ))}
+                {entry.arrearsStatus === 'missing_arrears' && (
+                  <span
+                    title="Latest SOA has ₱0 arrears encoded; consolidated total adds prior unpaid month(s)"
+                    className="inline-block rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 dark:bg-amber-900/40 dark:text-amber-200"
+                  >
+                    Arrears unencoded
+                  </span>
+                )}
+                {entry.arrearsStatus === 'variance' && (
+                  <span
+                    title={`Latest SOA encoded arrears (${formatPesoDisplay(entry.latestEncodedArrear)}) differs from backtracked prior month(s) (${formatPesoDisplay(entry.backtrackedPriorTotal)})`}
+                    className="inline-block rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-900 dark:bg-amber-900/40 dark:text-amber-200"
+                  >
+                    Diff {entry.arrearsDelta > 0 ? '+' : ''}
+                    {formatPesoDisplay(entry.arrearsDelta)}
+                  </span>
+                )}
+              </>
+            ) : (
+              <>
+                {coveredPeriods && (
+                  <span className="inline-block rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300">
+                    {coveredPeriods}
+                  </span>
+                )}
+                {arrearNum > 0 && (
+                  <span className="inline-block rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-900 dark:bg-amber-900/40 dark:text-amber-200">
+                    Arrears {formatPesoDisplay(arrearNum)}
+                  </span>
+                )}
+              </>
             )}
           </div>
         </td>
@@ -1417,7 +1516,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
           </div>
         </td>
         <td className="px-3 py-2.5 text-right font-mono font-bold text-slate-900 dark:text-white">
-          {formatPesoDisplay(r.totalDue)}
+          {formatPesoDisplay(displayAmount)}
         </td>
         <td className="px-3 py-2.5 text-center">
           <button
@@ -1816,7 +1915,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
               });
             }}
             onClearRowSelection={() => setSelectedRowIndices(new Set())}
-            multiMonthCountByAccount={multiMonthCountByAccount}
+            consolidatedEntryByRowIndex={consolidatedEntryByRowIndex}
             getEffectivePayByDate={getEffectivePayByDate}
             onInspectRow={(row) => setInspectRow(row)}
             onOpenMarkPaidModal={openMarkPaidModal}
@@ -3235,7 +3334,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
       )}
 
       {/* ==================== MARK PAID ONLINE MODAL ==================== */}
-      {markPaidRows && (
+      {markPaidEntries && (
         <div
           className={`fixed inset-0 z-50 flex justify-center bg-slate-950/60 backdrop-blur-[2px] ${
             showMobileView
@@ -3245,7 +3344,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
               : 'items-center p-4'
           }`}
           onClick={(e) => {
-            if (e.target === e.currentTarget && !submitting) setMarkPaidRows(null);
+            if (e.target === e.currentTarget && !submitting) setMarkPaidEntries(null);
           }}
         >
           <form
@@ -3275,7 +3374,12 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
             >
               <div>
                 <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  Mark Paid Online ({markPaidRows.length} bill{markPaidRows.length === 1 ? '' : 's'})
+                  Mark Paid Online (
+                  {consolidateMultiMonth ? markPaidEntries.length : markPaidFlatRows.length} bill
+                  {(consolidateMultiMonth ? markPaidEntries.length : markPaidFlatRows.length) === 1
+                    ? ''
+                    : 's'}
+                  )
                 </h3>
                 {showMobileView && (
                   <p className="text-[11px] text-slate-500">Verify actual amount &amp; payment details</p>
@@ -3283,7 +3387,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
               </div>
               <button
                 type="button"
-                onClick={() => setMarkPaidRows(null)}
+                onClick={() => setMarkPaidEntries(null)}
                 aria-label="Close Mark Paid Online"
                 className={
                   showMobileView
@@ -3296,8 +3400,8 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
             </div>
 
             <div className={showMobileView ? 'min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3' : ''}>
-              {/* Multi-Month Arrears Consolidation Toggle (same Account No) */}
-              {canConsolidateMarkPaid && latestMarkPaidRow && (
+              {/* Multi-Month Arrears Consolidation Toggle (works for single or multi-account batches) */}
+              {markPaidMultiMonthEntries.length > 0 && (
                 <label className="mt-3 flex cursor-pointer items-start gap-2.5 rounded-xl border border-violet-200 bg-violet-50/70 p-3 text-xs text-violet-950 dark:border-violet-800 dark:bg-violet-950/40 dark:text-violet-200">
                   <input
                     type="checkbox"
@@ -3307,12 +3411,14 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                   />
                   <div>
                     <div className="font-bold">
-                      Consolidate {markPaidRows.length} months into Most Current SOA (
-                      {latestMarkPaidRow.month} {latestMarkPaidRow.year})
+                      Consolidate {markPaidMultiMonthEntries.length} multi-month account
+                      {markPaidMultiMonthEntries.length === 1 ? '' : 's'} into Latest SOA
                     </div>
                     <div className="mt-0.5 text-[11px] opacity-85">
-                      Records the single payment on {latestMarkPaidRow.month} {latestMarkPaidRow.year} with{' '}
-                      <code>CoveredPeriods</code> and marks older month(s) as consolidated.
+                      Tags latest month as <strong>Paid Online</strong> with <code>CoveredPeriods</code>{' '}
+                      and marks {markPaidOlderRowCount} older month
+                      {markPaidOlderRowCount === 1 ? '' : 's'} as{' '}
+                      <strong>Consolidated</strong> (blank paid amount so totals never double-count).
                     </div>
                   </div>
                 </label>
@@ -3323,96 +3429,149 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                 <div className="text-[10.5px] font-bold uppercase tracking-wide text-slate-500">
                   Actual Principal Paid (Excl. Add-On Fees)
                 </div>
-                {canConsolidateMarkPaid && consolidateMultiMonth && latestMarkPaidRow ? (
-                  <div
-                    className={
-                      showMobileView
-                        ? 'space-y-2 rounded-lg border border-slate-200 bg-white p-2.5 text-xs dark:border-slate-700 dark:bg-slate-900'
-                        : 'flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-900'
-                    }
-                  >
-                    <div>
-                      <div className="font-mono font-bold">
-                        {latestMarkPaidRow.accountNo} · {latestMarkPaidRow.month} {latestMarkPaidRow.year}
-                      </div>
-                      <div className="text-[10.5px] text-slate-500">
-                        Covers: {markPaidRows.map((r) => `${r.month} ${r.year}`).join(', ')} · Latest Due:{' '}
-                        {formatPesoDisplay(latestMarkPaidRow.totalDue)}
-                      </div>
-                    </div>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      value={consolidatedActualAmount}
-                      onChange={(e) => setConsolidatedActualAmount(e.target.value)}
-                      required
-                      className={
-                        showMobileView
-                          ? 'h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-right font-mono text-sm font-bold dark:border-slate-700 dark:bg-slate-800'
-                          : 'w-32 rounded-md border border-slate-300 bg-white px-2 py-1 text-right font-mono text-xs font-bold dark:border-slate-700 dark:bg-slate-800'
-                      }
-                    />
-                  </div>
-                ) : (
-                  markPaidRows.map((r) => {
-                    const encoded = parseMoneyNumber(r.totalDue) ?? 0;
-                    const curVal = actualAmountsByRow[r.rowIndex] ?? '';
-                    const curNum = parseMoneyNumber(curVal) ?? 0;
-                    const diff = curNum - encoded;
-                    return (
-                      <div
-                        key={r.rowIndex}
-                        className={
-                          showMobileView
-                            ? 'space-y-1.5 rounded-lg border border-slate-200 bg-white p-2.5 text-xs dark:border-slate-700 dark:bg-slate-900'
-                            : 'flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-900'
-                        }
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="truncate font-mono font-semibold">{r.accountNo}</div>
-                            <div className="text-[10.5px] text-slate-500">
-                              {r.month} {r.year} · Encoded: {formatPesoDisplay(encoded)}
+                {consolidateMultiMonth
+                  ? markPaidEntries.map((entry) => {
+                      const r = entry.latestRow;
+                      const curVal = actualAmountsByRow[r.rowIndex] ?? '';
+                      const curNum = parseMoneyNumber(curVal) ?? 0;
+                      const diff = curNum - entry.consolidatedTotal;
+                      return (
+                        <div
+                          key={entry.key}
+                          className={
+                            showMobileView
+                              ? 'space-y-1.5 rounded-lg border border-slate-200 bg-white p-2.5 text-xs dark:border-slate-700 dark:bg-slate-900'
+                              : 'flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-900'
+                          }
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="truncate font-mono font-semibold">{r.accountNo}</div>
+                                <div className="text-[10.5px] text-slate-500">
+                                  {r.month} {r.year} ·{' '}
+                                  {entry.isMultiMonth
+                                    ? entry.arrearsStatus === 'matched'
+                                      ? `Latest SOA ${formatPesoDisplay(entry.latestTotalDue)} (incl. arrears ✓)`
+                                      : entry.arrearsStatus === 'missing_arrears'
+                                        ? `Latest ${formatPesoDisplay(entry.latestTotalDue)} + Unencoded prev ${formatPesoDisplay(entry.backtrackedPriorTotal)}`
+                                        : `Latest SOA ${formatPesoDisplay(entry.latestTotalDue)} (Arr. diff ${entry.arrearsDelta > 0 ? '+' : ''}${formatPesoDisplay(entry.arrearsDelta)})`
+                                    : `Encoded: ${formatPesoDisplay(entry.latestTotalDue)}`}
+                                </div>
+                              </div>
+                              {showMobileView && Math.abs(diff) > 0.009 && (
+                                <span className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-900">
+                                  {diff > 0 ? '+' : ''}
+                                  {diff.toFixed(2)}
+                                </span>
+                              )}
                             </div>
+                            {entry.isMultiMonth && entry.priorArrearTags.length > 0 && (
+                              <div className="mt-1 flex flex-wrap gap-1">
+                                {entry.priorArrearTags.map((tag) => (
+                                  <span
+                                    key={tag.rowIndex}
+                                    className={`inline-block rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                                      tag.matchedInLatestArrear && entry.arrearsStatus === 'matched'
+                                        ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200'
+                                        : 'bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200'
+                                    }`}
+                                  >
+                                    {tag.label} {formatPesoDisplay(tag.amount)}
+                                    {tag.matchedInLatestArrear && entry.arrearsStatus === 'matched'
+                                      ? ' ✓'
+                                      : ''}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
                           </div>
-                          {showMobileView && Math.abs(diff) > 0.009 && (
-                            <span className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-900">
-                              {diff > 0 ? '+' : ''}
-                              {diff.toFixed(2)}
-                            </span>
-                          )}
+                          <div className="flex items-center gap-2">
+                            {!showMobileView && Math.abs(diff) > 0.009 && (
+                              <span className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-900">
+                                {diff > 0 ? '+' : ''}
+                                {diff.toFixed(2)}
+                              </span>
+                            )}
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              value={curVal}
+                              onChange={(e) =>
+                                setActualAmountsByRow((prev) => ({
+                                  ...prev,
+                                  [r.rowIndex]: e.target.value,
+                                }))
+                              }
+                              required
+                              className={
+                                showMobileView
+                                  ? 'h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-right font-mono text-sm font-bold dark:border-slate-700 dark:bg-slate-800'
+                                  : 'w-28 rounded-md border border-slate-300 bg-white px-2 py-1 text-right font-mono text-xs font-semibold dark:border-slate-700 dark:bg-slate-800'
+                              }
+                            />
+                          </div>
                         </div>
-                        <div className="flex items-center gap-2">
-                          {!showMobileView && Math.abs(diff) > 0.009 && (
-                            <span className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-900">
-                              {diff > 0 ? '+' : ''}
-                              {diff.toFixed(2)}
-                            </span>
-                          )}
-                          <input
-                            type="number"
-                            step="0.01"
-                            min="0"
-                            value={curVal}
-                            onChange={(e) =>
-                              setActualAmountsByRow((prev) => ({
-                                ...prev,
-                                [r.rowIndex]: e.target.value,
-                              }))
-                            }
-                            required
-                            className={
-                              showMobileView
-                                ? 'h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-right font-mono text-sm font-bold dark:border-slate-700 dark:bg-slate-800'
-                                : 'w-28 rounded-md border border-slate-300 bg-white px-2 py-1 text-right font-mono text-xs font-semibold dark:border-slate-700 dark:bg-slate-800'
-                            }
-                          />
+                      );
+                    })
+                  : markPaidFlatRows.map((r) => {
+                      const encoded = parseMoneyNumber(r.totalDue) ?? 0;
+                      const curVal = actualAmountsByRow[r.rowIndex] ?? '';
+                      const curNum = parseMoneyNumber(curVal) ?? 0;
+                      const diff = curNum - encoded;
+                      return (
+                        <div
+                          key={r.rowIndex}
+                          className={
+                            showMobileView
+                              ? 'space-y-1.5 rounded-lg border border-slate-200 bg-white p-2.5 text-xs dark:border-slate-700 dark:bg-slate-900'
+                              : 'flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-900'
+                          }
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="truncate font-mono font-semibold">{r.accountNo}</div>
+                              <div className="text-[10.5px] text-slate-500">
+                                {r.month} {r.year} · Encoded: {formatPesoDisplay(encoded)}
+                              </div>
+                            </div>
+                            {showMobileView && Math.abs(diff) > 0.009 && (
+                              <span className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-900">
+                                {diff > 0 ? '+' : ''}
+                                {diff.toFixed(2)}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2">
+                            {!showMobileView && Math.abs(diff) > 0.009 && (
+                              <span className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-900">
+                                {diff > 0 ? '+' : ''}
+                                {diff.toFixed(2)}
+                              </span>
+                            )}
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              value={curVal}
+                              onChange={(e) =>
+                                setActualAmountsByRow((prev) => ({
+                                  ...prev,
+                                  [r.rowIndex]: e.target.value,
+                                }))
+                              }
+                              required
+                              className={
+                                showMobileView
+                                  ? 'h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-right font-mono text-sm font-bold dark:border-slate-700 dark:bg-slate-800'
+                                  : 'w-28 rounded-md border border-slate-300 bg-white px-2 py-1 text-right font-mono text-xs font-semibold dark:border-slate-700 dark:bg-slate-800'
+                              }
+                            />
+                          </div>
                         </div>
-                      </div>
-                    );
-                  })
-                )}
+                      );
+                    })}
               </div>
 
               {/* Unexplained Discrepancy Reason (shown when Actual != Encoded) */}
@@ -3605,7 +3764,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
             >
               <button
                 type="button"
-                onClick={() => setMarkPaidRows(null)}
+                onClick={() => setMarkPaidEntries(null)}
                 className={
                   showMobileView
                     ? 'h-11 rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
