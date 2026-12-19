@@ -27,13 +27,14 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 *(Completed in `v1.9.0`: Former Plan #2 — **Account Management (`LUT_Accnts`, `LUT_AccntUsage`, `LUT_AccntStatus`) & Biller Management (`LUT_Billers`)** — effective-dated master registries with permanent `AccntID`, unified cross-account history linking, adaptive billing cadence, and 4-stage migration wizard from `POWER WATER BILLS`.)*
 *(Completed in `v1.8.4`: Former Plan #2 — **Pull Migrated Bills History (`Migrated_Bills_2025`)** — 4,941 flat historical rows committed live from `POWER WATER BILLS` and active in Reports & Ledgers.)*
 
-## Monitored Temporary / Non-Primary Code Registry (3 Active Items — Tracked for Future Removal)
+## Monitored Temporary / Non-Primary Code Registry (4 Active Items — Tracked for Future Removal)
 
 These non-primary-flow migration & cutover tools are intentionally kept for now and tracked here for clean removal once 2026 cutover is complete:
 
 1. **Account & Biller Migration Wizard (`LUT_*`):** `src/components/AccountMigrationPanel.tsx` + `billingService.ts` account migration methods + `Code.gs` (`inspectAccountMigration_`, `stageAccountMigration_`, `commitAccountMigration_`, `clearAccountMigrationStage_`).
 2. **2026 Cutover Transitory Workbench (`_Transitory_*` & `Migrated_Bills_2026`):** `src/components/TransitoryCutoverWorkbench.tsx` + TopBar `2026 Cutover` route + `billingService.ts` transitory methods + `Code.gs` (`readTransitorySandbox_`, `stageTransitorySandbox_`, `clearTransitorySandbox_`, `promoteTransitoryToLive_`, `rollbackPromotedMigrated_`).
 3. **Pre-Cutover Formula-Safe Operational Test Data Wipe (`WIPE TEST DATA`):** `billingService.ts` + `Code.gs` (`wipeOperationalTestDataSafe_`).
+4. **Temporary Backfill Online RFPs Tool (`Backfill Online RFPs` button next to Integrity Checker):** `src/services/onlinePaymentBackfillService.ts` + `src/components/OnlinePaymentRfpBackfillModal.tsx` + toolbar buttons in `src/components/RfpDisbursementWorkbench.tsx` & `src/components/SoaDirectoryView.tsx`.
 
 *(Removed in `v1.21.0`: Former Monitored Item #4 — `src/components/TempAdvanceAuditModal.tsx` and the temporary `Check Previous Advances [TEMP]` button & modal wiring in `src/components/SoaDirectoryView.tsx`.)*
 *(Removed in `v1.18.0`: Former Monitored Item #1 — `src/components/LegacyMigrationPanel.tsx` retired in favor of `HistoricalArchiveMigrationPanel.tsx`; `Migrated_Bills_2026` sheet reads remain active until 2026 cutover closes.)*
@@ -50,6 +51,15 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
     FILTER(allData, INDEX(allData, 0, 1) <> "")
   )
   ```
+
+---
+
+## v1.23.7 — 2026-12-18 *(Frontend Only — `Code.gs v2.13.3` Unchanged)*
+
+### Added — Temporary `Backfill Online RFPs` Button Next to Integrity Checker (`src/services/onlinePaymentBackfillService.ts`, `src/components/OnlinePaymentRfpBackfillModal.tsx`, `src/components/RfpDisbursementWorkbench.tsx`, `src/components/SoaDirectoryView.tsx`)
+- **One-Click Historical Backfill Scanner & Review Modal:** Added a temporary **`Backfill Online RFPs`** button right beside the **Integrity** button in both **RFP & CV Disbursement** and **SOA Directory**, showing the live count of previously tagged `Online_Payment` rows that already have an active RFP in `RFP_Request` but are still missing native payment fields.
+- **Non-Destructive Multi-Source Backfill:** Resolves blank **`Payment Date`** (priority: matching `CV_OR` Receipt Date → `RFP_Request` Payment Date → optional `RFP Date` fallback), **`Actual Amount Paid`**, **`Payment Ref / OR`**, sibling **`Transaction Fee` / `Transfer Fee`** lines, **`Status`** sync (`RFP Created` / `Paid & Liquidated`), and optional blank **`Paid By`**. Existing recorded values on `Online_Payment` are locked and never overwritten, and every row's proposed Date, Actual Paid, and Ref can be reviewed/edited before applying in confirmed 75-row chunks (with automatic native header sync and zero `Code.gs` changes).
+- **Tracked for Cleanup:** Registered as Monitored Temporary Item #4 so it can be cleanly removed once historical backfill is complete.
 
 ---
 

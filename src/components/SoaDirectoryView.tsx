@@ -4,6 +4,7 @@ import {
   Ban,
   Calculator,
   Calendar,
+  CalendarClock,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -64,6 +65,8 @@ import { NumericDateInput } from './NumericDateInput';
 import { ScannedBillViewer } from './ScannedBillViewer';
 import { DataIntegrityModal } from './DataIntegrityModal';
 import { runDataIntegrityScan } from '../services/dataIntegrityService';
+import { OnlinePaymentRfpBackfillModal } from './OnlinePaymentRfpBackfillModal';
+import { scanOnlinePaymentRfpBackfillCandidates } from '../services/onlinePaymentBackfillService';
 import { ToastBanner } from './ToastBanner';
 
 interface SoaDirectoryViewProps {
@@ -207,9 +210,15 @@ export function SoaDirectoryView({
   const [form, setForm] = useState<SoaFormValues | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [showDataIntegrity, setShowDataIntegrity] = useState(false);
+  const [showOnlineBackfill, setShowOnlineBackfill] = useState(false);
 
   const integrityIssueCount = useMemo(
     () => (snapshot ? runDataIntegrityScan(snapshot).totalActionableIssues : 0),
+    [snapshot]
+  );
+
+  const onlineBackfillCount = useMemo(
+    () => (snapshot ? scanOnlinePaymentRfpBackfillCandidates(snapshot).candidates.length : 0),
     [snapshot]
   );
 
@@ -1062,6 +1071,25 @@ export function SoaDirectoryView({
             {integrityIssueCount > 0 && (
               <span className="rounded-full bg-amber-600 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-white tabular-nums">
                 {integrityIssueCount}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowOnlineBackfill(true)}
+            disabled={!snapshot}
+            title="Temporary tool: Backfill blank Payment Date, Paid Amount, Ref, Fees & Status on previous Online_Payment rows that already have an RFP"
+            className={`inline-flex items-center gap-1.5 rounded-md border border-dashed px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
+              onlineBackfillCount > 0
+                ? 'border-amber-400 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            <CalendarClock className="h-3.5 w-3.5" />
+            Backfill Online RFPs
+            {onlineBackfillCount > 0 && (
+              <span className="rounded-full bg-amber-600 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-white tabular-nums">
+                {onlineBackfillCount}
               </span>
             )}
           </button>
@@ -2375,6 +2403,19 @@ export function SoaDirectoryView({
           onRequestConfirm={onRequestConfirm}
           onRefreshSnapshot={() => loadDirectory(true)}
           onClose={() => setShowDataIntegrity(false)}
+        />
+      )}
+
+      {showOnlineBackfill && snapshot && (
+        <OnlinePaymentRfpBackfillModal
+          snapshot={snapshot}
+          dbConfig={dbConfig}
+          currentUser={currentUser}
+          canApply={canEdit}
+          onRequestConfirm={onRequestConfirm}
+          onRefreshSnapshot={() => loadDirectory(true)}
+          onAppliedNotice={(msg) => setStatusNotice(msg)}
+          onClose={() => setShowOnlineBackfill(false)}
         />
       )}
 

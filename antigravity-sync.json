@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.23.6",
+  "version": "1.23.7",
   "syncedFrom": "AI Studio",
   "lastUpdated": "2026-12-18",
-  "status": "online_payment_rfp_backfill_and_default_mobile_view_v1_23_6",
+  "status": "temp_online_payment_rfp_backfill_tool_v1_23_7",
   "branding": {
     "favicon": "public/favicon.svg",
     "pwaIcons": [
@@ -644,6 +644,18 @@
       "status": "kept_monitored",
       "files": ["src/services/billingService.ts", "scripts/google-apps-script/Code.gs"],
       "purpose": "One-time formula-safe wipe of test rows in SOA, Online_Payment, RFP_Request, CV_OR (42 test rows already cleared)."
+    },
+    {
+      "id": 4,
+      "name": "Temporary Backfill Online RFPs Tool (next to Integrity Checker)",
+      "status": "kept_monitored",
+      "files": [
+        "src/services/onlinePaymentBackfillService.ts",
+        "src/components/OnlinePaymentRfpBackfillModal.tsx",
+        "src/components/RfpDisbursementWorkbench.tsx",
+        "src/components/SoaDirectoryView.tsx"
+      ],
+      "purpose": "Temporary backfill button & review modal to populate blank Payment Date, Actual Amount Paid, Payment Ref/OR, Fees, and Status on historical Online_Payment rows that already have active RFPs."
     }
   ],
   "pendingUserActions": [
@@ -666,6 +678,6 @@
   "nextMilestones": [
     "1. Phase 2 (Top Priority, Post-2026 Cutover): Lean-Schema Sheet Normalization, retire PRF_Outbound_Feed once Online Payment Desk adoption is complete, trim For_Process (50,500->~1,000 rows), & One-Off Payments Table",
     "2. Build Phase 3+ Modules (Meter Reading Validation & Tariff Computation)",
-    "Future Cleanup: Remove remaining 3 monitored temporary migration/cutover items once 2026 cutover is complete"
+    "Future Cleanup: Remove remaining 4 monitored temporary migration/cutover/backfill items once backfill and 2026 cutover are complete"
   ]
 }

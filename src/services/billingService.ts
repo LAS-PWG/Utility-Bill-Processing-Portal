@@ -4370,7 +4370,7 @@ const ONLINE_PAYMENT_TR_FEE_ALIASES = ['Transfer Fee', 'Bank Transfer Fee'];
 const ONLINE_PAYMENT_REF_ALIASES = ['Payment Ref / OR', 'Payment Ref', 'OR Number', 'Ref No'];
 const ONLINE_PAYMENT_PAID_BY_ALIASES = ['Paid By', 'Payer'];
 
-function mergeOnlinePaymentHeadersWithNative(liveHeaders: string[]): string[] {
+export function mergeOnlinePaymentHeadersWithNative(liveHeaders: string[]): string[] {
   const base =
     liveHeaders && liveHeaders.length > 0
       ? [...liveHeaders]
@@ -4542,7 +4542,7 @@ export async function appendOnlinePaymentRecords(
   };
 }
 
-function buildOnlinePaymentPatchRecord(
+export function buildOnlinePaymentPatchRecord(
   updates: OnlinePaymentOverride,
   effectiveHeaders: string[]
 ): Record<string, string | number> {
