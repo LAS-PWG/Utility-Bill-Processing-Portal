@@ -54,6 +54,15 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
 
 ---
 
+## v1.24.3 — 2026-12-19 *(Frontend Only — `Code.gs v2.14.0` Unchanged)*
+
+### Added — Portal-Only Desktop CSV Exports for To Pay Online & Fund Liquidation (`OnlinePaymentDeskApp.tsx`)
+- Added **`Export CSV`** buttons in Desktop mode **exclusively inside the built-in Portal** (`isEmbedded === true`, hidden on standalone per-PIC links and mobile view) for:
+  - **Tab 1 (`1. To Pay Online`):** `To_Pay_Online_<date>.csv` (plain numeric amounts, UTF-8 BOM).
+  - **Tab 3 (`3. Fund Liquidation & GL Tracker`):** `Fund_Liquidation_GL_<date>.csv` (plain numeric amounts, UTF-8 BOM, including GL Critical Flags & Expected Date).
+
+---
+
 ## v1.24.2 — 2026-12-19 *(Frontend Only — `Code.gs v2.14.0` Unchanged)*
 
 ### Improved — Fund Liquidation Expected Date First, Sorting & Collapsible Grouping (`OnlinePaymentDeskApp.tsx`, `OnlineDeskMobileView.tsx`)

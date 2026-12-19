@@ -3,7 +3,7 @@
 > **Purpose:** Keep this file synced to GitHub so **Antigravity** can immediately read the current architecture, spreadsheet boundaries, verified operational schemas, authentication rules, completed milestones, and pending handoff tasks from Google AI Studio without re-discovering context.
 
 - **Project Name:** Utility Bills Processing Portal
-- **Current Version:** `v1.24.2` (`Code.gs v2.14.0` unchanged — Fund Liquidation Expected Date column first, Expected Date → Developer sorting, collapsible Group by Expected Date with Collapse/Expand All & always-start-collapsed across Desktop & Mobile)
+- **Current Version:** `v1.24.3` (`Code.gs v2.14.0` unchanged — Added portal-only Desktop CSV exports for Online Desk `1. To Pay Online` and `3. Fund Liquidation & GL Tracker`)
 - **Last Updated (AI Studio):** `2026-12-19`
 - **Frontend Stack:** React 19 + TypeScript + Vite 8 + Tailwind CSS v4 (Apps Script Bridge · User-List-Only Login)
 - **GitHub Sync & Hosting Status:** Live on GitHub Pages (`https://las-pwg.github.io/Utility-Bill-Processing-Portal/`)

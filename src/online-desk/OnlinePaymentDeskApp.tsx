@@ -1412,6 +1412,112 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
     });
   };
 
+  const handleExportToPayCsv = () => {
+    const headers = [
+      'Effective Pay-By Date',
+      'Original Due Date',
+      'Grace Period',
+      'Account No',
+      'Period',
+      'Covered Months',
+      'Payee',
+      'Developer',
+      'Site',
+      'Arrears',
+      'Encoded Total Due',
+      'Consolidated Payable',
+      'SOA ID',
+      'Status',
+    ];
+    const rows = toPayRows.map((r) => {
+      const entry = consolidatedEntryByRowIndex.get(r.rowIndex);
+      const eff = getEffectivePayByDate(r);
+      const soa = r.soaId ? data?.soaById[r.soaId.toLowerCase()] : undefined;
+      const arrearNum = parseMoneyNumber(soa?.arrear) ?? 0;
+      const encodedDue = parseMoneyNumber(r.totalDue) ?? 0;
+      const payable = getToPayDisplayAmount(r);
+      const coveredMonths = entry
+        ? entry.allRows.map((x) => `${x.month} ${x.year}`.trim()).join('; ')
+        : `${r.month} ${r.year}`.trim();
+      return [
+        eff.effectiveDue || '',
+        eff.originalDue || '',
+        soa?.gracePeriod || '',
+        r.accountNo,
+        `${r.month} ${r.year}`.trim(),
+        coveredMonths,
+        r.payee,
+        r.developer,
+        soa?.site || '',
+        arrearNum > 0 ? arrearNum.toFixed(2) : '',
+        encodedDue.toFixed(2),
+        payable.toFixed(2),
+        r.soaId || '',
+        r.status || 'Pending',
+      ];
+    });
+    exportRowsToCsv(`To_Pay_Online_${todayIso}.csv`, headers, rows);
+  };
+
+  const handleExportLiquidationCsv = () => {
+    const headers = [
+      'Expected Date',
+      'RFP Key',
+      'Developer',
+      'RFP No',
+      'RFP Date',
+      'Bill Count',
+      'Source Fund',
+      'RFP Amount',
+      'RFP Age (Days)',
+      'Overdue (Days)',
+      'Latest GL Status',
+      'GL Critical Flag',
+      'GL Date',
+      'Replenishment Status',
+      'Date Replenished',
+      'Covered Accounts',
+    ];
+    const rows = filteredRfpGroups.map((g) => {
+      const rep = replenishmentByKey.get(normalizeGlRfpKey(g.groupKey));
+      const isReplenished = Boolean(
+        rep && (rep.dateReplenished || /replenished/i.test(rep.replenishmentStatus))
+      );
+      const glList = getGlTimelineForGroup(g);
+      const latestGl = glList.length > 0 ? glList[glList.length - 1] : null;
+      const glFlag = classifyGlStatusFlag(latestGl?.glStatus);
+      const rfpAge = daysBetweenIso(g.rfpDate, todayIso);
+      const overdueDays =
+        !isReplenished && g.expectedEbanking
+          ? daysBetweenIso(g.expectedEbanking, todayIso)
+          : null;
+      const resolvedSf =
+        rfpSourceFundMap[normalizeGlRfpKey(g.groupKey)] ||
+        rfpSourceFundMap[g.groupKey.toLowerCase()] ||
+        '';
+      const coveredAccts = g.rows.map((r) => `${r.accountNo} (${r.month} ${r.year})`).join('; ');
+      return [
+        g.expectedEbanking || '',
+        g.groupKey,
+        g.developer,
+        g.rfpNo,
+        g.rfpDate || '',
+        String(g.accountCount),
+        resolvedSf,
+        g.totalAmount.toFixed(2),
+        rfpAge !== null ? String(rfpAge) : '',
+        overdueDays !== null && overdueDays > 0 ? String(overdueDays) : '',
+        latestGl?.glStatus || 'No GL Status',
+        glFlag.isCritical ? `CRITICAL (${glFlag.criticalReason || ''})` : '',
+        latestGl?.glDate || '',
+        isReplenished ? 'Replenished' : 'For Replenishment',
+        rep?.dateReplenished || '',
+        coveredAccts,
+      ];
+    });
+    exportRowsToCsv(`Fund_Liquidation_GL_${todayIso}.csv`, headers, rows);
+  };
+
   const handleExportForRfpCsv = () => {
     const headers = [
       'Date Paid',
@@ -2188,6 +2294,17 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                     Mark Selected Paid ({toPayTotals.selectedCount} · {formatPesoDisplay(toPayTotals.selectedTotal)})
                   </button>
                 )}
+                {isEmbedded && (
+                  <button
+                    type="button"
+                    onClick={handleExportToPayCsv}
+                    disabled={toPayRows.length === 0}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Export CSV
+                  </button>
+                )}
               </>
             )}
 
@@ -2259,6 +2376,17 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                     {data?.glTrackerRows?.length ?? 0}
                   </span>
                 </button>
+                {isEmbedded && (
+                  <button
+                    type="button"
+                    onClick={handleExportLiquidationCsv}
+                    disabled={filteredRfpGroups.length === 0}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Export CSV
+                  </button>
+                )}
                 <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
                   <input
                     type="checkbox"
