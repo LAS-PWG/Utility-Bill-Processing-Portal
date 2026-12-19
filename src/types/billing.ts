@@ -1273,7 +1273,7 @@ export interface PrfInboundBridgeSnapshot {
 
 /* ==================== ONLINE PAYMENT DESK & GL_TRACKER (v1.22.0) ==================== */
 
-export type OnlineDeskRoleScope = 'online_payer' | 'liquidation_gl' | 'all';
+export type OnlineDeskRoleScope = 'online_payer' | 'liquidation_gl' | 'accounting_view' | 'all';
 
 export interface OnlineDeskAccessRecord {
   rowIndex: number;

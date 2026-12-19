@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.24.4",
+  "version": "1.24.5",
   "syncedFrom": "Antigravity",
   "lastUpdated": "2026-12-19",
-  "status": "o1_weakmap_ledger_index_optimization_v1_24_4",
+  "status": "online_desk_accounting_view_scope_v1_24_5",
   "branding": {
     "favicon": "public/favicon.svg",
     "pwaIcons": [

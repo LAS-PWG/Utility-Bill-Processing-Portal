@@ -388,7 +388,9 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
       setData(ws);
       setSelectedRowIndices(new Set());
       setSelectedRfpKeys(new Set());
-      if (ws.pic.roleScope === 'liquidation_gl') {
+      if (ws.pic.roleScope === 'accounting_view') {
+        setActiveTab('liquidation_gl');
+      } else if (ws.pic.roleScope === 'liquidation_gl') {
         setActiveTab((prev) => (prev === 'to_pay' ? 'liquidation_gl' : prev));
       } else if (ws.pic.roleScope === 'online_payer') {
         setActiveTab((prev) => (prev === 'liquidation_gl' ? 'to_pay' : prev));
@@ -405,8 +407,15 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
   }, [loadWorkspace]);
 
   const effectiveScope = data?.pic.roleScope || portalMode?.roleScope;
+  const isAccountingView = effectiveScope === 'accounting_view';
+  const effectiveReadOnly = isReadOnly || isAccountingView;
   const canTab1 = effectiveScope === 'online_payer' || effectiveScope === 'all';
-  const canTab3 = effectiveScope === 'liquidation_gl' || effectiveScope === 'all';
+  const canTab2 = !isAccountingView;
+  const canTab3 =
+    effectiveScope === 'liquidation_gl' ||
+    effectiveScope === 'accounting_view' ||
+    effectiveScope === 'all';
+  const canTab4 = !isAccountingView;
 
   // Derived Tab 1 consolidated entries (1 entry per account anchored on latest month,
   // with prior-month arrears backtracking so totals never double-count encoded arrears)
@@ -1865,7 +1874,9 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                 {data && (
                   <p className="truncate text-[10.5px] font-medium text-emerald-700 dark:text-emerald-300">
                     {data.pic.picName} ·{' '}
-                    {isReadOnly
+                    {isAccountingView
+                      ? 'Accounting View'
+                      : isReadOnly
                       ? 'View Only'
                       : data.pic.roleScope === 'online_payer'
                       ? 'Payer'
@@ -1925,7 +1936,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                 <div className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
                   <span>{isEmbedded ? 'User' : 'PIC'}: {data.pic.picName}</span>
                   <span className="text-[10px] font-normal opacity-75">
-                    ({isReadOnly ? 'View Only' : data.pic.roleScope === 'online_payer' ? 'Payer' : data.pic.roleScope === 'liquidation_gl' ? 'Liquidation/GL' : 'Full'})
+                    ({isAccountingView ? 'Accounting View' : isReadOnly ? 'View Only' : data.pic.roleScope === 'online_payer' ? 'Payer' : data.pic.roleScope === 'liquidation_gl' ? 'Liquidation/GL' : 'Full'})
                   </span>
                 </div>
               )}
@@ -2005,21 +2016,23 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                 </span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => handleSelectDeskTab('for_rfp')}
-              className={`inline-flex items-center gap-2 border-b-2 px-3 py-2.5 text-xs font-semibold whitespace-nowrap transition-colors ${
-                activeTab === 'for_rfp'
-                  ? 'border-amber-600 text-amber-800 dark:border-amber-400 dark:text-amber-300'
-                  : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400'
-              }`}
-            >
-              <Clock className="h-3.5 w-3.5" />
-              2. For RFP
-              <span className="rounded-full bg-amber-100 px-2 py-0.5 font-mono text-[10.5px] font-bold text-amber-900 dark:bg-amber-900/50 dark:text-amber-200">
-                {forRfpRows.length}
-              </span>
-            </button>
+            {canTab2 && (
+              <button
+                type="button"
+                onClick={() => handleSelectDeskTab('for_rfp')}
+                className={`inline-flex items-center gap-2 border-b-2 px-3 py-2.5 text-xs font-semibold whitespace-nowrap transition-colors ${
+                  activeTab === 'for_rfp'
+                    ? 'border-amber-600 text-amber-800 dark:border-amber-400 dark:text-amber-300'
+                    : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400'
+                }`}
+              >
+                <Clock className="h-3.5 w-3.5" />
+                2. For RFP
+                <span className="rounded-full bg-amber-100 px-2 py-0.5 font-mono text-[10.5px] font-bold text-amber-900 dark:bg-amber-900/50 dark:text-amber-200">
+                  {forRfpRows.length}
+                </span>
+              </button>
+            )}
             {canTab3 && (
               <button
                 type="button"
@@ -2031,27 +2044,29 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                 }`}
               >
                 <Landmark className="h-3.5 w-3.5" />
-                3. Fund Liquidation &amp; GL Tracker
+                {isAccountingView ? 'Fund Liquidation & GL Tracker' : '3. Fund Liquidation & GL Tracker'}
                 <span className="rounded-full bg-teal-100 px-2 py-0.5 font-mono text-[10.5px] font-bold text-teal-900 dark:bg-teal-900/50 dark:text-teal-200">
                   {tab3Metrics.rfpAwaitingCount}
                 </span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => handleSelectDeskTab('borrowed')}
-              className={`inline-flex items-center gap-2 border-b-2 px-3 py-2.5 text-xs font-semibold whitespace-nowrap transition-colors ${
-                activeTab === 'borrowed'
-                  ? 'border-purple-600 text-purple-800 dark:border-purple-400 dark:text-purple-300'
-                  : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400'
-              }`}
-            >
-              <HandCoins className="h-3.5 w-3.5" />
-              4. Borrowed
-              <span className="rounded-full bg-purple-100 px-2 py-0.5 font-mono text-[10.5px] font-bold text-purple-900 dark:bg-purple-900/50 dark:text-purple-200">
-                {(data?.borrowedRows || []).filter((b) => (b.status || '').toLowerCase() !== 'returned').length}
-              </span>
-            </button>
+            {canTab4 && (
+              <button
+                type="button"
+                onClick={() => handleSelectDeskTab('borrowed')}
+                className={`inline-flex items-center gap-2 border-b-2 px-3 py-2.5 text-xs font-semibold whitespace-nowrap transition-colors ${
+                  activeTab === 'borrowed'
+                    ? 'border-purple-600 text-purple-800 dark:border-purple-400 dark:text-purple-300'
+                    : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400'
+                }`}
+              >
+                <HandCoins className="h-3.5 w-3.5" />
+                4. Borrowed
+                <span className="rounded-full bg-purple-100 px-2 py-0.5 font-mono text-[10.5px] font-bold text-purple-900 dark:bg-purple-900/50 dark:text-purple-200">
+                  {(data?.borrowedRows || []).filter((b) => (b.status || '').toLowerCase() !== 'returned').length}
+                </span>
+              </button>
+            )}
           </div>
         )}
       </header>
@@ -2077,12 +2092,15 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
           <OnlineDeskMobileView
             isPreviewFrame={isMobilePreviewFrame}
             isEmbedded={isEmbedded}
-            isReadOnly={isReadOnly}
+            isReadOnly={effectiveReadOnly}
+            isAccountingView={isAccountingView}
             loading={loading}
             activeTab={activeTab}
             onSelectTab={handleSelectDeskTab}
             canTab1={canTab1}
+            canTab2={canTab2}
             canTab3={canTab3}
+            canTab4={canTab4}
             data={data}
             todayIso={todayIso}
             onRefresh={() => void loadWorkspace()}
@@ -2425,7 +2443,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                     </button>
                   </div>
                 )}
-                {!isReadOnly && selectedRfpKeys.size > 0 && (
+                {!effectiveReadOnly && selectedRfpKeys.size > 0 && (
                   <button
                     type="button"
                     onClick={() => {
@@ -2808,25 +2826,29 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
         {activeTab === 'liquidation_gl' && canTab3 && (
           <div className="space-y-4">
             {/* Revolving Fund Exposure & Aging Strip */}
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
-              <div className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
-                <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                  For RFP (Paid, No RFP Yet)
+            <div className={`grid grid-cols-1 gap-3 ${isAccountingView ? 'md:grid-cols-2' : 'md:grid-cols-4'}`}>
+              {!isAccountingView && (
+                <div className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    For RFP (Paid, No RFP Yet)
+                  </div>
+                  <div className="mt-1 font-mono text-lg font-bold text-amber-700 dark:text-amber-300">
+                    {formatPesoDisplay(tab3Metrics.paidNoRfpTotal)}
+                  </div>
+                  <div className="text-[11px] text-slate-500">{forRfpRows.length} bill(s)</div>
                 </div>
-                <div className="mt-1 font-mono text-lg font-bold text-amber-700 dark:text-amber-300">
-                  {formatPesoDisplay(tab3Metrics.paidNoRfpTotal)}
+              )}
+              {!isAccountingView && (
+                <div className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    RFP Created (Awaiting Credit)
+                  </div>
+                  <div className="mt-1 font-mono text-lg font-bold text-indigo-700 dark:text-indigo-300">
+                    {formatPesoDisplay(tab3Metrics.rfpAwaitingTotal)}
+                  </div>
+                  <div className="text-[11px] text-slate-500">{tab3Metrics.rfpAwaitingCount} RFP(s)</div>
                 </div>
-                <div className="text-[11px] text-slate-500">{forRfpRows.length} bill(s)</div>
-              </div>
-              <div className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
-                <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                  RFP Created (Awaiting Credit)
-                </div>
-                <div className="mt-1 font-mono text-lg font-bold text-indigo-700 dark:text-indigo-300">
-                  {formatPesoDisplay(tab3Metrics.rfpAwaitingTotal)}
-                </div>
-                <div className="text-[11px] text-slate-500">{tab3Metrics.rfpAwaitingCount} RFP(s)</div>
-              </div>
+              )}
               <div className="rounded-xl border border-teal-200 bg-teal-50/50 p-3.5 dark:border-teal-800/60 dark:bg-teal-950/30">
                 <div className="text-[11px] font-semibold uppercase tracking-wide text-teal-800 dark:text-teal-300">
                   Total Unreplenished Exposure
@@ -2869,12 +2891,14 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                   ({filteredRfpGroups.length} RFP{filteredRfpGroups.length === 1 ? '' : 's'})
                 </span>
               </div>
-              <div className="font-mono font-bold text-teal-800 dark:text-teal-300">
-                Selected: {formatPesoDisplay(tab3SelectionTotals.selectedTotal)}{' '}
-                <span className="font-sans font-normal opacity-80">
-                  ({tab3SelectionTotals.selectedCount} RFP{tab3SelectionTotals.selectedCount === 1 ? '' : 's'})
-                </span>
-              </div>
+              {!effectiveReadOnly && (
+                <div className="font-mono font-bold text-teal-800 dark:text-teal-300">
+                  Selected: {formatPesoDisplay(tab3SelectionTotals.selectedTotal)}{' '}
+                  <span className="font-sans font-normal opacity-80">
+                    ({tab3SelectionTotals.selectedCount} RFP{tab3SelectionTotals.selectedCount === 1 ? '' : 's'})
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* Online RFPs & GL_Tracker Table */}
@@ -2883,22 +2907,24 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                 <thead className="bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:bg-slate-800/60 dark:text-slate-400">
                   <tr>
                     <th className="w-9 px-2 py-2.5 text-center">
-                      <input
-                        type="checkbox"
-                        checked={
-                          selectablePendingRfpGroups.length > 0 &&
-                          selectedRfpKeys.size === selectablePendingRfpGroups.length
-                        }
-                        onChange={(e) => {
-                          if (e.target.checked) {
-                            setSelectedRfpKeys(
-                              new Set(selectablePendingRfpGroups.map((g) => g.groupKey))
-                            );
-                          } else {
-                            setSelectedRfpKeys(new Set());
+                      {!effectiveReadOnly && (
+                        <input
+                          type="checkbox"
+                          checked={
+                            selectablePendingRfpGroups.length > 0 &&
+                            selectedRfpKeys.size === selectablePendingRfpGroups.length
                           }
-                        }}
-                      />
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setSelectedRfpKeys(
+                                new Set(selectablePendingRfpGroups.map((g) => g.groupKey))
+                              );
+                            } else {
+                              setSelectedRfpKeys(new Set());
+                            }
+                          }}
+                        />
+                      )}
                     </th>
                     <th className="w-8 px-1 py-2.5" />
                     <th className="px-3 py-2.5 text-left">Expected Date &amp; Age</th>
@@ -2942,7 +2968,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                         <Fragment key={g.groupKey}>
                           <tr className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                             <td className="px-2 py-2.5 text-center">
-                              {!isReplenished && (
+                              {!effectiveReadOnly && !isReplenished && (
                                 <input
                                   type="checkbox"
                                   checked={selectedRfpKeys.has(g.groupKey)}
@@ -3099,7 +3125,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                                     </span>
                                   )}
                                 </button>
-                                {!isReadOnly && (
+                                {!effectiveReadOnly && (
                                   <>
                                     <button
                                       type="button"

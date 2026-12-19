@@ -54,6 +54,18 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
 
 ---
 
+## v1.24.5 — 2026-12-19 *(`Code.gs v2.14.1` — Redeploy Required for `accounting_view` Scope)*
+
+### Added — Online Desk `Accounting View` Scope (`accounting_view`)
+- **Admin PIC Access Manager (`OnlineDeskAccessPanel.tsx`, `billing.ts`):** Added **`Accounting View (Liquidation Only · View GL)`** to the Allowed Desk Scope dropdown and role badges.
+- **Online Payment Desk (`OnlinePaymentDeskApp.tsx`, `OnlineDeskMobileView.tsx`):**
+  - Displays **Fund Liquidation & GL Tracker** only (hides Tabs 1, 2, and 4).
+  - Allows **View GL** (`Historical GL Entries`, GL Status badge/timeline, `History`) while removing `+ Log GL`, `Tag Replenished`, `Tag Selected Replenished`, and selection checkboxes.
+  - Hides `For RFP (Paid, No RFP Yet)` and `RFP Created (Awaiting Credit)` KPI cards (Desktop) and `Pending RFP` (Mobile).
+- **Backend (`scripts/google-apps-script/Code.gs v2.14.1`):** Whitelisted `'accounting_view'` in `createOnlineDeskAccess_` / `updateOnlineDeskAccess_` and enforced strict read-only server guards across all desk write actions.
+
+---
+
 ## v1.24.4 — 2026-12-19 *(Frontend Only — `Code.gs v2.14.0` Unchanged)*
 
 ### Performance — O(1) WeakMap-Cached Ledger Index (`billingService.ts`, `AccountLedgerPopupModal.tsx`)

@@ -48,6 +48,11 @@ const SCOPE_LABELS: Record<OnlineDeskRoleScope, { label: string; badge: string; 
     badge: 'bg-violet-50 text-violet-800 border-violet-200',
     desc: 'Can log GL_Tracker milestones, tag Replenished dates, and view Awaiting RFP status.',
   },
+  accounting_view: {
+    label: 'Accounting View (Liquidation · View Only)',
+    badge: 'bg-teal-50 text-teal-800 border-teal-200',
+    desc: 'Liquidation tab only. View GL milestones & history; no GL tagging, no Paid/Replenished tagging.',
+  },
   all: {
     label: 'All 3 Tabs (Full PIC)',
     badge: 'bg-emerald-50 text-emerald-800 border-emerald-200',
@@ -342,6 +347,7 @@ export function OnlineDeskAccessPanel({
               >
                 <option value="online_payer">Online Payer (Tabs 1–2: To Pay &amp; Awaiting RFP)</option>
                 <option value="liquidation_gl">Liquidation &amp; GL (Tab 3 + Awaiting RFP View)</option>
+                <option value="accounting_view">Accounting View (Liquidation Only · View GL)</option>
                 <option value="all">All 3 Tabs (Full PIC Access)</option>
               </select>
             </div>

@@ -58,11 +58,14 @@ export interface OnlineDeskMobileViewProps {
   isPreviewFrame: boolean;
   isEmbedded: boolean;
   isReadOnly: boolean;
+  isAccountingView?: boolean;
   loading: boolean;
   activeTab: OnlineDeskTab;
   onSelectTab: (tab: OnlineDeskTab) => void;
   canTab1: boolean;
+  canTab2?: boolean;
   canTab3: boolean;
+  canTab4?: boolean;
   data: OnlineDeskWorkspaceData | null;
   todayIso: string;
   onRefresh: () => void;
@@ -163,11 +166,14 @@ export function OnlineDeskMobileView({
   isPreviewFrame,
   isEmbedded,
   isReadOnly,
+  isAccountingView = false,
   loading,
   activeTab,
   onSelectTab,
   canTab1,
+  canTab2 = true,
   canTab3,
+  canTab4 = true,
   data,
   todayIso,
   onRefresh,
@@ -852,7 +858,8 @@ export function OnlineDeskMobileView({
   const activeBorrowedCount = (data?.borrowedRows || []).filter(
     (b) => (b.status || '').toLowerCase() !== 'returned'
   ).length;
-  const tabCount = (canTab1 ? 1 : 0) + 1 + (canTab3 ? 1 : 0) + 1;
+  const tabCount =
+    (canTab1 ? 1 : 0) + (canTab2 ? 1 : 0) + (canTab3 ? 1 : 0) + (canTab4 ? 1 : 0);
   const tabGridCols =
     tabCount === 4
       ? 'grid-cols-4'
@@ -961,13 +968,17 @@ export function OnlineDeskMobileView({
         )}
 
         {activeTab === 'liquidation_gl' && canTab3 && (
-          <div className="grid grid-cols-3 divide-x divide-slate-200 rounded-2xl border border-slate-200 bg-white py-2 text-center dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
-            <div className="px-1.5">
-              <div className="font-mono text-base font-bold tabular-nums text-teal-700 dark:text-teal-300">
-                {tab3Metrics.rfpAwaitingCount}
+          <div
+            className={`grid ${isAccountingView ? 'grid-cols-2' : 'grid-cols-3'} divide-x divide-slate-200 rounded-2xl border border-slate-200 bg-white py-2 text-center dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900`}
+          >
+            {!isAccountingView && (
+              <div className="px-1.5">
+                <div className="font-mono text-base font-bold tabular-nums text-teal-700 dark:text-teal-300">
+                  {tab3Metrics.rfpAwaitingCount}
+                </div>
+                <div className="text-[10.5px] text-slate-500 dark:text-slate-400">Pending RFP</div>
               </div>
-              <div className="text-[10.5px] text-slate-500 dark:text-slate-400">Pending RFP</div>
-            </div>
+            )}
             <div className="px-1.5">
               <div className="truncate font-mono text-[13px] font-bold tabular-nums text-slate-900 dark:text-white">
                 {formatPesoDisplay(tab3Metrics.totalExposure)}
@@ -1625,18 +1636,20 @@ export function OnlineDeskMobileView({
             <span className="whitespace-nowrap">To Pay ({toPayRows.length})</span>
           </button>
         )}
-        <button
-          type="button"
-          onClick={() => onSelectTab('for_rfp')}
-          className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
-            activeTab === 'for_rfp'
-              ? 'text-amber-700 dark:text-amber-300'
-              : 'text-slate-500 dark:text-slate-400'
-          }`}
-        >
-          <Clock className="h-5 w-5" />
-          <span className="whitespace-nowrap">For RFP ({forRfpRows.length})</span>
-        </button>
+        {canTab2 && (
+          <button
+            type="button"
+            onClick={() => onSelectTab('for_rfp')}
+            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
+              activeTab === 'for_rfp'
+                ? 'text-amber-700 dark:text-amber-300'
+                : 'text-slate-500 dark:text-slate-400'
+            }`}
+          >
+            <Clock className="h-5 w-5" />
+            <span className="whitespace-nowrap">For RFP ({forRfpRows.length})</span>
+          </button>
+        )}
         {canTab3 && (
           <button
             type="button"
@@ -1653,18 +1666,20 @@ export function OnlineDeskMobileView({
             </span>
           </button>
         )}
-        <button
-          type="button"
-          onClick={() => onSelectTab('borrowed')}
-          className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
-            activeTab === 'borrowed'
-              ? 'text-purple-700 dark:text-purple-300'
-              : 'text-slate-500 dark:text-slate-400'
-          }`}
-        >
-          <HandCoins className="h-5 w-5" />
-          <span className="whitespace-nowrap">Borrowed ({activeBorrowedCount})</span>
-        </button>
+        {canTab4 && (
+          <button
+            type="button"
+            onClick={() => onSelectTab('borrowed')}
+            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
+              activeTab === 'borrowed'
+                ? 'text-purple-700 dark:text-purple-300'
+                : 'text-slate-500 dark:text-slate-400'
+            }`}
+          >
+            <HandCoins className="h-5 w-5" />
+            <span className="whitespace-nowrap">Borrowed ({activeBorrowedCount})</span>
+          </button>
+        )}
       </nav>
     </div>
   );

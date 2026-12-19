@@ -1,5 +1,5 @@
 /**
- * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.14.0)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.14.1)
  *
  * Single Web App deployment serving FOUR writable + TWO strictly read-only Google Spreadsheets:
  *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
@@ -9142,7 +9142,12 @@ function createOnlineDeskAccess_(userSs, body, auditMeta) {
   var picName = String(body.picName || '').trim();
   if (!picName) throw new Error('PIC Name is required.');
   var roleScope = String(body.roleScope || 'all').trim().toLowerCase();
-  if (roleScope !== 'online_payer' && roleScope !== 'liquidation_gl' && roleScope !== 'all') {
+  if (
+    roleScope !== 'online_payer' &&
+    roleScope !== 'liquidation_gl' &&
+    roleScope !== 'accounting_view' &&
+    roleScope !== 'all'
+  ) {
     roleScope = 'all';
   }
   var notes = String(body.notes || '').trim();
@@ -9196,7 +9201,14 @@ function updateOnlineDeskAccess_(userSs, body, auditMeta) {
   if (!target) throw new Error('Desk access record "' + accessId + '" not found.');
   var nextPicName = body.picName !== undefined ? String(body.picName || '').trim() || target.picName : target.picName;
   var nextScope = body.roleScope !== undefined ? String(body.roleScope || '').trim().toLowerCase() : target.roleScope;
-  if (nextScope !== 'online_payer' && nextScope !== 'liquidation_gl' && nextScope !== 'all') nextScope = target.roleScope;
+  if (
+    nextScope !== 'online_payer' &&
+    nextScope !== 'liquidation_gl' &&
+    nextScope !== 'accounting_view' &&
+    nextScope !== 'all'
+  ) {
+    nextScope = target.roleScope;
+  }
   var nextStatus = body.status !== undefined ? String(body.status || '').trim().toLowerCase() : target.status;
   if (nextStatus !== 'active' && nextStatus !== 'revoked') nextStatus = target.status;
   var nextNotes = body.notes !== undefined ? String(body.notes || '').trim() : target.notes;
@@ -9832,7 +9844,7 @@ function handleOnlineDeskAction_(userSs, billingSs, action, body) {
     }
 
     case 'deskSaveBorrowed': {
-      var brwPic = validateOnlineDeskToken_(userSs, token, null);
+      var brwPic = validateOnlineDeskToken_(userSs, token, ['online_payer', 'liquidation_gl', 'all']);
       var brwRes = saveOnlineBorrowedRow_(billingSs, body.record || body, {
         actorUsername: 'PIC:' + brwPic.picName,
         moduleSource: 'Online Payment Desk (Borrowed)',
@@ -9842,7 +9854,7 @@ function handleOnlineDeskAction_(userSs, billingSs, action, body) {
     }
 
     case 'deskDeleteBorrowed': {
-      var delPic = validateOnlineDeskToken_(userSs, token, null);
+      var delPic = validateOnlineDeskToken_(userSs, token, ['online_payer', 'liquidation_gl', 'all']);
       var delRes = deleteOnlineBorrowedRow_(
         billingSs,
         Number(body.rowIndex || 0),
