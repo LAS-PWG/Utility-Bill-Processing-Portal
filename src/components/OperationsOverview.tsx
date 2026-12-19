@@ -23,7 +23,7 @@ import {
   isMigratedSoaId,
   isMovedToChequeStatus,
   isOnlinePayMethod,
-  isPaidOnlineStatus,
+  isOnlinePaymentRecordPaid,
   parseMoneyNumber,
   parseSheetDateToIso,
 } from '../services/billingService';
@@ -253,7 +253,7 @@ export function OperationsOverview({
       (acc, op) => acc + (parseMoneyNumber(op.totalDue) ?? 0),
       0
     );
-    const paidOnlineAwaitingRfp = activeOnlineRows.filter((op) => isPaidOnlineStatus(op.status)).length;
+    const paidOnlineAwaitingRfp = activeOnlineRows.filter((op) => isOnlinePaymentRecordPaid(op)).length;
 
     // 4. Open RFPs (Pending CV + Cheque Released awaiting OR)
     const activeGroups = (snapshot.rfpGroups || []).filter((g) => !g.isCancelled);

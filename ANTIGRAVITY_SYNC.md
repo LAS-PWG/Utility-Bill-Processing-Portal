@@ -3,7 +3,7 @@
 > **Purpose:** Keep this file synced to GitHub so **Antigravity** can immediately read the current architecture, spreadsheet boundaries, verified operational schemas, authentication rules, completed milestones, and pending handoff tasks from Google AI Studio without re-discovering context.
 
 - **Project Name:** Utility Bills Processing Portal
-- **Current Version:** `v1.23.2` (`Code.gs v2.13.3` unchanged — Made Non-Bill SOA Ledger optional via a persisted `Include Non-Bill Ledger` toggle inside RFP Print **Customize Fields**, with synchronized bill-only vs. combined footer totals and automatic 2-up Smart Pack re-measurement)
+- **Current Version:** `v1.23.6` (`Code.gs v2.13.3` unchanged — Backfills blank Payment Date, Actual Amount Paid, Payment Ref, Paid By, and Fees onto linked Online_Payment rows from receipt tagging input during Online Liquidation RFP creation; applied Mobile View as the default layout in Online Payment Desk with single-row mobile app header and PWA safe-area bottom nav)
 - **Last Updated (AI Studio):** `2026-12-18`
 - **Frontend Stack:** React 19 + TypeScript + Vite 8 + Tailwind CSS v4 (Apps Script Bridge · User-List-Only Login)
 - **GitHub Sync & Hosting Status:** Live on GitHub Pages (`https://las-pwg.github.io/Utility-Bill-Processing-Portal/`)

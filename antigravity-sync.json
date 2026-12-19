@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.23.2",
+  "version": "1.23.6",
   "syncedFrom": "AI Studio",
   "lastUpdated": "2026-12-18",
-  "status": "rfp_print_optional_non_bill_ledger_customize_toggle_v1_23_2",
+  "status": "online_payment_rfp_backfill_and_default_mobile_view_v1_23_6",
   "branding": {
     "favicon": "public/favicon.svg",
     "pwaIcons": [

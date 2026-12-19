@@ -331,6 +331,12 @@ export interface OnlinePaymentOverride {
   targetMonth?: string; // Override target billing month (e.g. single multi-month scan filed under earlier month)
   targetYear?: string;
   coveredPeriods?: string[]; // All covered billing periods (e.g. ["September 2026", "October 2026", "November 2026"])
+  paymentDate?: string;
+  actualAmountPaid?: string;
+  transactionFee?: string;
+  transferFee?: string;
+  paymentRef?: string;
+  paidBy?: string;
 }
 
 export interface RfpRecord {

@@ -26,6 +26,7 @@ export default defineConfig(() => {
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
+          'online-desk.webmanifest',
         ],
         manifest: {
           id: pwaId,
@@ -101,6 +102,18 @@ export default defineConfig(() => {
           type: 'module',
         },
       }),
+      {
+        name: 'keep-dedicated-online-desk-manifest',
+        transformIndexHtml: {
+          order: 'post',
+          handler(html, ctx) {
+            if (ctx.filename.endsWith('online-desk.html')) {
+              return html.replace(/<link rel="manifest" href="[^"]*manifest\.webmanifest">\s*/g, '');
+            }
+            return html;
+          },
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

@@ -1,0 +1,31 @@
+{
+  "id": "./online-desk.html",
+  "name": "Online Payment Desk — Utility Bills",
+  "short_name": "Online Desk",
+  "description": "Mobile Online Payment Desk for utility bill online payments, awaiting RFP tracking, and fund liquidation.",
+  "start_url": "./online-desk.html",
+  "scope": "./",
+  "display": "standalone",
+  "theme_color": "#0B1222",
+  "background_color": "#0B1222",
+  "icons": [
+    {
+      "src": "./pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

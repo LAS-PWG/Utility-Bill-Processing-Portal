@@ -28,7 +28,7 @@ import {
   cancelAndTransferRfpBatch,
   formatPesoDisplay,
   isMovedToChequeStatus,
-  isPaidOnlineStatus,
+  isOnlinePaymentRecordPaid,
   normalizeAccountKey,
   parseMoneyNumber,
   parseSheetDateToIso,
@@ -269,7 +269,7 @@ export const RfpTransferModal: React.FC<RfpTransferModalProps> = ({
         out.push({
           key: `op-${op.rowIndex}`,
           label: `${op.accountNo} · ${op.month} ${op.year}`,
-          sublabel: `${isPaidOnlineStatus(op.status) ? 'Paid Online' : op.status || 'Queued'} · ${formatPesoDisplay(op.totalDue || soa?.totalDue || '0')}`,
+          sublabel: `${isOnlinePaymentRecordPaid(op) ? 'Paid Online' : 'Queued Online'} · ${formatPesoDisplay(op.totalDue || soa?.totalDue || '0')}`,
           line: {
             soaId: op.soaId,
             accountNo: op.accountNo,

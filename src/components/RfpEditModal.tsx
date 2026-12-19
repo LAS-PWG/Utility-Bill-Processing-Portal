@@ -18,7 +18,7 @@ import { ConfirmDialogState, PortalUser } from '../types/portal';
 import {
   addSoasToExistingRfp,
   isMovedToChequeStatus,
-  isPaidOnlineStatus,
+  isOnlinePaymentRecordPaid,
   normalizeAccountKey,
   parseMoneyNumber,
   parseSheetDateToIso,
@@ -160,7 +160,7 @@ export function RfpEditModal({
         list.push({
           key: `op-${op.rowIndex}`,
           smeType,
-          statusLabel: isPaidOnlineStatus(op.status) ? 'Paid Online' : op.status || 'Queued Online',
+          statusLabel: isOnlinePaymentRecordPaid(op) ? 'Paid Online' : 'Queued Online',
           line: {
             soaId: op.soaId,
             accountNo: op.accountNo,

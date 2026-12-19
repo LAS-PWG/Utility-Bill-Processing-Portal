@@ -60,6 +60,7 @@ import {
   getRfpLineCombinedTotal,
   getRfpLineFeeTotal,
   isMovedToChequeStatus,
+  isOnlinePaymentRecordPaid,
   isPaidOnlineStatus,
   moveOnlinePaymentToCheque,
   normalizeAccountKey,
@@ -662,7 +663,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         const stLow = (op.status || '').toLowerCase();
         if (stLow.includes('liquidat') || stLow.includes('rfp created')) return false;
         if (op.soaId && activeRfpSoaIds.has(op.soaId.trim().toLowerCase())) return false;
-        if (onlinePaidOnly && !isPaidOnlineStatus(op.status) && !(op.paymentDate && op.paymentDate.trim())) return false;
+        if (onlinePaidOnly && !isOnlinePaymentRecordPaid(op)) return false;
         if (sourceOriginFilter === 'migrated' && !isMigratedSoaId(op.soaId)) return false;
         if (sourceOriginFilter === 'fresh' && isMigratedSoaId(op.soaId)) return false;
         if (!q) return true;
@@ -2221,7 +2222,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           : ''
       }${
         sourceKind === 'online_liquidation'
-          ? 'Linked Online_Payment rows will also be tagged RFP Created. '
+          ? 'Linked Online_Payment rows will also be tagged RFP Created (and any missing Payment Date, Paid Amount, Payment Ref, or Fees will be backfilled from the receipt input). '
           : ''
       }${
         autoPrintAfterSave
@@ -3324,7 +3325,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                       eligibleOnlinePayments.map((op) => {
                         const key = `${op.soaId.toLowerCase()}|${normalizeAccountKey(op.accountNo)}`;
                         const checked = selectedKeySet.has(key);
-                        const paidReady = isPaidOnlineStatus(op.status);
+                        const paidReady = isOnlinePaymentRecordPaid(op);
                         const matchedSoa = op.soaId
                           ? soaByIdMap.get(op.soaId.trim().toLowerCase())
                           : undefined;

@@ -276,6 +276,43 @@ export function isPaidOnlineStatus(status: string | undefined): boolean {
   return norm === 'paid' || norm.includes('paid') || norm.includes('liquidat');
 }
 
+/**
+ * Authoritative check for whether an Online_Payment row has genuinely been paid online
+ * (ready for Liquidation RFP / For RFP).
+ *
+ * Guardrail for 2026 Cutover migrated PRF rows (SOA ID starting with "MIG-"):
+ * Older cutover promotions defaulted Status = "Paid" even when the bill had not been paid yet.
+ * Migrated rows are therefore treated as Paid Online ONLY when real payment evidence exists
+ * (Payment Date, Paid By, Payment Ref, or Actual Amount Paid) or when already tagged
+ * Liquidated / RFP Created. Unpaid migrated PRFs stay in "To Pay / Queued Online".
+ */
+export function isOnlinePaymentRecordPaid(
+  row:
+    | Pick<
+        OnlinePaymentRecord,
+        'soaId' | 'status' | 'paymentDate' | 'paidBy' | 'paymentRef' | 'actualAmountPaid'
+      >
+    | undefined
+): boolean {
+  if (!row) return false;
+  if (isMovedToChequeStatus(row.status)) return false;
+  const stLow = (row.status || '').trim().toLowerCase();
+  if (stLow.includes('consolidated into') || stLow.includes('cancel')) return false;
+
+  const hasPaymentEvidence = Boolean(
+    (row.paymentDate && row.paymentDate.trim() !== '') ||
+      (row.paidBy && row.paidBy.trim() !== '') ||
+      (row.paymentRef && row.paymentRef.trim() !== '') ||
+      (row.actualAmountPaid && row.actualAmountPaid.trim() !== '')
+  );
+  if (hasPaymentEvidence) return true;
+
+  if (isMigratedSoaId(row.soaId)) {
+    return stLow.includes('liquidat') || stLow.includes('rfp created');
+  }
+  return isPaidOnlineStatus(row.status);
+}
+
 /* ======================= ONLINE RFP PRIOR-STATUS GUARDRAIL STORE ======================= */
 
 const ONLINE_PRIOR_STATUS_STORAGE_KEY = 'ubpp_online_rfp_prior_status_v1';
@@ -2624,10 +2661,13 @@ function buildBillingSnapshotFromTabs(
         }
       } else if (isInOnlinePayment) {
         const opRecMatch = soaId ? onlinePaymentBySoaId.get(soaId.trim().toLowerCase()) : undefined;
-        lifecycleStatus =
-          isPaidOnlineStatus(onlinePaymentStatus) || Boolean(opRecMatch?.paymentDate?.trim())
+        lifecycleStatus = opRecMatch
+          ? isOnlinePaymentRecordPaid(opRecMatch)
             ? 'Paid Online (For Liquidation)'
-            : 'Queued Online';
+            : 'Queued Online'
+          : isPaidOnlineStatus(onlinePaymentStatus) && !isMigratedSoaId(soaId)
+          ? 'Paid Online (For Liquidation)'
+          : 'Queued Online';
       }
 
       const reqMatch = soaId ? requestIdBillerMap.get(soaId.trim().toLowerCase()) : undefined;
@@ -4323,6 +4363,27 @@ const ONLINE_PAYMENT_PAY_TYPE_ALIASES = [
   'Suggested Pay Type',
 ];
 const ONLINE_PAYMENT_STATUS_ALIASES = ['Status', 'Payment Status'];
+const ONLINE_PAYMENT_PAYMENT_DATE_ALIASES = ['Payment Date', 'Date Paid', 'Paid Date'];
+const ONLINE_PAYMENT_ACTUAL_PAID_ALIASES = ['Actual Amount Paid', 'Amount Paid', 'Actual Paid'];
+const ONLINE_PAYMENT_TX_FEE_ALIASES = ['Transaction Fee', 'Tx Fee'];
+const ONLINE_PAYMENT_TR_FEE_ALIASES = ['Transfer Fee', 'Bank Transfer Fee'];
+const ONLINE_PAYMENT_REF_ALIASES = ['Payment Ref / OR', 'Payment Ref', 'OR Number', 'Ref No'];
+const ONLINE_PAYMENT_PAID_BY_ALIASES = ['Paid By', 'Payer'];
+
+function mergeOnlinePaymentHeadersWithNative(liveHeaders: string[]): string[] {
+  const base =
+    liveHeaders && liveHeaders.length > 0
+      ? [...liveHeaders]
+      : Array.from(DEFAULT_ONLINE_PAYMENT_HEADERS);
+  const existingNorm = new Set(base.map((h) => normalizeHeader(h)));
+  for (const h of DEFAULT_ONLINE_PAYMENT_HEADERS) {
+    if (!existingNorm.has(normalizeHeader(h))) {
+      base.push(h);
+      existingNorm.add(normalizeHeader(h));
+    }
+  }
+  return base;
+}
 
 function findMatchedHeaderName(
   liveHeaders: string[],
@@ -4512,6 +4573,33 @@ function buildOnlinePaymentPatchRecord(
   }
   if (updates.status !== undefined) {
     assignField(ONLINE_PAYMENT_STATUS_ALIASES, updates.status.trim());
+  }
+  if (updates.paymentDate !== undefined) {
+    assignField(ONLINE_PAYMENT_PAYMENT_DATE_ALIASES, formatIsoDateForSheet(updates.paymentDate));
+  }
+  if (updates.actualAmountPaid !== undefined) {
+    assignField(
+      ONLINE_PAYMENT_ACTUAL_PAID_ALIASES,
+      formatOptionalNumericForSheet(updates.actualAmountPaid)
+    );
+  }
+  if (updates.transactionFee !== undefined) {
+    assignField(
+      ONLINE_PAYMENT_TX_FEE_ALIASES,
+      formatOptionalNumericForSheet(updates.transactionFee)
+    );
+  }
+  if (updates.transferFee !== undefined) {
+    assignField(
+      ONLINE_PAYMENT_TR_FEE_ALIASES,
+      formatOptionalNumericForSheet(updates.transferFee)
+    );
+  }
+  if (updates.paymentRef !== undefined) {
+    assignField(ONLINE_PAYMENT_REF_ALIASES, updates.paymentRef.trim());
+  }
+  if (updates.paidBy !== undefined) {
+    assignField(ONLINE_PAYMENT_PAID_BY_ALIASES, updates.paidBy.trim());
   }
 
   return patchRecord;
@@ -5011,7 +5099,7 @@ export function patchSnapshotAfterUpdateOnlinePayment(
         onlinePaymentStatus: updatedRow.status,
         lifecycleStatus: rec.hasRfp
           ? rec.lifecycleStatus
-          : isPaidOnlineStatus(updatedRow.status)
+          : isOnlinePaymentRecordPaid(updatedRow)
           ? 'Paid Online (For Liquidation)'
           : 'Queued Online',
       };
@@ -5282,21 +5370,88 @@ export async function createRfpBatch(
     }
   }
 
-  // Resolve linked Online_Payment rows upfront so Apps Script v2.5.0 can execute all tabs atomically in 1 round trip
-  const opRowsToUpdate: OnlinePaymentRecord[] = isOnlineLiq
-    ? payload.lines
-        .map((line) => {
-          if (line.onlinePaymentRowIndex) {
-            return snapshot.onlinePaymentRows.find((r) => r.rowIndex === line.onlinePaymentRowIndex);
-          }
-          return snapshot.onlinePaymentRows.find(
+  // Resolve linked Online_Payment rows upfront with per-row backfill patches
+  // (backfills blank Payment Date / Actual Amount Paid / Payment Ref / Paid By / Fees from the tagging receipt input)
+  const opHeadersWithNative = mergeOnlinePaymentHeadersWithNative(snapshot.onlinePaymentHeaders);
+  const opEntriesToUpdate: Array<{
+    row: OnlinePaymentRecord;
+    override: OnlinePaymentOverride;
+    patch: Record<string, string | number>;
+    backfilledLabels: string[];
+  }> = [];
+
+  if (isOnlineLiq) {
+    const seenOpRowIndices = new Set<number>();
+    for (const line of payload.lines) {
+      const matchedOp = line.onlinePaymentRowIndex
+        ? snapshot.onlinePaymentRows.find((r) => r.rowIndex === line.onlinePaymentRowIndex)
+        : snapshot.onlinePaymentRows.find(
             (r) =>
               !isMovedToChequeStatus(r.status) &&
               r.soaId.trim().toLowerCase() === line.soaId.trim().toLowerCase()
           );
-        })
-        .filter((r): r is OnlinePaymentRecord => Boolean(r))
-    : [];
+      if (!matchedOp || seenOpRowIndices.has(matchedOp.rowIndex)) continue;
+      seenOpRowIndices.add(matchedOp.rowIndex);
+
+      const override: OnlinePaymentOverride = { status: 'RFP Created' };
+      const backfilledLabels: string[] = [];
+
+      const receiptDateInput = (line.onlineReceipt?.receiptDate || '').trim();
+      if (!(matchedOp.paymentDate && matchedOp.paymentDate.trim()) && receiptDateInput) {
+        override.paymentDate = receiptDateInput;
+        backfilledLabels.push(`Payment Date=${receiptDateInput}`);
+      }
+
+      const actualAmtInput = (line.onlineReceipt?.amount || line.amount || '').trim();
+      if (!(matchedOp.actualAmountPaid && matchedOp.actualAmountPaid.trim()) && actualAmtInput) {
+        override.actualAmountPaid = actualAmtInput;
+        backfilledLabels.push('Actual Amount Paid');
+      }
+
+      const refInput = (
+        line.onlineReceipt?.receiptNo ||
+        payload.onlinePaymentReceiptRef ||
+        ''
+      ).trim();
+      if (!(matchedOp.paymentRef && matchedOp.paymentRef.trim()) && refInput) {
+        override.paymentRef = refInput;
+        backfilledLabels.push('Payment Ref');
+      }
+
+      if (!(matchedOp.paidBy && matchedOp.paidBy.trim()) && actorUsername.trim()) {
+        override.paidBy = actorUsername.trim();
+        backfilledLabels.push('Paid By');
+      }
+
+      const fees = line.attachedFees || [];
+      if (!(matchedOp.transactionFee && matchedOp.transactionFee.trim())) {
+        const txSum = fees
+          .filter((f) => /transaction\s*fee/i.test(f.type || ''))
+          .reduce((acc, f) => acc + (parseMoneyNumber(f.amount) ?? 0), 0);
+        if (txSum > 0) {
+          override.transactionFee = txSum.toFixed(2);
+          backfilledLabels.push('Transaction Fee');
+        }
+      }
+      if (!(matchedOp.transferFee && matchedOp.transferFee.trim())) {
+        const trSum = fees
+          .filter((f) => /transfer\s*fee/i.test(f.type || ''))
+          .reduce((acc, f) => acc + (parseMoneyNumber(f.amount) ?? 0), 0);
+        if (trSum > 0) {
+          override.transferFee = trSum.toFixed(2);
+          backfilledLabels.push('Transfer Fee');
+        }
+      }
+
+      opEntriesToUpdate.push({
+        row: matchedOp,
+        override,
+        patch: buildOnlinePaymentPatchRecord(override, opHeadersWithNative),
+        backfilledLabels,
+      });
+    }
+  }
+  const opRowsToUpdate: OnlinePaymentRecord[] = opEntriesToUpdate.map((e) => e.row);
 
   let startRowIndex = 2;
   let createdCount = records.length;
@@ -5394,20 +5549,11 @@ export async function createRfpBatch(
       summary: `Created ${isOnlineLiq ? 'Online Liquidation' : 'Regular'} RFP ${payload.rfpNo.trim()} (${payload.lines.length} bill${payload.lines.length > 1 ? 's' : ''}, ${records.length} RFP row${records.length > 1 ? 's' : ''})${overrideAuditSuffix}`,
     });
 
-    const opHeaders =
-      snapshot.onlinePaymentHeaders.length > 0
-        ? snapshot.onlinePaymentHeaders
-        : Array.from(DEFAULT_ONLINE_PAYMENT_HEADERS);
-    const opPatch =
-      opRowsToUpdate.length > 0
-        ? buildOnlinePaymentPatchRecord({ status: 'RFP Created' }, opHeaders)
-        : null;
-
     const urlKey = dbConfig.appsScriptUrl.trim();
     let executedAtomically = false;
 
     if (
-      (newFeeSoaRecords.length > 0 || opRowsToUpdate.length > 0 || cvOrRecordsForCreate.length > 0) &&
+      (newFeeSoaRecords.length > 0 || opEntriesToUpdate.length > 0 || cvOrRecordsForCreate.length > 0) &&
       !legacyMultiWriteUrls.has(urlKey)
     ) {
       try {
@@ -5434,17 +5580,20 @@ export async function createRfpBatch(
             }),
           });
         }
-        if (opRowsToUpdate.length > 0 && opPatch) {
+        if (opEntriesToUpdate.length > 0) {
           multiOps.push({
             op: 'batchUpdate',
             sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
-            updates: opRowsToUpdate.map((r) => ({
-              rowIndex: r.rowIndex,
-              record: opPatch,
-              recordKey: r.soaId || r.accountNo,
-              expectedKeyColumn: r.soaId ? 'SOA ID' : '',
-              expectedKeyValue: r.soaId || '',
-              summary: `Tagged Online_Payment ${r.soaId || r.accountNo} as RFP Created (${payload.rfpNo.trim()})`,
+            headers: opHeadersWithNative,
+            updates: opEntriesToUpdate.map((e) => ({
+              rowIndex: e.row.rowIndex,
+              record: e.patch,
+              recordKey: e.row.soaId || e.row.accountNo,
+              expectedKeyColumn: e.row.soaId ? 'SOA ID' : '',
+              expectedKeyValue: e.row.soaId || '',
+              summary: `Tagged Online_Payment ${e.row.soaId || e.row.accountNo} as RFP Created (${payload.rfpNo.trim()})${
+                e.backfilledLabels.length > 0 ? ` [backfilled: ${e.backfilledLabels.join(', ')}]` : ''
+              }`,
             })),
             auditMeta: buildAuditMeta({
               actorUsername,
@@ -5521,18 +5670,21 @@ export async function createRfpBatch(
         });
       }
 
-      if (opRowsToUpdate.length > 0 && opPatch) {
+      if (opEntriesToUpdate.length > 0) {
         await appsScriptPost(dbConfig.appsScriptUrl, {
           action: 'opsBatchUpdateRows',
           spreadsheetId,
           sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
-          updates: opRowsToUpdate.map((r) => ({
-            rowIndex: r.rowIndex,
-            record: opPatch,
-            recordKey: r.soaId || r.accountNo,
-            expectedKeyColumn: r.soaId ? 'SOA ID' : '',
-            expectedKeyValue: r.soaId || '',
-            summary: `Tagged Online_Payment ${r.soaId || r.accountNo} as RFP Created (${payload.rfpNo.trim()})`,
+          headers: opHeadersWithNative,
+          updates: opEntriesToUpdate.map((e) => ({
+            rowIndex: e.row.rowIndex,
+            record: e.patch,
+            recordKey: e.row.soaId || e.row.accountNo,
+            expectedKeyColumn: e.row.soaId ? 'SOA ID' : '',
+            expectedKeyValue: e.row.soaId || '',
+            summary: `Tagged Online_Payment ${e.row.soaId || e.row.accountNo} as RFP Created (${payload.rfpNo.trim()})${
+              e.backfilledLabels.length > 0 ? ` [backfilled: ${e.backfilledLabels.join(', ')}]` : ''
+            }`,
           })),
           auditMeta: buildAuditMeta({
             actorUsername,
@@ -5588,17 +5740,13 @@ export async function createRfpBatch(
       );
     }
 
-    if (opRowsToUpdate.length > 0) {
-      const opHeaders =
-        snapshot.onlinePaymentHeaders.length > 0
-          ? snapshot.onlinePaymentHeaders
-          : Array.from(DEFAULT_ONLINE_PAYMENT_HEADERS);
-      for (const r of opRowsToUpdate) {
+    if (opEntriesToUpdate.length > 0) {
+      for (const e of opEntriesToUpdate) {
         await updateOnlinePaymentRecord(
           dbConfig,
-          r,
-          { status: 'RFP Created' },
-          opHeaders,
+          e.row,
+          e.override,
+          opHeadersWithNative,
           spreadsheetId
         );
       }
@@ -7435,7 +7583,7 @@ export function buildTransitoryCutoverPayloads(
   snapshot: BillingWorkspaceSnapshot,
   options: {
     actorUsername: string;
-    prfOnlineStatus?: 'Paid' | 'Pending';
+    prfOnlineStatus?: 'Auto' | 'Paid' | 'Pending';
   }
 ): TransitoryCutoverWriteItem[] {
   const soaHeaders =
@@ -7451,7 +7599,7 @@ export function buildTransitoryCutoverPayloads(
       ? snapshot.rfpHeaders
       : Array.from(DEFAULT_RFP_HEADERS);
 
-  const prfStatus = options.prfOnlineStatus || 'Paid';
+  const prfStatusMode = options.prfOnlineStatus || 'Auto';
   const todayFormatted = todaySheetDate();
 
   return items.map((item) => {
@@ -7490,6 +7638,12 @@ export function buildTransitoryCutoverPayloads(
 
     let onlinePaymentRecord: Record<string, string | number> | undefined;
     if (item.bucket === 'prf_no_rfp') {
+      const resolvedPrfStatus =
+        prfStatusMode === 'Auto'
+          ? rec.paymentDate && rec.paymentDate.trim() !== ''
+            ? 'Paid Online'
+            : 'Pending'
+          : prfStatusMode;
       onlinePaymentRecord = mapCanonicalFieldsToLiveHeaders(onlineHeaders, [
         { aliases: ['SOA ID', 'SOA_ID', 'SOA Ref', 'Request ID'], value: soaId },
         { aliases: ['Type', 'Transaction Type'], value: rec.type || 'Bills' },
@@ -7509,7 +7663,7 @@ export function buildTransitoryCutoverPayloads(
           value: rec.payType || 'PRF (Online)',
         },
         { aliases: ['Link', 'Drive Folder Link'], value: rec.link || '' },
-        { aliases: ['Status', 'Payment Status'], value: prfStatus },
+        { aliases: ['Status', 'Payment Status'], value: resolvedPrfStatus },
         { aliases: ['Date Added', 'Added Date', 'Date'], value: todayFormatted },
         { aliases: ['Added By', 'Encoded By'], value: options.actorUsername },
         ...(rec.paymentDate

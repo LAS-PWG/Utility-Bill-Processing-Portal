@@ -12,10 +12,12 @@ import {
   History,
   Landmark,
   Lock,
+  Monitor,
   Moon,
   Plus,
   RefreshCw,
   Search,
+  Smartphone,
   Sun,
   X,
 } from 'lucide-react';
@@ -47,6 +49,7 @@ import {
 import {
   formatPesoDisplay,
   isMovedToChequeStatus,
+  isOnlinePaymentRecordPaid,
   normalizeAccountKey,
   normalizeMonthName,
   normalizeYearValue,
@@ -59,13 +62,20 @@ import {
   getTodayIsoDate,
   isUrgentDueDate,
 } from '../utils/billingUi';
+import { ConfirmModal } from '../components/ConfirmModal';
 import { NumericDateInput } from '../components/NumericDateInput';
 import { PortalLogo } from '../components/PortalLogo';
+import { PWAInstallButton } from '../components/PWAInstallButton';
 import { ScannedBillViewer } from '../components/ScannedBillViewer';
+import { ConfirmDialogState } from '../types/portal';
 import {
   HistoricalGlEntriesModal,
   HistoricalGlFocusRfp,
 } from './HistoricalGlEntriesModal';
+import { OnlineDeskMobileView } from './OnlineDeskMobileView';
+
+const ONLINE_DESK_TOKEN_STORAGE_KEY = 'ubpp_online_desk_token_v1';
+const ONLINE_DESK_LAYOUT_STORAGE_KEY = 'ubpp_online_desk_layout_v1';
 
 type DeskTab = OnlineDeskTab;
 
@@ -144,17 +154,13 @@ function daysBetweenIso(fromIso: string, toIso: string): number | null {
 }
 
 function isRowPaidOnline(row: OnlinePaymentRecord): boolean {
-  if (isMovedToChequeStatus(row.status)) return false;
-  if (/consolidated into/i.test(row.status || '')) return false;
-  if (row.paymentDate && row.paymentDate.trim() !== '') return true;
-  return /^paid/i.test((row.status || '').trim());
+  return isOnlinePaymentRecordPaid(row);
 }
 
 function isRowQueuedToPay(row: OnlinePaymentRecord): boolean {
   if (isMovedToChequeStatus(row.status)) return false;
-  if (/rfp created|cancel|paid|consolidated into/i.test(row.status || '')) return false;
-  if (row.paymentDate && row.paymentDate.trim() !== '') return false;
-  return true;
+  if (/rfp created|cancel|consolidated into|liquidat/i.test(row.status || '')) return false;
+  return !isOnlinePaymentRecordPaid(row);
 }
 
 function getEffectivePaidPrincipal(row: OnlinePaymentRecord): number {
@@ -195,7 +201,20 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
   const [token] = useState<string>(() => {
     if (portalMode) return '';
     const params = new URLSearchParams(window.location.search);
-    return (params.get('k') || params.get('token') || '').trim();
+    const urlToken = (params.get('k') || params.get('token') || '').trim();
+    if (urlToken) {
+      try {
+        window.localStorage.setItem(ONLINE_DESK_TOKEN_STORAGE_KEY, urlToken);
+      } catch {
+        // ignore storage restrictions
+      }
+      return urlToken;
+    }
+    try {
+      return (window.localStorage.getItem(ONLINE_DESK_TOKEN_STORAGE_KEY) || '').trim();
+    } catch {
+      return '';
+    }
   });
 
   const [fallbackAppsScriptUrl] = useState<string>(() => getInitialDatabaseConfig().appsScriptUrl);
@@ -254,9 +273,15 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
     Object.fromEntries(DESK_ADDON_FEE_TYPES.map((t) => [t, { enabled: false, amount: '' }]))
   );
   const [submitting, setSubmitting] = useState(false);
+  const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
 
   // Split SOA Details + Attachment Viewer Modal
   const [inspectRow, setInspectRow] = useState<OnlinePaymentRecord | null>(null);
+  const [inspectMobileTab, setInspectMobileTab] = useState<'details' | 'scan'>('details');
+
+  useEffect(() => {
+    setInspectMobileTab('details');
+  }, [inspectRow?.rowIndex]);
 
   // Tab 3: Liquidation & GL_Tracker (incl. multi-select batch tag & multi-expand)
   const [liqStatusFilter, setLiqStatusFilter] = useState<'pending' | 'replenished' | 'all'>('pending');
@@ -273,6 +298,47 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
   const [repRemarks, setRepRemarks] = useState<string>('');
   const [showGlHistoryModal, setShowGlHistoryModal] = useState<boolean>(false);
   const [glHistoryFocusRfp, setGlHistoryFocusRfp] = useState<HistoricalGlFocusRfp | null>(null);
+
+  // Responsive Mobile View (applied by default) + Desktop/Mobile switcher persisted in localStorage
+  const [layoutMode, setLayoutMode] = useState<'mobile' | 'desktop'>(() => {
+    try {
+      const saved = window.localStorage.getItem(ONLINE_DESK_LAYOUT_STORAGE_KEY);
+      if (saved === 'desktop' || saved === 'mobile') return saved;
+    } catch {
+      // ignore storage restrictions
+    }
+    return 'mobile';
+  });
+  const [isNarrowViewport, setIsNarrowViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 767px)').matches
+      : false
+  );
+
+  const handleSetLayoutMode = useCallback((mode: 'mobile' | 'desktop') => {
+    setLayoutMode(mode);
+    try {
+      window.localStorage.setItem(ONLINE_DESK_LAYOUT_STORAGE_KEY, mode);
+    } catch {
+      // ignore storage restrictions
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 767px)');
+    const onChange = (e: MediaQueryListEvent) => setIsNarrowViewport(e.matches);
+    setIsNarrowViewport(mq.matches);
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', onChange);
+      return () => mq.removeEventListener('change', onChange);
+    }
+    mq.addListener(onChange);
+    return () => mq.removeListener(onChange);
+  }, []);
+
+  const showMobileView = layoutMode === 'mobile' || isNarrowViewport;
+  const isMobilePreviewFrame = layoutMode === 'mobile' && !isNarrowViewport;
 
   const openRfpGlHistory = useCallback((g: RfpBatchGroup) => {
     setGlHistoryFocusRfp({
@@ -903,14 +969,10 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
     );
   };
 
-  const handleConfirmMarkPaid = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!markPaidRows || markPaidRows.length === 0) return;
-    const resolvedSourceFund =
-      sourceFundPreset === '__CUSTOM__' ? sourceFundCustom.trim() : sourceFundPreset;
-    if (!resolvedSourceFund) return;
-    if (hasUnexplainedDiscrepancy && !discrepancyReason.trim()) return;
-
+  const executeMarkPaidOnline = async (
+    rowsToMark: OnlinePaymentRecord[],
+    resolvedSourceFund: string
+  ) => {
     setSubmitting(true);
     setToast(null);
     try {
@@ -924,7 +986,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
         .filter(Boolean)
         .join(' · ');
 
-      const anchorRow = latestMarkPaidRow || markPaidRows[0];
+      const anchorRow = latestMarkPaidRow || rowsToMark[0];
       const addOnFees = DESK_ADDON_FEE_TYPES.filter(
         (ft) => addOnFeeChecks[ft]?.enabled && (parseMoneyNumber(addOnFeeChecks[ft].amount) ?? 0) > 0
       ).map((ft) => ({
@@ -942,13 +1004,13 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
       let payload: Parameters<typeof submitDeskMarkPaidOnline>[2] = [];
 
       if (canConsolidateMarkPaid && consolidateMultiMonth && latestMarkPaidRow) {
-        const coveredStr = markPaidRows
+        const coveredStr = rowsToMark
           .map((r) => `${r.month} ${r.year}`.trim())
           .join(', ');
         const latestLabel = `${latestMarkPaidRow.month} ${latestMarkPaidRow.year}`.trim();
         const actNum = parseMoneyNumber(consolidatedActualAmount) ?? 0;
 
-        payload = markPaidRows.map((r) => {
+        payload = rowsToMark.map((r) => {
           const isLatest = r.rowIndex === latestMarkPaidRow.rowIndex;
           return {
             rowIndex: r.rowIndex,
@@ -965,12 +1027,12 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
             paymentRemarks: discrepancyReason.trim(),
             coveredPeriods: isLatest ? coveredStr : '',
             summary: isLatest
-              ? `Consolidated ${markPaidRows.length} months (${coveredStr}) & Marked Paid Online`
+              ? `Consolidated ${rowsToMark.length} months (${coveredStr}) & Marked Paid Online`
               : `Consolidated into ${latestLabel} (${latestMarkPaidRow.soaId})`,
           };
         });
       } else {
-        payload = markPaidRows.map((r, idx) => {
+        payload = rowsToMark.map((r, idx) => {
           const actNum = parseMoneyNumber(actualAmountsByRow[r.rowIndex] || '');
           return {
             rowIndex: r.rowIndex,
@@ -1011,9 +1073,70 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
         tone: 'error',
         text: err instanceof Error ? err.message : 'Failed to mark paid online.',
       });
+      throw err;
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleConfirmMarkPaid = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!markPaidRows || markPaidRows.length === 0) return;
+    const resolvedSourceFund =
+      sourceFundPreset === '__CUSTOM__' ? sourceFundCustom.trim() : sourceFundPreset;
+    if (!resolvedSourceFund) return;
+    if (hasUnexplainedDiscrepancy && !discrepancyReason.trim()) return;
+
+    const isConsolidated = Boolean(canConsolidateMarkPaid && consolidateMultiMonth && latestMarkPaidRow);
+    const principalTotal = isConsolidated
+      ? parseMoneyNumber(consolidatedActualAmount) ?? 0
+      : markPaidRows.reduce(
+          (sum, r) => sum + (parseMoneyNumber(actualAmountsByRow[r.rowIndex] || '') ?? 0),
+          0
+        );
+    const addOnTotal = DESK_ADDON_FEE_TYPES.reduce((sum, ft) => {
+      if (!addOnFeeChecks[ft]?.enabled) return sum;
+      return sum + (parseMoneyNumber(addOnFeeChecks[ft].amount) ?? 0);
+    }, 0);
+
+    const previewLabels = markPaidRows
+      .slice(0, 4)
+      .map((r) => `${r.payee} · ${r.accountNo} (${r.month} ${r.year})`);
+    if (markPaidRows.length > 4) {
+      previewLabels.push(`+ ${markPaidRows.length - 4} more bill(s)`);
+    }
+
+    const details: string[] = [
+      isConsolidated
+        ? `Consolidated ${markPaidRows.length} months into ${latestMarkPaidRow?.month} ${latestMarkPaidRow?.year}`
+        : `Bills to mark Paid Online: ${markPaidRows.length}`,
+      `Bill(s): ${previewLabels.join('; ')}`,
+      `Total Paid: ${formatPesoDisplay(principalTotal + addOnTotal)}${
+        addOnTotal > 0
+          ? ` (Principal ${formatPesoDisplay(principalTotal)} + Fees ${formatPesoDisplay(addOnTotal)})`
+          : ''
+      }`,
+      `Date Paid: ${formatDisplayDate(payDate)} · Source Fund: ${resolvedSourceFund}`,
+    ];
+    if (channelText.trim() || paymentRef.trim()) {
+      details.push(
+        `Channel / Ref: ${[channelText.trim(), paymentRef.trim()].filter(Boolean).join(' · ')}`
+      );
+    }
+    if (discrepancyReason.trim()) {
+      details.push(`Discrepancy Note: ${discrepancyReason.trim()}`);
+    }
+
+    const rowsSnapshot = [...markPaidRows];
+    setConfirmDialog({
+      title: 'Confirm Mark Paid Online',
+      description:
+        'Please double-check the payment details below before updating Online_Payment in Google Sheets.',
+      confirmLabel: 'Yes, Mark Paid Online',
+      tone: 'primary',
+      details,
+      onConfirm: () => executeMarkPaidOnline(rowsSnapshot, resolvedSourceFund),
+    });
   };
 
   const handleConfirmLogGl = async (e: React.FormEvent) => {
@@ -1056,14 +1179,12 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
     }
   };
 
-  const handleConfirmTagReplenished = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!repModalGroups || repModalGroups.length === 0) return;
+  const executeTagReplenished = async (groupsToTag: RfpBatchGroup[]) => {
     setSubmitting(true);
     setToast(null);
     try {
       const repPayload = {
-        groups: repModalGroups,
+        groups: groupsToTag,
         dateReplenished: repDateReceived,
         remarks: repRemarks.trim(),
         sourceFundByGroupKey: rfpSourceFundMap,
@@ -1077,7 +1198,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
       } else {
         await submitDeskTagReplenished(appsScriptUrl, token, repPayload);
       }
-      const count = repModalGroups.length;
+      const count = groupsToTag.length;
       setRepModalGroups(null);
       setToast({
         tone: 'success',
@@ -1089,9 +1210,46 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
         tone: 'error',
         text: err instanceof Error ? err.message : 'Failed to tag replenished.',
       });
+      throw err;
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleConfirmTagReplenished = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!repModalGroups || repModalGroups.length === 0 || !repDateReceived) return;
+
+    const totalAmt = repModalGroups.reduce((s, g) => s + g.totalAmount, 0);
+    const rfpList = repModalGroups
+      .slice(0, 5)
+      .map((g) => {
+        const sf = rfpSourceFundMap[normalizeGlRfpKey(g.groupKey)] || rfpSourceFundMap[g.groupKey.toLowerCase()];
+        return sf ? `${g.groupKey} [${sf}]` : g.groupKey;
+      });
+    if (repModalGroups.length > 5) {
+      rfpList.push(`+ ${repModalGroups.length - 5} more RFP(s)`);
+    }
+
+    const details: string[] = [
+      `RFPs to Tag Replenished: ${repModalGroups.length} (${rfpList.join(', ')})`,
+      `Combined RFP Total: ${formatPesoDisplay(totalAmt)}`,
+      `Date Funds Received: ${formatDisplayDate(repDateReceived)}`,
+    ];
+    if (repRemarks.trim()) {
+      details.push(`Bank Credit Ref / Remarks: ${repRemarks.trim()}`);
+    }
+
+    const groupsSnapshot = [...repModalGroups];
+    setConfirmDialog({
+      title: 'Confirm Fund Replenishment',
+      description:
+        'Please confirm that the funds for the RFP(s) below have been received before updating Online_Replenishment in Google Sheets.',
+      confirmLabel: `Yes, Tag ${groupsSnapshot.length} Replenished`,
+      tone: 'primary',
+      details,
+      onConfirm: () => executeTagReplenished(groupsSnapshot),
+    });
   };
 
   const handleExportForRfpCsv = () => {
@@ -1394,7 +1552,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
           : 'min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100'
       }
     >
-      {/* Focused Header (Standalone sticky header vs. compact embedded sub-header in Main Portal) */}
+      {/* Focused Header (Compact single-row app bar on mobile phones; desktop/switcher bar on wider screens) */}
       <header
         className={
           isEmbedded
@@ -1402,110 +1560,311 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
             : 'sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur dark:border-slate-800 dark:bg-slate-900/95'
         }
       >
-        <div
-          className={`mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 sm:px-6 ${
-            isEmbedded ? 'py-2.5' : 'py-3'
-          }`}
-        >
-          <div className="flex items-center gap-2.5">
-            {!isEmbedded && <PortalLogo className="h-8 w-8" />}
-            <div>
-              <h1 className="text-sm font-bold tracking-tight text-slate-900 dark:text-white sm:text-base">
-                Online Payment Desk
-              </h1>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {isEmbedded
-                  ? 'Integrated Main Portal View · Online Payments, Awaiting RFP & Fund Liquidation / GL Tracker'
-                  : 'Utility Bills · Simplified PIC Workbench'}
-              </p>
+        {showMobileView && !isMobilePreviewFrame ? (
+          <div className="flex items-center justify-between gap-2 px-3 py-2">
+            <div className="flex min-w-0 items-center gap-2">
+              {!isEmbedded && <PortalLogo className="h-7 w-7 shrink-0" />}
+              <div className="min-w-0">
+                <h1 className="truncate text-sm font-bold tracking-tight text-slate-900 dark:text-white">
+                  Online Desk
+                </h1>
+                {data && (
+                  <p className="truncate text-[10.5px] font-medium text-emerald-700 dark:text-emerald-300">
+                    {data.pic.picName} ·{' '}
+                    {isReadOnly
+                      ? 'View Only'
+                      : data.pic.roleScope === 'online_payer'
+                      ? 'Payer'
+                      : data.pic.roleScope === 'liquidation_gl'
+                      ? 'Liquidation/GL'
+                      : 'Full'}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5">
+              {!isEmbedded && <PWAInstallButton compact />}
+              <button
+                type="button"
+                onClick={() => void loadWorkspace()}
+                disabled={loading}
+                aria-label="Refresh Online Desk"
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 active:scale-95 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+              </button>
+              {!isEmbedded && (
+                <button
+                  type="button"
+                  onClick={toggleDarkMode}
+                  aria-label="Toggle theme"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 active:scale-95 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                >
+                  {darkMode ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+                </button>
+              )}
             </div>
           </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {data && (
-              <div className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
-                <span>{isEmbedded ? 'User' : 'PIC'}: {data.pic.picName}</span>
-                <span className="text-[10px] font-normal opacity-75">
-                  ({isReadOnly ? 'View Only' : data.pic.roleScope === 'online_payer' ? 'Payer' : data.pic.roleScope === 'liquidation_gl' ? 'Liquidation/GL' : 'Full'})
-                </span>
+        ) : (
+          <div
+            className={`mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 sm:px-6 ${
+              isEmbedded ? 'py-2.5' : 'py-3'
+            }`}
+          >
+            <div className="flex items-center gap-2.5">
+              {!isEmbedded && <PortalLogo className="h-8 w-8" />}
+              <div>
+                <h1 className="text-sm font-bold tracking-tight text-slate-900 dark:text-white sm:text-base">
+                  Online Payment Desk
+                </h1>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {isEmbedded
+                    ? 'Integrated Main Portal View · Online Payments, Awaiting RFP & Fund Liquidation / GL Tracker'
+                    : 'Utility Bills · Simplified PIC Workbench'}
+                </p>
               </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {data && (
+                <div className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                  <span>{isEmbedded ? 'User' : 'PIC'}: {data.pic.picName}</span>
+                  <span className="text-[10px] font-normal opacity-75">
+                    ({isReadOnly ? 'View Only' : data.pic.roleScope === 'online_payer' ? 'Payer' : data.pic.roleScope === 'liquidation_gl' ? 'Liquidation/GL' : 'Full'})
+                  </span>
+                </div>
+              )}
+              <div
+                className="inline-flex items-center rounded-md border border-slate-200 bg-slate-100/80 p-0.5 dark:border-slate-700 dark:bg-slate-800/80"
+                role="group"
+                aria-label="Layout view mode"
+              >
+                <button
+                  type="button"
+                  onClick={() => handleSetLayoutMode('desktop')}
+                  className={`inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium transition-colors ${
+                    !showMobileView
+                      ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                  }`}
+                  title="Desktop table layout"
+                >
+                  <Monitor className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Desktop</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSetLayoutMode('mobile')}
+                  className={`inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium transition-colors ${
+                    showMobileView
+                      ? 'bg-indigo-600 text-white shadow-xs dark:bg-indigo-500'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                  }`}
+                  title="Mobile touch layout"
+                >
+                  <Smartphone className="h-3.5 w-3.5" />
+                  <span>Mobile</span>
+                </button>
+              </div>
+              {!isEmbedded && <PWAInstallButton compact />}
+              <button
+                type="button"
+                onClick={() => void loadWorkspace()}
+                disabled={loading}
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+                Refresh
+              </button>
+              {!isEmbedded && (
+                <button
+                  type="button"
+                  onClick={toggleDarkMode}
+                  className="inline-flex items-center justify-center rounded-md border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                  aria-label="Toggle theme"
+                >
+                  {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* 3-Tab Navigation Bar (Desktop layout; Mobile layout uses bottom thumb bar) */}
+        {!showMobileView && (
+          <div className="mx-auto flex max-w-[1440px] gap-1 overflow-x-auto px-4 sm:px-6">
+            {canTab1 && (
+              <button
+                type="button"
+                onClick={() => handleSelectDeskTab('to_pay')}
+                className={`inline-flex items-center gap-2 border-b-2 px-3 py-2.5 text-xs font-semibold whitespace-nowrap transition-colors ${
+                  activeTab === 'to_pay'
+                    ? 'border-indigo-600 text-indigo-700 dark:border-indigo-400 dark:text-indigo-300'
+                    : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400'
+                }`}
+              >
+                <CreditCard className="h-3.5 w-3.5" />
+                1. To Pay Online
+                <span className="rounded-full bg-indigo-100 px-2 py-0.5 font-mono text-[10.5px] font-bold text-indigo-800 dark:bg-indigo-900/50 dark:text-indigo-200">
+                  {toPayRows.length}
+                </span>
+              </button>
             )}
             <button
               type="button"
-              onClick={() => void loadWorkspace()}
-              disabled={loading}
-              className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              onClick={() => handleSelectDeskTab('for_rfp')}
+              className={`inline-flex items-center gap-2 border-b-2 px-3 py-2.5 text-xs font-semibold whitespace-nowrap transition-colors ${
+                activeTab === 'for_rfp'
+                  ? 'border-amber-600 text-amber-800 dark:border-amber-400 dark:text-amber-300'
+                  : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400'
+              }`}
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-              Refresh
+              <Clock className="h-3.5 w-3.5" />
+              2. For RFP
+              <span className="rounded-full bg-amber-100 px-2 py-0.5 font-mono text-[10.5px] font-bold text-amber-900 dark:bg-amber-900/50 dark:text-amber-200">
+                {forRfpRows.length}
+              </span>
             </button>
-            {!isEmbedded && (
+            {canTab3 && (
               <button
                 type="button"
-                onClick={toggleDarkMode}
-                className="inline-flex items-center justify-center rounded-md border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
-                aria-label="Toggle theme"
+                onClick={() => handleSelectDeskTab('liquidation_gl')}
+                className={`inline-flex items-center gap-2 border-b-2 px-3 py-2.5 text-xs font-semibold whitespace-nowrap transition-colors ${
+                  activeTab === 'liquidation_gl'
+                    ? 'border-teal-600 text-teal-800 dark:border-teal-400 dark:text-teal-300'
+                    : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400'
+                }`}
               >
-                {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+                <Landmark className="h-3.5 w-3.5" />
+                3. Fund Liquidation &amp; GL Tracker
+                <span className="rounded-full bg-teal-100 px-2 py-0.5 font-mono text-[10.5px] font-bold text-teal-900 dark:bg-teal-900/50 dark:text-teal-200">
+                  {tab3Metrics.rfpAwaitingCount}
+                </span>
               </button>
             )}
           </div>
-        </div>
-
-        {/* 3-Tab Navigation Bar */}
-        <div className="mx-auto flex max-w-[1440px] gap-1 overflow-x-auto px-4 sm:px-6">
-          {canTab1 && (
-            <button
-              type="button"
-              onClick={() => handleSelectDeskTab('to_pay')}
-              className={`inline-flex items-center gap-2 border-b-2 px-3 py-2.5 text-xs font-semibold whitespace-nowrap transition-colors ${
-                activeTab === 'to_pay'
-                  ? 'border-indigo-600 text-indigo-700 dark:border-indigo-400 dark:text-indigo-300'
-                  : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400'
-              }`}
-            >
-              <CreditCard className="h-3.5 w-3.5" />
-              1. To Pay Online
-              <span className="rounded-full bg-indigo-100 px-2 py-0.5 font-mono text-[10.5px] font-bold text-indigo-800 dark:bg-indigo-900/50 dark:text-indigo-200">
-                {toPayRows.length}
-              </span>
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => handleSelectDeskTab('for_rfp')}
-            className={`inline-flex items-center gap-2 border-b-2 px-3 py-2.5 text-xs font-semibold whitespace-nowrap transition-colors ${
-              activeTab === 'for_rfp'
-                ? 'border-amber-600 text-amber-800 dark:border-amber-400 dark:text-amber-300'
-                : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400'
-            }`}
-          >
-            <Clock className="h-3.5 w-3.5" />
-            2. For RFP
-            <span className="rounded-full bg-amber-100 px-2 py-0.5 font-mono text-[10.5px] font-bold text-amber-900 dark:bg-amber-900/50 dark:text-amber-200">
-              {forRfpRows.length}
-            </span>
-          </button>
-          {canTab3 && (
-            <button
-              type="button"
-              onClick={() => handleSelectDeskTab('liquidation_gl')}
-              className={`inline-flex items-center gap-2 border-b-2 px-3 py-2.5 text-xs font-semibold whitespace-nowrap transition-colors ${
-                activeTab === 'liquidation_gl'
-                  ? 'border-teal-600 text-teal-800 dark:border-teal-400 dark:text-teal-300'
-                  : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400'
-              }`}
-            >
-              <Landmark className="h-3.5 w-3.5" />
-              3. Fund Liquidation &amp; GL Tracker
-              <span className="rounded-full bg-teal-100 px-2 py-0.5 font-mono text-[10.5px] font-bold text-teal-900 dark:bg-teal-900/50 dark:text-teal-200">
-                {tab3Metrics.rfpAwaitingCount}
-              </span>
-            </button>
-          )}
-        </div>
+        )}
       </header>
 
+      {showMobileView ? (
+        <div className={isMobilePreviewFrame ? 'mx-auto max-w-[1440px] px-4 py-4 sm:px-6' : ''}>
+          {toast && (
+            <div
+              className={`mx-auto mb-3 flex items-center justify-between rounded-lg border px-4 py-2.5 text-xs font-medium ${
+                isMobilePreviewFrame ? 'max-w-[420px]' : 'mx-3 mt-3'
+              } ${
+                toast.tone === 'success'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200'
+                  : 'border-rose-200 bg-rose-50 text-rose-900 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-200'
+              }`}
+            >
+              <span>{toast.text}</span>
+              <button type="button" onClick={() => setToast(null)} className="ml-3 opacity-70 hover:opacity-100">
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+          <OnlineDeskMobileView
+            isPreviewFrame={isMobilePreviewFrame}
+            isEmbedded={isEmbedded}
+            isReadOnly={isReadOnly}
+            loading={loading}
+            activeTab={activeTab}
+            onSelectTab={handleSelectDeskTab}
+            canTab1={canTab1}
+            canTab3={canTab3}
+            data={data}
+            todayIso={todayIso}
+            onRefresh={() => void loadWorkspace()}
+            search={search}
+            onSearchChange={setSearch}
+            devFilter={devFilter}
+            onDevFilterChange={setDevFilter}
+            developers={developers}
+            sourceFundFilter={sourceFundFilter}
+            onSourceFundFilterChange={setSourceFundFilter}
+            allSourceFunds={allSourceFunds}
+            toPayGroupDue={toPayGroupDue}
+            onToggleToPayGroupDue={setToPayGroupDue}
+            toPayGroupPayee={toPayGroupPayee}
+            onToggleToPayGroupPayee={setToPayGroupPayee}
+            forRfpGroupPaid={forRfpGroupPaid}
+            onToggleForRfpGroupPaid={setForRfpGroupPaid}
+            forRfpGroupPayee={forRfpGroupPayee}
+            onToggleForRfpGroupPayee={setForRfpGroupPayee}
+            toPayRows={toPayRows}
+            toPayGroups={toPayGroups}
+            toPayTotals={toPayTotals}
+            selectedRowIndices={selectedRowIndices}
+            onToggleRowSelect={(rowIndex, checked) => {
+              setSelectedRowIndices((prev) => {
+                const next = new Set(prev);
+                if (checked) next.add(rowIndex);
+                else next.delete(rowIndex);
+                return next;
+              });
+            }}
+            onToggleRowsBatchSelect={(rowIndices, checked) => {
+              setSelectedRowIndices((prev) => {
+                const next = new Set(prev);
+                rowIndices.forEach((idx) => {
+                  if (checked) next.add(idx);
+                  else next.delete(idx);
+                });
+                return next;
+              });
+            }}
+            onClearRowSelection={() => setSelectedRowIndices(new Set())}
+            multiMonthCountByAccount={multiMonthCountByAccount}
+            getEffectivePayByDate={getEffectivePayByDate}
+            onInspectRow={(row) => setInspectRow(row)}
+            onOpenMarkPaidModal={openMarkPaidModal}
+            forRfpRows={forRfpRows}
+            forRfpGroups={forRfpGroups}
+            forRfpTotals={forRfpTotals}
+            getEffectivePaidPrincipal={getEffectivePaidPrincipal}
+            resolveRowSourceFund={resolveRowSourceFund}
+            daysBetweenIso={daysBetweenIso}
+            liqStatusFilter={liqStatusFilter}
+            onLiqStatusFilterChange={setLiqStatusFilter}
+            filteredRfpGroups={filteredRfpGroups}
+            selectablePendingRfpGroups={selectablePendingRfpGroups}
+            selectedRfpKeys={selectedRfpKeys}
+            onToggleRfpSelect={(groupKey, checked) => {
+              setSelectedRfpKeys((prev) => {
+                const next = new Set(prev);
+                if (checked) next.add(groupKey);
+                else next.delete(groupKey);
+                return next;
+              });
+            }}
+            onClearRfpSelection={() => setSelectedRfpKeys(new Set())}
+            tab3Metrics={tab3Metrics}
+            tab3SelectionTotals={tab3SelectionTotals}
+            replenishmentByKey={replenishmentByKey}
+            rfpSourceFundMap={rfpSourceFundMap}
+            getGlTimelineForGroup={getGlTimelineForGroup}
+            onOpenAllGlHistory={() => {
+              setGlHistoryFocusRfp(null);
+              setShowGlHistoryModal(true);
+            }}
+            onOpenRfpGlHistory={openRfpGlHistory}
+            onOpenLogGlModal={(g) => {
+              setGlModalGroup(g);
+              setGlDateChecked(todayIso);
+              setGlMilestoneDate(todayIso);
+              setGlStatusPreset(GL_STATUS_PRESETS[0]);
+              setGlStatusCustom('');
+            }}
+            onOpenTagReplenishedModal={(groups) => {
+              setRepModalGroups(groups);
+              setRepDateReceived(todayIso);
+              setRepRemarks('');
+            }}
+          />
+        </div>
+      ) : (
       <main className="mx-auto max-w-[1440px] space-y-4 px-4 py-5 sm:px-6">
         {toast && (
           <div
@@ -2440,462 +2799,831 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
           </div>
         )}
       </main>
+      )}
 
       {/* ==================== SPLIT SOA DETAILS + ATTACHMENT PREVIEW MODAL ==================== */}
       {inspectRow && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4">
-          <div className="flex h-[90vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900">
-            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3 dark:border-slate-800">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  Encoded SOA Details &amp; Attachment — {inspectRow.accountNo}
-                </h3>
-                <p className="text-xs text-slate-500">
-                  {inspectRow.month} {inspectRow.year} · {inspectRow.payee} ({inspectRow.developer})
-                </p>
+        <div
+          className={`fixed inset-0 z-50 flex justify-center bg-slate-950/70 backdrop-blur-[2px] ${
+            showMobileView
+              ? isMobilePreviewFrame
+                ? 'items-center p-3'
+                : 'items-end p-0'
+              : 'items-center p-4'
+          }`}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setInspectRow(null);
+          }}
+        >
+          {showMobileView ? (
+            <div
+              className={`flex w-full flex-col overflow-hidden border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900 ${
+                isMobilePreviewFrame
+                  ? 'h-[82vh] max-w-[420px] rounded-2xl'
+                  : 'h-[92dvh] rounded-t-2xl border-x-0 border-b-0'
+              }`}
+            >
+              <div className="flex justify-center pt-2 pb-1">
+                <div className="h-1 w-10 rounded-full bg-slate-300 dark:bg-slate-600" aria-hidden="true" />
               </div>
-              <div className="flex items-center gap-2">
-                {inspectRow.link && (
-                  <a
-                    href={inspectRow.link}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" /> Open Scan
-                  </a>
-                )}
-                {!isReadOnly && (
-                  <button
-                    type="button"
-                    onClick={() => openMarkPaidModal([inspectRow])}
-                    className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
-                  >
-                    <CheckCircle2 className="h-3.5 w-3.5" /> Mark Paid Online
-                  </button>
-                )}
+
+              <div className="flex items-start justify-between gap-2 border-b border-slate-200 px-3.5 pt-1 pb-2.5 dark:border-slate-800">
+                <div className="min-w-0">
+                  <div className="truncate font-mono text-sm font-bold text-slate-900 dark:text-white">
+                    {inspectRow.accountNo}
+                  </div>
+                  <p className="truncate text-[11px] text-slate-500">
+                    {inspectRow.month} {inspectRow.year} · {inspectRow.payee} ({inspectRow.developer})
+                  </p>
+                </div>
                 <button
                   type="button"
                   onClick={() => setInspectRow(null)}
-                  className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  aria-label="Close SOA viewer"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
-            </div>
 
-            <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-slate-200 overflow-hidden lg:grid-cols-12 lg:divide-x lg:divide-y-0 dark:divide-slate-800">
-              <div className="overflow-y-auto p-4 lg:col-span-5">
-                <div className="space-y-3 text-xs">
-                  <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/40">
-                    <div className="text-[10.5px] font-bold uppercase tracking-wide text-slate-500">
-                      Bill Identity
-                    </div>
-                    <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-2">
-                      <div>
-                        <dt className="text-[10.5px] text-slate-500">SOA ID</dt>
-                        <dd className="font-mono font-semibold">{inspectRow.soaId || '—'}</dd>
-                      </div>
-                      <div>
-                        <dt className="text-[10.5px] text-slate-500">Account No</dt>
-                        <dd className="font-mono font-semibold">{inspectRow.accountNo || '—'}</dd>
-                      </div>
-                      <div>
-                        <dt className="text-[10.5px] text-slate-500">Payee / Biller</dt>
-                        <dd className="font-semibold">{inspectRow.payee || '—'}</dd>
-                      </div>
-                      <div>
-                        <dt className="text-[10.5px] text-slate-500">Developer / Site</dt>
-                        <dd className="font-semibold">
-                          {[inspectRow.developer, inspectSoa?.site].filter(Boolean).join(' · ') || '—'}
-                        </dd>
-                      </div>
-                      <div>
-                        <dt className="text-[10.5px] text-slate-500">Billing Period</dt>
-                        <dd className="font-semibold">
-                          {inspectRow.month} {inspectRow.year}
-                        </dd>
-                      </div>
-                      <div>
-                        <dt className="text-[10.5px] text-slate-500">Type</dt>
-                        <dd className="font-semibold">{inspectSoa?.type || inspectRow.type || 'Bills'}</dd>
-                      </div>
-                      {inspectRow.cells?.CoveredPeriods && (
-                        <div className="col-span-2">
-                          <dt className="text-[10.5px] text-slate-500">Covered Periods (Multi-Month)</dt>
-                          <dd className="font-semibold text-indigo-700 dark:text-indigo-300">
-                            {inspectRow.cells.CoveredPeriods}
-                          </dd>
-                        </div>
-                      )}
-                    </dl>
-                  </div>
-
-                  <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/40">
-                    <div className="text-[10.5px] font-bold uppercase tracking-wide text-slate-500">
-                      Dates, Cutoff &amp; Consumption
-                    </div>
-                    <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-2">
-                      <div>
-                        <dt className="text-[10.5px] text-slate-500">Cycle From</dt>
-                        <dd className="font-mono">
-                          {inspectSoa?.dateFrom ? formatDisplayDate(inspectSoa.dateFrom) : '—'}
-                        </dd>
-                      </div>
-                      <div>
-                        <dt className="text-[10.5px] text-slate-500">Cycle To</dt>
-                        <dd className="font-mono">
-                          {inspectSoa?.dateTo ? formatDisplayDate(inspectSoa.dateTo) : '—'}
-                        </dd>
-                      </div>
-                      <div>
-                        <dt className="text-[10.5px] text-slate-500">Effective Pay-By Date</dt>
-                        <dd className="font-mono font-bold text-rose-700 dark:text-rose-300">
-                          {inspectCutoff?.effectiveDue ? formatDisplayDate(inspectCutoff.effectiveDue) : '—'}
-                          {inspectCutoff && inspectCutoff.cutoffDays > 0 && (
-                            <span className="ml-1 rounded bg-orange-100 px-1 py-0.2 text-[9.5px] text-orange-900">
-                              -2d cutoff
-                            </span>
-                          )}
-                        </dd>
-                      </div>
-                      <div>
-                        <dt className="text-[10.5px] text-slate-500">Printed Bill Due Date</dt>
-                        <dd className="font-mono">
-                          {inspectCutoff?.originalDue ? formatDisplayDate(inspectCutoff.originalDue) : '—'}
-                        </dd>
-                      </div>
-                      <div>
-                        <dt className="text-[10.5px] text-slate-500">Grace Period</dt>
-                        <dd className="font-mono font-semibold text-emerald-700 dark:text-emerald-300">
-                          {inspectSoa?.gracePeriod ? formatDisplayDate(inspectSoa.gracePeriod) : 'None'}
-                        </dd>
-                      </div>
-                      <div>
-                        <dt className="text-[10.5px] text-slate-500">Consumption</dt>
-                        <dd className="font-mono">{inspectSoa?.consumption || '—'}</dd>
-                      </div>
-                    </dl>
-                  </div>
-
-                  <div className="rounded-lg border border-indigo-200 bg-indigo-50/40 p-3 dark:border-indigo-800/60 dark:bg-indigo-950/30">
-                    <div className="text-[10.5px] font-bold uppercase tracking-wide text-indigo-800 dark:text-indigo-300">
-                      Encoded Amounts
-                    </div>
-                    <dl className="mt-2 space-y-1.5">
-                      <div className="flex justify-between">
-                        <dt className="text-slate-600 dark:text-slate-400">Arrear / Previous Balance</dt>
-                        <dd className="font-mono font-semibold">
-                          {inspectSoa?.arrear ? formatPesoDisplay(inspectSoa.arrear) : '₱0.00'}
-                        </dd>
-                      </div>
-                      <div className="flex justify-between">
-                        <dt className="text-slate-600 dark:text-slate-400">Current Due</dt>
-                        <dd className="font-mono font-semibold">
-                          {inspectSoa?.currentDue ? formatPesoDisplay(inspectSoa.currentDue) : '—'}
-                        </dd>
-                      </div>
-                      <div className="flex justify-between">
-                        <dt className="text-slate-600 dark:text-slate-400">Amount Before Due</dt>
-                        <dd className="font-mono font-semibold">
-                          {inspectRow.amountBeforeDue || inspectSoa?.amountBeforeDue
-                            ? formatPesoDisplay(inspectRow.amountBeforeDue || inspectSoa?.amountBeforeDue)
-                            : '—'}
-                        </dd>
-                      </div>
-                      <div className="flex justify-between border-t border-indigo-200 pt-1.5 text-sm font-bold dark:border-indigo-800">
-                        <dt>Total Due (Encoded)</dt>
-                        <dd className="font-mono text-indigo-900 dark:text-indigo-200">
-                          {formatPesoDisplay(inspectRow.totalDue)}
-                        </dd>
-                      </div>
-                    </dl>
-                  </div>
-                </div>
+              {/* Mobile 2-Tab Switcher: SOA Details vs Bill Scan */}
+              <div className="grid grid-cols-2 gap-1.5 border-b border-slate-200 bg-slate-50 px-3 py-2 dark:border-slate-800 dark:bg-slate-950/60">
+                <button
+                  type="button"
+                  onClick={() => setInspectMobileTab('details')}
+                  className={`h-9 rounded-lg text-xs font-semibold transition-colors ${
+                    inspectMobileTab === 'details'
+                      ? 'bg-indigo-600 text-white shadow-xs'
+                      : 'border border-slate-200 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                  }`}
+                >
+                  SOA Details
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInspectMobileTab('scan')}
+                  className={`h-9 rounded-lg text-xs font-semibold transition-colors ${
+                    inspectMobileTab === 'scan'
+                      ? 'bg-indigo-600 text-white shadow-xs'
+                      : 'border border-slate-200 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                  }`}
+                >
+                  Bill Scan {inspectRow.link ? '· Ready' : '· None'}
+                </button>
               </div>
 
-              <div className="min-h-0 overflow-auto bg-slate-100/60 p-3 lg:col-span-7 dark:bg-slate-950">
-                {inspectRow.link ? (
-                  <ScannedBillViewer
-                    link={inspectRow.link}
-                    title={`${inspectRow.accountNo} · ${inspectRow.month} ${inspectRow.year}`}
-                    subtitle={`${inspectRow.payee} — ${formatPesoDisplay(inspectRow.totalDue)}`}
-                  />
+              <div className="min-h-0 flex-1 overflow-y-auto">
+                {inspectMobileTab === 'details' ? (
+                  <div className="space-y-2.5 p-3.5 text-xs">
+                    {/* Prominent Amount Banner */}
+                    <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-3 dark:border-indigo-800/60 dark:bg-indigo-950/40">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="text-[10.5px] font-bold uppercase tracking-wide text-indigo-800 dark:text-indigo-300">
+                          Total Due (Encoded)
+                        </span>
+                        <span className="font-mono text-base font-extrabold text-indigo-900 dark:text-indigo-200">
+                          {formatPesoDisplay(inspectRow.totalDue)}
+                        </span>
+                      </div>
+                      <div className="mt-2 space-y-1 border-t border-indigo-200/70 pt-2 text-[11px] dark:border-indigo-800/60">
+                        <div className="flex justify-between">
+                          <span className="text-slate-600 dark:text-slate-400">Arrear / Prev Balance</span>
+                          <span className="font-mono font-semibold">
+                            {inspectSoa?.arrear ? formatPesoDisplay(inspectSoa.arrear) : '₱0.00'}
+                          </span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-slate-600 dark:text-slate-400">Current Due</span>
+                          <span className="font-mono font-semibold">
+                            {inspectSoa?.currentDue ? formatPesoDisplay(inspectSoa.currentDue) : '—'}
+                          </span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-slate-600 dark:text-slate-400">Amount Before Due</span>
+                          <span className="font-mono font-semibold">
+                            {inspectRow.amountBeforeDue || inspectSoa?.amountBeforeDue
+                              ? formatPesoDisplay(inspectRow.amountBeforeDue || inspectSoa?.amountBeforeDue)
+                              : '—'}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/40">
+                      <div className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                        Dates &amp; Cutoff
+                      </div>
+                      <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-2 text-[11.5px]">
+                        <div>
+                          <dt className="text-[10px] text-slate-500">Pay-By Date</dt>
+                          <dd className="font-mono font-bold text-rose-700 dark:text-rose-300">
+                            {inspectCutoff?.effectiveDue ? formatDisplayDate(inspectCutoff.effectiveDue) : '—'}
+                            {inspectCutoff && inspectCutoff.cutoffDays > 0 && (
+                              <span className="ml-1 rounded bg-orange-100 px-1 py-0.2 text-[9px] text-orange-900">
+                                -2d
+                              </span>
+                            )}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="text-[10px] text-slate-500">Bill Due Date</dt>
+                          <dd className="font-mono">
+                            {inspectCutoff?.originalDue ? formatDisplayDate(inspectCutoff.originalDue) : '—'}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="text-[10px] text-slate-500">Cycle From</dt>
+                          <dd className="font-mono">
+                            {inspectSoa?.dateFrom ? formatDisplayDate(inspectSoa.dateFrom) : '—'}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="text-[10px] text-slate-500">Cycle To</dt>
+                          <dd className="font-mono">
+                            {inspectSoa?.dateTo ? formatDisplayDate(inspectSoa.dateTo) : '—'}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="text-[10px] text-slate-500">Grace Period</dt>
+                          <dd className="font-mono font-semibold text-emerald-700 dark:text-emerald-300">
+                            {inspectSoa?.gracePeriod ? formatDisplayDate(inspectSoa.gracePeriod) : 'None'}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="text-[10px] text-slate-500">Consumption</dt>
+                          <dd className="font-mono">{inspectSoa?.consumption || '—'}</dd>
+                        </div>
+                      </dl>
+                    </div>
+
+                    <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/40">
+                      <div className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                        Bill Identity
+                      </div>
+                      <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-2 text-[11.5px]">
+                        <div>
+                          <dt className="text-[10px] text-slate-500">SOA ID</dt>
+                          <dd className="break-all font-mono font-semibold">{inspectRow.soaId || '—'}</dd>
+                        </div>
+                        <div>
+                          <dt className="text-[10px] text-slate-500">Type</dt>
+                          <dd className="font-semibold">{inspectSoa?.type || inspectRow.type || 'Bills'}</dd>
+                        </div>
+                        <div className="col-span-2">
+                          <dt className="text-[10px] text-slate-500">Developer / Site</dt>
+                          <dd className="font-semibold">
+                            {[inspectRow.developer, inspectSoa?.site].filter(Boolean).join(' · ') || '—'}
+                          </dd>
+                        </div>
+                        {inspectRow.cells?.CoveredPeriods && (
+                          <div className="col-span-2">
+                            <dt className="text-[10px] text-slate-500">Covered Periods</dt>
+                            <dd className="font-semibold text-indigo-700 dark:text-indigo-300">
+                              {inspectRow.cells.CoveredPeriods}
+                            </dd>
+                          </div>
+                        )}
+                      </dl>
+                    </div>
+                  </div>
                 ) : (
-                  <div className="flex h-full items-center justify-center text-xs text-slate-500">
-                    No attachment link recorded for this SOA.
+                  <div className="flex h-full min-h-[320px] flex-col bg-slate-100/70 p-2.5 dark:bg-slate-950">
+                    {inspectRow.link ? (
+                      <ScannedBillViewer
+                        link={inspectRow.link}
+                        title={`${inspectRow.accountNo} · ${inspectRow.month} ${inspectRow.year}`}
+                        subtitle={`${inspectRow.payee} — ${formatPesoDisplay(inspectRow.totalDue)}`}
+                      />
+                    ) : (
+                      <div className="flex flex-1 items-center justify-center text-xs text-slate-500">
+                        No attachment link recorded for this SOA.
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
+
+              {/* Mobile Sticky Bottom Actions */}
+              <div className="flex items-center gap-2 border-t border-slate-200 bg-white px-3.5 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] dark:border-slate-800 dark:bg-slate-900">
+                {inspectRow.link ? (
+                  <a
+                    href={inspectRow.link}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" /> Open Scan
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setInspectRow(null)}
+                    className="h-11 flex-1 rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                  >
+                    Close
+                  </button>
+                )}
+                {!isReadOnly && isRowQueuedToPay(inspectRow) ? (
+                  <button
+                    type="button"
+                    onClick={() => openMarkPaidModal([inspectRow])}
+                    className="inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-xs font-bold text-white hover:bg-emerald-700"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" /> Mark Paid
+                  </button>
+                ) : (
+                  inspectRow.link && (
+                    <button
+                      type="button"
+                      onClick={() => setInspectRow(null)}
+                      className="h-11 flex-1 rounded-xl bg-slate-900 px-3 text-xs font-bold text-white dark:bg-slate-700"
+                    >
+                      Done
+                    </button>
+                  )
+                )}
+              </div>
             </div>
-          </div>
+          ) : (
+            <div className="flex h-[90vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900">
+              <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3 dark:border-slate-800">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    Encoded SOA Details &amp; Attachment — {inspectRow.accountNo}
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    {inspectRow.month} {inspectRow.year} · {inspectRow.payee} ({inspectRow.developer})
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {inspectRow.link && (
+                    <a
+                      href={inspectRow.link}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" /> Open Scan
+                    </a>
+                  )}
+                  {!isReadOnly && isRowQueuedToPay(inspectRow) && (
+                    <button
+                      type="button"
+                      onClick={() => openMarkPaidModal([inspectRow])}
+                      className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" /> Mark Paid Online
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setInspectRow(null)}
+                    className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-slate-200 overflow-hidden lg:grid-cols-12 lg:divide-x lg:divide-y-0 dark:divide-slate-800">
+                <div className="overflow-y-auto p-4 lg:col-span-5">
+                  <div className="space-y-3 text-xs">
+                    <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/40">
+                      <div className="text-[10.5px] font-bold uppercase tracking-wide text-slate-500">
+                        Bill Identity
+                      </div>
+                      <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-2">
+                        <div>
+                          <dt className="text-[10.5px] text-slate-500">SOA ID</dt>
+                          <dd className="font-mono font-semibold">{inspectRow.soaId || '—'}</dd>
+                        </div>
+                        <div>
+                          <dt className="text-[10.5px] text-slate-500">Account No</dt>
+                          <dd className="font-mono font-semibold">{inspectRow.accountNo || '—'}</dd>
+                        </div>
+                        <div>
+                          <dt className="text-[10.5px] text-slate-500">Payee / Biller</dt>
+                          <dd className="font-semibold">{inspectRow.payee || '—'}</dd>
+                        </div>
+                        <div>
+                          <dt className="text-[10.5px] text-slate-500">Developer / Site</dt>
+                          <dd className="font-semibold">
+                            {[inspectRow.developer, inspectSoa?.site].filter(Boolean).join(' · ') || '—'}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="text-[10.5px] text-slate-500">Billing Period</dt>
+                          <dd className="font-semibold">
+                            {inspectRow.month} {inspectRow.year}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="text-[10.5px] text-slate-500">Type</dt>
+                          <dd className="font-semibold">{inspectSoa?.type || inspectRow.type || 'Bills'}</dd>
+                        </div>
+                        {inspectRow.cells?.CoveredPeriods && (
+                          <div className="col-span-2">
+                            <dt className="text-[10.5px] text-slate-500">Covered Periods (Multi-Month)</dt>
+                            <dd className="font-semibold text-indigo-700 dark:text-indigo-300">
+                              {inspectRow.cells.CoveredPeriods}
+                            </dd>
+                          </div>
+                        )}
+                      </dl>
+                    </div>
+
+                    <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/40">
+                      <div className="text-[10.5px] font-bold uppercase tracking-wide text-slate-500">
+                        Dates, Cutoff &amp; Consumption
+                      </div>
+                      <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-2">
+                        <div>
+                          <dt className="text-[10.5px] text-slate-500">Cycle From</dt>
+                          <dd className="font-mono">
+                            {inspectSoa?.dateFrom ? formatDisplayDate(inspectSoa.dateFrom) : '—'}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="text-[10.5px] text-slate-500">Cycle To</dt>
+                          <dd className="font-mono">
+                            {inspectSoa?.dateTo ? formatDisplayDate(inspectSoa.dateTo) : '—'}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="text-[10.5px] text-slate-500">Effective Pay-By Date</dt>
+                          <dd className="font-mono font-bold text-rose-700 dark:text-rose-300">
+                            {inspectCutoff?.effectiveDue ? formatDisplayDate(inspectCutoff.effectiveDue) : '—'}
+                            {inspectCutoff && inspectCutoff.cutoffDays > 0 && (
+                              <span className="ml-1 rounded bg-orange-100 px-1 py-0.2 text-[9.5px] text-orange-900">
+                                -2d cutoff
+                              </span>
+                            )}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="text-[10.5px] text-slate-500">Printed Bill Due Date</dt>
+                          <dd className="font-mono">
+                            {inspectCutoff?.originalDue ? formatDisplayDate(inspectCutoff.originalDue) : '—'}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="text-[10.5px] text-slate-500">Grace Period</dt>
+                          <dd className="font-mono font-semibold text-emerald-700 dark:text-emerald-300">
+                            {inspectSoa?.gracePeriod ? formatDisplayDate(inspectSoa.gracePeriod) : 'None'}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="text-[10.5px] text-slate-500">Consumption</dt>
+                          <dd className="font-mono">{inspectSoa?.consumption || '—'}</dd>
+                        </div>
+                      </dl>
+                    </div>
+
+                    <div className="rounded-lg border border-indigo-200 bg-indigo-50/40 p-3 dark:border-indigo-800/60 dark:bg-indigo-950/30">
+                      <div className="text-[10.5px] font-bold uppercase tracking-wide text-indigo-800 dark:text-indigo-300">
+                        Encoded Amounts
+                      </div>
+                      <dl className="mt-2 space-y-1.5">
+                        <div className="flex justify-between">
+                          <dt className="text-slate-600 dark:text-slate-400">Arrear / Previous Balance</dt>
+                          <dd className="font-mono font-semibold">
+                            {inspectSoa?.arrear ? formatPesoDisplay(inspectSoa.arrear) : '₱0.00'}
+                          </dd>
+                        </div>
+                        <div className="flex justify-between">
+                          <dt className="text-slate-600 dark:text-slate-400">Current Due</dt>
+                          <dd className="font-mono font-semibold">
+                            {inspectSoa?.currentDue ? formatPesoDisplay(inspectSoa.currentDue) : '—'}
+                          </dd>
+                        </div>
+                        <div className="flex justify-between">
+                          <dt className="text-slate-600 dark:text-slate-400">Amount Before Due</dt>
+                          <dd className="font-mono font-semibold">
+                            {inspectRow.amountBeforeDue || inspectSoa?.amountBeforeDue
+                              ? formatPesoDisplay(inspectRow.amountBeforeDue || inspectSoa?.amountBeforeDue)
+                              : '—'}
+                          </dd>
+                        </div>
+                        <div className="flex justify-between border-t border-indigo-200 pt-1.5 text-sm font-bold dark:border-indigo-800">
+                          <dt>Total Due (Encoded)</dt>
+                          <dd className="font-mono text-indigo-900 dark:text-indigo-200">
+                            {formatPesoDisplay(inspectRow.totalDue)}
+                          </dd>
+                        </div>
+                      </dl>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="min-h-0 overflow-auto bg-slate-100/60 p-3 lg:col-span-7 dark:bg-slate-950">
+                  {inspectRow.link ? (
+                    <ScannedBillViewer
+                      link={inspectRow.link}
+                      title={`${inspectRow.accountNo} · ${inspectRow.month} ${inspectRow.year}`}
+                      subtitle={`${inspectRow.payee} — ${formatPesoDisplay(inspectRow.totalDue)}`}
+                    />
+                  ) : (
+                    <div className="flex h-full items-center justify-center text-xs text-slate-500">
+                      No attachment link recorded for this SOA.
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
       {/* ==================== MARK PAID ONLINE MODAL ==================== */}
       {markPaidRows && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+        <div
+          className={`fixed inset-0 z-50 flex justify-center bg-slate-950/60 backdrop-blur-[2px] ${
+            showMobileView
+              ? isMobilePreviewFrame
+                ? 'items-center p-3'
+                : 'items-end p-0'
+              : 'items-center p-4'
+          }`}
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !submitting) setMarkPaidRows(null);
+          }}
+        >
           <form
             onSubmit={handleConfirmMarkPaid}
-            className="max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+            className={
+              showMobileView
+                ? `flex w-full flex-col overflow-hidden border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900 ${
+                    isMobilePreviewFrame
+                      ? 'max-h-[82vh] max-w-[420px] rounded-2xl'
+                      : 'max-h-[90dvh] rounded-t-2xl border-x-0 border-b-0'
+                  }`
+                : 'max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-700 dark:bg-slate-900'
+            }
           >
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                Mark Paid Online ({markPaidRows.length} bill{markPaidRows.length === 1 ? '' : 's'})
-              </h3>
-              <button type="button" onClick={() => setMarkPaidRows(null)}>
+            {showMobileView && (
+              <div className="flex justify-center pt-2 pb-1">
+                <div className="h-1 w-10 rounded-full bg-slate-300 dark:bg-slate-600" aria-hidden="true" />
+              </div>
+            )}
+
+            <div
+              className={
+                showMobileView
+                  ? 'flex items-center justify-between border-b border-slate-200 px-4 pt-1 pb-2.5 dark:border-slate-800'
+                  : 'flex items-center justify-between'
+              }
+            >
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Mark Paid Online ({markPaidRows.length} bill{markPaidRows.length === 1 ? '' : 's'})
+                </h3>
+                {showMobileView && (
+                  <p className="text-[11px] text-slate-500">Verify actual amount &amp; payment details</p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setMarkPaidRows(null)}
+                aria-label="Close Mark Paid Online"
+                className={
+                  showMobileView
+                    ? 'flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    : ''
+                }
+              >
                 <X className="h-4 w-4 text-slate-400" />
               </button>
             </div>
 
-            {/* Multi-Month Arrears Consolidation Toggle (same Account No) */}
-            {canConsolidateMarkPaid && latestMarkPaidRow && (
-              <label className="mt-3 flex cursor-pointer items-start gap-2.5 rounded-lg border border-violet-200 bg-violet-50/70 p-3 text-xs text-violet-950 dark:border-violet-800 dark:bg-violet-950/40 dark:text-violet-200">
-                <input
-                  type="checkbox"
-                  checked={consolidateMultiMonth}
-                  onChange={(e) => setConsolidateMultiMonth(e.target.checked)}
-                  className="mt-0.5"
-                />
-                <div>
-                  <div className="font-bold">
-                    Consolidate {markPaidRows.length} months into Most Current SOA (
-                    {latestMarkPaidRow.month} {latestMarkPaidRow.year})
-                  </div>
-                  <div className="mt-0.5 text-[11px] opacity-85">
-                    Records the single payment on {latestMarkPaidRow.month} {latestMarkPaidRow.year} with{' '}
-                    <code>CoveredPeriods</code> and marks older month(s) as consolidated.
-                  </div>
-                </div>
-              </label>
-            )}
-
-            {/* Actual Amount Paid Section */}
-            <div className="mt-3 space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-700 dark:bg-slate-800/60">
-              <div className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
-                Actual Principal Paid (Excluding Add-On Fees Below)
-              </div>
-              {canConsolidateMarkPaid && consolidateMultiMonth && latestMarkPaidRow ? (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-900">
-                  <div>
-                    <div className="font-mono font-bold">
-                      {latestMarkPaidRow.accountNo} · {latestMarkPaidRow.month} {latestMarkPaidRow.year}
-                    </div>
-                    <div className="text-[10.5px] text-slate-500">
-                      Covers: {markPaidRows.map((r) => `${r.month} ${r.year}`).join(', ')} · Latest SOA Due:{' '}
-                      {formatPesoDisplay(latestMarkPaidRow.totalDue)}
-                    </div>
-                  </div>
+            <div className={showMobileView ? 'min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3' : ''}>
+              {/* Multi-Month Arrears Consolidation Toggle (same Account No) */}
+              {canConsolidateMarkPaid && latestMarkPaidRow && (
+                <label className="mt-3 flex cursor-pointer items-start gap-2.5 rounded-xl border border-violet-200 bg-violet-50/70 p-3 text-xs text-violet-950 dark:border-violet-800 dark:bg-violet-950/40 dark:text-violet-200">
                   <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={consolidatedActualAmount}
-                    onChange={(e) => setConsolidatedActualAmount(e.target.value)}
-                    required
-                    className="w-32 rounded-md border border-slate-300 bg-white px-2 py-1 text-right font-mono text-xs font-bold dark:border-slate-700 dark:bg-slate-800"
+                    type="checkbox"
+                    checked={consolidateMultiMonth}
+                    onChange={(e) => setConsolidateMultiMonth(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 shrink-0"
                   />
+                  <div>
+                    <div className="font-bold">
+                      Consolidate {markPaidRows.length} months into Most Current SOA (
+                      {latestMarkPaidRow.month} {latestMarkPaidRow.year})
+                    </div>
+                    <div className="mt-0.5 text-[11px] opacity-85">
+                      Records the single payment on {latestMarkPaidRow.month} {latestMarkPaidRow.year} with{' '}
+                      <code>CoveredPeriods</code> and marks older month(s) as consolidated.
+                    </div>
+                  </div>
+                </label>
+              )}
+
+              {/* Actual Amount Paid Section */}
+              <div className="mt-3 space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-700 dark:bg-slate-800/60">
+                <div className="text-[10.5px] font-bold uppercase tracking-wide text-slate-500">
+                  Actual Principal Paid (Excl. Add-On Fees)
                 </div>
-              ) : (
-                markPaidRows.map((r) => {
-                  const encoded = parseMoneyNumber(r.totalDue) ?? 0;
-                  const curVal = actualAmountsByRow[r.rowIndex] ?? '';
-                  const curNum = parseMoneyNumber(curVal) ?? 0;
-                  const diff = curNum - encoded;
-                  return (
-                    <div
-                      key={r.rowIndex}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-900"
-                    >
-                      <div>
-                        <div className="font-mono font-semibold">{r.accountNo}</div>
-                        <div className="text-[10.5px] text-slate-500">
-                          {r.month} {r.year} · Encoded: {formatPesoDisplay(encoded)}
+                {canConsolidateMarkPaid && consolidateMultiMonth && latestMarkPaidRow ? (
+                  <div
+                    className={
+                      showMobileView
+                        ? 'space-y-2 rounded-lg border border-slate-200 bg-white p-2.5 text-xs dark:border-slate-700 dark:bg-slate-900'
+                        : 'flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-900'
+                    }
+                  >
+                    <div>
+                      <div className="font-mono font-bold">
+                        {latestMarkPaidRow.accountNo} · {latestMarkPaidRow.month} {latestMarkPaidRow.year}
+                      </div>
+                      <div className="text-[10.5px] text-slate-500">
+                        Covers: {markPaidRows.map((r) => `${r.month} ${r.year}`).join(', ')} · Latest Due:{' '}
+                        {formatPesoDisplay(latestMarkPaidRow.totalDue)}
+                      </div>
+                    </div>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={consolidatedActualAmount}
+                      onChange={(e) => setConsolidatedActualAmount(e.target.value)}
+                      required
+                      className={
+                        showMobileView
+                          ? 'h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-right font-mono text-sm font-bold dark:border-slate-700 dark:bg-slate-800'
+                          : 'w-32 rounded-md border border-slate-300 bg-white px-2 py-1 text-right font-mono text-xs font-bold dark:border-slate-700 dark:bg-slate-800'
+                      }
+                    />
+                  </div>
+                ) : (
+                  markPaidRows.map((r) => {
+                    const encoded = parseMoneyNumber(r.totalDue) ?? 0;
+                    const curVal = actualAmountsByRow[r.rowIndex] ?? '';
+                    const curNum = parseMoneyNumber(curVal) ?? 0;
+                    const diff = curNum - encoded;
+                    return (
+                      <div
+                        key={r.rowIndex}
+                        className={
+                          showMobileView
+                            ? 'space-y-1.5 rounded-lg border border-slate-200 bg-white p-2.5 text-xs dark:border-slate-700 dark:bg-slate-900'
+                            : 'flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-900'
+                        }
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="truncate font-mono font-semibold">{r.accountNo}</div>
+                            <div className="text-[10.5px] text-slate-500">
+                              {r.month} {r.year} · Encoded: {formatPesoDisplay(encoded)}
+                            </div>
+                          </div>
+                          {showMobileView && Math.abs(diff) > 0.009 && (
+                            <span className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-900">
+                              {diff > 0 ? '+' : ''}
+                              {diff.toFixed(2)}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {!showMobileView && Math.abs(diff) > 0.009 && (
+                            <span className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-900">
+                              {diff > 0 ? '+' : ''}
+                              {diff.toFixed(2)}
+                            </span>
+                          )}
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            value={curVal}
+                            onChange={(e) =>
+                              setActualAmountsByRow((prev) => ({
+                                ...prev,
+                                [r.rowIndex]: e.target.value,
+                              }))
+                            }
+                            required
+                            className={
+                              showMobileView
+                                ? 'h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-right font-mono text-sm font-bold dark:border-slate-700 dark:bg-slate-800'
+                                : 'w-28 rounded-md border border-slate-300 bg-white px-2 py-1 text-right font-mono text-xs font-semibold dark:border-slate-700 dark:bg-slate-800'
+                            }
+                          />
                         </div>
                       </div>
-                      <div className="flex items-center gap-2">
-                        {Math.abs(diff) > 0.009 && (
-                          <span className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-900">
-                            {diff > 0 ? '+' : ''}
-                            {diff.toFixed(2)}
-                          </span>
-                        )}
-                        <input
-                          type="number"
-                          step="0.01"
-                          min="0"
-                          value={curVal}
-                          onChange={(e) =>
-                            setActualAmountsByRow((prev) => ({
-                              ...prev,
-                              [r.rowIndex]: e.target.value,
-                            }))
-                          }
-                          required
-                          className="w-28 rounded-md border border-slate-300 bg-white px-2 py-1 text-right font-mono text-xs font-semibold dark:border-slate-700 dark:bg-slate-800"
-                        />
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-
-            {/* Unexplained Discrepancy Reason (shown when Actual != Encoded) */}
-            {hasUnexplainedDiscrepancy && (
-              <div className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs dark:border-amber-700 dark:bg-amber-950/40">
-                <label className="block font-bold text-amber-950 dark:text-amber-200">
-                  Discrepancy Reason (Actual Paid ≠ Encoded SOA — Required)
-                </label>
-                <input
-                  type="text"
-                  value={discrepancyReason}
-                  onChange={(e) => setDiscrepancyReason(e.target.value)}
-                  placeholder="e.g., Biller adjusted bill / credit applied / rounding difference"
-                  required
-                  className="mt-1.5 w-full rounded-md border border-amber-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-amber-700 dark:bg-slate-900 dark:text-white"
-                />
-              </div>
-            )}
-
-            {/* Add-On Fees (Auto-Creates Separate SOA Entry) */}
-            <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-700 dark:bg-slate-800/40">
-              <div className="text-[11px] font-bold uppercase tracking-wide text-slate-600 dark:text-slate-300">
-                Add-On Fees (Auto-Creates Separate SOA Entry for RFP)
-              </div>
-              <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {DESK_ADDON_FEE_TYPES.map((ft) => {
-                  const st = addOnFeeChecks[ft] || { enabled: false, amount: '' };
-                  return (
-                    <div
-                      key={ft}
-                      className="flex items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900"
-                    >
-                      <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium">
-                        <input
-                          type="checkbox"
-                          checked={st.enabled}
-                          onChange={(e) =>
-                            setAddOnFeeChecks((prev) => ({
-                              ...prev,
-                              [ft]: { ...st, enabled: e.target.checked },
-                            }))
-                          }
-                        />
-                        <span>{ft}</span>
-                      </label>
-                      {st.enabled && (
-                        <input
-                          type="number"
-                          step="0.01"
-                          min="0"
-                          value={st.amount}
-                          onChange={(e) =>
-                            setAddOnFeeChecks((prev) => ({
-                              ...prev,
-                              [ft]: { ...st, amount: e.target.value },
-                            }))
-                          }
-                          placeholder="0.00"
-                          required
-                          className="w-20 rounded border border-slate-300 px-1.5 py-0.5 text-right font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
-                        />
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="mt-3 space-y-3">
-              <div className="grid grid-cols-2 gap-2.5">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
-                    Date Paid
-                  </label>
-                  <NumericDateInput
-                    value={payDate}
-                    onChange={setPayDate}
-                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
-                    Source Fund
-                  </label>
-                  <select
-                    value={sourceFundPreset}
-                    onChange={(e) => setSourceFundPreset(e.target.value)}
-                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
-                  >
-                    {SOURCE_FUND_PRESETS.map((sf) => (
-                      <option key={sf} value={sf}>
-                        {sf}
-                      </option>
-                    ))}
-                    <option value="__CUSTOM__">Other / Custom Fund…</option>
-                  </select>
-                </div>
+                    );
+                  })
+                )}
               </div>
 
-              {sourceFundPreset === '__CUSTOM__' && (
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
-                    Custom Source Fund Name
+              {/* Unexplained Discrepancy Reason (shown when Actual != Encoded) */}
+              {hasUnexplainedDiscrepancy && (
+                <div className="mt-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs dark:border-amber-700 dark:bg-amber-950/40">
+                  <label className="block font-bold text-amber-950 dark:text-amber-200">
+                    Discrepancy Reason (Actual Paid ≠ Encoded SOA — Required)
                   </label>
                   <input
                     type="text"
-                    value={sourceFundCustom}
-                    onChange={(e) => setSourceFundCustom(e.target.value)}
-                    placeholder="Enter Source Fund…"
+                    value={discrepancyReason}
+                    onChange={(e) => setDiscrepancyReason(e.target.value)}
+                    placeholder="e.g., Biller adjusted bill / credit applied / rounding"
                     required
-                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                    className={
+                      showMobileView
+                        ? 'mt-1.5 h-10 w-full rounded-lg border border-amber-300 bg-white px-3 text-xs text-slate-900 dark:border-amber-700 dark:bg-slate-900 dark:text-white'
+                        : 'mt-1.5 w-full rounded-md border border-amber-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-amber-700 dark:bg-slate-900 dark:text-white'
+                    }
                   />
                 </div>
               )}
 
-              <div className="grid grid-cols-2 gap-2.5">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
-                    Payment Channel
-                  </label>
-                  <input
-                    type="text"
-                    value={channelText}
-                    onChange={(e) => setChannelText(e.target.value)}
-                    placeholder="e.g., GCash, Maya, BDO"
-                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
-                  />
+              {/* Add-On Fees (Auto-Creates Separate SOA Entry) */}
+              <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-700 dark:bg-slate-800/40">
+                <div className="text-[10.5px] font-bold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+                  Add-On Fees (Auto-Creates Separate SOA for RFP)
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
-                    Payment Ref / OR (Optional)
-                  </label>
-                  <input
-                    type="text"
-                    value={paymentRef}
-                    onChange={(e) => setPaymentRef(e.target.value)}
-                    placeholder="e.g., Ref #123456"
-                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
-                  />
+                <div
+                  className={
+                    showMobileView
+                      ? 'mt-2 grid grid-cols-1 gap-2'
+                      : 'mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2'
+                  }
+                >
+                  {DESK_ADDON_FEE_TYPES.map((ft) => {
+                    const st = addOnFeeChecks[ft] || { enabled: false, amount: '' };
+                    return (
+                      <div
+                        key={ft}
+                        className={
+                          showMobileView
+                            ? 'flex min-h-[40px] items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900'
+                            : 'flex items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900'
+                        }
+                      >
+                        <label className="inline-flex cursor-pointer items-center gap-2 font-medium">
+                          <input
+                            type="checkbox"
+                            checked={st.enabled}
+                            onChange={(e) =>
+                              setAddOnFeeChecks((prev) => ({
+                                ...prev,
+                                [ft]: { ...st, enabled: e.target.checked },
+                              }))
+                            }
+                            className="h-4 w-4"
+                          />
+                          <span>{ft}</span>
+                        </label>
+                        {st.enabled && (
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            value={st.amount}
+                            onChange={(e) =>
+                              setAddOnFeeChecks((prev) => ({
+                                ...prev,
+                                [ft]: { ...st, amount: e.target.value },
+                              }))
+                            }
+                            placeholder="0.00"
+                            required
+                            className={
+                              showMobileView
+                                ? 'h-8 w-24 rounded-md border border-slate-300 px-2 text-right font-mono text-xs dark:border-slate-700 dark:bg-slate-800'
+                                : 'w-20 rounded border border-slate-300 px-1.5 py-0.5 text-right font-mono text-xs dark:border-slate-700 dark:bg-slate-800'
+                            }
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="mt-3 space-y-3">
+                <div className={showMobileView ? 'grid grid-cols-1 gap-3' : 'grid grid-cols-2 gap-2.5'}>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      Date Paid
+                    </label>
+                    <NumericDateInput
+                      value={payDate}
+                      onChange={setPayDate}
+                      className={
+                        showMobileView
+                          ? 'mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-xs dark:border-slate-700 dark:bg-slate-800'
+                          : 'mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800'
+                      }
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      Source Fund
+                    </label>
+                    <select
+                      value={sourceFundPreset}
+                      onChange={(e) => setSourceFundPreset(e.target.value)}
+                      className={
+                        showMobileView
+                          ? 'mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-xs dark:border-slate-700 dark:bg-slate-800'
+                          : 'mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800'
+                      }
+                    >
+                      {SOURCE_FUND_PRESETS.map((sf) => (
+                        <option key={sf} value={sf}>
+                          {sf}
+                        </option>
+                      ))}
+                      <option value="__CUSTOM__">Other / Custom Fund…</option>
+                    </select>
+                  </div>
+                </div>
+
+                {sourceFundPreset === '__CUSTOM__' && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      Custom Source Fund Name
+                    </label>
+                    <input
+                      type="text"
+                      value={sourceFundCustom}
+                      onChange={(e) => setSourceFundCustom(e.target.value)}
+                      placeholder="Enter Source Fund…"
+                      required
+                      className={
+                        showMobileView
+                          ? 'mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-xs dark:border-slate-700 dark:bg-slate-800'
+                          : 'mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800'
+                      }
+                    />
+                  </div>
+                )}
+
+                <div className={showMobileView ? 'grid grid-cols-1 gap-3' : 'grid grid-cols-2 gap-2.5'}>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      Payment Channel
+                    </label>
+                    <input
+                      type="text"
+                      value={channelText}
+                      onChange={(e) => setChannelText(e.target.value)}
+                      placeholder="e.g., GCash, Maya, BDO"
+                      className={
+                        showMobileView
+                          ? 'mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-xs dark:border-slate-700 dark:bg-slate-800'
+                          : 'mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800'
+                      }
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      Payment Ref / OR (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={paymentRef}
+                      onChange={(e) => setPaymentRef(e.target.value)}
+                      placeholder="e.g., Ref #123456"
+                      className={
+                        showMobileView
+                          ? 'mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-xs dark:border-slate-700 dark:bg-slate-800'
+                          : 'mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800'
+                      }
+                    />
+                  </div>
                 </div>
               </div>
             </div>
 
-            <div className="mt-5 flex justify-end gap-2">
+            <div
+              className={
+                showMobileView
+                  ? 'grid grid-cols-2 gap-2 border-t border-slate-200 bg-slate-50/90 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] dark:border-slate-800 dark:bg-slate-900'
+                  : 'mt-5 flex justify-end gap-2'
+              }
+            >
               <button
                 type="button"
                 onClick={() => setMarkPaidRows(null)}
-                className="rounded-md border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300"
+                className={
+                  showMobileView
+                    ? 'h-11 rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                    : 'rounded-md border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300'
+                }
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={submitting || !payDate}
-                className="rounded-md bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                className={
+                  showMobileView
+                    ? 'h-11 rounded-xl bg-emerald-600 px-3 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50'
+                    : 'rounded-md bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50'
+                }
               >
-                {submitting ? 'Saving…' : 'Confirm Paid Online'}
+                {submitting ? 'Saving…' : showMobileView ? 'Confirm Paid' : 'Confirm Paid Online'}
               </button>
             </div>
           </form>
@@ -2904,26 +3632,85 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
 
       {/* ==================== LOG GL_TRACKER MILESTONE MODAL ==================== */}
       {glModalGroup && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+        <div
+          className={`fixed inset-0 z-50 flex justify-center bg-slate-950/60 backdrop-blur-[2px] ${
+            showMobileView
+              ? isMobilePreviewFrame
+                ? 'items-center p-3'
+                : 'items-end p-0'
+              : 'items-center p-4'
+          }`}
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !submitting) setGlModalGroup(null);
+          }}
+        >
           <form
             onSubmit={handleConfirmLogGl}
-            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+            className={
+              showMobileView
+                ? `flex w-full flex-col overflow-hidden border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900 ${
+                    isMobilePreviewFrame
+                      ? 'max-h-[82vh] max-w-[420px] rounded-2xl'
+                      : 'max-h-[88dvh] rounded-t-2xl border-x-0 border-b-0'
+                  }`
+                : 'w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-700 dark:bg-slate-900'
+            }
           >
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold">Log GL_Tracker Update — {glModalGroup.groupKey}</h3>
-              <button type="button" onClick={() => setGlModalGroup(null)}>
+            {showMobileView && (
+              <div className="flex justify-center pt-2 pb-1">
+                <div className="h-1 w-10 rounded-full bg-slate-300 dark:bg-slate-600" aria-hidden="true" />
+              </div>
+            )}
+
+            <div
+              className={
+                showMobileView
+                  ? 'flex items-center justify-between border-b border-slate-200 px-4 pt-1 pb-2.5 dark:border-slate-800'
+                  : 'flex items-center justify-between'
+              }
+            >
+              <div className="min-w-0">
+                <h3 className="truncate text-sm font-bold text-slate-900 dark:text-white">
+                  {showMobileView ? 'Log GL Update' : `Log GL_Tracker Update — ${glModalGroup.groupKey}`}
+                </h3>
+                {showMobileView && (
+                  <p className="truncate font-mono text-[11px] text-slate-500">
+                    {glModalGroup.groupKey} · {formatPesoDisplay(glModalGroup.totalAmount)}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setGlModalGroup(null)}
+                aria-label="Close GL Update"
+                className={
+                  showMobileView
+                    ? 'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    : ''
+                }
+              >
                 <X className="h-4 w-4 text-slate-400" />
               </button>
             </div>
 
-            <div className="mt-3 space-y-3">
-              <div className="grid grid-cols-2 gap-2.5">
+            <div
+              className={
+                showMobileView
+                  ? 'min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3.5'
+                  : 'mt-3 space-y-3'
+              }
+            >
+              <div className={showMobileView ? 'grid grid-cols-1 gap-3' : 'grid grid-cols-2 gap-2.5'}>
                 <div>
                   <label className="block text-xs font-semibold">Date Checked</label>
                   <NumericDateInput
                     value={glDateChecked}
                     onChange={setGlDateChecked}
-                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                    className={
+                      showMobileView
+                        ? 'mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-xs dark:border-slate-700 dark:bg-slate-800'
+                        : 'mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800'
+                    }
                   />
                 </div>
                 <div>
@@ -2931,7 +3718,11 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                   <NumericDateInput
                     value={glMilestoneDate}
                     onChange={setGlMilestoneDate}
-                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                    className={
+                      showMobileView
+                        ? 'mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-xs dark:border-slate-700 dark:bg-slate-800'
+                        : 'mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800'
+                    }
                   />
                 </div>
               </div>
@@ -2940,7 +3731,11 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                 <select
                   value={glStatusPreset}
                   onChange={(e) => setGlStatusPreset(e.target.value)}
-                  className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                  className={
+                    showMobileView
+                      ? 'mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-xs dark:border-slate-700 dark:bg-slate-800'
+                      : 'mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800'
+                  }
                 >
                   {GL_STATUS_PRESETS.map((st) => (
                     <option key={st} value={st}>
@@ -2959,26 +3754,44 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                     onChange={(e) => setGlStatusCustom(e.target.value)}
                     placeholder="Enter exact GL status…"
                     required
-                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                    className={
+                      showMobileView
+                        ? 'mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-xs dark:border-slate-700 dark:bg-slate-800'
+                        : 'mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800'
+                    }
                   />
                 </div>
               )}
             </div>
 
-            <div className="mt-5 flex justify-end gap-2">
+            <div
+              className={
+                showMobileView
+                  ? 'grid grid-cols-2 gap-2 border-t border-slate-200 bg-slate-50/90 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] dark:border-slate-800 dark:bg-slate-900'
+                  : 'mt-5 flex justify-end gap-2'
+              }
+            >
               <button
                 type="button"
                 onClick={() => setGlModalGroup(null)}
-                className="rounded-md border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300"
+                className={
+                  showMobileView
+                    ? 'h-11 rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                    : 'rounded-md border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300'
+                }
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={submitting}
-                className="rounded-md bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                className={
+                  showMobileView
+                    ? 'h-11 rounded-xl bg-indigo-600 px-3 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50'
+                    : 'rounded-md bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50'
+                }
               >
-                {submitting ? 'Saving…' : 'Append GL Milestone'}
+                {submitting ? 'Saving…' : showMobileView ? 'Save GL' : 'Append GL Milestone'}
               </button>
             </div>
           </form>
@@ -2987,72 +3800,144 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
 
       {/* ==================== TAG REPLENISHED MODAL (SINGLE OR BATCH) ==================== */}
       {repModalGroups && repModalGroups.length > 0 && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+        <div
+          className={`fixed inset-0 z-50 flex justify-center bg-slate-950/60 backdrop-blur-[2px] ${
+            showMobileView
+              ? isMobilePreviewFrame
+                ? 'items-center p-3'
+                : 'items-end p-0'
+              : 'items-center p-4'
+          }`}
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !submitting) setRepModalGroups(null);
+          }}
+        >
           <form
             onSubmit={handleConfirmTagReplenished}
-            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+            className={
+              showMobileView
+                ? `flex w-full flex-col overflow-hidden border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900 ${
+                    isMobilePreviewFrame
+                      ? 'max-h-[82vh] max-w-[420px] rounded-2xl'
+                      : 'max-h-[88dvh] rounded-t-2xl border-x-0 border-b-0'
+                  }`
+                : 'w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-700 dark:bg-slate-900'
+            }
           >
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold">
-                Tag Replenished ({repModalGroups.length} RFP{repModalGroups.length === 1 ? '' : 's'})
-              </h3>
-              <button type="button" onClick={() => setRepModalGroups(null)}>
-                <X className="h-4 w-4 text-slate-400" />
-              </button>
-            </div>
-            <div className="mt-2 space-y-1 rounded-lg bg-teal-50 px-3 py-2 text-xs text-teal-900 dark:bg-teal-950/50 dark:text-teal-200">
-              <div>
-                Combined RFP Total:{' '}
-                <strong className="font-mono">
-                  {formatPesoDisplay(repModalGroups.reduce((s, g) => s + g.totalAmount, 0))}
-                </strong>
+            {showMobileView && (
+              <div className="flex justify-center pt-2 pb-1">
+                <div className="h-1 w-10 rounded-full bg-slate-300 dark:bg-slate-600" aria-hidden="true" />
               </div>
-              <div className="max-h-24 overflow-y-auto font-mono text-[10.5px] opacity-85">
-                {repModalGroups
-                  .map((g) => {
-                    const sf = rfpSourceFundMap[g.groupKey.toLowerCase()];
-                    return sf ? `${g.groupKey} [${sf}]` : g.groupKey;
-                  })
-                  .join(', ')}
-              </div>
-            </div>
+            )}
 
-            <div className="mt-3 space-y-3">
+            <div
+              className={
+                showMobileView
+                  ? 'flex items-center justify-between border-b border-slate-200 px-4 pt-1 pb-2.5 dark:border-slate-800'
+                  : 'flex items-center justify-between'
+              }
+            >
               <div>
-                <label className="block text-xs font-semibold">Date Funds Received</label>
-                <NumericDateInput
-                  value={repDateReceived}
-                  onChange={setRepDateReceived}
-                  className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
-                />
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Tag Replenished ({repModalGroups.length} RFP{repModalGroups.length === 1 ? '' : 's'})
+                </h3>
+                {showMobileView && (
+                  <p className="text-[11px] text-slate-500">Record date funds were received</p>
+                )}
               </div>
-              <div>
-                <label className="block text-xs font-semibold">Bank Credit Ref / Remarks (Optional)</label>
-                <input
-                  type="text"
-                  value={repRemarks}
-                  onChange={(e) => setRepRemarks(e.target.value)}
-                  placeholder="e.g., Credited to BDO payroll account"
-                  className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
-                />
-              </div>
-            </div>
-
-            <div className="mt-5 flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setRepModalGroups(null)}
-                className="rounded-md border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300"
+                aria-label="Close Tag Replenished"
+                className={
+                  showMobileView
+                    ? 'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    : ''
+                }
+              >
+                <X className="h-4 w-4 text-slate-400" />
+              </button>
+            </div>
+
+            <div className={showMobileView ? 'min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3.5' : ''}>
+              <div className="mt-2 space-y-1 rounded-xl bg-teal-50 px-3 py-2.5 text-xs text-teal-900 dark:bg-teal-950/50 dark:text-teal-200">
+                <div className="flex items-center justify-between gap-2">
+                  <span>Combined RFP Total</span>
+                  <strong className="font-mono text-sm">
+                    {formatPesoDisplay(repModalGroups.reduce((s, g) => s + g.totalAmount, 0))}
+                  </strong>
+                </div>
+                <div className="max-h-24 overflow-y-auto font-mono text-[10.5px] opacity-85">
+                  {repModalGroups
+                    .map((g) => {
+                      const sf = rfpSourceFundMap[g.groupKey.toLowerCase()];
+                      return sf ? `${g.groupKey} [${sf}]` : g.groupKey;
+                    })
+                    .join(', ')}
+                </div>
+              </div>
+
+              <div className="mt-3 space-y-3">
+                <div>
+                  <label className="block text-xs font-semibold">Date Funds Received</label>
+                  <NumericDateInput
+                    value={repDateReceived}
+                    onChange={setRepDateReceived}
+                    className={
+                      showMobileView
+                        ? 'mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-xs dark:border-slate-700 dark:bg-slate-800'
+                        : 'mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800'
+                    }
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold">Bank Credit Ref / Remarks (Optional)</label>
+                  <input
+                    type="text"
+                    value={repRemarks}
+                    onChange={(e) => setRepRemarks(e.target.value)}
+                    placeholder="e.g., Credited to BDO payroll account"
+                    className={
+                      showMobileView
+                        ? 'mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-xs dark:border-slate-700 dark:bg-slate-800'
+                        : 'mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800'
+                    }
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div
+              className={
+                showMobileView
+                  ? 'grid grid-cols-2 gap-2 border-t border-slate-200 bg-slate-50/90 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] dark:border-slate-800 dark:bg-slate-900'
+                  : 'mt-5 flex justify-end gap-2'
+              }
+            >
+              <button
+                type="button"
+                onClick={() => setRepModalGroups(null)}
+                className={
+                  showMobileView
+                    ? 'h-11 rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                    : 'rounded-md border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300'
+                }
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={submitting || !repDateReceived}
-                className="rounded-md bg-teal-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-teal-700 disabled:opacity-50"
+                className={
+                  showMobileView
+                    ? 'h-11 rounded-xl bg-teal-600 px-3 text-xs font-bold text-white hover:bg-teal-700 disabled:opacity-50'
+                    : 'rounded-md bg-teal-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-teal-700 disabled:opacity-50'
+                }
               >
                 {submitting
                   ? 'Saving…'
+                  : showMobileView
+                  ? `Replenish (${repModalGroups.length})`
                   : `Confirm ${repModalGroups.length} Replenished`}
               </button>
             </div>
@@ -3073,6 +3958,16 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
         initialDeveloper={devFilter}
         focusRfp={glHistoryFocusRfp}
         onClearFocusRfp={() => setGlHistoryFocusRfp(null)}
+        mobileView={showMobileView}
+        mobilePreviewFrame={isMobilePreviewFrame}
+      />
+
+      {/* ==================== CONFIRMATION MODAL (MARK PAID / TAG REPLENISHED) ==================== */}
+      <ConfirmModal
+        dialog={confirmDialog}
+        onClose={() => setConfirmDialog(null)}
+        compactMobile={showMobileView}
+        mobilePreviewFrame={isMobilePreviewFrame}
       />
     </div>
   );

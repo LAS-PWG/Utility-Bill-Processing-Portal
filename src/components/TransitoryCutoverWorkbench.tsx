@@ -108,7 +108,7 @@ export function TransitoryCutoverWorkbench({
   const [sandboxSubTab, setSandboxSubTab] = useState<SandboxSubTab>('soa');
   const [rfpMissingFilter, setRfpMissingFilter] = useState<RfpMissingSubFilter>('all');
   const [groupRfpMode, setGroupRfpMode] = useState(true);
-  const [prfOnlineStatus, setPrfOnlineStatus] = useState<'Paid' | 'Pending'>('Paid');
+  const [prfOnlineStatus, setPrfOnlineStatus] = useState<'Auto' | 'Paid' | 'Pending'>('Auto');
   const [closeoutFilter, setCloseoutFilter] = useState<'pending' | 'changed' | 'completed' | 'closed' | 'all'>('pending');
   const [closeoutSearch, setCloseoutSearch] = useState('');
   const [selectedCloseoutRows, setSelectedCloseoutRows] = useState<Set<number>>(() => new Set());
@@ -1284,11 +1284,12 @@ export function TransitoryCutoverWorkbench({
                   <span>Online Status:</span>
                   <select
                     value={prfOnlineStatus}
-                    onChange={(e) => setPrfOnlineStatus(e.target.value as 'Paid' | 'Pending')}
+                    onChange={(e) => setPrfOnlineStatus(e.target.value as 'Auto' | 'Paid' | 'Pending')}
                     className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800"
                   >
-                    <option value="Paid">Paid (For Liquidation RFP)</option>
+                    <option value="Auto">Auto (Paid Online if Payment Date exists, else Pending)</option>
                     <option value="Pending">Pending (Awaiting Payment)</option>
+                    <option value="Paid">Paid (For Liquidation RFP)</option>
                   </select>
                 </label>
               )}

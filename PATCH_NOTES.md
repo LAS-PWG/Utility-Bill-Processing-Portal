@@ -53,6 +53,50 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
 
 ---
 
+## v1.23.6 — 2026-12-18 *(Frontend Only — `Code.gs v2.13.3` Unchanged)*
+
+### Improved — Automatic `Online_Payment` Payment Date & Details Backfill on RFP Tagging (`src/types/billing.ts`, `src/services/billingService.ts`, `src/components/RfpDisbursementWorkbench.tsx`)
+- **Per-Row Payment Backfill (`createRfpBatch`):** When creating an Online Liquidation RFP from **`From Online Payment`** (including migrated PRF entries that jumped straight from *To Pay / Queued Online* to RFP), any blank **`Payment Date`**, **`Actual Amount Paid`**, **`Payment Ref / OR`**, **`Paid By`**, **`Transaction Fee`**, or **`Transfer Fee`** cell on the linked `Online_Payment` row is automatically backfilled from the receipt tagging input alongside `Status = "RFP Created"`. Missing native header columns on `Online_Payment` are synced automatically via `opsBatchUpdateRows` (zero `Code.gs` changes).
+
+### Improved — Mobile View Applied as Default in Online Payment Desk (`src/online-desk/OnlinePaymentDeskApp.tsx`, `src/online-desk/OnlineDeskMobileView.tsx`)
+- **Mobile View Active by Default:** Online Payment Desk now launches directly in **Mobile View** by default (persisted in `localStorage` under `ubpp_online_desk_layout_v1`, with the `Desktop | Mobile` switcher still available on wider screens).
+- **Compact Mobile App Header & Safe-Area Navigation:** Replaced the multi-line desktop header on narrow phone screens with a clean single-row mobile app bar (`Online Desk`, compact PIC/role subtitle, Install, Refresh, Theme) and added `env(safe-area-inset-bottom)` spacing on the fixed bottom navigation and floating action bars for installed PWA home-screen use.
+
+---
+
+## v1.23.5 — 2026-12-18 *(Frontend Only — `Code.gs v2.13.3` Unchanged)*
+
+### Fixed — Unpaid Migrated PRFs Wrongly Tagged as Paid / For RFP (`src/services/billingService.ts`, `src/components/TransitoryCutoverWorkbench.tsx`, `src/components/RfpDisbursementWorkbench.tsx`, `src/components/OperationsOverview.tsx`, `src/components/RfpEditModal.tsx`, `src/components/RfpTransferModal.tsx`, `src/online-desk/OnlinePaymentDeskApp.tsx`)
+- **Centralized Payment Evidence Guard (`isOnlinePaymentRecordPaid`):** Added a shared payment-evidence helper so migrated `MIG-*` rows in `Online_Payment` are treated as **Paid Online / For RFP** *only* when actual payment evidence exists (`Payment Date`, `Paid By`, `Payment Ref / OR`, or `Actual Amount Paid`) or when status is already `RFP Created` / `Liquidated`. Legacy migrated PRFs stamped `Status = "Paid"` with blank payment fields now stay in **Queued Online** (Main App) and **1. To Pay Online** (Online Payment Desk) until actually paid.
+- **2026 Cutover Safe Default (`prfOnlineStatus = 'Auto'`):** Updated `TransitoryCutoverWorkbench` and `buildTransitoryCutoverPayloads` so newly promoted `PRF without RFP` rows default to **`Auto`** — writing `Paid Online` only if a `Payment Date` exists, and `Pending` otherwise.
+
+### Improved — Mobile-First Bottom Sheets for All Online Payment Desk Popups (`src/online-desk/OnlinePaymentDeskApp.tsx`, `src/online-desk/HistoricalGlEntriesModal.tsx`, `src/components/ConfirmModal.tsx`)
+- **All 6 Online Desk Popups Redesigned for Mobile:** Converted **View SOA**, **Mark Paid Online**, **Log GL Update**, **Tag Replenished**, **Historical GL Entries**, and **Confirmation (`ConfirmModal`)** into touch-first mobile bottom sheets (with drag handles, safe-area pinned 44px `grid-cols-2` action bars, dark-mode support, and single-column 40px inputs — also sized neatly inside the desktop Mobile Preview frame).
+- **View SOA Mobile Tabs:** Replaced the cramped split pane on mobile with a clean **`SOA Details` | `Bill Scan`** 2-tab switcher and a prominent Total Due card.
+- **Historical GL Entries Mobile Cards:** Replaced the 7-column desktop table with stacked zero-scroll filters and card-based GL timeline entries on mobile.
+
+---
+
+## v1.23.4 — 2026-12-18 *(Frontend Only — `Code.gs v2.13.3` Unchanged)*
+
+### Improved — Mobile Online Payment Desk Ergonomics, Always-Collapsed Defaults, Confirmations & Standalone Mobile PWA Install (`src/online-desk/OnlineDeskMobileView.tsx`, `src/online-desk/OnlinePaymentDeskApp.tsx`, `online-desk.html`, `public/online-desk.webmanifest`, `src/online-desk/main.tsx`, `vite.config.ts`)
+- **Standalone Mobile PWA Installability:** Added dedicated `/public/online-desk.webmanifest` (`short_name: "Online Desk"`, `display: "standalone"`), mobile/iOS PWA meta tags in `online-desk.html`, `OfflineIndicator` + `PWAUpdatePrompt` service-worker registration in `src/online-desk/main.tsx`, header `Install App` (`PWAInstallButton`) in standalone Online Desk, and automatic PIC access token persistence (`ubpp_online_desk_token_v1`) so installed home-screen launches reconnect seamlessly.
+- **Tab 1 — To Pay (Mobile):** Always loads with all groups/subgroups **collapsed** (resets collapsed on refresh or grouping changes); added **Expand All** / **Collapse All** buttons; resized **Copy Acct**, **View SOA**, and **Mark Paid** into a full-width, single-row, zero-wrap 3-column action grid; added **Deselect All** in both the toolbar and floating multi-select bar; added a **`Confirm Mark Paid Online`** confirmation dialog summarizing bills, totals, Date Paid, Source Fund, and Channel/Ref before writing to `Online_Payment`.
+- **Tab 2 — For RFP (Mobile):** Eliminated horizontal toolbar scrolling with a compact 2-row grid for Developer/Fund filters, Date Paid/Payee toggles, and **Expand All** / **Collapse All**; always loads **collapsed**; resized card **View SOA** button; removed **CSV** export button from Mobile View.
+- **Tab 3 — Liquidation & GL (Mobile):** Every RFP card now **starts collapsed** as a compact summary row (tap header to expand full GL status, Covered SOAs, and actions); added **Expand All** / **Collapse All** and **Deselect All** in a zero-scroll toolbar; added a **`Confirm Fund Replenishment`** confirmation dialog summarizing RFPs, Combined Total, Date Funds Received, and Remarks before writing to `Online_Replenishment`.
+- **Zero Backend Changes:** `Code.gs v2.13.3` unchanged — no Apps Script republish or Google Sheet edits required.
+
+---
+
+## v1.23.3 — 2026-12-18 *(Frontend Only — `Code.gs v2.13.3` Unchanged)*
+
+### Added — Interactive Mobile View & Desktop/Mobile Preview Switcher for Online Payment Desk (`src/online-desk/OnlineDeskMobileView.tsx`, `src/online-desk/OnlinePaymentDeskApp.tsx`)
+- **Touch-First Mobile Workbench Across All 3 Tabs (`OnlineDeskMobileView.tsx`):** Built a dedicated responsive mobile card experience covering **`1. To Pay Online`** (tap-to-copy Account No, 1-tap `View SOA`, `Mark Paid`, multi-month `Consolidate & Pay`, collapsible groups, sticky multi-select CTA), **`2. For RFP`** (paid principal + fees breakdown, `Xd for RFP` aging badge, Source Fund & payment ref metadata, quick `CSV` export), and **`3. Fund Liquidation & GL Tracker`** (pending/replenished/all filter, clickable latest GL status strip, expandable Covered SOAs, `History (N)`, `Log GL`, and single/batch `Tag Replenished`), anchored by a pinned bottom 3-tab thumb navigation bar with 44px+ touch targets.
+- **Automatic Mobile Activation + Live Desktop Preview Switcher (`OnlinePaymentDeskApp.tsx`):** Automatically activates full-bleed on phone viewports (`< 768px`) and adds a **`Desktop | Mobile`** layout toggle right in the Online Payment Desk header so desktop users can immediately preview and interact with the real mobile interface inside a centered `420px × 760px` phone frame using live workspace data and all existing modals.
+- **Zero Backend Changes:** `Code.gs v2.13.3` unchanged — no Apps Script republish or Google Sheet edits required.
+
+---
+
 ## v1.23.2 — 2026-12-18 *(Frontend Only — `Code.gs v2.13.3` Unchanged)*
 
 ### Added — Optional Non-Bill Ledger Toggle in RFP Print Customize Fields (`src/components/RfpPrintableModal.tsx`)
