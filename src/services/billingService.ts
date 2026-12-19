@@ -6879,6 +6879,84 @@ function monthIndexFromName(month: string): number {
  * RFP_Request, SOA, Online_Payment, and CV_OR) for both the half-letter printable RFP
  * attachment and the full Reports â†’ Account Ledger Report.
  */
+interface LedgerSnapshotIndex {
+  migratedByAcct: Map<string, MigratedBillRecord[]>;
+  soaByAcct: Map<string, SoaRecord[]>;
+  rfpByAcct: Map<string, RfpRecord[]>;
+  onlineByAcct: Map<string, OnlinePaymentRecord[]>;
+  cvOrByRfp: Map<string, CvOrRecord[]>;
+  rfpAccountCountByRfpNo: Map<string, number>;
+}
+
+const ledgerSnapshotIndexCache = new WeakMap<BillingWorkspaceSnapshot, LedgerSnapshotIndex>();
+
+function getOrBuildLedgerSnapshotIndex(snapshot: BillingWorkspaceSnapshot): LedgerSnapshotIndex {
+  const cached = ledgerSnapshotIndexCache.get(snapshot);
+  if (cached) return cached;
+
+  const migratedByAcct = new Map<string, MigratedBillRecord[]>();
+  for (const mig of snapshot.migratedAll || []) {
+    const k = normalizeAccountKey(mig.accountNo);
+    if (!k) continue;
+    const list = migratedByAcct.get(k);
+    if (list) list.push(mig);
+    else migratedByAcct.set(k, [mig]);
+  }
+
+  const soaByAcct = new Map<string, SoaRecord[]>();
+  for (const soa of snapshot.soaAll || []) {
+    const k = normalizeAccountKey(soa.accountNo);
+    if (!k) continue;
+    const list = soaByAcct.get(k);
+    if (list) list.push(soa);
+    else soaByAcct.set(k, [soa]);
+  }
+
+  const rfpByAcct = new Map<string, RfpRecord[]>();
+  const rfpAccountCountByRfpNo = new Map<string, number>();
+  for (const rfp of snapshot.rfpAll || []) {
+    if (!rfp.isCancelled && rfp.rfpNo) {
+      const rk = rfp.rfpNo.trim().toLowerCase();
+      rfpAccountCountByRfpNo.set(rk, (rfpAccountCountByRfpNo.get(rk) || 0) + 1);
+    }
+    const k = normalizeAccountKey(rfp.accountNo);
+    if (!k) continue;
+    const list = rfpByAcct.get(k);
+    if (list) list.push(rfp);
+    else rfpByAcct.set(k, [rfp]);
+  }
+
+  const onlineByAcct = new Map<string, OnlinePaymentRecord[]>();
+  for (const op of snapshot.onlinePaymentRows || []) {
+    if (isMovedToChequeStatus(op.status)) continue;
+    const k = normalizeAccountKey(op.accountNo);
+    if (!k) continue;
+    const list = onlineByAcct.get(k);
+    if (list) list.push(op);
+    else onlineByAcct.set(k, [op]);
+  }
+
+  const cvOrByRfp = new Map<string, CvOrRecord[]>();
+  for (const rec of snapshot.cvOrAll || []) {
+    if (!rec.rfpNo) continue;
+    const k = rec.rfpNo.trim().toLowerCase();
+    const list = cvOrByRfp.get(k);
+    if (list) list.push(rec);
+    else cvOrByRfp.set(k, [rec]);
+  }
+
+  const built: LedgerSnapshotIndex = {
+    migratedByAcct,
+    soaByAcct,
+    rfpByAcct,
+    onlineByAcct,
+    cvOrByRfp,
+    rfpAccountCountByRfpNo,
+  };
+  ledgerSnapshotIndexCache.set(snapshot, built);
+  return built;
+}
+
 export function buildAccountHistoricalLedger(
   accountNo: string,
   snapshot: BillingWorkspaceSnapshot,
@@ -6892,159 +6970,152 @@ export function buildAccountHistoricalLedger(
     snapshot.accountEquivalenceMap?.get(normTarget) || new Set<string>([normTarget]);
   const includeCancelled = Boolean(options?.includeCancelled);
 
-  const cvOrByRfp =
-    preindexedCvOrByRfp ||
-    (() => {
-      const m = new Map<string, CvOrRecord[]>();
-      for (const rec of snapshot.cvOrAll || []) {
-        if (!rec.rfpNo) continue;
-        const k = rec.rfpNo.trim().toLowerCase();
-        const list = m.get(k) || [];
-        list.push(rec);
-        m.set(k, list);
-      }
-      return m;
-    })();
+  // O(1) WeakMap-cached per-snapshot index (eliminates 5,000+ row full-table scans on every ledger call)
+  const snapIdx = getOrBuildLedgerSnapshotIndex(snapshot);
+  const cvOrByRfp = preindexedCvOrByRfp || snapIdx.cvOrByRfp;
 
-  // Index Online_Payment rows by SOA ID for payment channel details
+  // Index Online_Payment rows by SOA ID for payment channel details (only this account's linked keys)
   const onlineBySoaId = new Map<string, OnlinePaymentRecord>();
-  for (const op of snapshot.onlinePaymentRows || []) {
-    if (isMovedToChequeStatus(op.status)) continue;
-    if (!linkedNormKeys.has(normalizeAccountKey(op.accountNo))) continue;
-    if (op.soaId) {
-      onlineBySoaId.set(op.soaId.trim().toLowerCase(), op);
+  for (const key of linkedNormKeys) {
+    const ops = snapIdx.onlineByAcct.get(key);
+    if (!ops) continue;
+    for (const op of ops) {
+      if (op.soaId) {
+        onlineBySoaId.set(op.soaId.trim().toLowerCase(), op);
+      }
     }
   }
 
   const rowsByPeriodKey = new Map<string, AccountLedgerRow>();
 
-  // 1. Seed from Migrated_Bills_2026 (flat historical archive with embedded CV & OR)
-  //    Skip rows already promoted to live tables so live SOA/RFP rows are the sole source of truth without double-counting.
-  for (const mig of snapshot.migratedAll || []) {
-    if (!linkedNormKeys.has(normalizeAccountKey(mig.accountNo))) continue;
-    if (mig.isPromotedToLive) continue;
-    if ((mig.isCancelled || mig.isDuplicateSuperseded) && !includeCancelled) continue;
-    const yr = Number(mig.year) || 2026;
-    const mo = monthIndexFromName(mig.month);
-    const migAmount = mig.amount || mig.rfpAmount || '';
-    const migTreatment = classifySoaBillingTreatment({
-      type: mig.type || 'Bills',
-      totalDue: migAmount,
-      isCancelled: Boolean(mig.isCancelled),
-    });
-    const key = `mig-${yr}-${String(mo).padStart(2, '0')}-${mig.type.toLowerCase()}-${mig.rfpNo || mig.referenceId}-${mig.rowIndex}`;
-    rowsByPeriodKey.set(key, {
-      id: `mig-${mig.rowIndex}`,
-      source: 'Migrated_Bills_2026',
-      year: mig.year || '2026',
-      month: mig.month || '—',
-      sortKey: yr * 100 + mo,
-      periodLabel: `${mig.month || '—'} ${mig.year || ''}`.trim(),
-      cycleFrom: mig.dateFrom || '',
-      cycleTo: mig.dateTo || '',
-      dueDate: mig.dueDate || '',
-      siteSubDate: mig.dateSubmitted || '',
-      consumption: mig.consumption || '—',
-      amount: migAmount,
-      currentCharge: migAmount,
-      arrearAmount: '',
-      billingTreatment: migTreatment.treatment,
-      advanceDeposit: migTreatment.advanceDepositAmount,
-      advanceApplied: migTreatment.advanceApplied,
-      creditRemaining: migTreatment.creditRemaining,
-      rfpNo: mig.rfpNo || '—',
-      rfpDate: mig.rfpDate || '',
-      cvNo: mig.cvNo || '—',
-      cvDate: mig.cvDate || '',
-      cvReceivedDate: mig.cvReceivedDate || '',
-      paymentDate: mig.paymentDate || '',
-      orSummary: mig.orSummary || mig.receiptTypes || '',
-      status: mig.isCancelled
-        ? 'Cancelled'
-        : mig.isDuplicateSuperseded
-          ? 'Duplicate (Superseded)'
-          : !migTreatment.requiresDisbursement && !mig.rfpNo
-            ? resolveUnlinkedSoaLifecycleStatus(false, migTreatment)
-            : mig.status || 'Migrated',
-      soaId: mig.referenceId || '',
-      transactionType: mig.type || 'Bills',
-      biller: mig.biller || '',
-      site: mig.site || '',
-      developer: mig.developer || '',
-      payType: mig.payType || '',
-      rfpAmount: mig.rfpAmount || mig.amount,
-      rfpStatus: mig.status || '',
-      expectedEbanking: mig.expectedEbanking || '',
-      isCancelled: Boolean(mig.isCancelled),
-      cancelReason: mig.rfpCancel || mig.migrationNotes || '',
-      link: mig.link || '',
-      orReceipts: [],
-    });
+  // 1. Seed from Migrated_Bills_2026 (only rows matching this account's linked keys)
+  for (const acctKey of linkedNormKeys) {
+    const migRows = snapIdx.migratedByAcct.get(acctKey);
+    if (!migRows) continue;
+    for (const mig of migRows) {
+      if (mig.isPromotedToLive) continue;
+      if ((mig.isCancelled || mig.isDuplicateSuperseded) && !includeCancelled) continue;
+      const yr = Number(mig.year) || 2026;
+      const mo = monthIndexFromName(mig.month);
+      const migAmount = mig.amount || mig.rfpAmount || '';
+      const migTreatment = classifySoaBillingTreatment({
+        type: mig.type || 'Bills',
+        totalDue: migAmount,
+        isCancelled: Boolean(mig.isCancelled),
+      });
+      const key = `mig-${yr}-${String(mo).padStart(2, '0')}-${mig.type.toLowerCase()}-${mig.rfpNo || mig.referenceId}-${mig.rowIndex}`;
+      rowsByPeriodKey.set(key, {
+        id: `mig-${mig.rowIndex}`,
+        source: 'Migrated_Bills_2026',
+        year: mig.year || '2026',
+        month: mig.month || '—',
+        sortKey: yr * 100 + mo,
+        periodLabel: `${mig.month || '—'} ${mig.year || ''}`.trim(),
+        cycleFrom: mig.dateFrom || '',
+        cycleTo: mig.dateTo || '',
+        dueDate: mig.dueDate || '',
+        siteSubDate: mig.dateSubmitted || '',
+        consumption: mig.consumption || '—',
+        amount: migAmount,
+        currentCharge: migAmount,
+        arrearAmount: '',
+        billingTreatment: migTreatment.treatment,
+        advanceDeposit: migTreatment.advanceDepositAmount,
+        advanceApplied: migTreatment.advanceApplied,
+        creditRemaining: migTreatment.creditRemaining,
+        rfpNo: mig.rfpNo || '—',
+        rfpDate: mig.rfpDate || '',
+        cvNo: mig.cvNo || '—',
+        cvDate: mig.cvDate || '',
+        cvReceivedDate: mig.cvReceivedDate || '',
+        paymentDate: mig.paymentDate || '',
+        orSummary: mig.orSummary || mig.receiptTypes || '',
+        status: mig.isCancelled
+          ? 'Cancelled'
+          : mig.isDuplicateSuperseded
+            ? 'Duplicate (Superseded)'
+            : !migTreatment.requiresDisbursement && !mig.rfpNo
+              ? resolveUnlinkedSoaLifecycleStatus(false, migTreatment)
+              : mig.status || 'Migrated',
+        soaId: mig.referenceId || '',
+        transactionType: mig.type || 'Bills',
+        biller: mig.biller || '',
+        site: mig.site || '',
+        developer: mig.developer || '',
+        payType: mig.payType || '',
+        rfpAmount: mig.rfpAmount || mig.amount,
+        rfpStatus: mig.status || '',
+        expectedEbanking: mig.expectedEbanking || '',
+        isCancelled: Boolean(mig.isCancelled),
+        cancelReason: mig.rfpCancel || mig.migrationNotes || '',
+        link: mig.link || '',
+        orReceipts: [],
+      });
+    }
   }
 
-  // 2. Add SOA rows (skip cancelled unless requested)
+  // 2. Add SOA rows (only rows matching this account's linked keys)
   const soaById = new Map<string, SoaRecord>();
-  for (const soa of snapshot.soaAll || []) {
-    if (!linkedNormKeys.has(normalizeAccountKey(soa.accountNo))) continue;
-    if (soa.soaId) soaById.set(soa.soaId.trim().toLowerCase(), soa);
-    if (soa.isCancelled && !includeCancelled) continue;
-    const yr = Number(soa.year) || 0;
-    const mo = monthIndexFromName(soa.month);
-    const opRec = soa.soaId ? onlineBySoaId.get(soa.soaId.trim().toLowerCase()) : undefined;
-    const key = `soa-${yr}-${String(mo).padStart(2, '0')}-${soa.soaId || soa.rowIndex}`;
-    rowsByPeriodKey.set(key, {
-      id: `soa-${soa.rowIndex}`,
-      source: 'SOA',
-      year: soa.year,
-      month: soa.month,
-      sortKey: yr * 100 + mo,
-      periodLabel: `${soa.month || '—'} ${soa.year || ''}`.trim(),
-      cycleFrom: soa.from,
-      cycleTo: soa.to,
-      dueDate: soa.dueDate || '',
-      siteSubDate: soa.dateSubmitted || '',
-      consumption: soa.consumption || '—',
-      amount: soa.totalDue !== '' ? soa.totalDue : soa.currentDue,
-      currentCharge: soa.currentDue,
-      arrearAmount: soa.arrear,
-      billingTreatment: soa.billingTreatment,
-      advanceDeposit: soa.advanceDepositAmount,
-      advanceApplied: soa.advanceApplied,
-      creditRemaining: soa.creditRemaining,
-      rfpNo: soa.matchedRfpRef || '—',
-      rfpDate: '',
-      cvNo: soa.matchedCvNo || '—',
-      cvDate: '',
-      paymentDate: '',
-      orSummary: '',
-      status: soa.lifecycleStatus,
-      soaId: soa.soaId,
-      transactionType: soa.type,
-      biller: soa.payee,
-      site: soa.site,
-      developer: soa.developer,
-      payType: opRec?.payType || soa.recommendedPayType || '',
-      onlinePaymentStatus: opRec?.status || soa.onlinePaymentStatus || '',
-      onlinePaymentDateAdded: opRec?.dateAdded || '',
-      onlinePayType: opRec?.payType || '',
-      orReceipts: [],
-      isCancelled: soa.isCancelled,
-      link: soa.link || opRec?.link || '',
-    });
+  for (const acctKey of linkedNormKeys) {
+    const soaRows = snapIdx.soaByAcct.get(acctKey);
+    if (!soaRows) continue;
+    for (const soa of soaRows) {
+      if (soa.soaId) soaById.set(soa.soaId.trim().toLowerCase(), soa);
+      if (soa.isCancelled && !includeCancelled) continue;
+      const yr = Number(soa.year) || 0;
+      const mo = monthIndexFromName(soa.month);
+      const opRec = soa.soaId ? onlineBySoaId.get(soa.soaId.trim().toLowerCase()) : undefined;
+      const key = `soa-${yr}-${String(mo).padStart(2, '0')}-${soa.soaId || soa.rowIndex}`;
+      rowsByPeriodKey.set(key, {
+        id: `soa-${soa.rowIndex}`,
+        source: 'SOA',
+        year: soa.year,
+        month: soa.month,
+        sortKey: yr * 100 + mo,
+        periodLabel: `${soa.month || '—'} ${soa.year || ''}`.trim(),
+        cycleFrom: soa.from,
+        cycleTo: soa.to,
+        dueDate: soa.dueDate || '',
+        siteSubDate: soa.dateSubmitted || '',
+        consumption: soa.consumption || '—',
+        amount: soa.totalDue !== '' ? soa.totalDue : soa.currentDue,
+        currentCharge: soa.currentDue,
+        arrearAmount: soa.arrear,
+        billingTreatment: soa.billingTreatment,
+        advanceDeposit: soa.advanceDepositAmount,
+        advanceApplied: soa.advanceApplied,
+        creditRemaining: soa.creditRemaining,
+        rfpNo: soa.matchedRfpRef || '—',
+        rfpDate: '',
+        cvNo: soa.matchedCvNo || '—',
+        cvDate: '',
+        paymentDate: '',
+        orSummary: '',
+        status: soa.lifecycleStatus,
+        soaId: soa.soaId,
+        transactionType: soa.type,
+        biller: soa.payee,
+        site: soa.site,
+        developer: soa.developer,
+        payType: opRec?.payType || soa.recommendedPayType || '',
+        onlinePaymentStatus: opRec?.status || soa.onlinePaymentStatus || '',
+        onlinePaymentDateAdded: opRec?.dateAdded || '',
+        onlinePayType: opRec?.payType || '',
+        orReceipts: [],
+        isCancelled: soa.isCancelled,
+        link: soa.link || opRec?.link || '',
+      });
+    }
   }
 
-  // Count active accounts per RFP No so untagged receipts only apply to single-account RFPs
-  const rfpAccountCountByRfpNo = new Map<string, number>();
-  for (const r of snapshot.rfpAll || []) {
-    if (r.isCancelled || !r.rfpNo) continue;
-    const k = r.rfpNo.trim().toLowerCase();
-    rfpAccountCountByRfpNo.set(k, (rfpAccountCountByRfpNo.get(k) || 0) + 1);
-  }
+  const rfpAccountCountByRfpNo = snapIdx.rfpAccountCountByRfpNo;
 
-  // 3. Merge/overlay RFP_Request rows (richer RFP/CV/OR/Payment data + matched SOA advance fields)
-  for (const rfp of snapshot.rfpAll || []) {
-    if (rfp.isCancelled && !includeCancelled) continue;
-    if (!linkedNormKeys.has(normalizeAccountKey(rfp.accountNo))) continue;
+  // 3. Merge/overlay RFP_Request rows (only rows matching this account's linked keys)
+  for (const acctKey of linkedNormKeys) {
+    const rfpRows = snapIdx.rfpByAcct.get(acctKey);
+    if (!rfpRows) continue;
+    for (const rfp of rfpRows) {
+      if (rfp.isCancelled && !includeCancelled) continue;
     const yr = Number(rfp.year) || 0;
     const mo = monthIndexFromName(rfp.month);
     const matchedSoa = rfp.requestId ? soaById.get(rfp.requestId.trim().toLowerCase()) : undefined;
@@ -7158,6 +7229,7 @@ export function buildAccountHistoricalLedger(
       cancelReason: rfp.rfpCancel || '',
       link: rfp.link || matchedSoa?.link || matchedOp?.link || '',
     });
+    }
   }
 
   // 4. Sort chronologically (Advance Deposits -> Regular Bills -> Non-Bill SOAs) and compute running Advance Balance

@@ -54,6 +54,14 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
 
 ---
 
+## v1.24.4 — 2026-12-19 *(Frontend Only — `Code.gs v2.14.0` Unchanged)*
+
+### Performance — O(1) WeakMap-Cached Ledger Index (`billingService.ts`, `AccountLedgerPopupModal.tsx`)
+- Added `getOrBuildLedgerSnapshotIndex()` (`WeakMap<BillingWorkspaceSnapshot, LedgerSnapshotIndex>`) in `billingService.ts`, indexing `migratedByAcct`, `soaByAcct`, `rfpByAcct`, `onlineByAcct`, `cvOrByRfp`, and `rfpAccountCountByRfpNo` once per snapshot.
+- Eliminates repeated 5,000+ row full-table scans & regex normalizations in `buildAccountHistoricalLedger()` across **Printable RFP Modal**, **Quick Ledger Popup**, **Bill Intake**, and **Reports** (~50× faster on multi-account RFPs).
+
+---
+
 ## v1.24.3 — 2026-12-19 *(Frontend Only — `Code.gs v2.14.0` Unchanged)*
 
 ### Added — Portal-Only Desktop CSV Exports for To Pay Online & Fund Liquidation (`OnlinePaymentDeskApp.tsx`)

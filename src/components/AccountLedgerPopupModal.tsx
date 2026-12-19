@@ -3,7 +3,6 @@ import { BookOpen, Printer, X } from 'lucide-react';
 import {
   AccountLedgerRow,
   BillingWorkspaceSnapshot,
-  CvOrRecord,
   SOA_MONTH_OPTIONS,
   isNonBillConnectedSoaType,
 } from '../types/billing';
@@ -93,20 +92,10 @@ export function AccountLedgerPopupModal({
   const ledgerData = useMemo(() => {
     if (!target || !snapshot) return null;
 
-    const cvOrByRfp = new Map<string, CvOrRecord[]>();
-    for (const rec of snapshot.cvOrAll || []) {
-      if (!rec.rfpNo) continue;
-      const k = rec.rfpNo.trim().toLowerCase();
-      const list = cvOrByRfp.get(k) || [];
-      list.push(rec);
-      cvOrByRfp.set(k, list);
-    }
-
     const allHistory = buildAccountHistoricalLedger(
       target.accountNo,
       snapshot,
-      target.highlightRfpNo,
-      cvOrByRfp
+      target.highlightRfpNo
     );
 
     const yearsSet = new Set<string>([defaultYear]);
