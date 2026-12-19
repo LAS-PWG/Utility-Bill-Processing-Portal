@@ -54,6 +54,15 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
 
 ---
 
+## v1.24.2 — 2026-12-19 *(Frontend Only — `Code.gs v2.14.0` Unchanged)*
+
+### Improved — Fund Liquidation Expected Date First, Sorting & Collapsible Grouping (`OnlinePaymentDeskApp.tsx`, `OnlineDeskMobileView.tsx`)
+- Moved **`Expected Date & Age`** to the first data column in Desktop Fund Liquidation (and displayed `Exp: <date>` first in Mobile cards).
+- Sorted Liquidation RFPs by **Expected Date** (earliest first, blanks last) → **Developer** (A→Z) → **RFP No**.
+- Added **`Group by Expected Date`** toggle (default ON) with collapsible group headers, **`Collapse All` / `Expand All`**, and **always-start-collapsed** behavior across Desktop and Mobile.
+
+---
+
 ## v1.24.1 — 2026-12-19 *(Frontend Only — `Code.gs v2.14.0` Unchanged)*
 
 ### Improved — Quick Printable Ledger Popup, Liquidation GL Critical Flags & Online Desk UX

@@ -114,6 +114,16 @@ export interface OnlineDeskMobileViewProps {
   onLiqGlStatusFilterChange: (val: string) => void;
   liqGlStatusOptions: string[];
   liqCriticalCount: number;
+  liqGroupExpected: boolean;
+  onToggleLiqGroupExpected: (v: boolean) => void;
+  liqExpectedDateGroups: Array<{
+    key: string;
+    expectedDate: string;
+    label: string;
+    rows: RfpBatchGroup[];
+    count: number;
+    total: number;
+  }>;
   filteredRfpGroups: RfpBatchGroup[];
   selectablePendingRfpGroups: RfpBatchGroup[];
   selectedRfpKeys: Set<string>;
@@ -200,6 +210,9 @@ export function OnlineDeskMobileView({
   onLiqGlStatusFilterChange,
   liqGlStatusOptions,
   liqCriticalCount,
+  liqGroupExpected,
+  onToggleLiqGroupExpected,
+  liqExpectedDateGroups,
   filteredRfpGroups,
   selectablePendingRfpGroups,
   selectedRfpKeys,
@@ -225,13 +238,20 @@ export function OnlineDeskMobileView({
   const [expandedToPayKeys, setExpandedToPayKeys] = useState<Set<string>>(() => new Set());
   const [expandedForRfpKeys, setExpandedForRfpKeys] = useState<Set<string>>(() => new Set());
   const [expandedLiqCards, setExpandedLiqCards] = useState<Set<string>>(() => new Set());
+  const [expandedLiqGroupKeys, setExpandedLiqGroupKeys] = useState<Set<string>>(() => new Set());
 
   // Reset to collapsed whenever workspace data reloads or group-by mode changes
   useEffect(() => {
     setExpandedToPayKeys(new Set());
     setExpandedForRfpKeys(new Set());
     setExpandedLiqCards(new Set());
+    setExpandedLiqGroupKeys(new Set());
   }, [data]);
+
+  useEffect(() => {
+    setExpandedLiqGroupKeys(new Set());
+    setExpandedLiqCards(new Set());
+  }, [liqGroupExpected]);
 
   useEffect(() => {
     setExpandedToPayKeys(new Set());
@@ -266,10 +286,15 @@ export function OnlineDeskMobileView({
   };
 
   const expandAllLiqCards = () => {
-    setExpandedLiqCards(new Set(filteredRfpGroups.map((g) => g.groupKey)));
+    if (liqGroupExpected) {
+      setExpandedLiqGroupKeys(new Set(liqExpectedDateGroups.map((grp) => grp.key)));
+    } else {
+      setExpandedLiqCards(new Set(filteredRfpGroups.map((g) => g.groupKey)));
+    }
   };
 
   const collapseAllLiqCards = () => {
+    setExpandedLiqGroupKeys(new Set());
     setExpandedLiqCards(new Set());
   };
 
@@ -641,6 +666,10 @@ export function OnlineDeskMobileView({
                   {g.groupKey}
                 </h3>
                 <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  <span className="font-mono font-semibold text-teal-800 dark:text-teal-300">
+                    Exp: {g.expectedEbanking ? formatDisplayDate(g.expectedEbanking) : '—'}
+                  </span>
+                  <span aria-hidden="true">·</span>
                   <span>{g.rfpDate ? formatDisplayDate(g.rfpDate) : '—'}</span>
                   <span aria-hidden="true">·</span>
                   <span>
@@ -1229,6 +1258,18 @@ export function OnlineDeskMobileView({
                 </select>
               </div>
 
+              <div className="flex items-center justify-between gap-2">
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11.5px] font-medium text-slate-700 dark:text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={liqGroupExpected}
+                    onChange={(e) => onToggleLiqGroupExpected(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                  />
+                  Group by Expected Date
+                </label>
+              </div>
+
               <div className="grid grid-cols-3 gap-1.5">
                 <button
                   type="button"
@@ -1250,7 +1291,7 @@ export function OnlineDeskMobileView({
                 <button
                   type="button"
                   onClick={collapseAllLiqCards}
-                  disabled={expandedLiqCards.size === 0}
+                  disabled={expandedLiqCards.size === 0 && expandedLiqGroupKeys.size === 0}
                   className="inline-flex h-8 items-center justify-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-1.5 text-[11px] font-medium text-slate-700 disabled:opacity-40 active:scale-[0.98] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
                 >
                   <ChevronsDownUp className="h-3.5 w-3.5 shrink-0" />
@@ -1444,6 +1485,37 @@ export function OnlineDeskMobileView({
               <div className="rounded-2xl border border-slate-200 bg-white px-4 py-10 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-900">
                 No Online RFPs match the current filter.
               </div>
+            ) : liqGroupExpected ? (
+              liqExpectedDateGroups.map((grp) => {
+                const isGrpExpanded = expandedLiqGroupKeys.has(grp.key);
+                return (
+                  <section key={grp.key} className="space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => toggleKeyInSet(setExpandedLiqGroupKeys, grp.key)}
+                      className="flex w-full items-center justify-between gap-2 rounded-xl bg-teal-100/80 px-3 py-2 text-left dark:bg-teal-950/50"
+                    >
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        {isGrpExpanded ? (
+                          <ChevronDown className="h-4 w-4 shrink-0 text-teal-800 dark:text-teal-300" />
+                        ) : (
+                          <ChevronRight className="h-4 w-4 shrink-0 text-teal-800 dark:text-teal-300" />
+                        )}
+                        <span className="truncate text-xs font-bold text-teal-950 dark:text-teal-200">
+                          {grp.label}
+                        </span>
+                        <span className="shrink-0 text-[11px] text-teal-800/80 dark:text-teal-300/80">
+                          · {grp.count}
+                        </span>
+                      </div>
+                      <span className="shrink-0 font-mono text-xs font-bold tabular-nums text-teal-950 dark:text-teal-100">
+                        {formatPesoDisplay(grp.total)}
+                      </span>
+                    </button>
+                    {isGrpExpanded && grp.rows.map(renderTab3Card)}
+                  </section>
+                );
+              })
             ) : (
               filteredRfpGroups.map(renderTab3Card)
             )}

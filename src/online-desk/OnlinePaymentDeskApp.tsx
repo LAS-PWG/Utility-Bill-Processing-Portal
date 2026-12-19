@@ -272,6 +272,8 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
   // Tab 3: Liquidation & GL_Tracker (incl. multi-select batch tag & multi-expand)
   const [liqStatusFilter, setLiqStatusFilter] = useState<'pending' | 'replenished' | 'all'>('pending');
   const [liqGlStatusFilter, setLiqGlStatusFilter] = useState<string>('ALL');
+  const [liqGroupExpected, setLiqGroupExpected] = useState<boolean>(true);
+  const [expandedLiqExpectedKeys, setExpandedLiqExpectedKeys] = useState<Set<string>>(new Set());
   const [selectedRfpKeys, setSelectedRfpKeys] = useState<Set<string>>(new Set());
   const [expandedRfpKeys, setExpandedRfpKeys] = useState<Set<string>>(new Set());
   const [glModalGroup, setGlModalGroup] = useState<RfpBatchGroup | null>(null);
@@ -880,8 +882,48 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
         g.rows.some((r) => r.accountNo.toLowerCase().includes(q)) ||
         glList.some((gl) => gl.glStatus.toLowerCase().includes(q))
       );
+    }).sort((a, b) => {
+      const ea = (a.expectedEbanking || '').trim() || '9999-99-99';
+      const eb = (b.expectedEbanking || '').trim() || '9999-99-99';
+      if (ea !== eb) return ea.localeCompare(eb);
+      const devCmp = (a.developer || '').localeCompare(b.developer || '');
+      if (devCmp !== 0) return devCmp;
+      return (a.rfpNo || '').localeCompare(b.rfpNo || '');
     });
   }, [data, replenishmentByKey, getGlTimelineForGroup, rfpSourceFundMap, liqStatusFilter, liqGlStatusFilter, devFilter, sourceFundFilter, search]);
+
+  const liqExpectedDateGroups = useMemo(() => {
+    const map = new Map<string, RfpBatchGroup[]>();
+    for (const g of filteredRfpGroups) {
+      const expKey = (g.expectedEbanking || '').trim() || 'NO_EXPECTED';
+      const list = map.get(expKey) || [];
+      list.push(g);
+      map.set(expKey, list);
+    }
+    return Array.from(map.entries())
+      .sort(([a], [b]) =>
+        (a === 'NO_EXPECTED' ? '9999-99-99' : a).localeCompare(
+          b === 'NO_EXPECTED' ? '9999-99-99' : b
+        )
+      )
+      .map(([expKey, rows]) => ({
+        key: `liq|${expKey}`,
+        expectedDate: expKey === 'NO_EXPECTED' ? '' : expKey,
+        label:
+          expKey === 'NO_EXPECTED'
+            ? 'No Expected Date'
+            : `Expected: ${formatDisplayDate(expKey)}`,
+        rows,
+        count: rows.length,
+        total: rows.reduce((s, r) => s + r.totalAmount, 0),
+      }));
+  }, [filteredRfpGroups]);
+
+  // Always start collapsed whenever workspace data reloads or grouping toggles
+  useEffect(() => {
+    setExpandedLiqExpectedKeys(new Set());
+    setExpandedRfpKeys(new Set());
+  }, [data, liqGroupExpected]);
 
   const toPayTotals = useMemo(() => {
     let visibleTotal = 0;
@@ -1993,6 +2035,9 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
             onLiqGlStatusFilterChange={setLiqGlStatusFilter}
             liqGlStatusOptions={liqGlStatusOptions}
             liqCriticalCount={liqCriticalCount}
+            liqGroupExpected={liqGroupExpected}
+            onToggleLiqGroupExpected={setLiqGroupExpected}
+            liqExpectedDateGroups={liqExpectedDateGroups}
             filteredRfpGroups={filteredRfpGroups}
             selectablePendingRfpGroups={selectablePendingRfpGroups}
             selectedRfpKeys={selectedRfpKeys}
@@ -2214,20 +2259,38 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                     {data?.glTrackerRows?.length ?? 0}
                   </span>
                 </button>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={liqGroupExpected}
+                    onChange={(e) => setLiqGroupExpected(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                  />
+                  Group by Expected Date
+                </label>
                 {filteredRfpGroups.length > 0 && (
                   <div className="inline-flex rounded-md border border-slate-200 bg-white text-xs dark:border-slate-700 dark:bg-slate-800">
                     <button
                       type="button"
-                      onClick={() => setExpandedRfpKeys(new Set())}
+                      onClick={() => {
+                        setExpandedLiqExpectedKeys(new Set());
+                        setExpandedRfpKeys(new Set());
+                      }}
                       className="rounded-l-md px-2.5 py-1.5 font-medium text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-700"
                     >
                       Collapse All
                     </button>
                     <button
                       type="button"
-                      onClick={() =>
-                        setExpandedRfpKeys(new Set(filteredRfpGroups.map((g) => g.groupKey)))
-                      }
+                      onClick={() => {
+                        if (liqGroupExpected) {
+                          setExpandedLiqExpectedKeys(
+                            new Set(liqExpectedDateGroups.map((grp) => grp.key))
+                          );
+                        } else {
+                          setExpandedRfpKeys(new Set(filteredRfpGroups.map((g) => g.groupKey)));
+                        }
+                      }}
                       className="rounded-r-md border-l border-slate-200 px-2.5 py-1.5 font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-700"
                     >
                       Expand All
@@ -2710,9 +2773,9 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                       />
                     </th>
                     <th className="w-8 px-1 py-2.5" />
+                    <th className="px-3 py-2.5 text-left">Expected Date &amp; Age</th>
                     <th className="px-3 py-2.5 text-left">RFP Key &amp; Source Fund</th>
                     <th className="px-3 py-2.5 text-right">RFP Amount</th>
-                    <th className="px-3 py-2.5 text-left">Expected &amp; Age</th>
                     <th className="px-3 py-2.5 text-left">Latest GL Status</th>
                     <th className="px-3 py-2.5 text-left">Replenishment</th>
                     <th className="px-3 py-2.5 text-right">Actions</th>
@@ -2725,8 +2788,8 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                         No Online RFPs match the current filter.
                       </td>
                     </tr>
-                  ) : (
-                    filteredRfpGroups.map((g) => {
+                  ) : (() => {
+                    const renderRfpGroupRow = (g: RfpBatchGroup) => {
                       const rep = replenishmentByKey.get(normalizeGlRfpKey(g.groupKey));
                       const isReplenished = Boolean(
                         rep && (rep.dateReplenished || /replenished/i.test(rep.replenishmentStatus))
@@ -2787,6 +2850,23 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                               </button>
                             </td>
                             <td className="px-3 py-2.5">
+                              <div className="font-mono text-[11px] font-semibold text-slate-900 dark:text-white">
+                                {g.expectedEbanking ? formatDisplayDate(g.expectedEbanking) : '—'}
+                              </div>
+                              <div className="mt-0.5 flex flex-wrap gap-1">
+                                {rfpAge !== null && (
+                                  <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                                    {rfpAge}d old
+                                  </span>
+                                )}
+                                {overdueDays !== null && overdueDays > 0 && (
+                                  <span className="rounded bg-rose-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-rose-800 dark:bg-rose-900/50 dark:text-rose-200">
+                                    +{overdueDays}d overdue
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="px-3 py-2.5">
                               <div className="font-mono font-bold text-slate-900 dark:text-white">
                                 {g.groupKey}
                               </div>
@@ -2804,23 +2884,6 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                             </td>
                             <td className="px-3 py-2.5 text-right font-mono font-bold">
                               {formatPesoDisplay(g.totalAmount)}
-                            </td>
-                            <td className="px-3 py-2.5">
-                              <div className="font-mono text-[11px]">
-                                Exp: {g.expectedEbanking ? formatDisplayDate(g.expectedEbanking) : '—'}
-                              </div>
-                              <div className="mt-0.5 flex flex-wrap gap-1">
-                                {rfpAge !== null && (
-                                  <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                                    {rfpAge}d old
-                                  </span>
-                                )}
-                                {overdueDays !== null && overdueDays > 0 && (
-                                  <span className="rounded bg-rose-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-rose-800 dark:bg-rose-900/50 dark:text-rose-200">
-                                    +{overdueDays}d overdue
-                                  </span>
-                                )}
-                              </div>
                             </td>
                             <td className="px-3 py-2.5">
                               {(() => {
@@ -3032,8 +3095,53 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                           )}
                         </Fragment>
                       );
-                    })
-                  )}
+                    };
+
+                    if (!liqGroupExpected) {
+                      return filteredRfpGroups.map(renderRfpGroupRow);
+                    }
+
+                    return liqExpectedDateGroups.map((grp) => {
+                      const isGrpExpanded = expandedLiqExpectedKeys.has(grp.key);
+                      return (
+                        <Fragment key={grp.key}>
+                          <tr
+                            onClick={() =>
+                              setExpandedLiqExpectedKeys((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(grp.key)) next.delete(grp.key);
+                                else next.add(grp.key);
+                                return next;
+                              })
+                            }
+                            className="cursor-pointer bg-teal-50/80 hover:bg-teal-100/70 dark:bg-teal-950/40 dark:hover:bg-teal-950/60"
+                          >
+                            <td colSpan={8} className="px-3 py-2">
+                              <div className="flex items-center justify-between gap-3">
+                                <div className="flex items-center gap-2">
+                                  {isGrpExpanded ? (
+                                    <ChevronDown className="h-4 w-4 text-teal-700 dark:text-teal-300" />
+                                  ) : (
+                                    <ChevronRight className="h-4 w-4 text-teal-700 dark:text-teal-300" />
+                                  )}
+                                  <span className="font-mono text-xs font-bold text-teal-950 dark:text-teal-100">
+                                    {grp.label}
+                                  </span>
+                                  <span className="rounded-full bg-teal-200/70 px-2 py-0.5 font-mono text-[10.5px] font-bold text-teal-900 dark:bg-teal-900/70 dark:text-teal-200">
+                                    {grp.count} RFP{grp.count === 1 ? '' : 's'}
+                                  </span>
+                                </div>
+                                <span className="font-mono text-xs font-bold tabular-nums text-teal-950 dark:text-teal-100">
+                                  {formatPesoDisplay(grp.total)}
+                                </span>
+                              </div>
+                            </td>
+                          </tr>
+                          {isGrpExpanded && grp.rows.map(renderRfpGroupRow)}
+                        </Fragment>
+                      );
+                    });
+                  })()}
                 </tbody>
               </table>
             </div>

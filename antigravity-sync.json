@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.24.1",
+  "version": "1.24.2",
   "syncedFrom": "Antigravity",
   "lastUpdated": "2026-12-19",
-  "status": "quick_ledger_popup_gl_critical_flags_and_borrowed_mobile_polish_v1_24_1",
+  "status": "fund_liquidation_expected_date_grouping_and_sort_v1_24_2",
   "branding": {
     "favicon": "public/favicon.svg",
     "pwaIcons": [
