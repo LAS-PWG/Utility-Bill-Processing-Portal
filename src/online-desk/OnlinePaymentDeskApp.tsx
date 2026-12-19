@@ -410,12 +410,12 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
   const isAccountingView = effectiveScope === 'accounting_view';
   const effectiveReadOnly = isReadOnly || isAccountingView;
   const canTab1 = effectiveScope === 'online_payer' || effectiveScope === 'all';
-  const canTab2 = !isAccountingView;
+  const canTab2 = Boolean(effectiveScope) && !isAccountingView;
   const canTab3 =
     effectiveScope === 'liquidation_gl' ||
     effectiveScope === 'accounting_view' ||
     effectiveScope === 'all';
-  const canTab4 = !isAccountingView;
+  const canTab4 = Boolean(effectiveScope) && !isAccountingView;
 
   // Derived Tab 1 consolidated entries (1 entry per account anchored on latest month,
   // with prior-month arrears backtracking so totals never double-count encoded arrears)
@@ -836,8 +836,8 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
       const isReplenished = Boolean(
         rep && (rep.dateReplenished || /replenished/i.test(rep.replenishmentStatus))
       );
-      if (liqStatusFilter === 'pending' && isReplenished) continue;
-      if (liqStatusFilter === 'replenished' && !isReplenished) continue;
+      if ((isAccountingView || liqStatusFilter === 'pending') && isReplenished) continue;
+      if (!isAccountingView && liqStatusFilter === 'replenished' && !isReplenished) continue;
       if (devFilter !== 'ALL' && g.developer.toUpperCase() !== devFilter) continue;
       const sf =
         rfpSourceFundMap[normalizeGlRfpKey(g.groupKey)] ||
@@ -857,7 +857,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
       liqGlStatusOptions: Array.from(statusSet).sort((a, b) => a.localeCompare(b)),
       liqCriticalCount: critCount,
     };
-  }, [data, replenishmentByKey, getGlTimelineForGroup, rfpSourceFundMap, liqStatusFilter, devFilter, sourceFundFilter]);
+  }, [data, replenishmentByKey, getGlTimelineForGroup, rfpSourceFundMap, isAccountingView, liqStatusFilter, devFilter, sourceFundFilter]);
 
   const filteredRfpGroups = useMemo(() => {
     if (!data) return [];
@@ -865,8 +865,8 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
     return data.onlineRfpGroups.filter((g) => {
       const rep = replenishmentByKey.get(normalizeGlRfpKey(g.groupKey));
       const isReplenished = Boolean(rep && (rep.dateReplenished || /replenished/i.test(rep.replenishmentStatus)));
-      if (liqStatusFilter === 'pending' && isReplenished) return false;
-      if (liqStatusFilter === 'replenished' && !isReplenished) return false;
+      if ((isAccountingView || liqStatusFilter === 'pending') && isReplenished) return false;
+      if (!isAccountingView && liqStatusFilter === 'replenished' && !isReplenished) return false;
       if (devFilter !== 'ALL' && g.developer.toUpperCase() !== devFilter) return false;
       const sf = rfpSourceFundMap[normalizeGlRfpKey(g.groupKey)] || rfpSourceFundMap[g.groupKey.toLowerCase()] || '';
       if (sourceFundFilter !== 'ALL' && !sf.toLowerCase().includes(sourceFundFilter.toLowerCase())) {
@@ -899,7 +899,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
       if (devCmp !== 0) return devCmp;
       return (a.rfpNo || '').localeCompare(b.rfpNo || '');
     });
-  }, [data, replenishmentByKey, getGlTimelineForGroup, rfpSourceFundMap, liqStatusFilter, liqGlStatusFilter, devFilter, sourceFundFilter, search]);
+  }, [data, replenishmentByKey, getGlTimelineForGroup, rfpSourceFundMap, isAccountingView, liqStatusFilter, liqGlStatusFilter, devFilter, sourceFundFilter, search]);
 
   const liqExpectedDateGroups = useMemo(() => {
     const map = new Map<string, RfpBatchGroup[]>();
@@ -1996,8 +1996,8 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
           </div>
         )}
 
-        {/* 3-Tab Navigation Bar (Desktop layout; Mobile layout uses bottom thumb bar) */}
-        {!showMobileView && (
+        {/* Tab Navigation Bar (Desktop layout; only rendered once scope is resolved to avoid flashing hidden tabs) */}
+        {!showMobileView && Boolean(effectiveScope) && (
           <div className="mx-auto flex max-w-[1440px] gap-1 overflow-x-auto px-4 sm:px-6">
             {canTab1 && (
               <button
@@ -2162,6 +2162,9 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
             liqGroupExpected={liqGroupExpected}
             onToggleLiqGroupExpected={setLiqGroupExpected}
             liqExpectedDateGroups={liqExpectedDateGroups}
+            onExportLiquidationCsv={
+              isEmbedded || isAccountingView ? handleExportLiquidationCsv : undefined
+            }
             filteredRfpGroups={filteredRfpGroups}
             selectablePendingRfpGroups={selectablePendingRfpGroups}
             selectedRfpKeys={selectedRfpKeys}
@@ -2394,7 +2397,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                     {data?.glTrackerRows?.length ?? 0}
                   </span>
                 </button>
-                {isEmbedded && (
+                {(isEmbedded || isAccountingView) && (
                   <button
                     type="button"
                     onClick={handleExportLiquidationCsv}
@@ -2506,22 +2509,24 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                     </option>
                   ))}
                 </select>
-                <div className="inline-flex rounded-md border border-slate-200 bg-slate-50 p-0.5 text-[11px] dark:border-slate-700 dark:bg-slate-800">
-                  {(['pending', 'replenished', 'all'] as const).map((st) => (
-                    <button
-                      key={st}
-                      type="button"
-                      onClick={() => setLiqStatusFilter(st)}
-                      className={`rounded px-2.5 py-1 font-semibold capitalize ${
-                        liqStatusFilter === st
-                          ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
-                          : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
-                      }`}
-                    >
-                      {st}
-                    </button>
-                  ))}
-                </div>
+                {!isAccountingView && (
+                  <div className="inline-flex rounded-md border border-slate-200 bg-slate-50 p-0.5 text-[11px] dark:border-slate-700 dark:bg-slate-800">
+                    {(['pending', 'replenished', 'all'] as const).map((st) => (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => setLiqStatusFilter(st)}
+                        className={`rounded px-2.5 py-1 font-semibold capitalize ${
+                          liqStatusFilter === st
+                            ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
+                            : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                        }`}
+                      >
+                        {st}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </>
             )}
           </div>

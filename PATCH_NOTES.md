@@ -54,6 +54,15 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
 
 ---
 
+## v1.24.6 — 2026-12-19 *(Frontend Only — `Code.gs v2.14.1` Unchanged)*
+
+### Fixed & Improved — Online Desk `Accounting View` Polish (`OnlinePaymentDeskApp.tsx`, `OnlineDeskMobileView.tsx`)
+- Fixed temporary flash of `2. For RFP` and `4. Borrowed` tabs while `deskReadWorkspace` is loading (tabs now wait until `effectiveScope` resolves).
+- Enabled **`Export CSV`** (`Fund_Liquidation_GL_<date>.csv`) for `Accounting View` in both Desktop and Mobile views.
+- Enforced **Pending-only** listing in `Accounting View` (excluded liquidated/replenished RFPs from rows, Critical counts, and GL Status options, and hid the `Pending | Replenished | All` toggle).
+
+---
+
 ## v1.24.5 — 2026-12-19 *(`Code.gs v2.14.1` — Redeploy Required for `accounting_view` Scope)*
 
 ### Added — Online Desk `Accounting View` Scope (`accounting_view`)

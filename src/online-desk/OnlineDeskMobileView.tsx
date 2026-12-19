@@ -10,6 +10,7 @@ import {
   Clock,
   Copy,
   CreditCard,
+  Download,
   Eye,
   HandCoins,
   History,
@@ -127,6 +128,7 @@ export interface OnlineDeskMobileViewProps {
     count: number;
     total: number;
   }>;
+  onExportLiquidationCsv?: () => void;
   filteredRfpGroups: RfpBatchGroup[];
   selectablePendingRfpGroups: RfpBatchGroup[];
   selectedRfpKeys: Set<string>;
@@ -219,6 +221,7 @@ export function OnlineDeskMobileView({
   liqGroupExpected,
   onToggleLiqGroupExpected,
   liqExpectedDateGroups,
+  onExportLiquidationCsv,
   filteredRfpGroups,
   selectablePendingRfpGroups,
   selectedRfpKeys,
@@ -1215,22 +1218,24 @@ export function OnlineDeskMobileView({
                 </select>
               </div>
 
-              <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-200/70 p-1 dark:bg-slate-800">
-                {(['pending', 'replenished', 'all'] as const).map((st) => (
-                  <button
-                    key={st}
-                    type="button"
-                    onClick={() => onLiqStatusFilterChange(st)}
-                    className={`min-h-[32px] rounded-lg text-[11.5px] font-semibold capitalize transition-colors ${
-                      liqStatusFilter === st
-                        ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
-                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400'
-                    }`}
-                  >
-                    {st}
-                  </button>
-                ))}
-              </div>
+              {!isAccountingView && (
+                <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-200/70 p-1 dark:bg-slate-800">
+                  {(['pending', 'replenished', 'all'] as const).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => onLiqStatusFilterChange(st)}
+                      className={`min-h-[32px] rounded-lg text-[11.5px] font-semibold capitalize transition-colors ${
+                        liqStatusFilter === st
+                          ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-400'
+                      }`}
+                    >
+                      {st}
+                    </button>
+                  ))}
+                </div>
+              )}
 
               {/* GL Status Filter & Critical Quick Toggle */}
               <div className="flex items-center gap-1.5">
@@ -1279,6 +1284,17 @@ export function OnlineDeskMobileView({
                   />
                   Group by Expected Date
                 </label>
+                {onExportLiquidationCsv && (
+                  <button
+                    type="button"
+                    onClick={onExportLiquidationCsv}
+                    disabled={filteredRfpGroups.length === 0}
+                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-700 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                  >
+                    <Download className="h-3 w-3" />
+                    Export CSV
+                  </button>
+                )}
               </div>
 
               <div className="grid grid-cols-3 gap-1.5">

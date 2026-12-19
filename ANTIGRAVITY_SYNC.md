@@ -3,7 +3,7 @@
 > **Purpose:** Keep this file synced to GitHub so **Antigravity** can immediately read the current architecture, spreadsheet boundaries, verified operational schemas, authentication rules, completed milestones, and pending handoff tasks from Google AI Studio without re-discovering context.
 
 - **Project Name:** Utility Bills Processing Portal
-- **Current Version:** `v1.24.5` (`Code.gs v2.14.1` — Added `Accounting View` (`accounting_view`) Online Desk scope: Liquidation-only, View GL allowed, no GL/Paid/Replenished tagging, hides For RFP & RFP Created KPI cards, enforced read-only on server)
+- **Current Version:** `v1.24.6` (`Code.gs v2.14.1` unchanged — Polished Online Desk `Accounting View`: eliminated `Borrowed`/`For RFP` loading flash, enabled `Export CSV` on Desktop & Mobile, and enforced Pending-only listing without liquidated/replenished RFPs)
 - **Last Updated (AI Studio):** `2026-12-19`
 - **Frontend Stack:** React 19 + TypeScript + Vite 8 + Tailwind CSS v4 (Apps Script Bridge · User-List-Only Login)
 - **GitHub Sync & Hosting Status:** Live on GitHub Pages (`https://las-pwg.github.io/Utility-Bill-Processing-Portal/`)
