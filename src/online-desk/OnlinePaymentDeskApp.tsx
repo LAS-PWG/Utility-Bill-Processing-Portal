@@ -36,6 +36,7 @@ import {
 import { getInitialDatabaseConfig } from '../services/sheetsDatabase';
 import {
   OnlineDeskTab,
+  classifyGlStatusFlag,
   extractBareRfpNo,
   fetchOnlineDeskWorkspace,
   fetchPortalOnlineDeskWorkspace,
@@ -82,7 +83,7 @@ import { OnlineDeskMobileView } from './OnlineDeskMobileView';
 import { OnlineBorrowedPanel } from './OnlineBorrowedPanel';
 
 const ONLINE_DESK_TOKEN_STORAGE_KEY = 'ubpp_online_desk_token_v1';
-const ONLINE_DESK_LAYOUT_STORAGE_KEY = 'ubpp_online_desk_layout_v1';
+const ONLINE_DESK_LAYOUT_STORAGE_KEY = 'ubpp_online_desk_layout_v2';
 
 type DeskTab = OnlineDeskTab;
 
@@ -270,6 +271,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
 
   // Tab 3: Liquidation & GL_Tracker (incl. multi-select batch tag & multi-expand)
   const [liqStatusFilter, setLiqStatusFilter] = useState<'pending' | 'replenished' | 'all'>('pending');
+  const [liqGlStatusFilter, setLiqGlStatusFilter] = useState<string>('ALL');
   const [selectedRfpKeys, setSelectedRfpKeys] = useState<Set<string>>(new Set());
   const [expandedRfpKeys, setExpandedRfpKeys] = useState<Set<string>>(new Set());
   const [glModalGroup, setGlModalGroup] = useState<RfpBatchGroup | null>(null);
@@ -284,7 +286,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
   const [showGlHistoryModal, setShowGlHistoryModal] = useState<boolean>(false);
   const [glHistoryFocusRfp, setGlHistoryFocusRfp] = useState<HistoricalGlFocusRfp | null>(null);
 
-  // Responsive Mobile View (applied by default) + Desktop/Mobile switcher persisted in localStorage
+  // Desktop View by default on desktop/portal (phones auto-use Mobile via isNarrowViewport) + Desktop/Mobile switcher persisted in localStorage
   const [layoutMode, setLayoutMode] = useState<'mobile' | 'desktop'>(() => {
     try {
       const saved = window.localStorage.getItem(ONLINE_DESK_LAYOUT_STORAGE_KEY);
@@ -292,7 +294,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
     } catch {
       // ignore storage restrictions
     }
-    return 'mobile';
+    return 'desktop';
   });
   const [isNarrowViewport, setIsNarrowViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -814,6 +816,38 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
     };
   }, [forRfpRows, data, replenishmentByKey, todayIso]);
 
+  const { liqGlStatusOptions, liqCriticalCount } = useMemo(() => {
+    if (!data) return { liqGlStatusOptions: [] as string[], liqCriticalCount: 0 };
+    const statusSet = new Set<string>();
+    let critCount = 0;
+    for (const g of data.onlineRfpGroups) {
+      const rep = replenishmentByKey.get(normalizeGlRfpKey(g.groupKey));
+      const isReplenished = Boolean(
+        rep && (rep.dateReplenished || /replenished/i.test(rep.replenishmentStatus))
+      );
+      if (liqStatusFilter === 'pending' && isReplenished) continue;
+      if (liqStatusFilter === 'replenished' && !isReplenished) continue;
+      if (devFilter !== 'ALL' && g.developer.toUpperCase() !== devFilter) continue;
+      const sf =
+        rfpSourceFundMap[normalizeGlRfpKey(g.groupKey)] ||
+        rfpSourceFundMap[g.groupKey.toLowerCase()] ||
+        '';
+      if (sourceFundFilter !== 'ALL' && !sf.toLowerCase().includes(sourceFundFilter.toLowerCase())) {
+        continue;
+      }
+      const glList = getGlTimelineForGroup(g);
+      const latestGl = glList.length > 0 ? glList[glList.length - 1] : null;
+      if (latestGl?.glStatus) statusSet.add(latestGl.glStatus.trim());
+      if (classifyGlStatusFlag(latestGl?.glStatus).isCritical) {
+        critCount += 1;
+      }
+    }
+    return {
+      liqGlStatusOptions: Array.from(statusSet).sort((a, b) => a.localeCompare(b)),
+      liqCriticalCount: critCount,
+    };
+  }, [data, replenishmentByKey, getGlTimelineForGroup, rfpSourceFundMap, liqStatusFilter, devFilter, sourceFundFilter]);
+
   const filteredRfpGroups = useMemo(() => {
     if (!data) return [];
     const q = search.trim().toLowerCase();
@@ -827,8 +861,17 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
       if (sourceFundFilter !== 'ALL' && !sf.toLowerCase().includes(sourceFundFilter.toLowerCase())) {
         return false;
       }
-      if (!q) return true;
       const glList = getGlTimelineForGroup(g);
+      const latestGl = glList.length > 0 ? glList[glList.length - 1] : null;
+      const latestGlStatus = (latestGl?.glStatus || '').trim();
+      if (liqGlStatusFilter === '__CRITICAL__') {
+        if (!classifyGlStatusFlag(latestGlStatus).isCritical) return false;
+      } else if (liqGlStatusFilter === '__NO_GL__') {
+        if (latestGlStatus !== '') return false;
+      } else if (liqGlStatusFilter !== 'ALL') {
+        if (latestGlStatus.toLowerCase() !== liqGlStatusFilter.toLowerCase()) return false;
+      }
+      if (!q) return true;
       return (
         g.rfpNo.toLowerCase().includes(q) ||
         g.developer.toLowerCase().includes(q) ||
@@ -838,7 +881,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
         glList.some((gl) => gl.glStatus.toLowerCase().includes(q))
       );
     });
-  }, [data, replenishmentByKey, getGlTimelineForGroup, rfpSourceFundMap, liqStatusFilter, devFilter, sourceFundFilter, search]);
+  }, [data, replenishmentByKey, getGlTimelineForGroup, rfpSourceFundMap, liqStatusFilter, liqGlStatusFilter, devFilter, sourceFundFilter, search]);
 
   const toPayTotals = useMemo(() => {
     let visibleTotal = 0;
@@ -1946,6 +1989,10 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
             daysBetweenIso={daysBetweenIso}
             liqStatusFilter={liqStatusFilter}
             onLiqStatusFilterChange={setLiqStatusFilter}
+            liqGlStatusFilter={liqGlStatusFilter}
+            onLiqGlStatusFilterChange={setLiqGlStatusFilter}
+            liqGlStatusOptions={liqGlStatusOptions}
+            liqCriticalCount={liqCriticalCount}
             filteredRfpGroups={filteredRfpGroups}
             selectablePendingRfpGroups={selectablePendingRfpGroups}
             selectedRfpKeys={selectedRfpKeys}
@@ -2207,6 +2254,49 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                     {formatPesoDisplay(tab3SelectionTotals.selectedTotal)})
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setLiqGlStatusFilter((prev) =>
+                      prev === '__CRITICAL__' ? 'ALL' : '__CRITICAL__'
+                    )
+                  }
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                    liqGlStatusFilter === '__CRITICAL__'
+                      ? 'border-rose-600 bg-rose-600 text-white'
+                      : liqCriticalCount > 0
+                        ? 'border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-200'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                  }`}
+                  title="Filter Critical GL flags: Returned, Cancelled, Not Submitted, or No GL Status"
+                >
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  Critical
+                  <span
+                    className={`rounded-full px-1.5 py-0.2 font-mono text-[10.5px] font-bold ${
+                      liqGlStatusFilter === '__CRITICAL__'
+                        ? 'bg-white/20 text-white'
+                        : 'bg-rose-200/80 text-rose-900 dark:bg-rose-900/70 dark:text-rose-100'
+                    }`}
+                  >
+                    {liqCriticalCount}
+                  </span>
+                </button>
+                <select
+                  value={liqGlStatusFilter}
+                  onChange={(e) => setLiqGlStatusFilter(e.target.value)}
+                  aria-label="Filter by GL Status"
+                  className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  <option value="ALL">All GL Statuses</option>
+                  <option value="__CRITICAL__">Critical Only ({liqCriticalCount})</option>
+                  <option value="__NO_GL__">No GL Status</option>
+                  {liqGlStatusOptions.map((st) => (
+                    <option key={st} value={st}>
+                      {st}
+                    </option>
+                  ))}
+                </select>
                 <div className="inline-flex rounded-md border border-slate-200 bg-slate-50 p-0.5 text-[11px] dark:border-slate-700 dark:bg-slate-800">
                   {(['pending', 'replenished', 'all'] as const).map((st) => (
                     <button
@@ -2733,29 +2823,58 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                               </div>
                             </td>
                             <td className="px-3 py-2.5">
-                              {latestGl ? (
-                                <button
-                                  type="button"
-                                  onClick={() => openRfpGlHistory(g)}
-                                  className="group text-left"
-                                  title={`View all ${glList.length} historical GL entr${glList.length === 1 ? 'y' : 'ies'} for ${g.groupKey}`}
-                                >
-                                  <span className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10.5px] font-semibold text-indigo-800 transition-colors group-hover:border-indigo-300 group-hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200 dark:group-hover:bg-indigo-900/60">
-                                    {latestGl.glStatus}
-                                    {glList.length > 1 && (
-                                      <span className="rounded bg-indigo-100 px-1 font-mono text-[9.5px] font-bold text-indigo-700 dark:bg-indigo-900/80 dark:text-indigo-200">
-                                        {glList.length}
-                                      </span>
-                                    )}
+                              {(() => {
+                                const glFlag = classifyGlStatusFlag(latestGl?.glStatus);
+                                if (latestGl) {
+                                  return (
+                                    <button
+                                      type="button"
+                                      onClick={() => openRfpGlHistory(g)}
+                                      className="group text-left"
+                                      title={`View all ${glList.length} historical GL entr${glList.length === 1 ? 'y' : 'ies'} for ${g.groupKey}`}
+                                    >
+                                      <div className="flex flex-wrap items-center gap-1">
+                                        {glFlag.isCritical && (
+                                          <span className="inline-flex items-center gap-0.5 rounded bg-rose-600 px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-wide text-white">
+                                            <AlertTriangle className="h-2.5 w-2.5" />
+                                            Critical
+                                          </span>
+                                        )}
+                                        <span
+                                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10.5px] font-semibold transition-colors ${
+                                            glFlag.isCritical
+                                              ? 'border-rose-300 bg-rose-50 text-rose-800 group-hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-200'
+                                              : 'border-indigo-200 bg-indigo-50 text-indigo-800 group-hover:border-indigo-300 group-hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200 dark:group-hover:bg-indigo-900/60'
+                                          }`}
+                                        >
+                                          {latestGl.glStatus}
+                                          {glList.length > 1 && (
+                                            <span
+                                              className={`rounded px-1 font-mono text-[9.5px] font-bold ${
+                                                glFlag.isCritical
+                                                  ? 'bg-rose-200/70 text-rose-900 dark:bg-rose-900/80 dark:text-rose-100'
+                                                  : 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/80 dark:text-indigo-200'
+                                              }`}
+                                            >
+                                              {glList.length}
+                                            </span>
+                                          )}
+                                        </span>
+                                      </div>
+                                      <div className="mt-0.5 text-[10.5px] text-slate-500">
+                                        GL: {latestGl.glDate ? formatDisplayDate(latestGl.glDate) : '—'}
+                                        {daysSinceCheck !== null ? ` · checked ${daysSinceCheck}d ago` : ''}
+                                      </div>
+                                    </button>
+                                  );
+                                }
+                                return (
+                                  <span className="inline-flex items-center gap-1 rounded-md border border-rose-300 bg-rose-50 px-2 py-0.5 text-[10.5px] font-bold text-rose-800 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-200">
+                                    <AlertTriangle className="h-3 w-3 text-rose-600 dark:text-rose-400" />
+                                    Critical · No GL Status
                                   </span>
-                                  <div className="mt-0.5 text-[10.5px] text-slate-500">
-                                    GL: {latestGl.glDate ? formatDisplayDate(latestGl.glDate) : '—'}
-                                    {daysSinceCheck !== null ? ` · checked ${daysSinceCheck}d ago` : ''}
-                                  </div>
-                                </button>
-                              ) : (
-                                <span className="text-slate-400">No GL update yet</span>
-                              )}
+                                );
+                              })()}
                             </td>
                             <td className="px-3 py-2.5">
                               {isReplenished ? (

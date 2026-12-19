@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Ban,
+  BookOpen,
   Calculator,
   Calendar,
   CalendarClock,
@@ -65,6 +66,10 @@ import {
 } from '../utils/billingUi';
 import { NumericDateInput } from './NumericDateInput';
 import { ContestedSoaDialog } from './ContestedSoaPanel';
+import {
+  AccountLedgerPopupModal,
+  AccountLedgerPopupTarget,
+} from './AccountLedgerPopupModal';
 import { ScannedBillViewer } from './ScannedBillViewer';
 import { DataIntegrityModal } from './DataIntegrityModal';
 import { runDataIntegrityScan } from '../services/dataIntegrityService';
@@ -201,6 +206,7 @@ export function SoaDirectoryView({
   const [searchQuery, setSearchQuery] = useState(initialSearch || '');
   const [contestTargetSoa, setContestTargetSoa] = useState<SoaRecord | null>(null);
   const [contestBusyKey, setContestBusyKey] = useState<string | null>(null);
+  const [ledgerTarget, setLedgerTarget] = useState<AccountLedgerPopupTarget | null>(null);
 
   const handleConfirmContestSoa = async (soa: SoaRecord, reason: string) => {
     setContestBusyKey(soa.soaId || String(soa.rowIndex));
@@ -1654,6 +1660,24 @@ export function SoaDirectoryView({
                           <Eye className="h-3 w-3" />
                           View
                         </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setLedgerTarget({
+                              accountNo: record.accountNo,
+                              developer: record.developer,
+                              biller: record.payee,
+                              year: record.year || undefined,
+                              highlightMonth: record.month || undefined,
+                              highlightRfpNo: record.matchedRfpRef || undefined,
+                            })
+                          }
+                          title="Open Account Ledger (Printable View)"
+                          className="inline-flex items-center gap-1 rounded border border-blue-200 bg-blue-50 px-2 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100"
+                        >
+                          <BookOpen className="h-3 w-3" />
+                          Ledger
+                        </button>
                         {canEdit && (
                           <button
                             type="button"
@@ -2517,6 +2541,13 @@ export function SoaDirectoryView({
         saving={Boolean(contestBusyKey)}
         onClose={() => setContestTargetSoa(null)}
         onConfirm={handleConfirmContestSoa}
+      />
+
+      <AccountLedgerPopupModal
+        key={ledgerTarget ? `${ledgerTarget.accountNo}-${ledgerTarget.year || ''}` : 'none'}
+        target={ledgerTarget}
+        snapshot={snapshot}
+        onClose={() => setLedgerTarget(null)}
       />
 
       <ToastBanner message={statusNotice} onDismiss={() => setStatusNotice(null)} />

@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.24.0",
+  "version": "1.24.1",
   "syncedFrom": "Antigravity",
   "lastUpdated": "2026-12-19",
-  "status": "online_borrowed_ledger_numeric_online_report_and_soa_contested_v1_24_0",
+  "status": "quick_ledger_popup_gl_critical_flags_and_borrowed_mobile_polish_v1_24_1",
   "branding": {
     "favicon": "public/favicon.svg",
     "pwaIcons": [

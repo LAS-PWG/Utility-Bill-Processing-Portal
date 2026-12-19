@@ -1326,6 +1326,9 @@ export const GL_STATUS_PRESETS = [
   'FOR BANK CREDIT',
   'CREDITED / REPLENISHED',
   'ON HOLD / FOR CLARIFICATION',
+  'RETURNED',
+  'NOT SUBMITTED',
+  'CANCELLED',
 ] as const;
 
 export interface OnlineDeskPicProfile {

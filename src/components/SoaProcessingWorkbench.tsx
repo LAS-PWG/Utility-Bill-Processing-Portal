@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowRight,
   Ban,
+  BookOpen,
   Calculator,
   CheckCircle2,
   FilePlus2,
@@ -53,6 +54,10 @@ import { formatDisplayDate, getDueDateUrgency } from '../utils/billingUi';
 import { NumericDateInput } from './NumericDateInput';
 import { ScannedBillViewer } from './ScannedBillViewer';
 import { ToastBanner } from './ToastBanner';
+import {
+  AccountLedgerPopupModal,
+  AccountLedgerPopupTarget,
+} from './AccountLedgerPopupModal';
 
 interface SoaProcessingWorkbenchProps {
   currentUser: PortalUser;
@@ -179,6 +184,7 @@ export function SoaProcessingWorkbench({
   );
   const [loadError, setLoadError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [ledgerTarget, setLedgerTarget] = useState<AccountLedgerPopupTarget | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [showCancelledSoa, setShowCancelledSoa] = useState(false);
@@ -1744,12 +1750,32 @@ export function SoaProcessingWorkbench({
 
                       {/* Account No */}
                       <div>
-                        <label
-                          htmlFor="soa-account"
-                          className="block text-xs font-medium text-slate-700"
-                        >
-                          Account No <span className="text-red-600">*</span>
-                        </label>
+                        <div className="flex items-center justify-between gap-2">
+                          <label
+                            htmlFor="soa-account"
+                            className="block text-xs font-medium text-slate-700"
+                          >
+                            Account No <span className="text-red-600">*</span>
+                          </label>
+                          <button
+                            type="button"
+                            disabled={!form.accountNo.trim() || !snapshot}
+                            onClick={() =>
+                              setLedgerTarget({
+                                accountNo: form.accountNo.trim(),
+                                developer: form.developer.trim(),
+                                biller: form.payee.trim(),
+                                year: form.year.trim() || undefined,
+                                highlightMonth: form.month.trim() || undefined,
+                              })
+                            }
+                            title="Open Account Ledger (Printable View)"
+                            className="inline-flex items-center gap-1 rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:opacity-40"
+                          >
+                            <BookOpen className="h-3 w-3" />
+                            Ledger
+                          </button>
+                        </div>
                         <input
                           id="soa-account"
                           type="text"
@@ -2406,6 +2432,13 @@ export function SoaProcessingWorkbench({
           )}
         </section>
       </div>
+
+      <AccountLedgerPopupModal
+        key={ledgerTarget ? `${ledgerTarget.accountNo}-${ledgerTarget.year || ''}` : 'none'}
+        target={ledgerTarget}
+        snapshot={snapshot}
+        onClose={() => setLedgerTarget(null)}
+      />
 
       <ToastBanner message={statusNotice} onDismiss={() => setStatusNotice(null)} />
     </main>

@@ -54,6 +54,26 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
 
 ---
 
+## v1.24.1 — 2026-12-19 *(Frontend Only — `Code.gs v2.14.0` Unchanged)*
+
+### Improved — Quick Printable Ledger Popup, Liquidation GL Critical Flags & Online Desk UX
+- **Printable `Ledger` Button Across 5 Workbenches (`src/components/AccountLedgerPopupModal.tsx`):**
+  - Added a reusable printable-style Account Ledger modal (Year switcher, Non-Bill SOA toggle, numbers-only amounts, Print button) wired into:
+    1. **Bill Intake** (`SoaProcessingWorkbench.tsx` — beside `Account No` in form)
+    2. **SOA Directory** (`SoaDirectoryView.tsx` — row actions)
+    3. **Online Pay** (`OnlinePaymentWorkbench.tsx` — left SOA queue & right `Online_Payment` list actions)
+    4. **RFP Creation** (`RfpDisbursementWorkbench.tsx` — both SOA selection & Online selection tables)
+    5. **CV & Releases** (`RfpDisbursementWorkbench.tsx` — inside each expanded account card)
+- **Liquidation GL Status Filter & Critical Flag (`onlineDeskService.ts`, `OnlinePaymentDeskApp.tsx`, `OnlineDeskMobileView.tsx`, `billing.ts`):**
+  - Added `classifyGlStatusFlag()` flagging **Returned**, **Cancelled**, **Not Submitted**, and **No GL Status** as **`CRITICAL`** with red badges/highlights, a one-click **`Critical (N)`** toggle, a **GL Status** filter dropdown, and `RETURNED` / `NOT SUBMITTED` / `CANCELLED` presets.
+- **Online Desk `4. Borrowed` Refinements (`OnlineBorrowedPanel.tsx`):**
+  - Simplified **Tag Returned** into a compact 3-field popup (Date prefilled today, Amount prefilled, Remarks).
+  - Streamlined Mobile `Borrowed` layout: shrunk `Outstanding` & `Returned` KPI panes placed below Search, removed redundant mobile `Sync` / `Source Fund` filter / `CSV` export, and renamed `Log Borrowed` → **`Add`**.
+- **Desktop Default View (`OnlinePaymentDeskApp.tsx`):**
+  - Changed Online Desk default layout to **Desktop** (`ubpp_online_desk_layout_v2`), while narrow mobile viewports (`≤ 767px`) continue to auto-render Mobile View.
+
+---
+
 ## v1.24.0 — 2026-12-19 *(`Code.gs v2.14.0` — Redeploy Required for `Online_Borrowed` Sheet)*
 
 ### 1. Online Desk → `4. Borrowed` Tab & Auto-Created `Online_Borrowed` Sheet (`Code.gs v2.14.0`, `src/online-desk/OnlineBorrowedPanel.tsx`, `OnlinePaymentDeskApp.tsx`, `OnlineDeskMobileView.tsx`, `TopBar.tsx`)

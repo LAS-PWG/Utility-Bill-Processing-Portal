@@ -91,6 +91,12 @@ export function OnlineBorrowedPanel({
   const [deletingKey, setDeletingKey] = useState<string | null>(null);
   const [confirmDeleteRow, setConfirmDeleteRow] = useState<OnlineBorrowedRecord | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [returnTarget, setReturnTarget] = useState<(typeof enrichedRows)[number] | null>(null);
+  const [returnDate, setReturnDate] = useState('');
+  const [returnAmount, setReturnAmount] = useState('');
+  const [returnRemarks, setReturnRemarks] = useState('');
+  const [returnError, setReturnError] = useState<string | null>(null);
+  const [savingReturn, setSavingReturn] = useState(false);
 
   const sourceFundOptions = useMemo(() => {
     const set = new Set<string>(DEFAULT_SOURCE_FUND_OPTIONS);
@@ -211,24 +217,64 @@ export function OnlineBorrowedPanel({
   };
 
   const openQuickReturnModal = (r: (typeof enrichedRows)[number]) => {
-    const knownFund = DEFAULT_SOURCE_FUND_OPTIONS.includes(r.sourceFund);
-    setForm({
-      rowIndex: r.rowIndex,
-      borrowId: r.borrowId,
-      dateBorrowed: r.dateBorrowed || todayIso(),
-      borrower: r.borrower,
-      sourceFund: knownFund ? r.sourceFund : r.sourceFund ? 'Other' : 'EO Funds',
-      customSourceFund: knownFund ? '' : r.sourceFund,
-      purpose: r.purpose,
-      amount: r.amtNum ? r.amtNum.toFixed(2) : '',
-      status: 'Returned',
-      amountReturned: r.amtNum ? r.amtNum.toFixed(2) : '',
-      dateReturned: todayIso(),
-      reference: r.reference || '',
-      remarks: r.remarks || '',
-    });
-    setFormError(null);
-    setEditorOpen(true);
+    setReturnTarget(r);
+    setReturnDate(todayIso());
+    setReturnAmount((r.outstanding > 0 ? r.outstanding : r.amtNum).toFixed(2));
+    setReturnRemarks(r.remarks || '');
+    setReturnError(null);
+  };
+
+  const handleConfirmReturn = async () => {
+    if (!returnTarget) return;
+    setReturnError(null);
+    const enteredAmt = parseMoneyNumber(returnAmount);
+    if (enteredAmt === null || enteredAmt <= 0) {
+      setReturnError('Enter a valid returned amount greater than 0.');
+      return;
+    }
+    const cumulativeReturned =
+      returnTarget.retNum > 0 && returnTarget.outstanding > 0
+        ? returnTarget.retNum + enteredAmt
+        : enteredAmt;
+    const isFull = cumulativeReturned >= returnTarget.amtNum - 0.005;
+
+    const payload: OnlineBorrowedSaveInput = {
+      rowIndex: returnTarget.rowIndex,
+      borrowId: returnTarget.borrowId,
+      dateBorrowed: returnTarget.dateBorrowed,
+      borrower: returnTarget.borrower,
+      sourceFund: returnTarget.sourceFund,
+      purpose: returnTarget.purpose,
+      amount: returnTarget.amtNum,
+      status: isFull ? 'Returned' : 'Partial',
+      amountReturned: cumulativeReturned,
+      dateReturned: returnDate || todayIso(),
+      reference: returnTarget.reference,
+      remarks: returnRemarks.trim(),
+      createdBy: returnTarget.createdBy || actorName,
+    };
+
+    setSavingReturn(true);
+    try {
+      await saveOnlineBorrowedEntry(appsScriptUrl, payload, {
+        token,
+        actorUsername: actorName,
+      });
+      setReturnTarget(null);
+      onNotice?.(
+        isFull
+          ? `Tagged ${returnTarget.borrower} as Returned.`
+          : `Logged partial return for ${returnTarget.borrower}.`,
+        'success'
+      );
+      await onChanged();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to tag return.';
+      setReturnError(msg);
+      onNotice?.(msg, 'error');
+    } finally {
+      setSavingReturn(false);
+    }
   };
 
   const handleSave = async () => {
@@ -348,143 +394,215 @@ export function OnlineBorrowedPanel({
   };
 
   return (
-    <div className="space-y-4">
-      {/* KPI Summary Strip */}
-      <div className={`grid gap-2.5 ${compactMobile ? 'grid-cols-2' : 'grid-cols-1 sm:grid-cols-3'}`}>
-        <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-3">
-          <div className="text-[11px] font-medium uppercase tracking-wide text-amber-800">
-            Outstanding Borrowed
-          </div>
-          <div className="mt-1 text-lg font-bold tabular-nums text-amber-950">
-            {formatPesoDisplay(metrics.totalOutstanding)}
-          </div>
-          <div className="mt-0.5 text-[11px] text-amber-700">
-            {metrics.activeCount} active item{metrics.activeCount === 1 ? '' : 's'}
-          </div>
-        </div>
-
-        <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3">
-          <div className="text-[11px] font-medium uppercase tracking-wide text-emerald-800">
-            Total Returned
-          </div>
-          <div className="mt-1 text-lg font-bold tabular-nums text-emerald-950">
-            {formatPesoDisplay(metrics.totalReturned)}
-          </div>
-          <div className="mt-0.5 text-[11px] text-emerald-700">
-            {metrics.returnedCount} returned item{metrics.returnedCount === 1 ? '' : 's'}
-          </div>
-        </div>
-
-        <div
-          className={`rounded-lg border border-slate-200 bg-white p-3 ${
-            compactMobile ? 'col-span-2' : ''
-          }`}
-        >
-          <div className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
-            Active Balance by Fund
-          </div>
-          {metrics.byFund.length === 0 ? (
-            <div className="mt-1 text-xs text-slate-400">No active borrowed balances.</div>
-          ) : (
-            <div className="mt-1.5 flex flex-wrap gap-1.5">
-              {metrics.byFund.map(([fund, amt]) => (
-                <span
-                  key={fund}
-                  className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700"
+    <div className={compactMobile ? 'space-y-2.5' : 'space-y-4'}>
+      {compactMobile ? (
+        <>
+          {/* Compact Mobile Controls: Status Tabs + Search + Add */}
+          <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-2.5">
+            <div className="grid grid-cols-3 gap-1 rounded-lg bg-slate-100 p-0.5 text-[11px]">
+              {(
+                [
+                  { key: 'active', label: `Active (${metrics.activeCount})` },
+                  { key: 'returned', label: `Returned (${metrics.returnedCount})` },
+                  { key: 'all', label: `All (${enrichedRows.length})` },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setStatusFilter(opt.key)}
+                  className={`rounded-md py-1.5 font-semibold transition-colors ${
+                    statusFilter === opt.key
+                      ? 'bg-slate-900 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
                 >
-                  <span>{fund}:</span>
-                  <span className="font-mono font-semibold text-slate-900">
-                    {formatPesoDisplay(amt)}
-                  </span>
-                </span>
+                  {opt.label}
+                </button>
               ))}
             </div>
-          )}
-        </div>
-      </div>
 
-      {/* Controls Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white p-2.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-md border border-slate-200 bg-slate-50 p-0.5 text-xs">
-            {(
-              [
-                { key: 'active', label: `Active (${metrics.activeCount})` },
-                { key: 'returned', label: `Returned (${metrics.returnedCount})` },
-                { key: 'all', label: `All (${enrichedRows.length})` },
-              ] as const
-            ).map((opt) => (
+            <div className="flex items-center gap-1.5">
+              <div className="relative min-w-0 flex-1">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search borrower, purpose..."
+                  className="h-8 w-full rounded-lg border border-slate-200 pl-8 pr-2.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
+                />
+              </div>
               <button
-                key={opt.key}
                 type="button"
-                onClick={() => setStatusFilter(opt.key)}
-                className={`rounded px-2.5 py-1 font-medium transition-colors ${
-                  statusFilter === opt.key
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
+                onClick={openCreateModal}
+                className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg bg-blue-700 px-3 text-xs font-semibold text-white hover:bg-blue-800"
               >
-                {opt.label}
+                <Plus className="h-3.5 w-3.5" />
+                Add
               </button>
-            ))}
+            </div>
           </div>
 
-          <select
-            value={fundFilter}
-            onChange={(e) => setFundFilter(e.target.value)}
-            className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700"
-          >
-            <option value="ALL">All Source Funds</option>
-            {sourceFundOptions
-              .filter((f) => f !== 'Other')
-              .map((f) => (
-                <option key={f} value={f}>
-                  {f}
-                </option>
-              ))}
-          </select>
+          {/* Shrunk 2-Pane KPI Strip Below Search */}
+          <div className="grid grid-cols-2 gap-1.5">
+            <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-2.5 py-1.5">
+              <div className="flex items-center justify-between text-[10px] font-medium uppercase tracking-wide text-amber-800">
+                <span>Outstanding</span>
+                <span className="font-mono">{metrics.activeCount}</span>
+              </div>
+              <div className="mt-0.5 font-mono text-sm font-bold tabular-nums text-amber-950">
+                {formatPesoDisplay(metrics.totalOutstanding)}
+              </div>
+            </div>
 
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search borrower, purpose, ref..."
-              className="w-48 rounded-md border border-slate-200 py-1.5 pl-8 pr-2.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
-            />
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5">
+              <div className="flex items-center justify-between text-[10px] font-medium uppercase tracking-wide text-emerald-800">
+                <span>Returned</span>
+                <span className="font-mono">{metrics.returnedCount}</span>
+              </div>
+              <div className="mt-0.5 font-mono text-sm font-bold tabular-nums text-emerald-950">
+                {formatPesoDisplay(metrics.totalReturned)}
+              </div>
+            </div>
           </div>
-        </div>
+        </>
+      ) : (
+        <>
+          {/* Desktop KPI Summary Strip */}
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+            <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-3">
+              <div className="text-[11px] font-medium uppercase tracking-wide text-amber-800">
+                Outstanding Borrowed
+              </div>
+              <div className="mt-1 text-lg font-bold tabular-nums text-amber-950">
+                {formatPesoDisplay(metrics.totalOutstanding)}
+              </div>
+              <div className="mt-0.5 text-[11px] text-amber-700">
+                {metrics.activeCount} active item{metrics.activeCount === 1 ? '' : 's'}
+              </div>
+            </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void onChanged()}
-            disabled={syncing}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
-            Sync
-          </button>
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            disabled={filteredRows.length === 0}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
-          >
-            <Download className="h-3.5 w-3.5" />
-            CSV
-          </button>
-          <button
-            type="button"
-            onClick={openCreateModal}
-            className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Log Borrowed
-          </button>
-        </div>
-      </div>
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3">
+              <div className="text-[11px] font-medium uppercase tracking-wide text-emerald-800">
+                Total Returned
+              </div>
+              <div className="mt-1 text-lg font-bold tabular-nums text-emerald-950">
+                {formatPesoDisplay(metrics.totalReturned)}
+              </div>
+              <div className="mt-0.5 text-[11px] text-emerald-700">
+                {metrics.returnedCount} returned item{metrics.returnedCount === 1 ? '' : 's'}
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-white p-3">
+              <div className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
+                Active Balance by Fund
+              </div>
+              {metrics.byFund.length === 0 ? (
+                <div className="mt-1 text-xs text-slate-400">No active borrowed balances.</div>
+              ) : (
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {metrics.byFund.map(([fund, amt]) => (
+                    <span
+                      key={fund}
+                      className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700"
+                    >
+                      <span>{fund}:</span>
+                      <span className="font-mono font-semibold text-slate-900">
+                        {formatPesoDisplay(amt)}
+                      </span>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Desktop Controls Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white p-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-md border border-slate-200 bg-slate-50 p-0.5 text-xs">
+                {(
+                  [
+                    { key: 'active', label: `Active (${metrics.activeCount})` },
+                    { key: 'returned', label: `Returned (${metrics.returnedCount})` },
+                    { key: 'all', label: `All (${enrichedRows.length})` },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => setStatusFilter(opt.key)}
+                    className={`rounded px-2.5 py-1 font-medium transition-colors ${
+                      statusFilter === opt.key
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              <select
+                value={fundFilter}
+                onChange={(e) => setFundFilter(e.target.value)}
+                className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700"
+              >
+                <option value="ALL">All Source Funds</option>
+                {sourceFundOptions
+                  .filter((f) => f !== 'Other')
+                  .map((f) => (
+                    <option key={f} value={f}>
+                      {f}
+                    </option>
+                  ))}
+              </select>
+
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search borrower, purpose, ref..."
+                  className="w-48 rounded-md border border-slate-200 py-1.5 pl-8 pr-2.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void onChanged()}
+                disabled={syncing}
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                Sync
+              </button>
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                disabled={filteredRows.length === 0}
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              >
+                <Download className="h-3.5 w-3.5" />
+                CSV
+              </button>
+              <button
+                type="button"
+                onClick={openCreateModal}
+                className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add
+              </button>
+            </div>
+          </div>
+        </>
+      )}
 
       {/* Empty State */}
       {filteredRows.length === 0 ? (
@@ -878,6 +996,104 @@ export function OnlineBorrowedPanel({
               >
                 {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 Save Entry
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Simplified Quick Return Modal (Date, Amount, Remarks only) */}
+      {returnTarget && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 p-0 sm:items-center sm:p-4">
+          <div className="w-full rounded-t-2xl bg-white shadow-xl sm:max-w-sm sm:rounded-xl">
+            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">Tag Returned</h3>
+                <p className="text-[11px] text-slate-500">
+                  {returnTarget.borrower} · {returnTarget.sourceFund || '—'} ·{' '}
+                  <span className="font-mono font-semibold text-slate-700">
+                    {formatPesoDisplay(returnTarget.amtNum)}
+                  </span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReturnTarget(null)}
+                disabled={savingReturn}
+                className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3 p-4 text-xs">
+              {returnError && (
+                <div className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-rose-700">
+                  {returnError}
+                </div>
+              )}
+
+              <div>
+                <label className="mb-1 block font-medium text-slate-700">Date Returned</label>
+                <input
+                  type="date"
+                  value={returnDate}
+                  onChange={(e) => setReturnDate(e.target.value)}
+                  className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-slate-900"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block font-medium text-slate-700">Amount Returned</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={returnAmount}
+                  onChange={(e) => setReturnAmount(e.target.value)}
+                  className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 font-mono text-slate-900"
+                />
+                {returnTarget.retNum > 0 && returnTarget.outstanding > 0 && (
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Already returned: {formatPesoDisplay(returnTarget.retNum)} · Remaining:{' '}
+                    {formatPesoDisplay(returnTarget.outstanding)}
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label className="mb-1 block font-medium text-slate-700">Remarks</label>
+                <textarea
+                  rows={2}
+                  value={returnRemarks}
+                  onChange={(e) => setReturnRemarks(e.target.value)}
+                  placeholder="Optional remarks / reference..."
+                  className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-slate-900"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-4 py-3">
+              <button
+                type="button"
+                onClick={() => setReturnTarget(null)}
+                disabled={savingReturn}
+                className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmReturn()}
+                disabled={savingReturn}
+                className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+              >
+                {savingReturn ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                )}
+                Confirm Return
               </button>
             </div>
           </div>

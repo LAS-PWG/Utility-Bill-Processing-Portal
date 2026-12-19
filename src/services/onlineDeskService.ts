@@ -28,6 +28,28 @@ import {
 
 export type OnlineDeskTab = 'to_pay' | 'for_rfp' | 'liquidation_gl' | 'borrowed';
 
+export interface GlStatusFlagInfo {
+  isCritical: boolean;
+  criticalReason: 'No GL Status' | 'Returned' | 'Cancelled' | 'Not Submitted' | null;
+}
+
+export function classifyGlStatusFlag(glStatus: string | null | undefined): GlStatusFlagInfo {
+  const s = String(glStatus || '').trim();
+  if (!s) {
+    return { isCritical: true, criticalReason: 'No GL Status' };
+  }
+  if (/\breturn(ed)?\b/i.test(s)) {
+    return { isCritical: true, criticalReason: 'Returned' };
+  }
+  if (/\bcancel(led|ed)?\b/i.test(s)) {
+    return { isCritical: true, criticalReason: 'Cancelled' };
+  }
+  if (/\bnot\s*submitted\b|\bunsubmitted\b/i.test(s)) {
+    return { isCritical: true, criticalReason: 'Not Submitted' };
+  }
+  return { isCritical: false, criticalReason: null };
+}
+
 export function normalizeGlRfpKey(raw: string): string {
   return String(raw || '')
     .trim()

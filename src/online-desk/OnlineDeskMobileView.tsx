@@ -26,7 +26,11 @@ import {
   OnlineReplenishmentRecord,
   RfpBatchGroup,
 } from '../types/billing';
-import { OnlineDeskTab, normalizeGlRfpKey } from '../services/onlineDeskService';
+import {
+  OnlineDeskTab,
+  classifyGlStatusFlag,
+  normalizeGlRfpKey,
+} from '../services/onlineDeskService';
 import {
   formatPesoDisplay,
   parseMoneyNumber,
@@ -106,6 +110,10 @@ export interface OnlineDeskMobileViewProps {
   // Tab 3 data & handlers
   liqStatusFilter: 'pending' | 'replenished' | 'all';
   onLiqStatusFilterChange: (val: 'pending' | 'replenished' | 'all') => void;
+  liqGlStatusFilter: string;
+  onLiqGlStatusFilterChange: (val: string) => void;
+  liqGlStatusOptions: string[];
+  liqCriticalCount: number;
   filteredRfpGroups: RfpBatchGroup[];
   selectablePendingRfpGroups: RfpBatchGroup[];
   selectedRfpKeys: Set<string>;
@@ -188,6 +196,10 @@ export function OnlineDeskMobileView({
   daysBetweenIso,
   liqStatusFilter,
   onLiqStatusFilterChange,
+  liqGlStatusFilter,
+  onLiqGlStatusFilterChange,
+  liqGlStatusOptions,
+  liqCriticalCount,
   filteredRfpGroups,
   selectablePendingRfpGroups,
   selectedRfpKeys,
@@ -587,6 +599,7 @@ export function OnlineDeskMobileView({
       rfpSourceFundMap[g.groupKey.toLowerCase()] ||
       '';
     const isSelected = selectedRfpKeys.has(g.groupKey);
+    const glFlag = classifyGlStatusFlag(latestGl?.glStatus);
 
     return (
       <article
@@ -594,7 +607,9 @@ export function OnlineDeskMobileView({
         className={`rounded-2xl border bg-white transition-colors dark:bg-slate-900 ${
           isSelected
             ? 'border-teal-500 ring-1 ring-teal-500/30 dark:border-teal-400'
-            : 'border-slate-200 dark:border-slate-800'
+            : glFlag.isCritical && !isReplenished
+              ? 'border-rose-300 dark:border-rose-800/80'
+              : 'border-slate-200 dark:border-slate-800'
         }`}
       >
         {/* Compact Collapsible Summary Header */}
@@ -640,9 +655,23 @@ export function OnlineDeskMobileView({
                     </>
                   )}
                 </div>
-                {!isCardExpanded && latestGl && (
-                  <div className="mt-0.5 truncate text-[10.5px] font-medium text-indigo-700 dark:text-indigo-300">
-                    GL: {latestGl.glStatus}
+                {!isCardExpanded && (
+                  <div className="mt-1 flex flex-wrap items-center gap-1">
+                    {glFlag.isCritical && (
+                      <span className="inline-flex items-center gap-0.5 rounded bg-rose-600 px-1.5 py-0.2 text-[9.5px] font-bold uppercase text-white">
+                        <AlertTriangle className="h-2.5 w-2.5" />
+                        Critical
+                      </span>
+                    )}
+                    <span
+                      className={`truncate text-[10.5px] font-medium ${
+                        glFlag.isCritical
+                          ? 'text-rose-700 dark:text-rose-300'
+                          : 'text-indigo-700 dark:text-indigo-300'
+                      }`}
+                    >
+                      {latestGl ? `GL: ${latestGl.glStatus}` : 'No GL Status'}
+                    </span>
                   </div>
                 )}
               </div>
@@ -696,8 +725,22 @@ export function OnlineDeskMobileView({
               className="flex min-h-[40px] w-full items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-left transition-colors hover:border-indigo-300 hover:bg-indigo-50/50 dark:border-slate-700 dark:bg-slate-800/70"
             >
               <div className="min-w-0 flex-1">
-                <div className="truncate text-xs font-semibold text-slate-900 dark:text-white">
-                  {latestGl ? `GL: ${latestGl.glStatus}` : 'GL: No update yet'}
+                <div className="flex flex-wrap items-center gap-1">
+                  {glFlag.isCritical && (
+                    <span className="inline-flex items-center gap-0.5 rounded bg-rose-600 px-1.5 py-0.2 text-[9.5px] font-bold uppercase text-white">
+                      <AlertTriangle className="h-2.5 w-2.5" />
+                      Critical
+                    </span>
+                  )}
+                  <span
+                    className={`truncate text-xs font-semibold ${
+                      glFlag.isCritical
+                        ? 'text-rose-800 dark:text-rose-200'
+                        : 'text-slate-900 dark:text-white'
+                    }`}
+                  >
+                    {latestGl ? `GL: ${latestGl.glStatus}` : 'GL: No GL Status'}
+                  </span>
                 </div>
                 {latestGl && (
                   <div className="mt-0.5 text-[10.5px] text-slate-500 dark:text-slate-400">
@@ -1147,6 +1190,43 @@ export function OnlineDeskMobileView({
                     {st}
                   </button>
                 ))}
+              </div>
+
+              {/* GL Status Filter & Critical Quick Toggle */}
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onLiqGlStatusFilterChange(
+                      liqGlStatusFilter === '__CRITICAL__' ? 'ALL' : '__CRITICAL__'
+                    )
+                  }
+                  className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition-colors ${
+                    liqGlStatusFilter === '__CRITICAL__'
+                      ? 'border-rose-600 bg-rose-600 text-white'
+                      : liqCriticalCount > 0
+                        ? 'border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-200'
+                        : 'border-slate-200 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                  }`}
+                >
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  <span>Critical ({liqCriticalCount})</span>
+                </button>
+                <select
+                  value={liqGlStatusFilter}
+                  onChange={(e) => onLiqGlStatusFilterChange(e.target.value)}
+                  aria-label="Filter by GL Status"
+                  className="h-8 min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2 text-[11.5px] text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                >
+                  <option value="ALL">All GL Statuses</option>
+                  <option value="__CRITICAL__">Critical Only ({liqCriticalCount})</option>
+                  <option value="__NO_GL__">No GL Status</option>
+                  {liqGlStatusOptions.map((st) => (
+                    <option key={st} value={st}>
+                      {st}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div className="grid grid-cols-3 gap-1.5">

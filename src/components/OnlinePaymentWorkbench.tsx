@@ -5,6 +5,7 @@ import {
   ArrowRightLeft,
   ArrowUp,
   ArrowUpDown,
+  BookOpen,
   Check,
   CheckCircle2,
   ChevronLeft,
@@ -73,6 +74,10 @@ import {
 import { computeConsolidatedSoaTotal } from '../utils/onlineMultiMonth';
 import { NumericDateInput } from './NumericDateInput';
 import { ContestedSoaDialog, ContestedSoasTabPanel } from './ContestedSoaPanel';
+import {
+  AccountLedgerPopupModal,
+  AccountLedgerPopupTarget,
+} from './AccountLedgerPopupModal';
 import { ScannedBillViewer } from './ScannedBillViewer';
 import { ToastBanner } from './ToastBanner';
 
@@ -562,6 +567,7 @@ export function OnlinePaymentWorkbench({
   const [activeViewTab, setActiveViewTab] = useState<'queue' | 'contested'>('queue');
   const [contestTargetSoa, setContestTargetSoa] = useState<SoaRecord | null>(null);
   const [contestBusyKey, setContestBusyKey] = useState<string | null>(null);
+  const [ledgerTarget, setLedgerTarget] = useState<AccountLedgerPopupTarget | null>(null);
 
   const contestedSoas = useMemo(() => {
     return (snapshot?.soaWithoutRfp || []).filter((r) => !r.isCancelled && Boolean(r.isContested));
@@ -1778,6 +1784,25 @@ export function OnlinePaymentWorkbench({
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
+                              setLedgerTarget({
+                                accountNo: record.accountNo,
+                                developer: record.developer,
+                                biller: record.payee,
+                                year: record.year || undefined,
+                                highlightMonth: record.month || undefined,
+                              });
+                            }}
+                            title="Open Account Ledger (Printable View)"
+                            className="inline-flex items-center gap-1 rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700 transition-colors hover:bg-blue-100 whitespace-nowrap shrink-0"
+                          >
+                            <BookOpen className="h-3 w-3" />
+                            Ledger
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
                               setContestTargetSoa(record);
                             }}
                             title="Mark SOA as Contested"
@@ -2344,6 +2369,23 @@ export function OnlinePaymentWorkbench({
                                     Switch to Cheque
                                   </button>
                                 )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setLedgerTarget({
+                                    accountNo: row.accountNo,
+                                    developer: row.developer,
+                                    biller: row.payee,
+                                    year: row.year || undefined,
+                                    highlightMonth: row.month || undefined,
+                                  })
+                                }
+                                title="Open Account Ledger (Printable View)"
+                                className="inline-flex items-center gap-1 rounded border border-blue-200 bg-blue-50 px-2 py-1 text-[11px] font-medium text-blue-700 transition-colors hover:bg-blue-100"
+                              >
+                                <BookOpen className="h-3 w-3" />
+                                Ledger
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => openEditOnlineModal(row)}
@@ -3503,6 +3545,13 @@ export function OnlinePaymentWorkbench({
           <option key={opt} value={opt} />
         ))}
       </datalist>
+
+      <AccountLedgerPopupModal
+        key={ledgerTarget ? `${ledgerTarget.accountNo}-${ledgerTarget.year || ''}` : 'none'}
+        target={ledgerTarget}
+        snapshot={snapshot}
+        onClose={() => setLedgerTarget(null)}
+      />
 
       <ContestedSoaDialog
         key={contestTargetSoa ? `${contestTargetSoa.soaId}-${contestTargetSoa.rowIndex}` : 'none'}
