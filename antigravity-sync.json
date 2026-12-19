@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.23.8",
-  "syncedFrom": "AI Studio",
-  "lastUpdated": "2026-12-18",
-  "status": "multi_month_latest_consolidation_and_arrears_backtracking_v1_23_8",
+  "version": "1.24.0",
+  "syncedFrom": "Antigravity",
+  "lastUpdated": "2026-12-19",
+  "status": "online_borrowed_ledger_numeric_online_report_and_soa_contested_v1_24_0",
   "branding": {
     "favicon": "public/favicon.svg",
     "pwaIcons": [

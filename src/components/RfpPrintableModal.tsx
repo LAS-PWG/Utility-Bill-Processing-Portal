@@ -3152,7 +3152,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                                         : ''}
                                     </td>
                                     <td className="py-0.5 px-1.5 text-right tabular-nums whitespace-nowrap">
-                                      {e && e.amount ? formatPeso(e.amount, true) : ''}
+                                      {e && e.amount ? formatPeso(e.amount, false) : ''}
                                     </td>
                                     <td className="py-0.5 px-1 text-center tabular-nums whitespace-nowrap">
                                       {e ? formatLedgerDate(e.paymentDate) : ''}
@@ -3218,7 +3218,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                                           {nb.rfpNo && nb.rfpNo !== '—' ? nb.rfpNo : ''}
                                         </td>
                                         <td className="py-0.5 px-1.5 text-right tabular-nums whitespace-nowrap">
-                                          {nb.amount ? formatPeso(nb.amount, true) : ''}
+                                          {nb.amount ? formatPeso(nb.amount, false) : ''}
                                         </td>
                                         <td className="py-0.5 px-1 text-center tabular-nums whitespace-nowrap">
                                           {formatLedgerDate(nb.paymentDate)}
@@ -3234,7 +3234,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                                       Non-Bill SOA Subtotal
                                     </td>
                                     <td className="py-0.5 px-1.5 text-right tabular-nums whitespace-nowrap">
-                                      {formatPeso(acct.totalNonBillAmount, true)}
+                                      {formatPeso(acct.totalNonBillAmount, false)}
                                     </td>
                                     <td colSpan={2} />
                                   </tr>
@@ -3250,7 +3250,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                             <span className="tabular-nums">
                               {formatPeso(
                                 includeNonBillLedger ? acct.totalRequested : acct.totalBillRequested,
-                                true
+                                false
                               )}
                             </span>
                           </div>
@@ -3259,7 +3259,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                             <span className="tabular-nums">
                               {formatPeso(
                                 includeNonBillLedger ? acct.totalPaid : acct.totalBillPaid,
-                                true
+                                false
                               )}
                             </span>
                           </div>
@@ -3270,7 +3270,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                                 : 'Total Bill Amount'}
                             </span>
                             <span className="tabular-nums">
-                              {formatPeso(acct.totalBillAmount, true)}
+                              {formatPeso(acct.totalBillAmount, false)}
                             </span>
                           </div>
                           {includeNonBillLedger && acct.nonBillEntries.length > 0 && (
@@ -3278,13 +3278,13 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                               <div className="flex items-center gap-2">
                                 <span>Non-Bill SOAs</span>
                                 <span className="tabular-nums">
-                                  {formatPeso(acct.totalNonBillAmount, true)}
+                                  {formatPeso(acct.totalNonBillAmount, false)}
                                 </span>
                               </div>
                               <div className="flex items-center gap-2">
                                 <span>Grand Total</span>
                                 <span className="tabular-nums">
-                                  {formatPeso(acct.totalCombinedAmount, true)}
+                                  {formatPeso(acct.totalCombinedAmount, false)}
                                 </span>
                               </div>
                             </>

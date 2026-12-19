@@ -54,6 +54,27 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
 
 ---
 
+## v1.24.0 — 2026-12-19 *(`Code.gs v2.14.0` — Redeploy Required for `Online_Borrowed` Sheet)*
+
+### 1. Online Desk → `4. Borrowed` Tab & Auto-Created `Online_Borrowed` Sheet (`Code.gs v2.14.0`, `src/online-desk/OnlineBorrowedPanel.tsx`, `OnlinePaymentDeskApp.tsx`, `OnlineDeskMobileView.tsx`, `TopBar.tsx`)
+- Added **`Online_Borrowed`** sheet in `Utility Bill V2027` (auto-created with frozen dark header row & `#,##0.00` formatting on first read/write): `Borrow ID`, `Date Borrowed`, `Borrower`, `Source Fund`, `Purpose`, `Amount`, `Status`, `Amount Returned`, `Date Returned`, `Reference / Proof`, `Remarks`, `Created By`, `Updated At`.
+- Added `opsReadOnlineBorrowed`, `opsSaveOnlineBorrowed`, `opsDeleteOnlineBorrowed` (Portal mode) and `deskSaveBorrowed`, `deskDeleteBorrowed` (PIC token mode) + `borrowedRows` in `deskReadWorkspace` with full audit logging.
+- Added **`4. Borrowed`** tab to Desktop & Mobile Online Payment Desk and the Portal TopBar Online Desk dropdown, with KPI cards, Source Fund balance pills, Status/Fund/Search filters, `+ Log Borrowed`, `Edit`, one-click `Return`, `Delete`, and plain-number CSV export.
+
+### 2. Ledger `?` Currency Artifact Fix & Plain-Number CSV Standardization (`ReportsView.tsx`, `RfpPrintableModal.tsx`, `SoaDirectoryView.tsx`, `RfpDisbursementWorkbench.tsx`)
+- Removed `₱` (`U+20B1`) prefixes from all Account Ledger & Printable Account Ledger amount cells and totals so amounts render cleanly as numbers only (`15,898.91`), preventing `?` glyphs in PDF printers/fonts.
+- Standardized CSV exports to emit plain numeric amounts (`15898.91`, stripping `₱`) with UTF-8 BOM (`\uFEFF`) so Excel renders cleanly.
+
+### 3. Online Payment Report (`src/components/OnlineReportPanel.tsx`, `ReportsView.tsx`, `TopBar.tsx`, `App.tsx`)
+- Added **`Online Payment Report`** as the 4th item in the **Reports** dropdown with Date Basis (`Payment Date` / `Due Date` / `RFP Date` / `Date Added`) + Date Range, Status, Source Fund, Developer, Payee, and Search filters, KPI summary strip + Source Fund breakdown, Print view, and plain-number CSV export.
+
+### 4. SOA Contested Tagging & Dedicated `Contested` Tabs (`src/components/ContestedSoaPanel.tsx`, `billingService.ts`, `RfpDisbursementWorkbench.tsx`, `OnlinePaymentWorkbench.tsx`, `SoaDirectoryView.tsx`, `OnlinePaymentDeskApp.tsx`)
+- Added additive `SOA` columns (`Contest Status`, `Contest Reason`, `Contested Date`, `Contested By`) auto-synced via `opsSyncHeaders` and `setSoaContestedStatus()` (which also syncs any matching unpaid `Online_Payment` row to `Contested` / `Pending`).
+- Contested SOAs are automatically excluded from `Create RFP`, `Online Payment` queueing, and Online Payment Desk `1. To Pay Online`.
+- Added dedicated **`Contested`** tabs in both **RFP Creation** and **Online Creation**, plus **`Contest` / `Resolve`** actions in **SOA Directory**, **RFP Creation**, and **Online Creation**, and a rose **`Contested`** badge + filter pill in SOA Directory.
+
+---
+
 ## v1.23.8 — 2026-12-18 *(Frontend Only — `Code.gs v2.13.3` Unchanged)*
 
 ### Improved — Multi-Month Consolidation Anchored on Latest Month with Arrears Backtracking (`src/utils/onlineMultiMonth.ts`, `src/online-desk/OnlinePaymentDeskApp.tsx`, `src/online-desk/OnlineDeskMobileView.tsx`, `src/components/OnlinePaymentWorkbench.tsx`)

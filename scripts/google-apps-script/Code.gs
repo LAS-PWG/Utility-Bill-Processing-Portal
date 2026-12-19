@@ -1,5 +1,5 @@
 /**
- * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.13.3)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.14.0)
  *
  * Single Web App deployment serving FOUR writable + TWO strictly read-only Google Spreadsheets:
  *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
@@ -55,6 +55,7 @@ var PRF_TAGGING_SPREADSHEET_ID = '1M321Iz_6KMhUMzGKlWAu8fvIPeH3um3i3oH61SbA1bI';
 var PRF_OUTBOUND_FEED_SHEET = 'PRF_Outbound_Feed';
 var ONLINE_REPLENISHMENT_SHEET = 'Online_Replenishment';
 var GL_TRACKER_SHEET = 'GL_Tracker';
+var ONLINE_BORROWED_SHEET = 'Online_Borrowed';
 var ONLINE_DESK_ACCESS_SHEET = 'Online_Desk_Access';
 var ARCHIVE_MANIFEST_SHEET = '_Archive_Manifest';
 var ARCHIVE_TAB_PREFIX = 'Archive_';
@@ -65,6 +66,22 @@ var GL_TRACKER_HEADERS = [
   'GL Date',
   'GL Status',
   'Encoded By'
+];
+
+var ONLINE_BORROWED_HEADERS = [
+  'Borrow ID',
+  'Date Borrowed',
+  'Borrower',
+  'Source Fund',
+  'Purpose',
+  'Amount',
+  'Status',
+  'Amount Returned',
+  'Date Returned',
+  'Reference / Proof',
+  'Remarks',
+  'Created By',
+  'Updated At'
 ];
 
 var ONLINE_DESK_ACCESS_HEADERS = [
@@ -378,14 +395,17 @@ var READ_ONLY_ACTIONS = {
   archiveCheckChanges: true,
   archiveAuditCloseout2026: true,
   deskAccessList: true,
-  deskReadWorkspace: true
+  deskReadWorkspace: true,
+  opsReadOnlineBorrowed: true
 };
 
 var DESK_ACTIONS = {
   deskReadWorkspace: true,
   deskMarkPaidOnline: true,
   deskLogGlStatus: true,
-  deskTagReplenished: true
+  deskTagReplenished: true,
+  deskSaveBorrowed: true,
+  deskDeleteBorrowed: true
 };
 
 var BILLING_ACTIONS = {
@@ -418,7 +438,10 @@ var BILLING_ACTIONS = {
   opsMultiWrite: true,
   opsDeleteRow: true,
   opsSyncHeaders: true,
-  opsAppendGlTrackerRows: true
+  opsAppendGlTrackerRows: true,
+  opsReadOnlineBorrowed: true,
+  opsSaveOnlineBorrowed: true,
+  opsDeleteOnlineBorrowed: true
 };
 
 var AUDIT_ACTIONS = {
@@ -1498,6 +1521,25 @@ function handleBillingAction_(ss, action, body) {
     case 'opsAppendGlTrackerRows': {
       var glRowsRes = appendGlTrackerRows_(ss, Array.isArray(body.rows) ? body.rows : [], auditMeta);
       return jsonResponse_({ ok: true, data: glRowsRes });
+    }
+
+    case 'opsReadOnlineBorrowed': {
+      return jsonResponse_({ ok: true, data: readOnlineBorrowedRows_(ss) });
+    }
+
+    case 'opsSaveOnlineBorrowed': {
+      var savedBrw = saveOnlineBorrowedRow_(ss, body.record || body, auditMeta);
+      return jsonResponse_({ ok: true, data: savedBrw });
+    }
+
+    case 'opsDeleteOnlineBorrowed': {
+      var delBrw = deleteOnlineBorrowedRow_(
+        ss,
+        Number(body.rowIndex || 0),
+        String(body.borrowId || ''),
+        auditMeta
+      );
+      return jsonResponse_({ ok: true, data: delBrw });
     }
 
     default:
@@ -9360,6 +9402,197 @@ function appendGlTrackerRows_(billingSs, rows, auditMeta) {
   return { appended: toAppend.length, skippedDuplicates: skipped };
 }
 
+function ensureOnlineBorrowedSheet_(billingSs) {
+  var sheet = billingSs.getSheetByName(ONLINE_BORROWED_SHEET);
+  if (!sheet) {
+    sheet = billingSs.insertSheet(ONLINE_BORROWED_SHEET);
+    sheet.getRange(1, 1, 1, ONLINE_BORROWED_HEADERS.length).setValues([ONLINE_BORROWED_HEADERS]);
+    sheet.getRange(1, 1, 1, ONLINE_BORROWED_HEADERS.length)
+      .setFontWeight('bold')
+      .setBackground('#1e293b')
+      .setFontColor('#ffffff');
+    sheet.setFrozenRows(1);
+    sheet.getRange(2, 6, 999, 1).setNumberFormat('#,##0.00');
+    sheet.getRange(2, 8, 999, 1).setNumberFormat('#,##0.00');
+  } else {
+    var existing = sheet.getRange(1, 1, 1, Math.max(1, sheet.getLastColumn())).getDisplayValues()[0];
+    if (!existing[0]) {
+      sheet.getRange(1, 1, 1, ONLINE_BORROWED_HEADERS.length).setValues([ONLINE_BORROWED_HEADERS]);
+      sheet.getRange(1, 1, 1, ONLINE_BORROWED_HEADERS.length)
+        .setFontWeight('bold')
+        .setBackground('#1e293b')
+        .setFontColor('#ffffff');
+      sheet.setFrozenRows(1);
+    } else {
+      syncMissingHeaders_(sheet, 1, ONLINE_BORROWED_HEADERS);
+    }
+  }
+  return sheet;
+}
+
+function readOnlineBorrowedRows_(billingSs) {
+  var sheet = ensureOnlineBorrowedSheet_(billingSs);
+  if (!sheet || sheet.getLastRow() < 2) return [];
+  var lastCol = Math.max(sheet.getLastColumn(), ONLINE_BORROWED_HEADERS.length);
+  var headers = sheet.getRange(1, 1, 1, lastCol).getDisplayValues()[0];
+  var hMap = {};
+  for (var h = 0; h < headers.length; h++) {
+    var norm = String(headers[h] || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '');
+    if (norm) hMap[norm] = h;
+  }
+  function pick(row, aliases, fallbackIdx) {
+    for (var a = 0; a < aliases.length; a++) {
+      var k = String(aliases[a]).toLowerCase().replace(/[^a-z0-9]+/g, '');
+      if (hMap[k] !== undefined) return String(row[hMap[k]] || '').trim();
+    }
+    return fallbackIdx >= 0 && fallbackIdx < row.length ? String(row[fallbackIdx] || '').trim() : '';
+  }
+
+  var vals = sheet.getRange(2, 1, sheet.getLastRow() - 1, lastCol).getDisplayValues();
+  var out = [];
+  for (var i = 0; i < vals.length; i++) {
+    var r = vals[i];
+    var borrower = pick(r, ['Borrower', 'Name', 'Person'], 2);
+    var purpose = pick(r, ['Purpose', 'Description', 'Particulars'], 4);
+    var amount = pick(r, ['Amount', 'Borrowed Amount'], 5);
+    var borrowId = pick(r, ['Borrow ID', 'BorrowID', 'ID'], 0);
+    if (!borrowId && !borrower && !purpose && !amount) continue;
+    out.push({
+      rowIndex: i + 2,
+      borrowId: borrowId || ('BRW-ROW-' + (i + 2)),
+      dateBorrowed: pick(r, ['Date Borrowed', 'Date'], 1),
+      borrower: borrower,
+      sourceFund: pick(r, ['Source Fund', 'Fund', 'Account'], 3),
+      purpose: purpose,
+      amount: amount,
+      status: pick(r, ['Status'], 6) || 'Borrowed',
+      amountReturned: pick(r, ['Amount Returned', 'Returned Amount'], 7),
+      dateReturned: pick(r, ['Date Returned', 'Return Date'], 8),
+      reference: pick(r, ['Reference / Proof', 'Reference', 'Proof', 'Ref'], 9),
+      remarks: pick(r, ['Remarks', 'Notes'], 10),
+      createdBy: pick(r, ['Created By', 'Encoded By'], 11),
+      updatedAt: pick(r, ['Updated At'], 12)
+    });
+  }
+  return out;
+}
+
+function saveOnlineBorrowedRow_(billingSs, rec, auditMeta) {
+  var sheet = ensureOnlineBorrowedSheet_(billingSs);
+  var r = rec || {};
+  var rowIndex = Number(r.rowIndex || 0);
+  var nowIso = new Date().toISOString();
+  var actor = String((auditMeta && auditMeta.actorUsername) || r.createdBy || '').trim();
+  var tsTag = Utilities.formatDate(new Date(), 'Asia/Manila', 'yyyyMMdd-HHmmss');
+  var borrowId = String(r.borrowId || '').trim() || ('BRW-' + tsTag);
+  var amtNum = Number(String(r.amount || '0').replace(/[^0-9.-]/g, ''));
+  if (!isFinite(amtNum)) amtNum = 0;
+  var retNum = r.amountReturned !== undefined && String(r.amountReturned).trim() !== ''
+    ? Number(String(r.amountReturned).replace(/[^0-9.-]/g, ''))
+    : 0;
+  if (!isFinite(retNum)) retNum = 0;
+
+  var statusVal = String(r.status || '').trim();
+  if (!statusVal) {
+    if (retNum >= amtNum && amtNum > 0) statusVal = 'Returned';
+    else if (retNum > 0) statusVal = 'Partial';
+    else statusVal = 'Borrowed';
+  }
+
+  var rowValues = [
+    borrowId,
+    String(r.dateBorrowed || '').trim(),
+    String(r.borrower || '').trim(),
+    String(r.sourceFund || '').trim(),
+    String(r.purpose || '').trim(),
+    amtNum,
+    statusVal,
+    retNum > 0 ? retNum : '',
+    String(r.dateReturned || '').trim(),
+    String(r.reference || '').trim(),
+    String(r.remarks || '').trim(),
+    String(r.createdBy || actor).trim(),
+    nowIso
+  ];
+
+  var actionType = 'CREATE';
+  var targetRow = sheet.getLastRow() + 1;
+  var beforeObj = null;
+  if (rowIndex >= 2 && rowIndex <= sheet.getLastRow()) {
+    actionType = 'UPDATE';
+    targetRow = rowIndex;
+    var prevVals = sheet.getRange(targetRow, 1, 1, ONLINE_BORROWED_HEADERS.length).getDisplayValues()[0];
+    beforeObj = {};
+    for (var bi = 0; bi < ONLINE_BORROWED_HEADERS.length; bi++) {
+      beforeObj[ONLINE_BORROWED_HEADERS[bi]] = prevVals[bi];
+    }
+    if (!rowValues[11] && prevVals[11]) rowValues[11] = prevVals[11];
+  }
+
+  sheet.getRange(targetRow, 1, 1, ONLINE_BORROWED_HEADERS.length).setValues([rowValues]);
+  sheet.getRange(targetRow, 6).setNumberFormat('#,##0.00');
+  sheet.getRange(targetRow, 8).setNumberFormat('#,##0.00');
+  invalidateCachedTabPayload_(billingSs.getId(), ONLINE_BORROWED_SHEET);
+
+  var afterObj = {};
+  for (var ai = 0; ai < ONLINE_BORROWED_HEADERS.length; ai++) {
+    afterObj[ONLINE_BORROWED_HEADERS[ai]] = rowValues[ai];
+  }
+  appendAuditLogsSafe_([
+    buildAuditEntry_({
+      auditMeta: auditMeta,
+      dbScope: 'billing_db',
+      sheetName: ONLINE_BORROWED_SHEET,
+      actionType: actionType,
+      recordKey: borrowId,
+      targetRowIndex: targetRow,
+      summary: (auditMeta && auditMeta.summary) ||
+        ((actionType === 'CREATE' ? 'Logged' : 'Updated') + ' Online_Borrowed entry ' + borrowId + ' (' + rowValues[2] + ')'),
+      beforeObj: beforeObj,
+      afterObj: afterObj
+    })
+  ]);
+
+  return {
+    rowIndex: targetRow,
+    borrowId: borrowId,
+    status: statusVal
+  };
+}
+
+function deleteOnlineBorrowedRow_(billingSs, rowIndex, expectedBorrowId, auditMeta) {
+  var sheet = ensureOnlineBorrowedSheet_(billingSs);
+  var targetRow = Number(rowIndex || 0);
+  if (targetRow < 2 || targetRow > sheet.getLastRow()) {
+    throw new Error('Invalid Online_Borrowed rowIndex: ' + targetRow);
+  }
+  var prevVals = sheet.getRange(targetRow, 1, 1, ONLINE_BORROWED_HEADERS.length).getDisplayValues()[0];
+  var actualId = String(prevVals[0] || '').trim();
+  if (expectedBorrowId && actualId && actualId.toLowerCase() !== String(expectedBorrowId).trim().toLowerCase()) {
+    throw new Error('Row mismatch on Online_Borrowed delete: expected ' + expectedBorrowId + ', found ' + actualId);
+  }
+  var beforeObj = {};
+  for (var bi = 0; bi < ONLINE_BORROWED_HEADERS.length; bi++) {
+    beforeObj[ONLINE_BORROWED_HEADERS[bi]] = prevVals[bi];
+  }
+  sheet.deleteRow(targetRow);
+  invalidateCachedTabPayload_(billingSs.getId(), ONLINE_BORROWED_SHEET);
+  appendAuditLogsSafe_([
+    buildAuditEntry_({
+      auditMeta: auditMeta,
+      dbScope: 'billing_db',
+      sheetName: ONLINE_BORROWED_SHEET,
+      actionType: 'DELETE',
+      recordKey: actualId || ('Row #' + targetRow),
+      targetRowIndex: targetRow,
+      summary: (auditMeta && auditMeta.summary) || ('Deleted Online_Borrowed entry ' + (actualId || ('Row #' + targetRow))),
+      beforeObj: beforeObj,
+      afterObj: null
+    })
+  ]);
+  return { deletedRowIndex: targetRow, borrowId: actualId };
+}
+
 function handleOnlineDeskAction_(userSs, billingSs, action, body) {
   var token = String(body.token || '').trim();
   switch (action) {
@@ -9384,6 +9617,7 @@ function handleOnlineDeskAction_(userSs, billingSs, action, body) {
         }
       }
       var glRows = readGlTrackerRows_(billingSs);
+      var borrowedRows = readOnlineBorrowedRows_(billingSs);
 
       return jsonResponse_({
         ok: true,
@@ -9395,7 +9629,8 @@ function handleOnlineDeskAction_(userSs, billingSs, action, body) {
             roleScope: pic.roleScope
           },
           tables: tabs,
-          glTrackerRows: glRows
+          glTrackerRows: glRows,
+          borrowedRows: borrowedRows
         }
       });
     }
@@ -9594,6 +9829,31 @@ function handleOnlineDeskAction_(userSs, billingSs, action, body) {
         }
       );
       return jsonResponse_({ ok: true, data: repRes });
+    }
+
+    case 'deskSaveBorrowed': {
+      var brwPic = validateOnlineDeskToken_(userSs, token, null);
+      var brwRes = saveOnlineBorrowedRow_(billingSs, body.record || body, {
+        actorUsername: 'PIC:' + brwPic.picName,
+        moduleSource: 'Online Payment Desk (Borrowed)',
+        summary: String(body.summary || ('Saved Borrowed entry via Online Payment Desk (' + brwPic.picName + ')'))
+      });
+      return jsonResponse_({ ok: true, data: brwRes });
+    }
+
+    case 'deskDeleteBorrowed': {
+      var delPic = validateOnlineDeskToken_(userSs, token, null);
+      var delRes = deleteOnlineBorrowedRow_(
+        billingSs,
+        Number(body.rowIndex || 0),
+        String(body.borrowId || ''),
+        {
+          actorUsername: 'PIC:' + delPic.picName,
+          moduleSource: 'Online Payment Desk (Borrowed)',
+          summary: String(body.summary || ('Deleted Borrowed entry via Online Payment Desk (' + delPic.picName + ')'))
+        }
+      );
+      return jsonResponse_({ ok: true, data: delRes });
     }
 
     default:

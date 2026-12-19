@@ -1,6 +1,8 @@
 import {
   BillingWorkspaceSnapshot,
   GlTrackerRecord,
+  OnlineBorrowedRecord,
+  OnlineBorrowedSaveInput,
   OnlineDeskAccessRecord,
   OnlineDeskRoleScope,
   OnlineDeskWorkspaceData,
@@ -24,7 +26,7 @@ import {
   parseSheetDateToIso,
 } from './billingService';
 
-export type OnlineDeskTab = 'to_pay' | 'for_rfp' | 'liquidation_gl';
+export type OnlineDeskTab = 'to_pay' | 'for_rfp' | 'liquidation_gl' | 'borrowed';
 
 export function normalizeGlRfpKey(raw: string): string {
   return String(raw || '')
@@ -247,11 +249,46 @@ function parseGlTrackerTable(table?: RawSheetTable): GlTrackerRecord[] {
   return out;
 }
 
+function parseOnlineBorrowedTable(table: RawSheetTable | undefined): OnlineBorrowedRecord[] {
+  if (!table || !Array.isArray(table.rows)) return [];
+  const h = makeHeaderIndex(table.headers || []);
+  const out: OnlineBorrowedRecord[] = [];
+  for (const r of table.rows) {
+    const borrowId = getVal(r, h, ['Borrow ID', 'BorrowID', 'ID']);
+    const borrower = getVal(r, h, ['Borrower', 'Name', 'Person']);
+    const purpose = getVal(r, h, ['Purpose', 'Description', 'Particulars']);
+    const amount = getVal(r, h, ['Amount', 'Borrowed Amount']);
+    if (!borrowId && !borrower && !purpose && !amount) continue;
+    out.push({
+      rowIndex: r.rowIndex,
+      borrowId: borrowId || `BRW-ROW-${r.rowIndex}`,
+      dateBorrowed:
+        parseSheetDateToIso(getVal(r, h, ['Date Borrowed', 'Date'])) ||
+        getVal(r, h, ['Date Borrowed', 'Date']),
+      borrower,
+      sourceFund: getVal(r, h, ['Source Fund', 'Fund', 'Account']),
+      purpose,
+      amount,
+      status: getVal(r, h, ['Status']) || 'Borrowed',
+      amountReturned: getVal(r, h, ['Amount Returned', 'Returned Amount']),
+      dateReturned:
+        parseSheetDateToIso(getVal(r, h, ['Date Returned', 'Return Date'])) ||
+        getVal(r, h, ['Date Returned', 'Return Date']),
+      reference: getVal(r, h, ['Reference / Proof', 'Reference', 'Proof', 'Ref']),
+      remarks: getVal(r, h, ['Remarks', 'Notes']),
+      createdBy: getVal(r, h, ['Created By', 'Encoded By']),
+      updatedAt: getVal(r, h, ['Updated At']),
+    });
+  }
+  return out;
+}
+
 function buildOnlineDeskWorkspaceFromTables(params: {
   loadedAt: string;
   pic: { accessId: string; picName: string; roleScope: OnlineDeskRoleScope };
   tables: Record<string, RawSheetTable>;
   glTrackerRows: GlTrackerRecord[];
+  borrowedRows?: OnlineBorrowedRecord[];
 }): OnlineDeskWorkspaceData {
   const raw = params;
 
@@ -282,6 +319,8 @@ function buildOnlineDeskWorkspaceFromTables(params: {
         consumption: getVal(r, h, ['Consumption']),
         dateFrom: parseSheetDateToIso(getVal(r, h, ['From', 'Date From'])) || getVal(r, h, ['From', 'Date From']),
         dateTo: parseSheetDateToIso(getVal(r, h, ['To', 'Date To'])) || getVal(r, h, ['To', 'Date To']),
+        isContested: getVal(r, h, ['Contest Status', 'Contested']).toLowerCase() === 'contested',
+        contestReason: getVal(r, h, ['Contest Reason', 'Contest Remarks']),
       };
     }
   }
@@ -471,6 +510,14 @@ function buildOnlineDeskWorkspaceFromTables(params: {
     (b.rfpDate || '').localeCompare(a.rfpDate || '')
   );
 
+  const borrowedRows = Array.isArray(raw.borrowedRows)
+    ? raw.borrowedRows.map((b) => ({
+        ...b,
+        dateBorrowed: parseSheetDateToIso(b.dateBorrowed) || b.dateBorrowed,
+        dateReturned: parseSheetDateToIso(b.dateReturned) || b.dateReturned,
+      }))
+    : parseOnlineBorrowedTable(raw.tables?.Online_Borrowed);
+
   return {
     loadedAt: raw.loadedAt,
     pic: raw.pic,
@@ -478,6 +525,7 @@ function buildOnlineDeskWorkspaceFromTables(params: {
     onlineRfpGroups,
     onlineReplenishmentRows,
     glTrackerRows: raw.glTrackerRows || [],
+    borrowedRows,
     soaById,
     activeRfpSoaIds,
   };
@@ -492,6 +540,7 @@ export async function fetchOnlineDeskWorkspace(
     pic: { accessId: string; picName: string; roleScope: OnlineDeskRoleScope };
     tables: Record<string, RawSheetTable>;
     glTrackerRows: GlTrackerRecord[];
+    borrowedRows?: OnlineBorrowedRecord[];
   }>(appsScriptUrl, {
     action: 'deskReadWorkspace',
     token,
@@ -503,19 +552,80 @@ export async function fetchPortalOnlineDeskWorkspace(
   appsScriptUrl: string,
   pic: { accessId: string; picName: string; roleScope: OnlineDeskRoleScope }
 ): Promise<OnlineDeskWorkspaceData> {
-  const tables = await postBridgeJson<Record<string, RawSheetTable>>(appsScriptUrl, {
-    action: 'opsReadMultiple',
-    spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
-    sheetNames: ['Online_Payment', 'Online_Replenishment', 'RFP_Request', 'SOA', 'GL_Tracker'],
-    linkSheets: ['Online_Payment', 'SOA'],
-    bypassCache: true,
-  });
+  const [tables, borrowedRes] = await Promise.all([
+    postBridgeJson<Record<string, RawSheetTable>>(appsScriptUrl, {
+      action: 'opsReadMultiple',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+      sheetNames: ['Online_Payment', 'Online_Replenishment', 'RFP_Request', 'SOA', 'GL_Tracker', 'Online_Borrowed'],
+      linkSheets: ['Online_Payment', 'SOA'],
+      bypassCache: true,
+    }),
+    postBridgeJson<OnlineBorrowedRecord[]>(appsScriptUrl, {
+      action: 'opsReadOnlineBorrowed',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+    }).catch(() => null),
+  ]);
   const glTrackerRows = parseGlTrackerTable(tables?.GL_Tracker);
   return buildOnlineDeskWorkspaceFromTables({
     loadedAt: new Date().toISOString(),
     pic,
     tables: tables || {},
     glTrackerRows,
+    borrowedRows: Array.isArray(borrowedRes) ? borrowedRes : undefined,
+  });
+}
+
+export async function saveOnlineBorrowedEntry(
+  appsScriptUrl: string,
+  record: OnlineBorrowedSaveInput,
+  options: { token?: string; actorUsername?: string }
+): Promise<{ rowIndex: number; borrowId: string; status: string }> {
+  const payloadRecord = {
+    ...record,
+    dateBorrowed: formatIsoToSheetDate(record.dateBorrowed),
+    dateReturned: record.dateReturned ? formatIsoToSheetDate(record.dateReturned) : '',
+  };
+  if (options.token) {
+    return postBridgeJson(appsScriptUrl, {
+      action: 'deskSaveBorrowed',
+      token: options.token,
+      record: payloadRecord,
+    });
+  }
+  return postBridgeJson(appsScriptUrl, {
+    action: 'opsSaveOnlineBorrowed',
+    spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+    record: payloadRecord,
+    auditMeta: {
+      actorUsername: options.actorUsername || 'Portal User',
+      moduleSource: 'Online Payment Desk (Borrowed)',
+    },
+  });
+}
+
+export async function deleteOnlineBorrowedEntry(
+  appsScriptUrl: string,
+  rowIndex: number,
+  borrowId: string,
+  options: { token?: string; actorUsername?: string }
+): Promise<{ deletedRowIndex: number; borrowId: string }> {
+  if (options.token) {
+    return postBridgeJson(appsScriptUrl, {
+      action: 'deskDeleteBorrowed',
+      token: options.token,
+      rowIndex,
+      borrowId,
+    });
+  }
+  return postBridgeJson(appsScriptUrl, {
+    action: 'opsDeleteOnlineBorrowed',
+    spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+    rowIndex,
+    borrowId,
+    auditMeta: {
+      actorUsername: options.actorUsername || 'Portal User',
+      moduleSource: 'Online Payment Desk (Borrowed)',
+    },
   });
 }
 

@@ -39,8 +39,9 @@ import { DatabaseConfig } from '../services/sheetsDatabase';
 import { formatDisplayDate } from '../utils/billingUi';
 import { CvReportPanel } from './CvReportPanel';
 import { HistoricalArchiveView } from './HistoricalArchiveView';
+import { OnlineReportPanel } from './OnlineReportPanel';
 
-export type ReportTabKey = 'account_ledger' | 'cv_report' | 'historical_archive';
+export type ReportTabKey = 'account_ledger' | 'cv_report' | 'online_report' | 'historical_archive';
 
 interface ReportsViewProps {
   currentUser: PortalUser;
@@ -121,7 +122,7 @@ function formatLedgerDate(raw: string | undefined): string {
   return formatDisplayDate(raw);
 }
 
-function formatPeso(value: number | string | undefined, withSymbol = true): string {
+function formatPeso(value: number | string | undefined, _withSymbol = false): string {
   const num =
     typeof value === 'number'
       ? value
@@ -132,8 +133,14 @@ function formatPeso(value: number | string | undefined, withSymbol = true): stri
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
-  if (!withSymbol) return isNeg ? `-${formatted}` : formatted;
-  return isNeg ? `-₱${formatted}` : `₱${formatted}`;
+  return isNeg ? `-${formatted}` : formatted;
+}
+
+function formatPlainCsvMoney(value: string | number | undefined): string {
+  if (value === undefined || value === null || value === '') return '';
+  const num = typeof value === 'number' ? value : parseMoneyNumber(String(value));
+  if (num === null || !Number.isFinite(num)) return '';
+  return num.toFixed(2);
 }
 
 function parseNumericConsumption(raw: string | undefined): number {
@@ -231,6 +238,7 @@ export function ReportsView({
     if (initialReport === 'historical_archive' && canViewHistoricalArchive) {
       return 'historical_archive';
     }
+    if (initialReport === 'online_report') return 'online_report';
     if (initialReport === 'cv_report' && canViewCvReport) return 'cv_report';
     if (initialReport === 'account_ledger' && canViewAccountLedger) return 'account_ledger';
     if (canViewAccountLedger) return 'account_ledger';
@@ -241,6 +249,8 @@ export function ReportsView({
   useEffect(() => {
     if (initialReport === 'historical_archive' && canViewHistoricalArchive) {
       setActiveReport('historical_archive');
+    } else if (initialReport === 'online_report') {
+      setActiveReport('online_report');
     } else if (initialReport === 'cv_report' && canViewCvReport) {
       setActiveReport('cv_report');
     } else if (initialReport === 'account_ledger' && canViewAccountLedger) {
@@ -256,13 +266,15 @@ export function ReportsView({
   const resolvedReport: ReportTabKey =
     activeReport === 'historical_archive' && canViewHistoricalArchive
       ? 'historical_archive'
-      : activeReport === 'cv_report' && canViewCvReport
-        ? 'cv_report'
-        : canViewAccountLedger
-          ? 'account_ledger'
-          : canViewCvReport
-            ? 'cv_report'
-            : 'historical_archive';
+      : activeReport === 'online_report'
+        ? 'online_report'
+        : activeReport === 'cv_report' && canViewCvReport
+          ? 'cv_report'
+          : canViewAccountLedger
+            ? 'account_ledger'
+            : canViewCvReport
+              ? 'cv_report'
+              : 'historical_archive';
   const [snapshot, setSnapshot] = useState<BillingWorkspaceSnapshot | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -962,9 +974,9 @@ export function ReportsView({
         e?.dueDate || '',
         e?.siteSubDate || '',
         e && e.consumption !== '—' ? e.consumption : '',
-        e?.currentCharge || '',
-        e?.arrearAmount || '',
-        e?.amount || '',
+        formatPlainCsvMoney(e?.currentCharge),
+        formatPlainCsvMoney(e?.arrearAmount),
+        formatPlainCsvMoney(e?.amount),
         e?.billingTreatment || '',
         e && (e.advanceDeposit ?? 0) > 0 ? (e.advanceDeposit ?? 0).toFixed(2) : '',
         e && (e.advanceApplied ?? 0) > 0 ? (e.advanceApplied ?? 0).toFixed(2) : '',
@@ -1002,7 +1014,7 @@ export function ReportsView({
       );
     }
 
-    const blob = new Blob([csvRows.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+    const blob = new Blob(['\uFEFF' + csvRows.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -1027,6 +1039,8 @@ export function ReportsView({
             <span>
               {resolvedReport === 'historical_archive'
                 ? 'Historical Archive'
+                : resolvedReport === 'online_report'
+                ? 'Online Payment Report'
                 : resolvedReport === 'cv_report'
                 ? 'CV Report'
                 : 'Account Historical Ledger'}
@@ -1043,6 +1057,8 @@ export function ReportsView({
           <h1 className="mt-1 text-xl font-semibold tracking-tight text-slate-900">
             {resolvedReport === 'historical_archive'
               ? 'Historical Archive'
+              : resolvedReport === 'online_report'
+              ? 'Online Payment Report'
               : resolvedReport === 'cv_report'
               ? 'CV Report'
               : 'Account Historical Ledger'}
@@ -1115,6 +1131,12 @@ export function ReportsView({
                 }
               : undefined
           }
+        />
+      ) : resolvedReport === 'online_report' ? (
+        <OnlineReportPanel
+          snapshot={snapshot}
+          loading={isLoading}
+          onRefresh={() => void loadData(true)}
         />
       ) : resolvedReport === 'cv_report' ? (
         <CvReportPanel snapshot={snapshot} dbConfig={dbConfig} isLoading={isLoading} />

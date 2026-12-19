@@ -15,6 +15,7 @@ import {
   RotateCcw,
   Save,
   Search,
+  ShieldAlert,
   ShieldCheck,
   X,
   Zap,
@@ -50,6 +51,7 @@ import {
   patchSnapshotAfterAutoAdvance,
   patchSnapshotAfterCancelSoa,
   patchSnapshotAfterUpdateSoa,
+  setSoaContestedStatus,
   updateSoaRecord,
 } from '../services/billingService';
 import { DatabaseConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID } from '../services/sheetsDatabase';
@@ -62,6 +64,7 @@ import {
   matchesIsoDateRange,
 } from '../utils/billingUi';
 import { NumericDateInput } from './NumericDateInput';
+import { ContestedSoaDialog } from './ContestedSoaPanel';
 import { ScannedBillViewer } from './ScannedBillViewer';
 import { DataIntegrityModal } from './DataIntegrityModal';
 import { runDataIntegrityScan } from '../services/dataIntegrityService';
@@ -89,6 +92,7 @@ type StatusFilter =
   | 'online_payment'
   | 'advance_credit'
   | 'zero_bill'
+  | 'contested'
   | 'cancelled';
 
 type ModalMode = 'view' | 'edit';
@@ -105,6 +109,7 @@ const STATUS_PILLS: Array<{ key: StatusFilter; label: string }> = [
   { key: 'online_payment', label: 'Online Payment' },
   { key: 'advance_credit', label: 'Advance / Credit' },
   { key: 'zero_bill', label: 'Zero Bill' },
+  { key: 'contested', label: 'Contested' },
   { key: 'cancelled', label: 'Cancelled' },
 ];
 
@@ -194,6 +199,46 @@ export function SoaDirectoryView({
 
   // Search & filter controls
   const [searchQuery, setSearchQuery] = useState(initialSearch || '');
+  const [contestTargetSoa, setContestTargetSoa] = useState<SoaRecord | null>(null);
+  const [contestBusyKey, setContestBusyKey] = useState<string | null>(null);
+
+  const handleConfirmContestSoa = async (soa: SoaRecord, reason: string) => {
+    setContestBusyKey(soa.soaId || String(soa.rowIndex));
+    try {
+      await setSoaContestedStatus(dbConfig, snapshot, soa, true, reason, {
+        username: currentUser.username,
+        role: currentUser.accessLevel,
+        moduleSource: 'SOA Directory · Contested SOA',
+      });
+      setContestTargetSoa(null);
+      setStatusNotice(`Marked ${soa.accountNo} (${soa.month} ${soa.year}) as Contested.`);
+      await loadDirectory(true);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Failed to mark SOA as contested.');
+    } finally {
+      setContestBusyKey(null);
+    }
+  };
+
+  const handleResolveContestSoa = async (soa: SoaRecord) => {
+    setContestBusyKey(soa.soaId || String(soa.rowIndex));
+    try {
+      await setSoaContestedStatus(dbConfig, snapshot, soa, false, '', {
+        username: currentUser.username,
+        role: currentUser.accessLevel,
+        moduleSource: 'SOA Directory · Contested SOA',
+      });
+      setStatusNotice(
+        `Resolved contest on ${soa.accountNo} (${soa.month} ${soa.year}) — returned to normal queue.`
+      );
+      await loadDirectory(true);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Failed to resolve contested SOA.');
+    } finally {
+      setContestBusyKey(null);
+    }
+  };
+
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [originFilter, setOriginFilter] = useState<'all' | 'fresh' | 'migrated'>('all');
   const [yearFilter, setYearFilter] = useState('');
@@ -418,6 +463,9 @@ export function SoaDirectoryView({
       if (statusFilter === 'zero_bill' && (r.isCancelled || r.billingTreatment !== 'zero_bill')) {
         return false;
       }
+      if (statusFilter === 'contested' && (r.isCancelled || !r.isContested)) {
+        return false;
+      }
       if (statusFilter === 'cancelled' && !r.isCancelled) return false;
 
       if (yearFilter && r.year !== yearFilter) return false;
@@ -534,8 +582,8 @@ export function SoaDirectoryView({
         r.dateSubmitted,
         r.dueDate,
         r.recommendedPayType || 'Unassigned',
-        r.amountBeforeDue || '',
-        r.totalDue,
+        r.amountBeforeDue ? (parseMoneyNumber(r.amountBeforeDue)?.toFixed(2) ?? r.amountBeforeDue) : '',
+        parseMoneyNumber(r.totalDue)?.toFixed(2) ?? r.totalDue,
         baInfo.hasAnyDiff ? baInfo.difference.toFixed(2) : '',
         r.lifecycleStatus || (r.isCancelled ? 'Cancelled' : 'No RFP'),
         r.matchedRfpRef || '',
@@ -982,6 +1030,17 @@ export function SoaDirectoryView({
       return (
         <span className="inline-flex items-center rounded border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700 whitespace-nowrap">
           Zero Bill
+        </span>
+      );
+    }
+    if (record.isContested || status === 'Contested') {
+      return (
+        <span
+          title={record.contestReason ? `Contested: ${record.contestReason}` : 'SOA under contest'}
+          className="inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-50 px-2 py-0.5 text-[11px] font-semibold text-rose-800 whitespace-nowrap"
+        >
+          <ShieldAlert className="h-3 w-3" />
+          Contested
         </span>
       );
     }
@@ -1604,6 +1663,29 @@ export function SoaDirectoryView({
                             <Pencil className="h-3 w-3" />
                             Edit
                           </button>
+                        )}
+                        {canEdit && !record.isCancelled && !record.hasRfp && (
+                          record.isContested ? (
+                            <button
+                              type="button"
+                              onClick={() => void handleResolveContestSoa(record)}
+                              disabled={contestBusyKey === (record.soaId || String(record.rowIndex))}
+                              title={record.contestReason ? `Resolve contest: ${record.contestReason}` : 'Resolve Contested SOA'}
+                              className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
+                            >
+                              Resolve
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setContestTargetSoa(record)}
+                              title="Mark SOA as Contested (temporarily hold from payment)"
+                              className="inline-flex items-center gap-1 rounded border border-rose-200 bg-white px-2 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-50"
+                            >
+                              <ShieldAlert className="h-3 w-3" />
+                              Contest
+                            </button>
+                          )
                         )}
                       </div>
                     </td>
@@ -2428,6 +2510,14 @@ export function SoaDirectoryView({
           onClose={() => setShowOnlineBackfill(false)}
         />
       )}
+
+      <ContestedSoaDialog
+        key={contestTargetSoa ? `${contestTargetSoa.soaId}-${contestTargetSoa.rowIndex}` : 'none'}
+        soa={contestTargetSoa}
+        saving={Boolean(contestBusyKey)}
+        onClose={() => setContestTargetSoa(null)}
+        onConfirm={handleConfirmContestSoa}
+      />
 
       <ToastBanner message={statusNotice} onDismiss={() => setStatusNotice(null)} />
     </main>

@@ -9,6 +9,7 @@ import {
   Download,
   ExternalLink,
   Eye,
+  HandCoins,
   History,
   Landmark,
   Lock,
@@ -78,6 +79,7 @@ import {
   HistoricalGlFocusRfp,
 } from './HistoricalGlEntriesModal';
 import { OnlineDeskMobileView } from './OnlineDeskMobileView';
+import { OnlineBorrowedPanel } from './OnlineBorrowedPanel';
 
 const ONLINE_DESK_TOKEN_STORAGE_KEY = 'ubpp_online_desk_token_v1';
 const ONLINE_DESK_LAYOUT_STORAGE_KEY = 'ubpp_online_desk_layout_v1';
@@ -408,6 +410,8 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
     if (!data) return [];
     const queued = data.onlinePaymentRows.filter((r) => {
       if (!isRowQueuedToPay(r)) return false;
+      if ((r.status || '').trim().toLowerCase() === 'contested') return false;
+      if (r.soaId && data.soaById[r.soaId.toLowerCase()]?.isContested) return false;
       if (r.soaId && data.activeRfpSoaIds.has(r.soaId.toLowerCase())) return false;
       if (devFilter !== 'ALL' && (r.developer || '').toUpperCase() !== devFilter) return false;
       return true;
@@ -1842,6 +1846,21 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                 </span>
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => handleSelectDeskTab('borrowed')}
+              className={`inline-flex items-center gap-2 border-b-2 px-3 py-2.5 text-xs font-semibold whitespace-nowrap transition-colors ${
+                activeTab === 'borrowed'
+                  ? 'border-purple-600 text-purple-800 dark:border-purple-400 dark:text-purple-300'
+                  : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400'
+              }`}
+            >
+              <HandCoins className="h-3.5 w-3.5" />
+              4. Borrowed
+              <span className="rounded-full bg-purple-100 px-2 py-0.5 font-mono text-[10.5px] font-bold text-purple-900 dark:bg-purple-900/50 dark:text-purple-200">
+                {(data?.borrowedRows || []).filter((b) => (b.status || '').toLowerCase() !== 'returned').length}
+              </span>
+            </button>
           </div>
         )}
       </header>
@@ -1961,6 +1980,10 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
               setRepDateReceived(todayIso);
               setRepRemarks('');
             }}
+            appsScriptUrl={appsScriptUrl}
+            deskToken={isEmbedded ? undefined : token}
+            actorName={data?.pic.picName || portalMode?.currentUserName || 'PIC'}
+            onShowNotice={(text, tone) => setToast({ text, tone: tone || 'success' })}
           />
         </div>
       ) : (
@@ -2896,6 +2919,19 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
               </table>
             </div>
           </div>
+        )}
+
+        {/* ==================== TAB 4: BORROWED ==================== */}
+        {activeTab === 'borrowed' && (
+          <OnlineBorrowedPanel
+            rows={data?.borrowedRows || []}
+            appsScriptUrl={appsScriptUrl}
+            token={isEmbedded ? undefined : token}
+            actorName={data?.pic.picName || portalMode?.currentUserName || 'PIC'}
+            syncing={loading}
+            onChanged={loadWorkspace}
+            onNotice={(text, tone) => setToast({ text, tone: tone || 'success' })}
+          />
         )}
       </main>
       )}

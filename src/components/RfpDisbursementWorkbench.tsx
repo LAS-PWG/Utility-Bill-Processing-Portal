@@ -19,6 +19,7 @@ import {
   Receipt,
   RefreshCw,
   Search,
+  ShieldAlert,
   ShieldCheck,
   Trash2,
   X,
@@ -74,6 +75,7 @@ import {
   releaseOnlineLiquidationCv,
   resolveEbankingLookup,
   setPrfOutboundExcludeMigratedPref,
+  setSoaContestedStatus,
   subscribePrfOutboundSyncStatus,
   syncPrfOutboundFeed,
   todayIsoDate,
@@ -93,6 +95,7 @@ import { DataIntegrityModal } from './DataIntegrityModal';
 import { runDataIntegrityScan } from '../services/dataIntegrityService';
 import { OnlinePaymentRfpBackfillModal } from './OnlinePaymentRfpBackfillModal';
 import { scanOnlinePaymentRfpBackfillCandidates } from '../services/onlinePaymentBackfillService';
+import { ContestedSoaDialog, ContestedSoasTabPanel } from './ContestedSoaPanel';
 import { ToastBanner } from './ToastBanner';
 import {
   PendingRfpLockRecord,
@@ -127,7 +130,7 @@ interface RfpDisbursementWorkbenchProps {
   canViewCancelled?: boolean;
 }
 
-type WorkbenchTab = 'create' | 'releasing' | 'or_register' | 'replenishment' | 'cancelled_history';
+type WorkbenchTab = 'create' | 'releasing' | 'or_register' | 'replenishment' | 'cancelled_history' | 'contested';
 type CreateSource = 'soa_regular' | 'online_liquidation';
 type StageFilter =
   | 'ALL'
@@ -612,14 +615,65 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     setActiveTab(tab);
   };
 
-  // Eligible Regular SOAs (not cancelled, payable, no active RFP, not currently active in Online_Payment)
+  const [contestTargetSoa, setContestTargetSoa] = useState<SoaRecord | null>(null);
+  const [contestBusyKey, setContestBusyKey] = useState<string | null>(null);
+
+  const contestedSoas = useMemo(() => {
+    if (!snapshot) return [];
+    return (snapshot.soaWithoutRfp || []).filter((soa) => !soa.isCancelled && Boolean(soa.isContested));
+  }, [snapshot]);
+
+  const handleConfirmContestSoa = async (soa: SoaRecord, reason: string) => {
+    setContestBusyKey(soa.soaId || String(soa.rowIndex));
+    try {
+      await setSoaContestedStatus(dbConfig, snapshot, soa, true, reason, {
+        username: currentUser.username,
+        role: currentUser.accessLevel,
+        moduleSource: 'RFP Creation · Contested SOA',
+      });
+      setContestTargetSoa(null);
+      setStatusNotice(`Marked ${soa.accountNo} (${soa.month} ${soa.year}) as Contested.`);
+      await syncWorkspace(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to mark SOA as contested.');
+    } finally {
+      setContestBusyKey(null);
+    }
+  };
+
+  const handleResolveContestSoa = async (soa: SoaRecord) => {
+    setContestBusyKey(soa.soaId || String(soa.rowIndex));
+    try {
+      await setSoaContestedStatus(dbConfig, snapshot, soa, false, '', {
+        username: currentUser.username,
+        role: currentUser.accessLevel,
+        moduleSource: 'RFP Creation · Contested SOA',
+      });
+      setStatusNotice(
+        `Resolved contest on ${soa.accountNo} (${soa.month} ${soa.year}) — returned to queue.`
+      );
+      await syncWorkspace(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to resolve contested SOA.');
+    } finally {
+      setContestBusyKey(null);
+    }
+  };
+
+  // Eligible Regular SOAs (not cancelled, not contested, payable, no active RFP, not currently active in Online_Payment)
   // Sorted strictly by Developer -> Payee -> Account No
   const eligibleRegularSoas = useMemo(() => {
     if (!snapshot) return [];
     const q = sourceSearch.trim().toLowerCase();
     return snapshot.soaWithoutRfp
       .filter((soa) => {
-        if (soa.isCancelled || soa.hasRfp || soa.isInOnlinePayment || !soa.requiresDisbursement) {
+        if (
+          soa.isCancelled ||
+          soa.isContested ||
+          soa.hasRfp ||
+          soa.isInOnlinePayment ||
+          !soa.requiresDisbursement
+        ) {
           return false;
         }
         if (sourceOriginFilter === 'migrated' && !isMigratedSoaId(soa.soaId)) return false;
@@ -2744,7 +2798,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         );
       }
     }
-    const blob = new Blob([lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+    const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -2763,7 +2817,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         [r.developer, r.rfpNo, r.cvNo, r.cvDate, r.receiptType, r.receiptDate].map(esc).join(',')
       ),
     ];
-    const blob = new Blob([lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+    const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -2870,6 +2924,20 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                 Cancelled ({cancelledRfpGroups.length})
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => handleSwitchWorkbenchTab('contested')}
+              className={`inline-flex items-center gap-1 px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
+                activeTab === 'contested'
+                  ? 'bg-rose-700 text-white'
+                  : pendingPrintedDraft
+                    ? 'text-slate-400 cursor-not-allowed'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+              }`}
+            >
+              {pendingPrintedDraft ? <Lock className="w-3 h-3" /> : <ShieldAlert className="w-3 h-3" />}
+              Contested ({contestedSoas.length})
+            </button>
           </div>
 
           <button
@@ -3327,7 +3395,20 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                               {soa.dueDate || '—'}
                             </td>
                             <td className="px-2.5 py-2 text-right font-mono font-semibold tabular-nums text-slate-900 whitespace-nowrap">
-                              {formatPesoDisplay(soa.totalDue || soa.currentDue)}
+                              <div className="flex items-center justify-end gap-1.5">
+                                <span>{formatPesoDisplay(soa.totalDue || soa.currentDue)}</span>
+                                <button
+                                  type="button"
+                                  title="Mark SOA as Contested"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setContestTargetSoa(soa);
+                                  }}
+                                  className="rounded border border-rose-200 bg-white px-1.5 py-0.5 font-sans text-[10px] font-semibold text-rose-700 hover:bg-rose-50"
+                                >
+                                  Contest
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         );
@@ -4636,6 +4717,16 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           onRefreshSnapshot={async () => {
             await syncWorkspace(true);
           }}
+        />
+      )}
+
+      {activeTab === 'contested' && (
+        <ContestedSoasTabPanel
+          contestedSoas={contestedSoas}
+          contextLabel="RFP Creation"
+          busySoaId={contestBusyKey}
+          onResolve={handleResolveContestSoa}
+          onEditReason={(soa) => setContestTargetSoa(soa)}
         />
       )}
 
@@ -6548,6 +6639,14 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           }}
         />
       )}
+
+      <ContestedSoaDialog
+        key={contestTargetSoa ? `${contestTargetSoa.soaId}-${contestTargetSoa.rowIndex}` : 'none'}
+        soa={contestTargetSoa}
+        saving={Boolean(contestBusyKey)}
+        onClose={() => setContestTargetSoa(null)}
+        onConfirm={handleConfirmContestSoa}
+      />
     </div>
   );
 };

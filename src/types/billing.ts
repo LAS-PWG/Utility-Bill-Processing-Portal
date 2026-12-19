@@ -5,6 +5,7 @@ export const OPERATIONAL_BILLING_TABS = {
   MIGRATED_BILLS_2026: 'Migrated_Bills_2026',
   ONLINE_PAYMENT: 'Online_Payment',
   ONLINE_REPLENISHMENT: 'Online_Replenishment',
+  ONLINE_BORROWED: 'Online_Borrowed',
   CV_OR: 'CV_OR',
   IR_SITE_SUB: 'IR_SiteSub',
   LUT_ACCNTS: 'LUT_Accnts',
@@ -120,6 +121,29 @@ export const SOA_SHEET_HEADERS = [
   'Total Due',
 ] as const;
 
+export const SOA_CONTEST_EXTRA_HEADERS = [
+  'Contest Status',
+  'Contest Reason',
+  'Contested Date',
+  'Contested By',
+] as const;
+
+export const ONLINE_BORROWED_HEADERS = [
+  'Borrow ID',
+  'Date Borrowed',
+  'Borrower',
+  'Source Fund',
+  'Purpose',
+  'Amount',
+  'Status',
+  'Amount Returned',
+  'Date Returned',
+  'Reference / Proof',
+  'Remarks',
+  'Created By',
+  'Updated At',
+] as const;
+
 export const DEFAULT_ONLINE_PAYMENT_HEADERS = [
   'SOA ID',
   'Type',
@@ -225,6 +249,10 @@ export interface SoaBillingTreatmentInfo {
   advanceDepositAmount: number;
   advanceApplied: number;
   creditRemaining: number;
+  isContested?: boolean;
+  contestReason?: string;
+  contestedDate?: string;
+  contestedBy?: string;
 }
 
 export type SoaLifecycleStatus =
@@ -239,6 +267,7 @@ export type SoaLifecycleStatus =
   | 'Settled via Advance'
   | 'Credit Carryover'
   | 'Zero Bill'
+  | 'Contested'
   | 'No RFP';
 
 export function isAutoClosedSoaStatus(status: string | undefined): boolean {
@@ -291,6 +320,10 @@ export interface SoaRecord {
   advanceDepositAmount: number;
   advanceApplied: number;
   creditRemaining: number;
+  isContested?: boolean;
+  contestReason?: string;
+  contestedDate?: string;
+  contestedBy?: string;
 }
 
 export interface OnlinePaymentRecord {
@@ -1301,6 +1334,41 @@ export interface OnlineDeskPicProfile {
   roleScope: OnlineDeskRoleScope;
 }
 
+export type OnlineBorrowedStatus = 'Borrowed' | 'Partial' | 'Returned';
+
+export interface OnlineBorrowedRecord {
+  rowIndex: number;
+  borrowId: string;
+  dateBorrowed: string;
+  borrower: string;
+  sourceFund: string;
+  purpose: string;
+  amount: string;
+  status: string;
+  amountReturned: string;
+  dateReturned: string;
+  reference: string;
+  remarks: string;
+  createdBy: string;
+  updatedAt: string;
+}
+
+export interface OnlineBorrowedSaveInput {
+  rowIndex?: number;
+  borrowId?: string;
+  dateBorrowed: string;
+  borrower: string;
+  sourceFund: string;
+  purpose: string;
+  amount: string | number;
+  status?: string;
+  amountReturned?: string | number;
+  dateReturned?: string;
+  reference?: string;
+  remarks?: string;
+  createdBy?: string;
+}
+
 export interface OnlineDeskWorkspaceData {
   loadedAt: string;
   pic: OnlineDeskPicProfile;
@@ -1308,6 +1376,7 @@ export interface OnlineDeskWorkspaceData {
   onlineRfpGroups: RfpBatchGroup[];
   onlineReplenishmentRows: OnlineReplenishmentRecord[];
   glTrackerRows: GlTrackerRecord[];
+  borrowedRows: OnlineBorrowedRecord[];
   soaById: Record<string, {
     soaId: string;
     type: string;
@@ -1327,6 +1396,8 @@ export interface OnlineDeskWorkspaceData {
     consumption: string;
     dateFrom: string;
     dateTo: string;
+    isContested?: boolean;
+    contestReason?: string;
   }>;
   activeRfpSoaIds: Set<string>;
 }

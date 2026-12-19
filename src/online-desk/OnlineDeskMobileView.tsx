@@ -11,6 +11,7 @@ import {
   Copy,
   CreditCard,
   Eye,
+  HandCoins,
   History,
   Landmark,
   Plus,
@@ -32,6 +33,7 @@ import {
 } from '../services/billingService';
 import { formatDisplayDate, isUrgentDueDate } from '../utils/billingUi';
 import { ConsolidatedOnlineEntry } from '../utils/onlineMultiMonth';
+import { OnlineBorrowedPanel } from './OnlineBorrowedPanel';
 
 export interface MobileDeskFlexibleGroup<T> {
   key: string;
@@ -133,6 +135,10 @@ export interface OnlineDeskMobileViewProps {
   onOpenRfpGlHistory: (group: RfpBatchGroup) => void;
   onOpenLogGlModal: (group: RfpBatchGroup) => void;
   onOpenTagReplenishedModal: (groups: RfpBatchGroup[]) => void;
+  appsScriptUrl: string;
+  deskToken?: string;
+  actorName: string;
+  onShowNotice?: (text: string, tone?: 'success' | 'error') => void;
 }
 
 export function OnlineDeskMobileView({
@@ -196,6 +202,10 @@ export function OnlineDeskMobileView({
   onOpenRfpGlHistory,
   onOpenLogGlModal,
   onOpenTagReplenishedModal,
+  appsScriptUrl,
+  deskToken,
+  actorName,
+  onShowNotice,
 }: OnlineDeskMobileViewProps) {
   const [copiedAcctKey, setCopiedAcctKey] = useState<string | null>(null);
 
@@ -767,9 +777,18 @@ export function OnlineDeskMobileView({
     );
   };
 
-  const tabCount = (canTab1 ? 1 : 0) + 1 + (canTab3 ? 1 : 0);
+  const activeBorrowedCount = (data?.borrowedRows || []).filter(
+    (b) => (b.status || '').toLowerCase() !== 'returned'
+  ).length;
+  const tabCount = (canTab1 ? 1 : 0) + 1 + (canTab3 ? 1 : 0) + 1;
   const tabGridCols =
-    tabCount === 3 ? 'grid-cols-3' : tabCount === 2 ? 'grid-cols-2' : 'grid-cols-1';
+    tabCount === 4
+      ? 'grid-cols-4'
+      : tabCount === 3
+        ? 'grid-cols-3'
+        : tabCount === 2
+          ? 'grid-cols-2'
+          : 'grid-cols-1';
 
   const hasFloatingCta =
     !isReadOnly &&
@@ -1350,6 +1369,20 @@ export function OnlineDeskMobileView({
             )}
           </div>
         )}
+
+        {/* ==================== TAB 4: BORROWED ==================== */}
+        {activeTab === 'borrowed' && (
+          <OnlineBorrowedPanel
+            rows={data?.borrowedRows || []}
+            appsScriptUrl={appsScriptUrl}
+            token={deskToken}
+            actorName={actorName}
+            compactMobile
+            syncing={loading}
+            onChanged={onRefresh}
+            onNotice={onShowNotice}
+          />
+        )}
       </div>
 
       {/* Floating Multi-Select CTA Bar with Deselect All */}
@@ -1468,6 +1501,18 @@ export function OnlineDeskMobileView({
             </span>
           </button>
         )}
+        <button
+          type="button"
+          onClick={() => onSelectTab('borrowed')}
+          className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
+            activeTab === 'borrowed'
+              ? 'text-purple-700 dark:text-purple-300'
+              : 'text-slate-500 dark:text-slate-400'
+          }`}
+        >
+          <HandCoins className="h-5 w-5" />
+          <span className="whitespace-nowrap">Borrowed ({activeBorrowedCount})</span>
+        </button>
       </nav>
     </div>
   );

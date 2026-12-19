@@ -42,6 +42,7 @@ import {
   SOA_ACTIVE_TRANSACTION_TYPES,
   SOA_CANCELLED_TYPE,
   SOA_MONTH_OPTIONS,
+  SOA_CONTEST_EXTRA_HEADERS,
   SOA_SHEET_HEADERS,
   SiteLookupEntry,
   SoaBillingTreatment,
@@ -2599,6 +2600,11 @@ function buildBillingSnapshotFromTabs(
       if (!soaId && !accountNo && !totalDue) continue;
 
       const isCancelled = isCancelledSoaType(type);
+      const contestStatusRaw = getCellByAliases(row, hIdx, ['Contest Status', 'Contested']);
+      const contestReason = getCellByAliases(row, hIdx, ['Contest Reason', 'Contest Remarks']);
+      const contestedDateRaw = getCellByAliases(row, hIdx, ['Contested Date', 'Contest Date']);
+      const contestedBy = getCellByAliases(row, hIdx, ['Contested By']);
+      const isContested = contestStatusRaw.trim().toLowerCase() === 'contested';
       const treatmentInfo = classifySoaBillingTreatment({
         type,
         arrear,
@@ -2632,6 +2638,8 @@ function buildBillingSnapshotFromTabs(
       );
       if (isCancelled) {
         lifecycleStatus = 'Cancelled';
+      } else if (isContested && !matchedRfpRec) {
+        lifecycleStatus = 'Contested';
       } else if (matchedRfpRec) {
         const matchedRfpOrs = matchedRfpRec.rfpNo
           ? cvOrByRfpNo.get(matchedRfpRec.rfpNo.trim().toLowerCase()) || []
@@ -2766,6 +2774,10 @@ function buildBillingSnapshotFromTabs(
         advanceDepositAmount: treatmentInfo.advanceDepositAmount,
         advanceApplied: treatmentInfo.advanceApplied,
         creditRemaining: treatmentInfo.creditRemaining,
+        isContested,
+        contestReason: contestReason || undefined,
+        contestedDate: parseSheetDateToIso(contestedDateRaw) || contestedDateRaw || undefined,
+        contestedBy: contestedBy || undefined,
       };
 
       soaAll.push(record);
@@ -9790,4 +9802,117 @@ export async function upsertOnlineReplenishment(
   );
   invalidateBillingSnapshotCache();
   return res;
+}
+
+/**
+ * Tags or untags an SOA as Contested in the `SOA` sheet (auto-adding additive
+ * `Contest Status`, `Contest Reason`, `Contested Date`, `Contested By` columns if missing).
+ * If the SOA also has an unpaid `Online_Payment` row, syncs its Status to `Contested` / `Pending`
+ * so contested SOAs are automatically held out of Online Payment Desk `To Pay Online`.
+ */
+export async function setSoaContestedStatus(
+  dbConfig: DatabaseConfig,
+  snapshot: BillingWorkspaceSnapshot | null,
+  soa: SoaRecord,
+  contested: boolean,
+  reason: string,
+  actor?: { username?: string; role?: string; moduleSource?: string }
+): Promise<void> {
+  if (!dbConfig.appsScriptUrl) {
+    throw new Error('Tagging SOA Contested requires the deployed Apps Script URL.');
+  }
+  const cleanReason = (reason || '').trim();
+  const actorName = (actor?.username || 'user').trim();
+  const moduleSource = actor?.moduleSource || 'SOA Contested';
+
+  // Ensure additive contest columns exist on SOA
+  const existingHeaders = (snapshot?.soaHeaders || []).map((h) => h.trim().toLowerCase());
+  const missingContestHeader = SOA_CONTEST_EXTRA_HEADERS.some(
+    (h) => !existingHeaders.includes(h.toLowerCase())
+  );
+  if (missingContestHeader) {
+    await appsScriptPost(
+      dbConfig.appsScriptUrl,
+      {
+        action: 'opsSyncHeaders',
+        spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+        sheetName: OPERATIONAL_BILLING_TABS.SOA,
+        headers: [...SOA_SHEET_HEADERS, ...SOA_CONTEST_EXTRA_HEADERS],
+      },
+      30000
+    );
+  }
+
+  const soaUpdates: Record<string, string | number> = {
+    'Contest Status': contested ? 'Contested' : '',
+    'Contest Reason': contested ? cleanReason : '',
+    'Contested Date': contested ? todaySheetDate() : '',
+    'Contested By': contested ? actorName : '',
+  };
+
+  await appsScriptPost(
+    dbConfig.appsScriptUrl,
+    {
+      action: 'opsUpdateRow',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+      sheetName: OPERATIONAL_BILLING_TABS.SOA,
+      rowIndex: soa.rowIndex,
+      record: soaUpdates,
+      ...(soa.soaId
+        ? { expectedKeyColumn: 'SOA ID', expectedKeyValue: soa.soaId }
+        : {}),
+      auditMeta: buildAuditMeta({
+        actorUsername: actorName,
+        actorRole: actor?.role || '',
+        moduleSource,
+        actionType: 'UPDATE',
+        recordKey: soa.soaId || `${soa.accountNo}-${soa.month}-${soa.year}`,
+        summary: contested
+          ? `Marked SOA ${soa.soaId || soa.accountNo} (${soa.month} ${soa.year}) as Contested${cleanReason ? `: ${cleanReason}` : ''}`
+          : `Resolved/Uncontested SOA ${soa.soaId || soa.accountNo} (${soa.month} ${soa.year})`,
+      }),
+    },
+    30000
+  );
+
+  // Sync matching unpaid Online_Payment row if present
+  if (snapshot && soa.soaId) {
+    const matchingOnline = (snapshot.onlinePaymentRows || []).find(
+      (op) =>
+        op.soaId &&
+        op.soaId.trim().toLowerCase() === soa.soaId.trim().toLowerCase() &&
+        !isOnlinePaymentRecordPaid(op) &&
+        !isMovedToChequeStatus(op.status) &&
+        !(op.status || '').toLowerCase().includes('consolidated into')
+    );
+    if (matchingOnline) {
+      await appsScriptPost(
+        dbConfig.appsScriptUrl,
+        {
+          action: 'opsUpdateRow',
+          spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+          sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
+          rowIndex: matchingOnline.rowIndex,
+          record: {
+            Status: contested ? 'Contested' : 'Pending',
+          },
+          expectedKeyColumn: 'SOA ID',
+          expectedKeyValue: matchingOnline.soaId,
+          auditMeta: buildAuditMeta({
+            actorUsername: actorName,
+            actorRole: actor?.role || '',
+            moduleSource,
+            actionType: 'UPDATE',
+            recordKey: matchingOnline.soaId,
+            summary: contested
+              ? `Synced Online_Payment row to Contested for ${matchingOnline.soaId}`
+              : `Restored Online_Payment row to Pending for ${matchingOnline.soaId}`,
+          }),
+        },
+        30000
+      );
+    }
+  }
+
+  invalidateBillingSnapshotCache();
 }

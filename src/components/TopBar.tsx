@@ -6,6 +6,7 @@ import {
   Clock,
   CreditCard,
   FileSpreadsheet,
+  HandCoins,
   History,
   Home,
   KeyRound,
@@ -45,8 +46,8 @@ interface TopBarProps {
   canViewAccountLedger?: boolean;
   canViewCvReport?: boolean;
   canViewHistoricalArchive?: boolean;
-  activeReportTab?: 'account_ledger' | 'cv_report' | 'historical_archive';
-  onSelectReport?: (tab: 'account_ledger' | 'cv_report' | 'historical_archive') => void;
+  activeReportTab?: 'account_ledger' | 'cv_report' | 'online_report' | 'historical_archive';
+  onSelectReport?: (tab: 'account_ledger' | 'cv_report' | 'online_report' | 'historical_archive') => void;
   canAccessAccounts: boolean;
   canAccessChangeLog: boolean;
   canAccessAdmin: boolean;
@@ -162,7 +163,7 @@ export function TopBar({
   const primaryItems = allPrimaryItems.filter((item) => item.visible);
 
   const allReportItems: Array<{
-    tab: 'account_ledger' | 'cv_report' | 'historical_archive';
+    tab: 'account_ledger' | 'cv_report' | 'online_report' | 'historical_archive';
     label: string;
     description: string;
     icon: typeof FileSpreadsheet;
@@ -181,6 +182,13 @@ export function TopBar({
       description: 'Streetlight multi-month CV matrix & CSV',
       icon: Table2,
       visible: canViewCvReport,
+    },
+    {
+      tab: 'online_report',
+      label: 'Online Payment Report',
+      description: 'Online payments, source funds, fees & replenishment CSV',
+      icon: CreditCard,
+      visible: canViewAccountLedger || canViewCvReport || canViewHistoricalArchive,
     },
     {
       tab: 'historical_archive',
@@ -225,6 +233,13 @@ export function TopBar({
       icon: Landmark,
       visible: canViewDeskLiquidation,
     },
+    {
+      tab: 'borrowed',
+      label: '4. Borrowed',
+      description: 'Non-SOA borrowed funds & return tracker',
+      icon: HandCoins,
+      visible: canViewDeskToPay || canViewDeskForRfp || canViewDeskLiquidation,
+    },
   ];
   const deskItems = allDeskItems.filter((item) => item.visible);
 
@@ -242,7 +257,7 @@ export function TopBar({
     }
   };
 
-  const handleSelectReportItem = (tab: 'account_ledger' | 'cv_report' | 'historical_archive') => {
+  const handleSelectReportItem = (tab: 'account_ledger' | 'cv_report' | 'online_report' | 'historical_archive') => {
     setOpenMenu(null);
     if (onSelectReport) {
       onSelectReport(tab);

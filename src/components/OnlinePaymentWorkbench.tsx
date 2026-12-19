@@ -21,6 +21,7 @@ import {
   RotateCcw,
   Save,
   Search,
+  ShieldAlert,
   X,
 } from 'lucide-react';
 import {
@@ -56,6 +57,7 @@ import {
   patchSnapshotAfterAppendOnlinePayments,
   patchSnapshotAfterUpdateOnlinePayment,
   setPrfOutboundExcludeMigratedPref,
+  setSoaContestedStatus,
   subscribePrfOutboundExcludeMigratedPref,
   subscribePrfOutboundSyncStatus,
   syncPrfOutboundFeed,
@@ -70,6 +72,7 @@ import {
 } from '../utils/billingUi';
 import { computeConsolidatedSoaTotal } from '../utils/onlineMultiMonth';
 import { NumericDateInput } from './NumericDateInput';
+import { ContestedSoaDialog, ContestedSoasTabPanel } from './ContestedSoaPanel';
 import { ScannedBillViewer } from './ScannedBillViewer';
 import { ToastBanner } from './ToastBanner';
 
@@ -556,11 +559,56 @@ export function OnlinePaymentWorkbench({
     [editingOnlineRow, findOriginalSoaForOnlineRow]
   );
 
-  // All active (non-cancelled, payable) SOAs without an RFP tag, sorted by Suggested Pay Type -> Payee -> Developer
+  const [activeViewTab, setActiveViewTab] = useState<'queue' | 'contested'>('queue');
+  const [contestTargetSoa, setContestTargetSoa] = useState<SoaRecord | null>(null);
+  const [contestBusyKey, setContestBusyKey] = useState<string | null>(null);
+
+  const contestedSoas = useMemo(() => {
+    return (snapshot?.soaWithoutRfp || []).filter((r) => !r.isCancelled && Boolean(r.isContested));
+  }, [snapshot]);
+
+  const handleConfirmContestSoa = async (soa: SoaRecord, reason: string) => {
+    setContestBusyKey(soa.soaId || String(soa.rowIndex));
+    try {
+      await setSoaContestedStatus(dbConfig, snapshot, soa, true, reason, {
+        username: currentUser.username,
+        role: currentUser.accessLevel,
+        moduleSource: 'Online Creation · Contested SOA',
+      });
+      setContestTargetSoa(null);
+      setStatusNotice(`Marked ${soa.accountNo} (${soa.month} ${soa.year}) as Contested.`);
+      await loadWorkspace(true);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Failed to mark SOA as contested.');
+    } finally {
+      setContestBusyKey(null);
+    }
+  };
+
+  const handleResolveContestSoa = async (soa: SoaRecord) => {
+    setContestBusyKey(soa.soaId || String(soa.rowIndex));
+    try {
+      await setSoaContestedStatus(dbConfig, snapshot, soa, false, '', {
+        username: currentUser.username,
+        role: currentUser.accessLevel,
+        moduleSource: 'Online Creation · Contested SOA',
+      });
+      setStatusNotice(
+        `Resolved contest on ${soa.accountNo} (${soa.month} ${soa.year}) — returned to queue.`
+      );
+      await loadWorkspace(true);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Failed to resolve contested SOA.');
+    } finally {
+      setContestBusyKey(null);
+    }
+  };
+
+  // All active (non-cancelled, non-contested, payable) SOAs without an RFP tag, sorted by Suggested Pay Type -> Payee -> Developer
   // Auto-closed zero-bill, full-advance, and overpayment-credit SOAs do not require disbursement.
   const unRfpActiveSoas = useMemo(() => {
     const active = (snapshot?.soaWithoutRfp || []).filter(
-      (r) => !r.isCancelled && r.requiresDisbursement
+      (r) => !r.isCancelled && !r.isContested && r.requiresDisbursement
     );
     return [...active].sort((a, b) => {
       const rankDiff =
@@ -1245,7 +1293,32 @@ export function OnlinePaymentWorkbench({
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="inline-flex rounded-md border border-slate-200 bg-slate-50 p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setActiveViewTab('queue')}
+              className={`rounded px-2.5 py-1 font-semibold transition-colors whitespace-nowrap ${
+                activeViewTab === 'queue'
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Online Queue
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveViewTab('contested')}
+              className={`inline-flex items-center gap-1 rounded px-2.5 py-1 font-semibold transition-colors whitespace-nowrap ${
+                activeViewTab === 'contested'
+                  ? 'bg-rose-700 text-white'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <ShieldAlert className="h-3 w-3" />
+              Contested ({contestedSoas.length})
+            </button>
+          </div>
           <button
             type="button"
             onClick={() => void loadWorkspace(true)}
@@ -1362,7 +1435,19 @@ export function OnlinePaymentWorkbench({
         </div>
       )}
 
-      {/* 2-PANE WORKBENCH GRID */}
+      {/* CONTESTED SOAS TAB OR 2-PANE WORKBENCH GRID */}
+      {activeViewTab === 'contested' ? (
+        <div className="mt-4 flex-1 overflow-y-auto">
+          <ContestedSoasTabPanel
+            contestedSoas={contestedSoas}
+            contextLabel="Online Creation"
+            busySoaId={contestBusyKey}
+            onResolve={handleResolveContestSoa}
+            onEditReason={(soa) => setContestTargetSoa(soa)}
+          />
+        </div>
+      ) : (
+      /* 2-PANE WORKBENCH GRID */
       <div
         className={`mt-3.5 grid min-h-0 flex-1 grid-cols-1 gap-4 ${
           isLeftPaneCollapsed
@@ -1689,6 +1774,19 @@ export function OnlinePaymentWorkbench({
                         </div>
 
                         <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setContestTargetSoa(record);
+                            }}
+                            title="Mark SOA as Contested"
+                            className="inline-flex items-center gap-1 rounded border border-rose-200 bg-white px-2 py-0.5 text-[11px] font-medium text-rose-700 transition-colors hover:bg-rose-50 whitespace-nowrap shrink-0"
+                          >
+                            <ShieldAlert className="h-3 w-3" />
+                            Contest
+                          </button>
+
                           <button
                             type="button"
                             onClick={(e) => {
@@ -2268,6 +2366,7 @@ export function OnlinePaymentWorkbench({
           </div>
         </section>
       </div>
+      )}
 
       {/* INSPECT DETAIL & SCANNED BILL POPUP MODAL (z-40 so ConfirmModal z-50 stacks cleanly above) */}
       {inspectedSoa && (
@@ -3404,6 +3503,14 @@ export function OnlinePaymentWorkbench({
           <option key={opt} value={opt} />
         ))}
       </datalist>
+
+      <ContestedSoaDialog
+        key={contestTargetSoa ? `${contestTargetSoa.soaId}-${contestTargetSoa.rowIndex}` : 'none'}
+        soa={contestTargetSoa}
+        saving={Boolean(contestBusyKey)}
+        onClose={() => setContestTargetSoa(null)}
+        onConfirm={handleConfirmContestSoa}
+      />
 
       <ToastBanner message={statusNotice} onDismiss={() => setStatusNotice(null)} />
     </main>

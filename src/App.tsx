@@ -273,10 +273,10 @@ export default function App() {
   );
   const [reportFocusAccountNo, setReportFocusAccountNo] = useState<string>('');
   const [activeReportTab, setActiveReportTab] = useState<
-    'account_ledger' | 'cv_report' | 'historical_archive'
+    'account_ledger' | 'cv_report' | 'online_report' | 'historical_archive'
   >('account_ledger');
   const [activeDeskTab, setActiveDeskTab] = useState<
-    'to_pay' | 'for_rfp' | 'liquidation_gl'
+    'to_pay' | 'for_rfp' | 'liquidation_gl' | 'borrowed'
   >('to_pay');
 
   useEffect(() => {
@@ -415,7 +415,7 @@ export default function App() {
   );
 
   const handleSelectReportGuarded = useCallback(
-    (tab: 'account_ledger' | 'cv_report' | 'historical_archive') => {
+    (tab: 'account_ledger' | 'cv_report' | 'online_report' | 'historical_archive') => {
       if (pendingRfpLock) {
         setLockoutModalState({
           reason: 'navigation',
@@ -430,7 +430,7 @@ export default function App() {
   );
 
   const handleSelectDeskTabGuarded = useCallback(
-    (tab: 'to_pay' | 'for_rfp' | 'liquidation_gl') => {
+    (tab: 'to_pay' | 'for_rfp' | 'liquidation_gl' | 'borrowed') => {
       if (pendingRfpLock) {
         setLockoutModalState({
           reason: 'navigation',
