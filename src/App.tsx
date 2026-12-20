@@ -685,6 +685,8 @@ export default function App() {
   const canViewSoaDir = userHasModule(activeUser, defaultsMap, ModuleKey.SoaDirectory);
   const canEditSoaDirectory =
     !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.SoaDirectoryEdit);
+  const canContestSoa =
+    !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.SoaContest);
   const canAccessSoaDirectory = canViewSoaDir || canEditSoaDirectory;
 
   // 2. Online Pay
@@ -726,13 +728,14 @@ export default function App() {
   // 4. Reports & Directories
   const canViewAccountLedgerReport = userHasModule(activeUser, defaultsMap, ModuleKey.Reports);
   const canViewCvReport = userHasModule(activeUser, defaultsMap, ModuleKey.CvReport);
+  const canViewOnlineReport = userHasModule(activeUser, defaultsMap, ModuleKey.OnlineReport);
   const canViewHistoricalArchive = userHasModule(
     activeUser,
     defaultsMap,
     ModuleKey.HistoricalArchive
   );
   const canAccessReports =
-    canViewAccountLedgerReport || canViewCvReport || canViewHistoricalArchive;
+    canViewAccountLedgerReport || canViewCvReport || canViewOnlineReport || canViewHistoricalArchive;
   const canViewAccountsDir = userHasModule(activeUser, defaultsMap, ModuleKey.AccountLedger);
   const canEditAccounts =
     !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.AccountsManage);
@@ -751,11 +754,32 @@ export default function App() {
     userHasModule(activeUser, defaultsMap, ModuleKey.AdminUsers) ||
     userHasModule(activeUser, defaultsMap, ModuleKey.AdminRoles);
 
-  // 5b. Integrated Online Payment Desk (derived from existing Online Pay & Replenishment permissions)
-  const canViewDeskToPay = canAccessOnlinePayment;
-  const canViewDeskLiquidation = canViewReplenishment || canTagReplenishment;
-  const canViewDeskForRfp = canViewDeskToPay || canViewDeskLiquidation;
-  const canAccessOnlineDesk = canViewDeskToPay || canViewDeskLiquidation;
+  // 5b. Integrated Online Payment Desk (granular built-in RBAC modules)
+  const canAccessOnlineDeskTab = userHasModule(
+    activeUser,
+    defaultsMap,
+    ModuleKey.OnlineDeskAccess
+  );
+  const canTagDeskToPay =
+    !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.OnlineDeskToPayTag);
+  const canViewDeskToPay =
+    userHasModule(activeUser, defaultsMap, ModuleKey.OnlineDeskToPayView) || canTagDeskToPay;
+  const canViewDeskForRfp = userHasModule(
+    activeUser,
+    defaultsMap,
+    ModuleKey.OnlineDeskForRfpView
+  );
+  const canTagDeskLiquidation =
+    !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.OnlineDeskLiqTag);
+  const canViewDeskLiquidation =
+    userHasModule(activeUser, defaultsMap, ModuleKey.OnlineDeskLiqView) || canTagDeskLiquidation;
+  const canTagDeskBorrowed =
+    !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.OnlineDeskBorrowedTag);
+  const canViewDeskBorrowed =
+    userHasModule(activeUser, defaultsMap, ModuleKey.OnlineDeskBorrowedView) || canTagDeskBorrowed;
+  const canAccessOnlineDesk =
+    canAccessOnlineDeskTab &&
+    (canViewDeskToPay || canViewDeskForRfp || canViewDeskLiquidation || canViewDeskBorrowed);
   const deskRoleScope: 'online_payer' | 'liquidation_gl' | 'all' =
     canViewDeskToPay && canViewDeskLiquidation
       ? 'all'
@@ -763,7 +787,7 @@ export default function App() {
       ? 'online_payer'
       : 'liquidation_gl';
   const deskReadOnly =
-    isViewer || (!canQueueOnlinePay && !canSyncOnlinePrf && !canTagReplenishment);
+    isViewer || (!canTagDeskToPay && !canTagDeskLiquidation && !canTagDeskBorrowed);
 
   // Guard module routes strictly by effective module access
   const resolvedRoute: PortalRoute =
@@ -792,6 +816,7 @@ export default function App() {
         canViewDeskToPay={canViewDeskToPay}
         canViewDeskForRfp={canViewDeskForRfp}
         canViewDeskLiquidation={canViewDeskLiquidation}
+        canViewDeskBorrowed={canViewDeskBorrowed}
         activeDeskTab={activeDeskTab}
         onSelectDeskTab={handleSelectDeskTabGuarded}
         canAccessRfp={canAccessRfp}
@@ -799,6 +824,7 @@ export default function App() {
         canAccessReports={canAccessReports}
         canViewAccountLedger={canViewAccountLedgerReport}
         canViewCvReport={canViewCvReport}
+        canViewOnlineReport={canViewOnlineReport}
         canViewHistoricalArchive={canViewHistoricalArchive}
         activeReportTab={activeReportTab}
         onSelectReport={handleSelectReportGuarded}
@@ -842,6 +868,7 @@ export default function App() {
           currentUser={activeUser}
           dbConfig={dbConfig}
           canEdit={canEditSoaDirectory}
+          canContest={canContestSoa}
           initialSearch={routeIntent?.route === 'soa_directory' ? routeIntent.search : undefined}
           onRequestConfirm={setConfirmDialog}
         />
@@ -853,6 +880,7 @@ export default function App() {
           dbConfig={dbConfig}
           canQueue={canQueueOnlinePay}
           canSyncPrf={canSyncOnlinePrf}
+          canContest={canContestSoa}
           initialSearch={routeIntent?.route === 'online_payment' ? routeIntent.search : undefined}
           onRequestConfirm={setConfirmDialog}
         />
@@ -868,6 +896,15 @@ export default function App() {
             activeTabOverride: activeDeskTab,
             onTabChange: setActiveDeskTab,
             readOnly: deskReadOnly,
+            permissions: {
+              canViewToPay: canViewDeskToPay,
+              canTagToPay: canTagDeskToPay,
+              canViewForRfp: canViewDeskForRfp,
+              canViewLiquidation: canViewDeskLiquidation,
+              canTagLiquidation: canTagDeskLiquidation,
+              canViewBorrowed: canViewDeskBorrowed,
+              canTagBorrowed: canTagDeskBorrowed,
+            },
           }}
         />
       )}
@@ -893,6 +930,7 @@ export default function App() {
           canViewReplenishment={canViewReplenishment || canTagReplenishment}
           canTagReplenishment={canTagReplenishment}
           canViewCancelled={canViewCancelledRfps}
+          canContest={canContestSoa}
         />
       )}
 
@@ -913,6 +951,7 @@ export default function App() {
           onReportChange={setActiveReportTab}
           canViewAccountLedger={canViewAccountLedgerReport}
           canViewCvReport={canViewCvReport}
+          canViewOnlineReport={canViewOnlineReport}
           canViewHistoricalArchive={canViewHistoricalArchive}
         />
       )}

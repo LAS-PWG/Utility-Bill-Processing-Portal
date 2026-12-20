@@ -38,6 +38,7 @@ interface TopBarProps {
   canViewDeskToPay?: boolean;
   canViewDeskForRfp?: boolean;
   canViewDeskLiquidation?: boolean;
+  canViewDeskBorrowed?: boolean;
   activeDeskTab?: OnlineDeskTab;
   onSelectDeskTab?: (tab: OnlineDeskTab) => void;
   canAccessRfp: boolean;
@@ -45,6 +46,7 @@ interface TopBarProps {
   canAccessReports: boolean;
   canViewAccountLedger?: boolean;
   canViewCvReport?: boolean;
+  canViewOnlineReport?: boolean;
   canViewHistoricalArchive?: boolean;
   activeReportTab?: 'account_ledger' | 'cv_report' | 'online_report' | 'historical_archive';
   onSelectReport?: (tab: 'account_ledger' | 'cv_report' | 'online_report' | 'historical_archive') => void;
@@ -90,6 +92,7 @@ export function TopBar({
   canViewDeskToPay = false,
   canViewDeskForRfp = false,
   canViewDeskLiquidation = false,
+  canViewDeskBorrowed = false,
   activeDeskTab = 'to_pay',
   onSelectDeskTab,
   canAccessRfp,
@@ -97,6 +100,7 @@ export function TopBar({
   canAccessReports,
   canViewAccountLedger = true,
   canViewCvReport = true,
+  canViewOnlineReport = true,
   canViewHistoricalArchive = true,
   activeReportTab = 'account_ledger',
   onSelectReport,
@@ -188,7 +192,7 @@ export function TopBar({
       label: 'Online Payment Report',
       description: 'Online payments, source funds, fees & replenishment CSV',
       icon: CreditCard,
-      visible: canViewAccountLedger || canViewCvReport || canViewHistoricalArchive,
+      visible: canViewOnlineReport,
     },
     {
       tab: 'historical_archive',
@@ -238,7 +242,7 @@ export function TopBar({
       label: '4. Borrowed',
       description: 'Non-SOA borrowed funds & return tracker',
       icon: HandCoins,
-      visible: canViewDeskToPay || canViewDeskForRfp || canViewDeskLiquidation,
+      visible: canViewDeskBorrowed,
     },
   ];
   const deskItems = allDeskItems.filter((item) => item.visible);

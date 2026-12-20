@@ -95,6 +95,15 @@ export interface OnlinePaymentDeskPortalMode {
   activeTabOverride?: DeskTab;
   onTabChange?: (tab: DeskTab) => void;
   readOnly?: boolean;
+  permissions?: {
+    canViewToPay: boolean;
+    canTagToPay: boolean;
+    canViewForRfp: boolean;
+    canViewLiquidation: boolean;
+    canTagLiquidation: boolean;
+    canViewBorrowed: boolean;
+    canTagBorrowed: boolean;
+  };
 }
 
 interface OnlinePaymentDeskAppProps {
@@ -409,13 +418,30 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
   const effectiveScope = data?.pic.roleScope || portalMode?.roleScope;
   const isAccountingView = effectiveScope === 'accounting_view';
   const effectiveReadOnly = isReadOnly || isAccountingView;
-  const canTab1 = effectiveScope === 'online_payer' || effectiveScope === 'all';
-  const canTab2 = Boolean(effectiveScope) && !isAccountingView;
-  const canTab3 =
-    effectiveScope === 'liquidation_gl' ||
-    effectiveScope === 'accounting_view' ||
-    effectiveScope === 'all';
-  const canTab4 = Boolean(effectiveScope) && !isAccountingView;
+  const portalPerms = portalMode?.permissions;
+  const canTab1 = portalPerms
+    ? portalPerms.canViewToPay
+    : effectiveScope === 'online_payer' || effectiveScope === 'all';
+  const canTagToPay = portalPerms
+    ? !isReadOnly && portalPerms.canTagToPay
+    : !effectiveReadOnly && canTab1;
+  const canTab2 = portalPerms
+    ? portalPerms.canViewForRfp
+    : Boolean(effectiveScope) && !isAccountingView;
+  const canTab3 = portalPerms
+    ? portalPerms.canViewLiquidation
+    : effectiveScope === 'liquidation_gl' ||
+      effectiveScope === 'accounting_view' ||
+      effectiveScope === 'all';
+  const canTagLiquidation = portalPerms
+    ? !isReadOnly && portalPerms.canTagLiquidation
+    : !effectiveReadOnly && canTab3;
+  const canTab4 = portalPerms
+    ? portalPerms.canViewBorrowed
+    : Boolean(effectiveScope) && !isAccountingView;
+  const canTagBorrowed = portalPerms
+    ? !isReadOnly && portalPerms.canTagBorrowed
+    : !effectiveReadOnly && canTab4;
 
   // Derived Tab 1 consolidated entries (1 entry per account anchored on latest month,
   // with prior-month arrears backtracking so totals never double-count encoded arrears)
@@ -1732,7 +1758,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
           </button>
         </td>
         <td className="px-3 py-2.5 text-right">
-          {!isReadOnly ? (
+          {canTagToPay ? (
             <button
               type="button"
               onClick={() => openMarkPaidModal([r])}
@@ -2098,9 +2124,12 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
             activeTab={activeTab}
             onSelectTab={handleSelectDeskTab}
             canTab1={canTab1}
+            canTagToPay={canTagToPay}
             canTab2={canTab2}
             canTab3={canTab3}
+            canTagLiquidation={canTagLiquidation}
             canTab4={canTab4}
+            canTagBorrowed={canTagBorrowed}
             data={data}
             todayIso={todayIso}
             onRefresh={() => void loadWorkspace()}
@@ -2303,7 +2332,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                     </button>
                   </div>
                 )}
-                {!isReadOnly && selectedRowIndices.size > 0 && (
+                {canTagToPay && selectedRowIndices.size > 0 && (
                   <button
                     type="button"
                     onClick={() =>
@@ -2446,7 +2475,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                     </button>
                   </div>
                 )}
-                {!effectiveReadOnly && selectedRfpKeys.size > 0 && (
+                {canTagLiquidation && selectedRfpKeys.size > 0 && (
                   <button
                     type="button"
                     onClick={() => {
@@ -2896,7 +2925,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                   ({filteredRfpGroups.length} RFP{filteredRfpGroups.length === 1 ? '' : 's'})
                 </span>
               </div>
-              {!effectiveReadOnly && (
+              {canTagLiquidation && (
                 <div className="font-mono font-bold text-teal-800 dark:text-teal-300">
                   Selected: {formatPesoDisplay(tab3SelectionTotals.selectedTotal)}{' '}
                   <span className="font-sans font-normal opacity-80">
@@ -2912,7 +2941,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                 <thead className="bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:bg-slate-800/60 dark:text-slate-400">
                   <tr>
                     <th className="w-9 px-2 py-2.5 text-center">
-                      {!effectiveReadOnly && (
+                      {canTagLiquidation && (
                         <input
                           type="checkbox"
                           checked={
@@ -2973,7 +3002,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                         <Fragment key={g.groupKey}>
                           <tr className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                             <td className="px-2 py-2.5 text-center">
-                              {!effectiveReadOnly && !isReplenished && (
+                              {canTagLiquidation && !isReplenished && (
                                 <input
                                   type="checkbox"
                                   checked={selectedRfpKeys.has(g.groupKey)}
@@ -3130,7 +3159,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                                     </span>
                                   )}
                                 </button>
-                                {!effectiveReadOnly && (
+                                {canTagLiquidation && (
                                   <>
                                     <button
                                       type="button"
@@ -3308,13 +3337,14 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
         )}
 
         {/* ==================== TAB 4: BORROWED ==================== */}
-        {activeTab === 'borrowed' && (
+        {activeTab === 'borrowed' && canTab4 && (
           <OnlineBorrowedPanel
             rows={data?.borrowedRows || []}
             appsScriptUrl={appsScriptUrl}
             token={isEmbedded ? undefined : token}
             actorName={data?.pic.picName || portalMode?.currentUserName || 'PIC'}
             syncing={loading}
+            canEdit={canTagBorrowed}
             onChanged={loadWorkspace}
             onNotice={(text, tone) => setToast({ text, tone: tone || 'success' })}
           />
@@ -3544,7 +3574,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                     Close
                   </button>
                 )}
-                {!isReadOnly && isRowQueuedToPay(inspectRow) ? (
+                {canTagToPay && isRowQueuedToPay(inspectRow) ? (
                   <button
                     type="button"
                     onClick={() => openMarkPaidModal([inspectRow])}
@@ -3587,7 +3617,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                       <ExternalLink className="h-3.5 w-3.5" /> Open Scan
                     </a>
                   )}
-                  {!isReadOnly && isRowQueuedToPay(inspectRow) && (
+                  {canTagToPay && isRowQueuedToPay(inspectRow) && (
                     <button
                       type="button"
                       onClick={() => openMarkPaidModal([inspectRow])}

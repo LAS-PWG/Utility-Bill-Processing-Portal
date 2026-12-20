@@ -36,6 +36,7 @@ interface OnlineBorrowedPanelProps {
   actorName: string;
   compactMobile?: boolean;
   syncing?: boolean;
+  canEdit?: boolean;
   onChanged: () => Promise<void> | void;
   onNotice?: (message: string, tone?: 'success' | 'error') => void;
 }
@@ -79,6 +80,7 @@ export function OnlineBorrowedPanel({
   actorName,
   compactMobile = false,
   syncing = false,
+  canEdit = true,
   onChanged,
   onNotice,
 }: OnlineBorrowedPanelProps) {
@@ -433,14 +435,16 @@ export function OnlineBorrowedPanel({
                   className="h-8 w-full rounded-lg border border-slate-200 pl-8 pr-2.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                 />
               </div>
-              <button
-                type="button"
-                onClick={openCreateModal}
-                className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg bg-blue-700 px-3 text-xs font-semibold text-white hover:bg-blue-800"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Add
-              </button>
+              {canEdit && (
+                <button
+                  type="button"
+                  onClick={openCreateModal}
+                  className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg bg-blue-700 px-3 text-xs font-semibold text-white hover:bg-blue-800"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Add
+                </button>
+              )}
             </div>
           </div>
 
@@ -591,14 +595,16 @@ export function OnlineBorrowedPanel({
                 <Download className="h-3.5 w-3.5" />
                 CSV
               </button>
-              <button
-                type="button"
-                onClick={openCreateModal}
-                className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Add
-              </button>
+              {canEdit && (
+                <button
+                  type="button"
+                  onClick={openCreateModal}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Add
+                </button>
+              )}
             </div>
           </div>
         </>
@@ -613,14 +619,16 @@ export function OnlineBorrowedPanel({
             Track non-SOA funds borrowed from EO Funds, Rej GCash, or E Louie in the{' '}
             <span className="font-mono font-medium">Online_Borrowed</span> sheet.
           </p>
-          <button
-            type="button"
-            onClick={openCreateModal}
-            className="mt-3 inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Log First Borrowed Entry
-          </button>
+          {canEdit && (
+            <button
+              type="button"
+              onClick={openCreateModal}
+              className="mt-3 inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Log First Borrowed Entry
+            </button>
+          )}
         </div>
       ) : compactMobile ? (
         /* Mobile Cards */
@@ -674,34 +682,36 @@ export function OnlineBorrowedPanel({
                 </div>
               )}
 
-              <div className="mt-2.5 flex items-center justify-end gap-1.5 border-t border-slate-100 pt-2">
-                {!r.isReturned && (
+              {canEdit && (
+                <div className="mt-2.5 flex items-center justify-end gap-1.5 border-t border-slate-100 pt-2">
+                  {!r.isReturned && (
+                    <button
+                      type="button"
+                      onClick={() => openQuickReturnModal(r)}
+                      className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700"
+                    >
+                      <CheckCircle2 className="h-3 w-3" />
+                      Mark Returned
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => openQuickReturnModal(r)}
-                    className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700"
+                    onClick={() => openEditModal(r)}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
                   >
-                    <CheckCircle2 className="h-3 w-3" />
-                    Mark Returned
+                    <Edit3 className="h-3 w-3" />
+                    Edit
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => openEditModal(r)}
-                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  <Edit3 className="h-3 w-3" />
-                  Edit
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmDeleteRow(r)}
-                  disabled={deletingKey === r.borrowId}
-                  className="inline-flex items-center gap-1 rounded-md border border-rose-200 px-2 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-40"
-                >
-                  <Trash2 className="h-3 w-3" />
-                </button>
-              </div>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteRow(r)}
+                    disabled={deletingKey === r.borrowId}
+                    className="inline-flex items-center gap-1 rounded-md border border-rose-200 px-2 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-40"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+              )}
             </div>
           ))}
         </div>
@@ -769,36 +779,40 @@ export function OnlineBorrowedPanel({
                     {r.reference && <div className="font-mono text-[10px] text-slate-400">{r.reference}</div>}
                   </td>
                   <td className="whitespace-nowrap px-3 py-2 text-right">
-                    <div className="inline-flex items-center gap-1">
-                      {!r.isReturned && (
+                    {canEdit ? (
+                      <div className="inline-flex items-center gap-1">
+                        {!r.isReturned && (
+                          <button
+                            type="button"
+                            onClick={() => openQuickReturnModal(r)}
+                            title="Mark Returned"
+                            className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700"
+                          >
+                            <CheckCircle2 className="h-3 w-3" />
+                            Return
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={() => openQuickReturnModal(r)}
-                          title="Mark Returned"
-                          className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700"
+                          onClick={() => openEditModal(r)}
+                          title="Edit"
+                          className="rounded border border-slate-200 p-1 text-slate-600 hover:bg-slate-100"
                         >
-                          <CheckCircle2 className="h-3 w-3" />
-                          Return
+                          <Edit3 className="h-3.5 w-3.5" />
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => openEditModal(r)}
-                        title="Edit"
-                        className="rounded border border-slate-200 p-1 text-slate-600 hover:bg-slate-100"
-                      >
-                        <Edit3 className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteRow(r)}
-                        title="Delete"
-                        disabled={deletingKey === r.borrowId}
-                        className="rounded border border-rose-200 p-1 text-rose-600 hover:bg-rose-50 disabled:opacity-40"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteRow(r)}
+                          title="Delete"
+                          disabled={deletingKey === r.borrowId}
+                          className="rounded border border-rose-200 p-1 text-rose-600 hover:bg-rose-50 disabled:opacity-40"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="text-[11px] text-slate-400">View only</span>
+                    )}
                   </td>
                 </tr>
               ))}

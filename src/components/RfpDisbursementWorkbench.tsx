@@ -133,6 +133,7 @@ interface RfpDisbursementWorkbenchProps {
   canViewReplenishment?: boolean;
   canTagReplenishment?: boolean;
   canViewCancelled?: boolean;
+  canContest?: boolean;
 }
 
 type WorkbenchTab = 'create' | 'releasing' | 'or_register' | 'replenishment' | 'cancelled_history' | 'contested';
@@ -279,6 +280,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   canViewReplenishment = true,
   canTagReplenishment = true,
   canViewCancelled = true,
+  canContest = false,
 }) => {
   const [snapshot, setSnapshot] = useState<BillingWorkspaceSnapshot | null>(
     () => initialSnapshot || getCachedBillingSnapshot(dbConfig)
@@ -3421,17 +3423,19 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                                   <BookOpen className="h-2.5 w-2.5" />
                                   Ledger
                                 </button>
-                                <button
-                                  type="button"
-                                  title="Mark SOA as Contested"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setContestTargetSoa(soa);
-                                  }}
-                                  className="rounded border border-rose-200 bg-white px-1.5 py-0.5 font-sans text-[10px] font-semibold text-rose-700 hover:bg-rose-50"
-                                >
-                                  Contest
-                                </button>
+                                {canContest && (
+                                  <button
+                                    type="button"
+                                    title="Mark SOA as Contested"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setContestTargetSoa(soa);
+                                    }}
+                                    className="rounded border border-rose-200 bg-white px-1.5 py-0.5 font-sans text-[10px] font-semibold text-rose-700 hover:bg-rose-50"
+                                  >
+                                    Contest
+                                  </button>
+                                )}
                               </div>
                             </td>
                           </tr>
@@ -4787,6 +4791,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         <ContestedSoasTabPanel
           contestedSoas={contestedSoas}
           contextLabel="RFP Creation"
+          canContest={canContest}
           busySoaId={contestBusyKey}
           onResolve={handleResolveContestSoa}
           onEditReason={(soa) => setContestTargetSoa(soa)}

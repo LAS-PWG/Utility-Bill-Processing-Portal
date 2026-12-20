@@ -81,6 +81,7 @@ interface SoaDirectoryViewProps {
   currentUser: PortalUser;
   dbConfig: DatabaseConfig;
   canEdit: boolean;
+  canContest?: boolean;
   initialSearch?: string;
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
 }
@@ -190,6 +191,7 @@ export function SoaDirectoryView({
   currentUser,
   dbConfig,
   canEdit,
+  canContest = false,
   initialSearch,
   onRequestConfirm,
 }: SoaDirectoryViewProps) {
@@ -1688,7 +1690,7 @@ export function SoaDirectoryView({
                             Edit
                           </button>
                         )}
-                        {canEdit && !record.isCancelled && !record.hasRfp && (
+                        {canContest && !record.isCancelled && !record.hasRfp && (
                           record.isContested ? (
                             <button
                               type="button"

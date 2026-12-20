@@ -54,6 +54,20 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
 
 ---
 
+## v1.24.7 — 2026-12-20 *(Frontend Only — `Code.gs v2.14.1` Unchanged)*
+
+### Added — 10 Granular RBAC Module Permissions (`portal.ts`, `modules.ts`, `App.tsx`, `TopBar.tsx`, `ReportsView.tsx`, `OnlinePaymentDeskApp.tsx`, `OnlineDeskMobileView.tsx`, `OnlineBorrowedPanel.tsx`, `ContestedSoaPanel.tsx`, `SoaDirectoryView.tsx`, `OnlinePaymentWorkbench.tsx`, `RfpDisbursementWorkbench.tsx`)
+- **Reports:** Added `OnlineReport` (`online_report`) — *Online Payment Report · View & Export*.
+- **SOA Contested:** Added `SoaContest` (`soa_contest`) — *SOA Contested · Tag & Resolve* (gates `Contest`, `Edit Reason`, and `Resolve` across SOA Directory, Online Pay, and RFP Creation while keeping `Contested` tabs viewable).
+- **Online Desk (Built-In Portal) — New `2b. Online Desk (Built-In)` RBAC group with 8 granular modules:**
+  - `OnlineDeskAccess` (`online_desk_access`) — TopBar tab visibility
+  - `OnlineDeskToPayView` (`online_desk_to_pay_view`) & `OnlineDeskToPayTag` (`online_desk_to_pay_tag`) — To Pay visibility & Mark Paid tagging
+  - `OnlineDeskForRfpView` (`online_desk_for_rfp_view`) — For RFP visibility
+  - `OnlineDeskLiqView` (`online_desk_liq_view`) & `OnlineDeskLiqTag` (`online_desk_liq_tag`) — Liquidation & GL visibility & GL/Replenish tagging
+  - `OnlineDeskBorrowedView` (`online_desk_borrowed_view`) & `OnlineDeskBorrowedTag` (`online_desk_borrowed_tag`) — Borrowed visibility & Add/Edit/Return/Delete tagging
+
+---
+
 ## v1.24.6 — 2026-12-19 *(Frontend Only — `Code.gs v2.14.1` Unchanged)*
 
 ### Fixed & Improved — Online Desk `Accounting View` Polish (`OnlinePaymentDeskApp.tsx`, `OnlineDeskMobileView.tsx`)

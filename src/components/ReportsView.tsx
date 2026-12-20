@@ -51,6 +51,7 @@ interface ReportsViewProps {
   onReportChange?: (tab: ReportTabKey) => void;
   canViewAccountLedger?: boolean;
   canViewCvReport?: boolean;
+  canViewOnlineReport?: boolean;
   canViewHistoricalArchive?: boolean;
 }
 
@@ -232,31 +233,33 @@ export function ReportsView({
   onReportChange,
   canViewAccountLedger = true,
   canViewCvReport = true,
+  canViewOnlineReport = true,
   canViewHistoricalArchive = true,
 }: ReportsViewProps) {
   const [activeReport, setActiveReport] = useState<ReportTabKey>(() => {
     if (initialReport === 'historical_archive' && canViewHistoricalArchive) {
       return 'historical_archive';
     }
-    if (initialReport === 'online_report') return 'online_report';
+    if (initialReport === 'online_report' && canViewOnlineReport) return 'online_report';
     if (initialReport === 'cv_report' && canViewCvReport) return 'cv_report';
     if (initialReport === 'account_ledger' && canViewAccountLedger) return 'account_ledger';
     if (canViewAccountLedger) return 'account_ledger';
     if (canViewCvReport) return 'cv_report';
+    if (canViewOnlineReport) return 'online_report';
     return 'historical_archive';
   });
 
   useEffect(() => {
     if (initialReport === 'historical_archive' && canViewHistoricalArchive) {
       setActiveReport('historical_archive');
-    } else if (initialReport === 'online_report') {
+    } else if (initialReport === 'online_report' && canViewOnlineReport) {
       setActiveReport('online_report');
     } else if (initialReport === 'cv_report' && canViewCvReport) {
       setActiveReport('cv_report');
     } else if (initialReport === 'account_ledger' && canViewAccountLedger) {
       setActiveReport('account_ledger');
     }
-  }, [initialReport, canViewAccountLedger, canViewCvReport, canViewHistoricalArchive]);
+  }, [initialReport, canViewAccountLedger, canViewCvReport, canViewOnlineReport, canViewHistoricalArchive]);
 
   const handleSelectReportTab = (tab: ReportTabKey) => {
     setActiveReport(tab);
@@ -266,7 +269,7 @@ export function ReportsView({
   const resolvedReport: ReportTabKey =
     activeReport === 'historical_archive' && canViewHistoricalArchive
       ? 'historical_archive'
-      : activeReport === 'online_report'
+      : activeReport === 'online_report' && canViewOnlineReport
         ? 'online_report'
         : activeReport === 'cv_report' && canViewCvReport
           ? 'cv_report'
@@ -274,7 +277,9 @@ export function ReportsView({
             ? 'account_ledger'
             : canViewCvReport
               ? 'cv_report'
-              : 'historical_archive';
+              : canViewOnlineReport
+                ? 'online_report'
+                : 'historical_archive';
   const [snapshot, setSnapshot] = useState<BillingWorkspaceSnapshot | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);

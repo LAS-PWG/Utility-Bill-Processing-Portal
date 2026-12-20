@@ -12,10 +12,20 @@ export enum ModuleKey {
   BillsIntakeEncode = 'bills_intake_encode',
   SoaDirectory = 'soa_directory',
   SoaDirectoryEdit = 'soa_directory_edit',
+  SoaContest = 'soa_contest',
   // 2. Online Pay
   PaymentBatching = 'payment_batching',
   OnlinePayQueue = 'online_pay_queue',
   OnlinePayPrfSync = 'online_pay_prf_sync',
+  // 2b. Online Desk (Built-In)
+  OnlineDeskAccess = 'online_desk_access',
+  OnlineDeskToPayView = 'online_desk_to_pay_view',
+  OnlineDeskToPayTag = 'online_desk_to_pay_tag',
+  OnlineDeskForRfpView = 'online_desk_for_rfp_view',
+  OnlineDeskLiqView = 'online_desk_liq_view',
+  OnlineDeskLiqTag = 'online_desk_liq_tag',
+  OnlineDeskBorrowedView = 'online_desk_borrowed_view',
+  OnlineDeskBorrowedTag = 'online_desk_borrowed_tag',
   // 3. RFP & CV
   InvoiceApproval = 'invoice_approval',
   RfpCreate = 'rfp_create',
@@ -32,6 +42,7 @@ export enum ModuleKey {
   // 4. Reports & Directories
   Reports = 'reports',
   CvReport = 'cv_report',
+  OnlineReport = 'online_report',
   HistoricalArchive = 'historical_archive',
   AccountLedger = 'account_ledger',
   AccountsManage = 'accounts_manage',
@@ -58,6 +69,7 @@ export type ConnectionMode = 'sheets_oauth' | 'apps_script';
 export type ModuleTabGroup =
   | '1. Bill Intake & SOA'
   | '2. Online Pay'
+  | '2b. Online Desk (Built-In)'
   | '3. RFP & CV'
   | '4. Reports & Directories'
   | '5. Tools & Admin'

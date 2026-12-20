@@ -86,6 +86,7 @@ interface OnlinePaymentWorkbenchProps {
   dbConfig: DatabaseConfig;
   canQueue?: boolean;
   canSyncPrf?: boolean;
+  canContest?: boolean;
   initialSearch?: string;
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
 }
@@ -188,6 +189,7 @@ export function OnlinePaymentWorkbench({
   dbConfig,
   canQueue = true,
   canSyncPrf = true,
+  canContest = false,
   initialSearch,
   onRequestConfirm,
 }: OnlinePaymentWorkbenchProps) {
@@ -1447,6 +1449,7 @@ export function OnlinePaymentWorkbench({
           <ContestedSoasTabPanel
             contestedSoas={contestedSoas}
             contextLabel="Online Creation"
+            canContest={canContest}
             busySoaId={contestBusyKey}
             onResolve={handleResolveContestSoa}
             onEditReason={(soa) => setContestTargetSoa(soa)}
@@ -1799,18 +1802,20 @@ export function OnlinePaymentWorkbench({
                             Ledger
                           </button>
 
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setContestTargetSoa(record);
-                            }}
-                            title="Mark SOA as Contested"
-                            className="inline-flex items-center gap-1 rounded border border-rose-200 bg-white px-2 py-0.5 text-[11px] font-medium text-rose-700 transition-colors hover:bg-rose-50 whitespace-nowrap shrink-0"
-                          >
-                            <ShieldAlert className="h-3 w-3" />
-                            Contest
-                          </button>
+                          {canContest && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setContestTargetSoa(record);
+                              }}
+                              title="Mark SOA as Contested"
+                              className="inline-flex items-center gap-1 rounded border border-rose-200 bg-white px-2 py-0.5 text-[11px] font-medium text-rose-700 transition-colors hover:bg-rose-50 whitespace-nowrap shrink-0"
+                            >
+                              <ShieldAlert className="h-3 w-3" />
+                              Contest
+                            </button>
+                          )}
 
                           <button
                             type="button"

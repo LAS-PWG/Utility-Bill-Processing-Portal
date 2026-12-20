@@ -64,9 +64,12 @@ export interface OnlineDeskMobileViewProps {
   activeTab: OnlineDeskTab;
   onSelectTab: (tab: OnlineDeskTab) => void;
   canTab1: boolean;
+  canTagToPay?: boolean;
   canTab2?: boolean;
   canTab3: boolean;
+  canTagLiquidation?: boolean;
   canTab4?: boolean;
+  canTagBorrowed?: boolean;
   data: OnlineDeskWorkspaceData | null;
   todayIso: string;
   onRefresh: () => void;
@@ -173,9 +176,12 @@ export function OnlineDeskMobileView({
   activeTab,
   onSelectTab,
   canTab1,
+  canTagToPay,
   canTab2 = true,
   canTab3,
+  canTagLiquidation,
   canTab4 = true,
+  canTagBorrowed,
   data,
   todayIso,
   onRefresh,
@@ -241,6 +247,9 @@ export function OnlineDeskMobileView({
   actorName,
   onShowNotice,
 }: OnlineDeskMobileViewProps) {
+  const allowTagToPay = canTagToPay !== undefined ? canTagToPay : !isReadOnly;
+  const allowTagLiquidation = canTagLiquidation !== undefined ? canTagLiquidation : !isReadOnly;
+  const allowTagBorrowed = canTagBorrowed !== undefined ? canTagBorrowed : !isReadOnly;
   const [copiedAcctKey, setCopiedAcctKey] = useState<string | null>(null);
 
   // Opt-in expanded sets: ALL 3 mobile tabs ALWAYS start collapsed by default!
@@ -358,7 +367,7 @@ export function OnlineDeskMobileView({
         }`}
       >
         <div className="flex items-start gap-2.5">
-          {!isReadOnly && (
+          {allowTagToPay && (
             <label className="mt-0.5 flex h-8 w-6 shrink-0 cursor-pointer items-start justify-center pt-0.5">
               <input
                 type="checkbox"
@@ -502,7 +511,7 @@ export function OnlineDeskMobileView({
             <Eye className="h-3.5 w-3.5 shrink-0" />
             <span>View SOA</span>
           </button>
-          {!isReadOnly && (
+          {allowTagToPay && (
             <button
               type="button"
               onClick={() => onOpenMarkPaidModal([r])}
@@ -648,7 +657,7 @@ export function OnlineDeskMobileView({
       >
         {/* Compact Collapsible Summary Header */}
         <div className="flex items-start gap-2 p-3">
-          {!isReadOnly && !isReplenished && (
+          {allowTagLiquidation && !isReplenished && (
             <label className="mt-0.5 flex h-7 w-6 shrink-0 cursor-pointer items-center justify-center">
               <input
                 type="checkbox"
@@ -821,7 +830,7 @@ export function OnlineDeskMobileView({
 
             {/* Cleanly Sized Action Buttons */}
             <div className="space-y-1.5 pt-0.5">
-              <div className={`grid gap-1.5 ${isReadOnly ? 'grid-cols-1' : 'grid-cols-2'}`}>
+              <div className={`grid gap-1.5 ${allowTagLiquidation ? 'grid-cols-2' : 'grid-cols-1'}`}>
                 <button
                   type="button"
                   onClick={() => onOpenRfpGlHistory(g)}
@@ -830,7 +839,7 @@ export function OnlineDeskMobileView({
                   <History className="h-3.5 w-3.5 shrink-0" />
                   <span>History{glList.length > 0 ? ` (${glList.length})` : ''}</span>
                 </button>
-                {!isReadOnly && (
+                {allowTagLiquidation && (
                   <button
                     type="button"
                     onClick={() => onOpenLogGlModal(g)}
@@ -841,7 +850,7 @@ export function OnlineDeskMobileView({
                   </button>
                 )}
               </div>
-              {!isReadOnly && !isReplenished && (
+              {allowTagLiquidation && !isReplenished && (
                 <button
                   type="button"
                   onClick={() => onOpenTagReplenishedModal([g])}
@@ -873,9 +882,8 @@ export function OnlineDeskMobileView({
           : 'grid-cols-1';
 
   const hasFloatingCta =
-    !isReadOnly &&
-    ((activeTab === 'to_pay' && selectedRowIndices.size > 0) ||
-      (activeTab === 'liquidation_gl' && selectedRfpKeys.size > 0));
+    (activeTab === 'to_pay' && allowTagToPay && selectedRowIndices.size > 0) ||
+    (activeTab === 'liquidation_gl' && allowTagLiquidation && selectedRfpKeys.size > 0);
 
   const toPayHasGroups = (toPayGroupDue || toPayGroupPayee) && toPayGroups.length > 0;
   const forRfpHasGroups = (forRfpGroupPaid || forRfpGroupPayee) && forRfpGroups.length > 0;
@@ -1091,7 +1099,7 @@ export function OnlineDeskMobileView({
                   ) : (
                     <div />
                   )}
-                  {selectedRowIndices.size > 0 && !isReadOnly && (
+                  {selectedRowIndices.size > 0 && allowTagToPay && (
                     <button
                       type="button"
                       onClick={onClearRowSelection}
@@ -1348,7 +1356,7 @@ export function OnlineDeskMobileView({
                 return (
                   <section key={grp.key} className="space-y-2">
                     <div className="flex items-center gap-2 rounded-xl bg-slate-200/75 px-3 py-2 dark:bg-slate-800/80">
-                      {!isReadOnly && (
+                      {allowTagToPay && (
                         <input
                           type="checkbox"
                           checked={allGrpSelected}
@@ -1550,7 +1558,7 @@ export function OnlineDeskMobileView({
         )}
 
         {/* ==================== TAB 4: BORROWED ==================== */}
-        {activeTab === 'borrowed' && (
+        {activeTab === 'borrowed' && canTab4 && (
           <OnlineBorrowedPanel
             rows={data?.borrowedRows || []}
             appsScriptUrl={appsScriptUrl}
@@ -1558,6 +1566,7 @@ export function OnlineDeskMobileView({
             actorName={actorName}
             compactMobile
             syncing={loading}
+            canEdit={allowTagBorrowed}
             onChanged={onRefresh}
             onNotice={onShowNotice}
           />

@@ -129,6 +129,7 @@ export function ContestedSoaDialog({
 interface ContestedSoasTabPanelProps {
   contestedSoas: SoaRecord[];
   contextLabel: 'RFP Creation' | 'Online Creation';
+  canContest?: boolean;
   busySoaId?: string | null;
   onResolve: (soa: SoaRecord) => Promise<void> | void;
   onEditReason: (soa: SoaRecord) => void;
@@ -137,6 +138,7 @@ interface ContestedSoasTabPanelProps {
 export function ContestedSoasTabPanel({
   contestedSoas,
   contextLabel,
+  canContest = true,
   busySoaId,
   onResolve,
   onEditReason,
@@ -287,28 +289,32 @@ export function ContestedSoasTabPanel({
                             <ExternalLink className="h-3.5 w-3.5" />
                           </a>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => onEditReason(s)}
-                          disabled={isBusy}
-                          title="Edit contest reason"
-                          className="rounded border border-slate-200 p-1 text-slate-600 hover:bg-slate-100 disabled:opacity-40"
-                        >
-                          <Edit3 className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void onResolve(s)}
-                          disabled={isBusy}
-                          className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-                        >
-                          {isBusy ? (
-                            <Loader2 className="h-3 w-3 animate-spin" />
-                          ) : (
-                            <CheckCircle2 className="h-3 w-3" />
-                          )}
-                          Resolve
-                        </button>
+                        {canContest && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => onEditReason(s)}
+                              disabled={isBusy}
+                              title="Edit contest reason"
+                              className="rounded border border-slate-200 p-1 text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void onResolve(s)}
+                              disabled={isBusy}
+                              className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                            >
+                              {isBusy ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <CheckCircle2 className="h-3 w-3" />
+                              )}
+                              Resolve
+                            </button>
+                          </>
+                        )}
                       </div>
                     </td>
                   </tr>
