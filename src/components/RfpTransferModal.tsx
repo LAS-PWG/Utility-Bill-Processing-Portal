@@ -38,6 +38,8 @@ import {
 import { DatabaseConfig } from '../services/sheetsDatabase';
 import { formatDisplayDate, getTodayIsoDate } from '../utils/billingUi';
 import { NumericDateInput } from './NumericDateInput';
+import { submitApprovalRequest } from '../services/approvalService';
+import { ApprovalDiffItem } from '../types/approval';
 
 export interface RfpTransferCompletedResult {
   sourceRfpNo: string;
@@ -51,10 +53,12 @@ interface RfpTransferModalProps {
   snapshot: BillingWorkspaceSnapshot;
   dbConfig: DatabaseConfig;
   currentUser: PortalUser;
+  canBypassApproval?: boolean;
   initialReason?: string;
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
   onSwitchToCancelOnly?: (reason: string) => void;
   onTransferred: (result: RfpTransferCompletedResult) => Promise<void>;
+  onApprovalSubmitted?: (notice: string) => void;
   onClose: () => void;
 }
 
@@ -149,10 +153,12 @@ export const RfpTransferModal: React.FC<RfpTransferModalProps> = ({
   snapshot,
   dbConfig,
   currentUser,
+  canBypassApproval = true,
   initialReason = '',
   onRequestConfirm,
   onSwitchToCancelOnly,
   onTransferred,
+  onApprovalSubmitted,
   onClose,
 }) => {
   const todayIso = getTodayIsoDate();
@@ -634,12 +640,58 @@ export const RfpTransferModal: React.FC<RfpTransferModalProps> = ({
           ? 'After transfer: Redirects to the RFP List (CV Releasing) so you can print each new RFP.'
           : 'After transfer: Opens the Print Window immediately for the new RFP.',
       ],
-      confirmLabel: `Confirm Cancel & Create ${newRfpCount} RFP${newRfpCount > 1 ? 's' : ''}`,
+      confirmLabel: canBypassApproval
+        ? `Confirm Cancel & Create ${newRfpCount} RFP${newRfpCount > 1 ? 's' : ''}`
+        : 'Submit Transfer for Approval',
       tone: 'danger',
       onConfirm: async () => {
         setBusy(true);
         setError(null);
         try {
+          if (!canBypassApproval) {
+            const diffs: ApprovalDiffItem[] = [
+              {
+                field: `Cancel Source RFP`,
+                before: `Active ${group.rfpNo} (${group.accountCount} line(s))`,
+                after: `Cancelled & transferred into ${payloadTargets.map((t) => t.rfpNo).join(', ')}`,
+              },
+              ...payloadTargets.map((t) => ({
+                field: `New RFP ${t.rfpNo}`,
+                before: 'New',
+                after: `${t.lines.length} line(s) · ${t.payType} · RFP Date ${t.rfpDate}`,
+              })),
+              ...(unassignedOriginalLines.length > 0
+                ? [
+                    {
+                      field: 'Return to Without RFP',
+                      before: `In ${group.rfpNo}`,
+                      after: `${unassignedOriginalLines.length} line(s) returned`,
+                    },
+                  ]
+                : []),
+            ];
+            const created = await submitApprovalRequest(dbConfig, {
+              requestType: 'RFP_TRANSFER',
+              targetLabel: `RFP ${group.rfpNo} → ${payloadTargets.map((t) => t.rfpNo).join(', ')}`,
+              targetKey: group.rfpNo,
+              summary: `Cancel & transfer RFP ${group.rfpNo} into ${payloadTargets.length} new RFP(s)`,
+              reason: cancelReason.trim() || `RFP transfer requested for ${group.rfpNo}`,
+              diffs,
+              payload: {
+                type: 'RFP_TRANSFER',
+                rfpNo: group.rfpNo,
+                cancelReason: cancelReason.trim(),
+                targets: payloadTargets,
+              },
+              requestedBy: currentUser.username,
+              requestedByName: currentUser.fullName || currentUser.username,
+            });
+            onApprovalSubmitted?.(
+              `Submitted approval request ${created.approvalId} to transfer RFP ${group.rfpNo}.`
+            );
+            onClose();
+            return;
+          }
           const res = await cancelAndTransferRfpBatch(
             dbConfig,
             group,

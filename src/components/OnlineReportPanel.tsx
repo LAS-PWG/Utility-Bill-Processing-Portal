@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react';
-import { Download, Printer, RefreshCw, Search, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Download, HandCoins, Printer, RefreshCw, Search, X } from 'lucide-react';
 import {
   BillingWorkspaceSnapshot,
+  OnlineBorrowedRecord,
   OnlinePaymentRecord,
   OnlineReplenishmentRecord,
   RfpRecord,
@@ -13,10 +14,13 @@ import {
   parseMoneyNumber,
   parseSheetDateToIso,
 } from '../services/billingService';
+import { fetchOnlineBorrowedRecords } from '../services/onlineDeskService';
+import { DatabaseConfig } from '../services/sheetsDatabase';
 import { exportRowsToCsv, formatDisplayDate } from '../utils/billingUi';
 
 interface OnlineReportPanelProps {
   snapshot: BillingWorkspaceSnapshot | null;
+  dbConfig: DatabaseConfig;
   loading: boolean;
   onRefresh: () => void;
 }
@@ -77,10 +81,48 @@ interface EnrichedOnlineReportRow {
 
 export function OnlineReportPanel({
   snapshot,
+  dbConfig,
   loading,
   onRefresh,
 }: OnlineReportPanelProps) {
+  const [borrowedRows, setBorrowedRows] = useState<OnlineBorrowedRecord[]>([]);
   const [dateBasis, setDateBasis] = useState<DateBasis>('paymentDate');
+
+  useEffect(() => {
+    if (!dbConfig.appsScriptUrl) return;
+    let active = true;
+    fetchOnlineBorrowedRecords(dbConfig.appsScriptUrl)
+      .then((rows) => {
+        if (active) setBorrowedRows(rows);
+      })
+      .catch(() => {
+        // non-blocking if Online_Borrowed is not yet initialized
+      });
+    return () => {
+      active = false;
+    };
+  }, [dbConfig.appsScriptUrl, snapshot?.loadedAt]);
+
+  const borrowedSummary = useMemo(() => {
+    let activeCount = 0;
+    let returnedCount = 0;
+    let totalOutstanding = 0;
+    let totalReturned = 0;
+    for (const r of borrowedRows) {
+      const amt = parseMoneyNumber(r.amount) ?? 0;
+      const ret = parseMoneyNumber(r.amountReturned) ?? 0;
+      const isRet = (r.status || '').trim().toLowerCase() === 'returned' || (amt > 0 && ret >= amt - 0.005);
+      if (isRet) {
+        returnedCount += 1;
+        totalReturned += ret > 0 ? ret : amt;
+      } else {
+        activeCount += 1;
+        totalReturned += ret;
+        totalOutstanding += Math.max(0, amt - ret);
+      }
+    }
+    return { activeCount, returnedCount, totalOutstanding, totalReturned };
+  }, [borrowedRows]);
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [statusFilter, setStatusFilter] = useState<ReportStatusBucket>('ALL');
@@ -659,6 +701,40 @@ export function OnlineReportPanel({
                 </span>
               </div>
             ))}
+          </div>
+        </div>
+      )}
+
+      {/* Borrowed Funds Summary (Non-SOA Online_Borrowed) */}
+      {borrowedRows.length > 0 && (
+        <div className="rounded-xl border border-purple-200 bg-purple-50/50 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-purple-900">
+              <HandCoins className="h-3.5 w-3.5 text-purple-700" />
+              Non-SOA Borrowed Funds Summary (PHP)
+            </div>
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              <span>
+                <span className="text-purple-700">Outstanding ({borrowedSummary.activeCount}):</span>{' '}
+                <strong className="font-mono text-amber-900">
+                  {formatNum(borrowedSummary.totalOutstanding)}
+                </strong>
+              </span>
+              <span className="text-purple-300">|</span>
+              <span>
+                <span className="text-purple-700">Returned ({borrowedSummary.returnedCount}):</span>{' '}
+                <strong className="font-mono text-emerald-800">
+                  {formatNum(borrowedSummary.totalReturned)}
+                </strong>
+              </span>
+              <span className="text-purple-300">|</span>
+              <span>
+                <span className="text-purple-700">Combined Unreplenished + Borrowed:</span>{' '}
+                <strong className="font-mono text-purple-950">
+                  {formatNum(summary.unreplenishedTotal + borrowedSummary.totalOutstanding)}
+                </strong>
+              </span>
+            </div>
           </div>
         </div>
       )}

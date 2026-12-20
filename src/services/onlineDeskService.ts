@@ -597,6 +597,16 @@ export async function fetchPortalOnlineDeskWorkspace(
   });
 }
 
+export async function fetchOnlineBorrowedRecords(
+  appsScriptUrl: string
+): Promise<OnlineBorrowedRecord[]> {
+  const res = await postBridgeJson<OnlineBorrowedRecord[]>(appsScriptUrl, {
+    action: 'opsReadOnlineBorrowed',
+    spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+  });
+  return Array.isArray(res) ? res : [];
+}
+
 export async function saveOnlineBorrowedEntry(
   appsScriptUrl: string,
   record: OnlineBorrowedSaveInput,

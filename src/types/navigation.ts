@@ -8,6 +8,7 @@ export type PortalRoute =
   | 'legacy_cutover'
   | 'reports'
   | 'accounts_billers'
+  | 'approvals'
   | 'change_log'
   | 'admin'
   | 'password';

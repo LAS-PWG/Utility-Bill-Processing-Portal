@@ -76,11 +76,14 @@ import { runDataIntegrityScan } from '../services/dataIntegrityService';
 import { OnlinePaymentRfpBackfillModal } from './OnlinePaymentRfpBackfillModal';
 import { scanOnlinePaymentRfpBackfillCandidates } from '../services/onlinePaymentBackfillService';
 import { ToastBanner } from './ToastBanner';
+import { submitApprovalRequest } from '../services/approvalService';
+import { ApprovalDiffItem } from '../types/approval';
 
 interface SoaDirectoryViewProps {
   currentUser: PortalUser;
   dbConfig: DatabaseConfig;
   canEdit: boolean;
+  canBypassApproval?: boolean;
   canContest?: boolean;
   initialSearch?: string;
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
@@ -191,6 +194,7 @@ export function SoaDirectoryView({
   currentUser,
   dbConfig,
   canEdit,
+  canBypassApproval = true,
   canContest = false,
   initialSearch,
   onRequestConfirm,
@@ -798,6 +802,76 @@ export function SoaDirectoryView({
     }
 
     const targetRow = selectedRecord.rowIndex;
+
+    if (!canBypassApproval) {
+      const beforeForm = buildFormFromSoaRecord(selectedRecord);
+      const diffFields: Array<{ key: keyof SoaFormValues; label: string }> = [
+        { key: 'type', label: 'Type' },
+        { key: 'payee', label: 'Payee' },
+        { key: 'accountNo', label: 'Account No' },
+        { key: 'developer', label: 'Developer' },
+        { key: 'site', label: 'Site' },
+        { key: 'year', label: 'Year' },
+        { key: 'month', label: 'Month' },
+        { key: 'from', label: 'Period From' },
+        { key: 'to', label: 'Period To' },
+        { key: 'dueDate', label: 'Due Date' },
+        { key: 'consumption', label: 'Consumption' },
+        { key: 'arrear', label: 'Arrear' },
+        { key: 'currentDue', label: 'Current Due' },
+        { key: 'totalDue', label: 'Total Due' },
+      ];
+      const diffs: ApprovalDiffItem[] = diffFields
+        .filter(({ key }) => String(beforeForm[key] ?? '').trim() !== String(form[key] ?? '').trim())
+        .map(({ key, label }) => ({
+          field: label,
+          before: String(beforeForm[key] ?? '').trim() || '—',
+          after: String(form[key] ?? '').trim() || '—',
+        }));
+
+      if (diffs.length === 0) {
+        setFormError('No changes detected to submit for approval.');
+        return;
+      }
+
+      onRequestConfirm({
+        title: `Submit SOA Edit for Approval (${form.soaId})`,
+        description: `Your account requires approval before editing SOA records. This will queue an approval request for ${form.soaId} (${diffs.length} changed field${diffs.length > 1 ? 's' : ''}) without modifying the live sheet yet.`,
+        details: [
+          `Target: SOA ${form.soaId} · ${form.accountNo} (${form.payee})`,
+          ...diffs.slice(0, 5).map((d) => `${d.field}: ${d.before} → ${d.after}`),
+          ...(diffs.length > 5 ? [`…and ${diffs.length - 5} more field(s)`] : []),
+        ],
+        confirmLabel: 'Submit for Approval',
+        tone: 'primary',
+        onConfirm: async () => {
+          const created = await submitApprovalRequest(dbConfig, {
+            requestType: 'SOA_EDIT',
+            targetLabel: `SOA ${form.soaId} (${form.accountNo} · ${form.payee})`,
+            targetKey: form.soaId || `ROW-${targetRow}`,
+            summary: `Edit ${diffs.length} field(s) on SOA ${form.soaId} (${form.month} ${form.year})`,
+            reason: 'SOA edit requested via SOA Directory',
+            diffs,
+            payload: {
+              type: 'SOA_EDIT',
+              rowIndex: targetRow,
+              soaId: form.soaId,
+              form,
+              liveHeaders: snapshot?.soaHeaders,
+            },
+            requestedBy: currentUser.username,
+            requestedByName: currentUser.fullName || currentUser.username,
+          });
+          setStatusNotice(
+            `Submitted approval request ${created.approvalId} to edit SOA ${form.soaId}. An Approver must approve it in the Approvals tab before changes take effect.`
+          );
+          setForm(beforeForm);
+          setModalMode('view');
+        },
+      });
+      return;
+    }
+
     const isCancelled = isCancelledSoaType(form.type);
     const nextTreatment = classifySoaBillingTreatment({
       type: form.type,

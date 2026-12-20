@@ -1,5 +1,5 @@
 /**
- * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.14.1)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.15.0)
  *
  * Single Web App deployment serving FOUR writable + TWO strictly read-only Google Spreadsheets:
  *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
@@ -56,6 +56,7 @@ var PRF_OUTBOUND_FEED_SHEET = 'PRF_Outbound_Feed';
 var ONLINE_REPLENISHMENT_SHEET = 'Online_Replenishment';
 var GL_TRACKER_SHEET = 'GL_Tracker';
 var ONLINE_BORROWED_SHEET = 'Online_Borrowed';
+var APPROVAL_REQUESTS_SHEET = 'Approval_Requests';
 var ONLINE_DESK_ACCESS_SHEET = 'Online_Desk_Access';
 var ARCHIVE_MANIFEST_SHEET = '_Archive_Manifest';
 var ARCHIVE_TAB_PREFIX = 'Archive_';
@@ -82,6 +83,24 @@ var ONLINE_BORROWED_HEADERS = [
   'Remarks',
   'Created By',
   'Updated At'
+];
+
+var APPROVAL_REQUESTS_HEADERS = [
+  'Approval ID',
+  'Request Type',
+  'Status',
+  'Target Label',
+  'Target Key',
+  'Summary',
+  'Reason',
+  'Diff JSON',
+  'Payload JSON',
+  'Requested By',
+  'Requested By Name',
+  'Requested At',
+  'Reviewed By',
+  'Reviewed At',
+  'Reviewer Remarks'
 ];
 
 var ONLINE_DESK_ACCESS_HEADERS = [
@@ -396,7 +415,8 @@ var READ_ONLY_ACTIONS = {
   archiveAuditCloseout2026: true,
   deskAccessList: true,
   deskReadWorkspace: true,
-  opsReadOnlineBorrowed: true
+  opsReadOnlineBorrowed: true,
+  opsReadApprovalRequests: true
 };
 
 var DESK_ACTIONS = {
@@ -441,7 +461,10 @@ var BILLING_ACTIONS = {
   opsAppendGlTrackerRows: true,
   opsReadOnlineBorrowed: true,
   opsSaveOnlineBorrowed: true,
-  opsDeleteOnlineBorrowed: true
+  opsDeleteOnlineBorrowed: true,
+  opsReadApprovalRequests: true,
+  opsCreateApprovalRequest: true,
+  opsResolveApprovalRequest: true
 };
 
 var AUDIT_ACTIONS = {
@@ -1540,6 +1563,20 @@ function handleBillingAction_(ss, action, body) {
         auditMeta
       );
       return jsonResponse_({ ok: true, data: delBrw });
+    }
+
+    case 'opsReadApprovalRequests': {
+      return jsonResponse_({ ok: true, data: readApprovalRequests_(ss) });
+    }
+
+    case 'opsCreateApprovalRequest': {
+      var createdApr = createApprovalRequest_(ss, body.request || body, auditMeta);
+      return jsonResponse_({ ok: true, data: createdApr });
+    }
+
+    case 'opsResolveApprovalRequest': {
+      var resolvedApr = resolveApprovalRequest_(ss, body, auditMeta);
+      return jsonResponse_({ ok: true, data: resolvedApr });
     }
 
     default:
@@ -9871,6 +9908,239 @@ function handleOnlineDeskAction_(userSs, billingSs, action, body) {
     default:
       throw new Error('Unsupported Online Payment Desk action: ' + action);
   }
+}
+
+/* ==================== APPROVAL REQUESTS QUEUE (v2.15.0) ==================== */
+
+function ensureApprovalRequestsSheet_(billingSs) {
+  var sheet = billingSs.getSheetByName(APPROVAL_REQUESTS_SHEET);
+  if (!sheet) {
+    sheet = billingSs.insertSheet(APPROVAL_REQUESTS_SHEET);
+    sheet.getRange(1, 1, 1, APPROVAL_REQUESTS_HEADERS.length).setValues([APPROVAL_REQUESTS_HEADERS]);
+    sheet.getRange(1, 1, 1, APPROVAL_REQUESTS_HEADERS.length)
+      .setFontWeight('bold')
+      .setBackground('#1e293b')
+      .setFontColor('#ffffff');
+    sheet.setFrozenRows(1);
+    return sheet;
+  }
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, APPROVAL_REQUESTS_HEADERS.length).setValues([APPROVAL_REQUESTS_HEADERS]);
+    sheet.getRange(1, 1, 1, APPROVAL_REQUESTS_HEADERS.length)
+      .setFontWeight('bold')
+      .setBackground('#1e293b')
+      .setFontColor('#ffffff');
+    sheet.setFrozenRows(1);
+  } else {
+    syncMissingHeaders_(sheet, 1, APPROVAL_REQUESTS_HEADERS);
+  }
+  return sheet;
+}
+
+function readApprovalRequests_(billingSs) {
+  var sheet = ensureApprovalRequestsSheet_(billingSs);
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) {
+    return { headers: APPROVAL_REQUESTS_HEADERS, rows: [] };
+  }
+  var lastCol = Math.max(sheet.getLastColumn(), APPROVAL_REQUESTS_HEADERS.length);
+  var values = sheet.getRange(1, 1, lastRow, lastCol).getDisplayValues();
+  var headers = values[0].map(function(h) { return String(h || '').trim(); });
+  var idxMap = {};
+  for (var c = 0; c < headers.length; c++) {
+    if (headers[c]) idxMap[headers[c]] = c;
+  }
+  function getVal(row, name) {
+    var i = idxMap[name];
+    return i === undefined ? '' : String(row[i] || '').trim();
+  }
+  var rows = [];
+  for (var r = 1; r < values.length; r++) {
+    var row = values[r];
+    var approvalId = getVal(row, 'Approval ID');
+    if (!approvalId) continue;
+    rows.push({
+      rowIndex: r + 1,
+      approvalId: approvalId,
+      requestType: getVal(row, 'Request Type'),
+      status: getVal(row, 'Status') || 'Pending',
+      targetLabel: getVal(row, 'Target Label'),
+      targetKey: getVal(row, 'Target Key'),
+      summary: getVal(row, 'Summary'),
+      reason: getVal(row, 'Reason'),
+      diffJson: getVal(row, 'Diff JSON'),
+      payloadJson: getVal(row, 'Payload JSON'),
+      requestedBy: getVal(row, 'Requested By'),
+      requestedByName: getVal(row, 'Requested By Name'),
+      requestedAt: getVal(row, 'Requested At'),
+      reviewedBy: getVal(row, 'Reviewed By'),
+      reviewedAt: getVal(row, 'Reviewed At'),
+      reviewerRemarks: getVal(row, 'Reviewer Remarks')
+    });
+  }
+  rows.reverse();
+  return { headers: headers, rows: rows };
+}
+
+function createApprovalRequest_(billingSs, req, auditMeta) {
+  var sheet = ensureApprovalRequestsSheet_(billingSs);
+  var nowIso = new Date().toISOString();
+  var rand = Math.floor(1000 + Math.random() * 9000);
+  var approvalId = String(req.approvalId || '').trim() || ('APR-' + nowIso.slice(0, 10).replace(/-/g, '') + '-' + rand);
+  var requestType = String(req.requestType || '').trim();
+  var targetLabel = String(req.targetLabel || '').trim();
+  var targetKey = String(req.targetKey || '').trim();
+  var summary = String(req.summary || '').trim();
+  var reason = String(req.reason || '').trim();
+  var diffJson = typeof req.diffJson === 'string' ? req.diffJson : JSON.stringify(req.diffJson || []);
+  var payloadJson = typeof req.payloadJson === 'string' ? req.payloadJson : JSON.stringify(req.payloadJson || {});
+  var requestedBy = String(req.requestedBy || (auditMeta && auditMeta.actorUsername) || '').trim();
+  var requestedByName = String(req.requestedByName || requestedBy).trim();
+  var requestedAt = String(req.requestedAt || nowIso).trim();
+
+  if (!requestType) throw new Error('Approval requestType is required.');
+  if (!targetKey) throw new Error('Approval targetKey is required.');
+
+  var rowValues = [
+    approvalId,
+    requestType,
+    'Pending',
+    targetLabel,
+    targetKey,
+    summary,
+    reason,
+    diffJson,
+    payloadJson,
+    requestedBy,
+    requestedByName,
+    requestedAt,
+    '',
+    '',
+    ''
+  ];
+
+  var targetRow = sheet.getLastRow() + 1;
+  sheet.getRange(targetRow, 1, 1, APPROVAL_REQUESTS_HEADERS.length).setValues([rowValues]);
+  invalidateCachedTabPayload_(billingSs.getId(), APPROVAL_REQUESTS_SHEET);
+
+  try {
+    appendAuditLogSafe_(auditMeta, {
+      sheetName: APPROVAL_REQUESTS_SHEET,
+      rowIndex: targetRow,
+      actionType: 'CREATE',
+      recordKey: approvalId,
+      summary: (auditMeta && auditMeta.summary) || ('Submitted approval request ' + approvalId + ' (' + requestType + ': ' + targetLabel + ')'),
+      afterObj: {
+        'Approval ID': approvalId,
+        'Request Type': requestType,
+        'Status': 'Pending',
+        'Target Label': targetLabel,
+        'Target Key': targetKey,
+        'Summary': summary,
+        'Reason': reason,
+        'Requested By': requestedBy
+      }
+    });
+  } catch (e) {}
+
+  return {
+    rowIndex: targetRow,
+    approvalId: approvalId,
+    requestType: requestType,
+    status: 'Pending',
+    targetLabel: targetLabel,
+    targetKey: targetKey,
+    summary: summary,
+    reason: reason,
+    diffJson: diffJson,
+    payloadJson: payloadJson,
+    requestedBy: requestedBy,
+    requestedByName: requestedByName,
+    requestedAt: requestedAt,
+    reviewedBy: '',
+    reviewedAt: '',
+    reviewerRemarks: ''
+  };
+}
+
+function resolveApprovalRequest_(billingSs, body, auditMeta) {
+  var sheet = ensureApprovalRequestsSheet_(billingSs);
+  var approvalId = String(body.approvalId || '').trim();
+  var newStatus = String(body.status || '').trim();
+  var reviewedBy = String(body.reviewedBy || (auditMeta && auditMeta.actorUsername) || '').trim();
+  var reviewerRemarks = String(body.reviewerRemarks || '').trim();
+  var expectedStatus = String(body.expectedStatus || 'Pending').trim();
+  var nowIso = new Date().toISOString();
+
+  if (!approvalId) throw new Error('approvalId is required.');
+  if (['Approved', 'Rejected', 'Withdrawn'].indexOf(newStatus) === -1) {
+    throw new Error('Invalid approval status: ' + newStatus);
+  }
+
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) throw new Error('Approval request ' + approvalId + ' not found.');
+
+  var lastCol = Math.max(sheet.getLastColumn(), APPROVAL_REQUESTS_HEADERS.length);
+  var values = sheet.getRange(1, 1, lastRow, lastCol).getDisplayValues();
+  var headers = values[0].map(function(h) { return String(h || '').trim(); });
+  var idxId = headers.indexOf('Approval ID');
+  var idxStatus = headers.indexOf('Status');
+  var idxRevBy = headers.indexOf('Reviewed By');
+  var idxRevAt = headers.indexOf('Reviewed At');
+  var idxRemarks = headers.indexOf('Reviewer Remarks');
+
+  var foundRow = -1;
+  var currentRowVals = null;
+  for (var r = 1; r < values.length; r++) {
+    if (String(values[r][idxId] || '').trim() === approvalId) {
+      foundRow = r + 1;
+      currentRowVals = values[r];
+      break;
+    }
+  }
+  if (foundRow < 2) {
+    throw new Error('Approval request ' + approvalId + ' not found.');
+  }
+
+  var currentStatus = String(currentRowVals[idxStatus] || '').trim() || 'Pending';
+  if (expectedStatus && currentStatus !== expectedStatus) {
+    throw new Error('Approval request ' + approvalId + ' is already "' + currentStatus + '" (expected "' + expectedStatus + '"). Please refresh.');
+  }
+
+  var beforeStatus = currentStatus;
+  if (idxStatus >= 0) sheet.getRange(foundRow, idxStatus + 1).setValue(newStatus);
+  if (idxRevBy >= 0) sheet.getRange(foundRow, idxRevBy + 1).setValue(reviewedBy);
+  if (idxRevAt >= 0) sheet.getRange(foundRow, idxRevAt + 1).setValue(nowIso);
+  if (idxRemarks >= 0) sheet.getRange(foundRow, idxRemarks + 1).setValue(reviewerRemarks);
+
+  invalidateCachedTabPayload_(billingSs.getId(), APPROVAL_REQUESTS_SHEET);
+
+  try {
+    appendAuditLogSafe_(auditMeta, {
+      sheetName: APPROVAL_REQUESTS_SHEET,
+      rowIndex: foundRow,
+      actionType: 'UPDATE',
+      recordKey: approvalId,
+      summary: (auditMeta && auditMeta.summary) || (newStatus + ' approval request ' + approvalId + ' by ' + reviewedBy),
+      beforeObj: { 'Approval ID': approvalId, 'Status': beforeStatus },
+      afterObj: {
+        'Approval ID': approvalId,
+        'Status': newStatus,
+        'Reviewed By': reviewedBy,
+        'Reviewed At': nowIso,
+        'Reviewer Remarks': reviewerRemarks
+      }
+    });
+  } catch (e) {}
+
+  return {
+    rowIndex: foundRow,
+    approvalId: approvalId,
+    status: newStatus,
+    reviewedBy: reviewedBy,
+    reviewedAt: nowIso,
+    reviewerRemarks: reviewerRemarks
+  };
 }
 
 function jsonResponse_(payload) {

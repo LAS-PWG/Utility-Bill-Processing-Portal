@@ -27,6 +27,8 @@ import {
 } from '../services/billingService';
 import { DatabaseConfig } from '../services/sheetsDatabase';
 import { formatDisplayDate } from '../utils/billingUi';
+import { submitApprovalRequest } from '../services/approvalService';
+import { ApprovalDiffItem } from '../types/approval';
 
 interface RfpEditModalProps {
   group: RfpBatchGroup;
@@ -36,6 +38,7 @@ interface RfpEditModalProps {
   canEditData: boolean;
   canAddSoa: boolean;
   canRemoveSoa: boolean;
+  canBypassApproval?: boolean;
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
   onMutated: (notice: string, patchedSnapshot?: BillingWorkspaceSnapshot) => Promise<void>;
   onClose: () => void;
@@ -55,6 +58,7 @@ export function RfpEditModal({
   canEditData,
   canAddSoa,
   canRemoveSoa,
+  canBypassApproval = true,
   onRequestConfirm,
   onMutated,
   onClose,
@@ -239,6 +243,82 @@ export function RfpEditModal({
 
   const handleSaveDetails = () => {
     setError(null);
+    if (!canBypassApproval) {
+      const diffs: ApprovalDiffItem[] = [];
+      const origDate = parseSheetDateToIso(group.rfpDate) || group.rfpDate;
+      if ((rfpDate || origDate) !== origDate) {
+        diffs.push({ field: 'RFP Date', before: origDate || '—', after: rfpDate || '—' });
+      }
+      const origPayType = group.payType || (group.isOnlineLiquidation ? 'E-Banking' : 'Cheque');
+      if (payType !== origPayType) {
+        diffs.push({ field: 'Pay Type', before: origPayType || '—', after: payType || '—' });
+      }
+      if ((expectedEbanking || '') !== (group.expectedEbanking || '')) {
+        diffs.push({
+          field: 'Expected E-Banking',
+          before: group.expectedEbanking || '—',
+          after: expectedEbanking || '—',
+        });
+      }
+      const lineAmountsBySoaId: Record<string, string> = {};
+      for (const r of group.rows) {
+        const nextAmt = lineAmounts[r.rowIndex] ?? r.rfpAmount ?? '';
+        const key = (r.requestId || '').trim().toLowerCase();
+        if (key) lineAmountsBySoaId[key] = nextAmt;
+        if (String(nextAmt).trim() !== String(r.rfpAmount || '').trim()) {
+          diffs.push({
+            field: `Amount (${r.accountNo} · ${r.month} ${r.year})`,
+            before: r.rfpAmount || '—',
+            after: nextAmt || '—',
+          });
+        }
+      }
+      if (diffs.length === 0) {
+        setError('No changes detected to submit for approval.');
+        return;
+      }
+      onRequestConfirm({
+        title: `Submit RFP Edit for Approval (${group.rfpNo})`,
+        description: `Your account requires approval before modifying RFP ${group.rfpNo}. This queues ${diffs.length} change(s) in the Approvals tab without modifying the live RFP yet.`,
+        details: diffs.slice(0, 6).map((d) => `${d.field}: ${d.before} → ${d.after}`),
+        confirmLabel: 'Submit for Approval',
+        tone: 'primary',
+        onConfirm: async () => {
+          setIsBusy(true);
+          try {
+            const created = await submitApprovalRequest(dbConfig, {
+              requestType: 'RFP_EDIT_DATA',
+              targetLabel: `RFP ${group.rfpNo} (${group.developer} · ${group.billerSummary})`,
+              targetKey: group.rfpNo,
+              summary: `Edit ${diffs.length} detail(s) on RFP ${group.rfpNo}`,
+              reason: `RFP metadata/amount edit requested for ${group.rfpNo}`,
+              diffs,
+              payload: {
+                type: 'RFP_EDIT_DATA',
+                rfpNo: group.rfpNo,
+                rfpDate,
+                payType,
+                expectedEbanking,
+                lineAmountsBySoaId,
+                lineAmountsByRowIndex: lineAmounts,
+              },
+              requestedBy: currentUser.username,
+              requestedByName: currentUser.fullName || currentUser.username,
+            });
+            await onMutated(
+              `Submitted approval request ${created.approvalId} to edit RFP ${group.rfpNo}.`
+            );
+            onClose();
+          } catch (err) {
+            setError(err instanceof Error ? err.message : 'Failed to submit approval request.');
+          } finally {
+            setIsBusy(false);
+          }
+        },
+      });
+      return;
+    }
+
     onRequestConfirm({
       title: `Save Changes to RFP ${group.rfpNo}`,
       description: `Update RFP Date, Pay Type, and line amounts across all ${group.rows.length} active row(s) of RFP ${group.rfpNo}.`,
@@ -279,6 +359,50 @@ export function RfpEditModal({
     const picked = eligibleToAdd.filter((item) => selectedAddKeys.has(item.key));
     if (picked.length === 0) return;
     setError(null);
+    if (!canBypassApproval) {
+      const diffs: ApprovalDiffItem[] = picked.map((p) => ({
+        field: `Add SOA (${p.line.soaId || p.line.accountNo})`,
+        before: 'Without RFP',
+        after: `Add to ${group.rfpNo} · ${p.line.accountNo} (${p.line.month} ${p.line.year}) · ${formatPeso(parseMoneyNumber(p.line.amount) ?? 0)}`,
+      }));
+      onRequestConfirm({
+        title: `Submit Add ${picked.length} SOA(s) for Approval (${group.rfpNo})`,
+        description: `Your account requires approval before adding SOA(s) to RFP ${group.rfpNo}.`,
+        details: diffs.map((d) => d.after),
+        confirmLabel: 'Submit for Approval',
+        tone: 'primary',
+        onConfirm: async () => {
+          setIsBusy(true);
+          try {
+            const created = await submitApprovalRequest(dbConfig, {
+              requestType: 'RFP_ADD_SOA',
+              targetLabel: `RFP ${group.rfpNo} (${group.developer} · ${group.billerSummary})`,
+              targetKey: group.rfpNo,
+              summary: `Add ${picked.length} SOA(s) to RFP ${group.rfpNo}`,
+              reason: `Add ${picked.length} SOA(s) to existing RFP ${group.rfpNo}`,
+              diffs,
+              payload: {
+                type: 'RFP_ADD_SOA',
+                rfpNo: group.rfpNo,
+                lines: picked.map((p) => p.line),
+              },
+              requestedBy: currentUser.username,
+              requestedByName: currentUser.fullName || currentUser.username,
+            });
+            await onMutated(
+              `Submitted approval request ${created.approvalId} to add ${picked.length} SOA(s) to RFP ${group.rfpNo}.`
+            );
+            onClose();
+          } catch (err) {
+            setError(err instanceof Error ? err.message : 'Failed to submit approval request.');
+          } finally {
+            setIsBusy(false);
+          }
+        },
+      });
+      return;
+    }
+
     onRequestConfirm({
       title: `Add ${picked.length} SOA(s) to RFP ${group.rfpNo}`,
       description: `Append ${picked.length} matching SOA(s) into active RFP ${group.rfpNo} (${group.developer} · ${group.billerSummary}).`,
@@ -315,6 +439,59 @@ export function RfpEditModal({
     }
     const reason = (removeReasons[row.rowIndex] || '').trim();
     setError(null);
+    if (!canBypassApproval) {
+      const diffs: ApprovalDiffItem[] = [
+        {
+          field: `SOA ${row.requestId || row.accountNo}`,
+          before: `Active in ${group.rfpNo} (${row.month} ${row.year} · ${formatPeso(parseMoneyNumber(row.rfpAmount) ?? 0)})`,
+          after: `Archive as ${group.rfpNo}-REMOVED & return SOA to Without RFP`,
+        },
+      ];
+      onRequestConfirm({
+        title: `Submit Remove SOA for Approval (${group.rfpNo})`,
+        description: `Your account requires approval before removing ${row.accountNo} from RFP ${group.rfpNo}.`,
+        details: [
+          `Account: ${row.accountNo} (${row.month} ${row.year})`,
+          `Amount: ${formatPeso(parseMoneyNumber(row.rfpAmount) ?? 0)}`,
+          ...(reason ? [`Reason: ${reason}`] : []),
+        ],
+        confirmLabel: 'Submit for Approval',
+        tone: 'danger',
+        onConfirm: async () => {
+          setIsBusy(true);
+          try {
+            const created = await submitApprovalRequest(dbConfig, {
+              requestType: 'RFP_REMOVE_SOA',
+              targetLabel: `RFP ${group.rfpNo} · ${row.accountNo} (${row.month} ${row.year})`,
+              targetKey: group.rfpNo,
+              summary: `Remove ${row.requestId || row.accountNo} from RFP ${group.rfpNo}`,
+              reason: reason || `Remove ${row.accountNo} from RFP ${group.rfpNo}`,
+              diffs,
+              payload: {
+                type: 'RFP_REMOVE_SOA',
+                rfpNo: group.rfpNo,
+                targetRowIndex: row.rowIndex,
+                targetSoaId: row.requestId,
+                targetAccountNo: row.accountNo,
+                reason,
+              },
+              requestedBy: currentUser.username,
+              requestedByName: currentUser.fullName || currentUser.username,
+            });
+            await onMutated(
+              `Submitted approval request ${created.approvalId} to remove ${row.accountNo} from RFP ${group.rfpNo}.`
+            );
+            onClose();
+          } catch (err) {
+            setError(err instanceof Error ? err.message : 'Failed to submit approval request.');
+          } finally {
+            setIsBusy(false);
+          }
+        },
+      });
+      return;
+    }
+
     onRequestConfirm({
       title: `Remove ${row.accountNo} from RFP ${group.rfpNo}`,
       description: `This row will be archived in RFP_Request as "${group.rfpNo}-REMOVED" (Status: Removed from RFP) for full audit history, and the SOA will immediately return to Without RFP.`,
@@ -380,6 +557,16 @@ export function RfpEditModal({
             <X className="h-4 w-4" />
           </button>
         </div>
+
+        {!canBypassApproval && (
+          <div className="flex items-center gap-2 border-b border-amber-200 bg-amber-50 px-5 py-2 text-xs text-amber-900">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+            <span>
+              <strong>Approval Required:</strong> Changes saved here will be submitted to the{' '}
+              <strong>Approvals</strong> queue for review before updating the live RFP.
+            </span>
+          </div>
+        )}
 
         {/* Mode Tabs */}
         <div className="flex flex-wrap items-center gap-1 border-b border-slate-200 bg-slate-50 px-5 py-2">

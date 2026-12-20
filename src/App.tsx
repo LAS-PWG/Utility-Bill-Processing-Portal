@@ -34,6 +34,10 @@ import {
 } from './themes/themeRegistry';
 import { BillingWorkspaceSnapshot } from './types/billing';
 import { subscribeBillingSnapshotUpdates } from './utils/snapshotBus';
+import {
+  fetchApprovalRequests,
+  subscribeApprovalQueueCount,
+} from './services/approvalService';
 import { ConfirmModal } from './components/ConfirmModal';
 import { LoginView } from './components/LoginView';
 import { PasswordChangeView } from './components/PasswordChangeView';
@@ -62,6 +66,9 @@ const AdminDashboard = lazy(() =>
 );
 const ChangeLogView = lazy(() =>
   import('./components/ChangeLogView').then((m) => ({ default: m.ChangeLogView }))
+);
+const ApprovalsView = lazy(() =>
+  import('./components/ApprovalsView').then((m) => ({ default: m.ApprovalsView }))
 );
 const OnlinePaymentWorkbench = lazy(() =>
   import('./components/OnlinePaymentWorkbench').then((m) => ({
@@ -211,6 +218,7 @@ const PERSISTABLE_ROUTES = new Set<PortalRoute>([
   'legacy_cutover',
   'reports',
   'accounts_billers',
+  'approvals',
   'change_log',
   'admin',
 ]);
@@ -225,6 +233,7 @@ const ROUTE_AUDIT_LABELS: Record<PortalRoute, string> = {
   legacy_cutover: 'Legacy Cutover (Transitory)',
   reports: 'Reports',
   accounts_billers: 'Account & Biller Management',
+  approvals: 'Change Approvals Queue',
   change_log: 'Site-Wide Change Log',
   admin: 'Admin Dashboard',
   password: 'Password Rotation',
@@ -351,6 +360,7 @@ export default function App() {
     billIntake?: number;
     onlinePay?: number;
     rfpCv?: number;
+    approvals?: number;
   }>({});
 
   // App-wide Official RFP Number Lockout (persists across refresh, tab close, browser reopen & re-login)
@@ -453,7 +463,7 @@ export default function App() {
       const rfpCv = (snap.rfpGroups || []).filter(
         (g) => !g.isCancelled && (g.stage === 'Pending CV' || g.stage === 'Cheque Released')
       ).length;
-      setQueueBadges({ billIntake, onlinePay, rfpCv });
+      setQueueBadges((prev) => ({ ...prev, billIntake, onlinePay, rfpCv }));
 
       // Auto-clear pending RFP lock if all locked SOAs were already saved into active RFP_Request
       if (activeUser) {
@@ -476,6 +486,19 @@ export default function App() {
     },
     [activeUser]
   );
+
+  // Keep Approvals badge live when requests are submitted or resolved
+  useEffect(() => {
+    const unsubscribe = subscribeApprovalQueueCount((pendingCount) => {
+      setQueueBadges((prev) => ({ ...prev, approvals: pendingCount }));
+    });
+    return unsubscribe;
+  }, []);
+
+  useEffect(() => {
+    if (!activeUser || dbConfig.mode !== 'apps_script' || !dbConfig.appsScriptUrl) return;
+    fetchApprovalRequests(dbConfig).catch(() => {});
+  }, [activeUser?.username, dbConfig.mode, dbConfig.appsScriptUrl]);
 
   const loadDirectoryData = useCallback(async (config: DatabaseConfig) => {
     setIsLoadingData(true);
@@ -747,9 +770,15 @@ export default function App() {
 
   // 5. Tools & Admin
   const canAccessLegacyCutover = userHasModule(activeUser, defaultsMap, ModuleKey.LegacyCutover);
+  const canApproveRequests = !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.ApprovalQueue);
+  const canBypassApproval = !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.BypassApproval);
   const canViewChangeLog = userHasModule(activeUser, defaultsMap, ModuleKey.AuditReports);
   const canRevertAudit = !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.AuditRevert);
   const canAccessChangeLog = canViewChangeLog || canRevertAudit;
+  const canAccessApprovals =
+    canApproveRequests ||
+    (!canBypassApproval &&
+      (canEditSoaDirectory || canEditRfpData || canAddRfpSoa || canRemoveRfpSoa || canCancelRfp));
   const canAccessAdmin =
     userHasModule(activeUser, defaultsMap, ModuleKey.AdminUsers) ||
     userHasModule(activeUser, defaultsMap, ModuleKey.AdminRoles);
@@ -800,6 +829,7 @@ export default function App() {
     (activeRoute === 'legacy_cutover' && !canAccessLegacyCutover) ||
     (activeRoute === 'reports' && !canAccessReports) ||
     (activeRoute === 'accounts_billers' && !canAccessAccounts) ||
+    (activeRoute === 'approvals' && !canAccessApprovals) ||
     (activeRoute === 'change_log' && !canAccessChangeLog)
       ? 'welcome'
       : activeRoute;
@@ -829,6 +859,7 @@ export default function App() {
         activeReportTab={activeReportTab}
         onSelectReport={handleSelectReportGuarded}
         canAccessAccounts={canAccessAccounts}
+        canAccessApprovals={canAccessApprovals}
         canAccessChangeLog={canAccessChangeLog}
         canAccessAdmin={canAccessAdmin}
         queueBadges={queueBadges}
@@ -868,6 +899,7 @@ export default function App() {
           currentUser={activeUser}
           dbConfig={dbConfig}
           canEdit={canEditSoaDirectory}
+          canBypassApproval={canBypassApproval}
           canContest={canContestSoa}
           initialSearch={routeIntent?.route === 'soa_directory' ? routeIntent.search : undefined}
           onRequestConfirm={setConfirmDialog}
@@ -925,6 +957,7 @@ export default function App() {
           canViewCv={canViewCvReleases || canRecordCv || canCancelRfp || canEditRfpData || canAddRfpSoa || canRemoveRfpSoa}
           canRecordCv={canRecordCv}
           canCancelRfp={canCancelRfp}
+          canBypassApproval={canBypassApproval}
           canAccessOr={canAccessRfpOr}
           canEncodeOr={!isViewer && canAccessRfpOr}
           canViewReplenishment={canViewReplenishment || canTagReplenishment}
@@ -971,6 +1004,15 @@ export default function App() {
             setActiveRoute('reports');
           }}
           onOpenAdminMigration={() => setActiveRoute('admin')}
+          onRequestConfirm={setConfirmDialog}
+        />
+      )}
+
+      {resolvedRoute === 'approvals' && canAccessApprovals && (
+        <ApprovalsView
+          dbConfig={dbConfig}
+          currentUser={activeUser}
+          canApprove={canApproveRequests}
           onRequestConfirm={setConfirmDialog}
         />
       )}

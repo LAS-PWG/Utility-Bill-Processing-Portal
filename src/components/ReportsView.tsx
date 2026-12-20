@@ -1140,6 +1140,7 @@ export function ReportsView({
       ) : resolvedReport === 'online_report' ? (
         <OnlineReportPanel
           snapshot={snapshot}
+          dbConfig={dbConfig}
           loading={isLoading}
           onRefresh={() => void loadData(true)}
         />

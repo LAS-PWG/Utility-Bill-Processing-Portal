@@ -49,6 +49,8 @@ export enum ModuleKey {
   BillersView = 'billers_view',
   BillersManage = 'billers_manage',
   // 5. Tools & Admin
+  ApprovalQueue = 'approval_queue',
+  BypassApproval = 'bypass_approval',
   LegacyCutover = 'legacy_cutover',
   AuditReports = 'audit_reports',
   AuditRevert = 'audit_revert',

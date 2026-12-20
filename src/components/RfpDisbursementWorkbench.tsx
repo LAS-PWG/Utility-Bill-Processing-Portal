@@ -102,6 +102,8 @@ import {
   AccountLedgerPopupTarget,
 } from './AccountLedgerPopupModal';
 import { ToastBanner } from './ToastBanner';
+import { submitApprovalRequest } from '../services/approvalService';
+import { ApprovalDiffItem } from '../types/approval';
 import {
   PendingRfpLockRecord,
   buildRfpLinesSignature,
@@ -128,6 +130,7 @@ interface RfpDisbursementWorkbenchProps {
   canViewCv?: boolean;
   canRecordCv?: boolean;
   canCancelRfp?: boolean;
+  canBypassApproval?: boolean;
   canAccessOr?: boolean;
   canEncodeOr?: boolean;
   canViewReplenishment?: boolean;
@@ -275,6 +278,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   canViewCv = true,
   canRecordCv = true,
   canCancelRfp = true,
+  canBypassApproval = true,
   canAccessOr = true,
   canEncodeOr = true,
   canViewReplenishment = true,
@@ -2688,6 +2692,63 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
             )
             .join('; ')
         : '';
+
+    if (!canBypassApproval) {
+      const diffs: ApprovalDiffItem[] = [
+        {
+          field: `RFP ${targetGroup.rfpNo}`,
+          before: `Active (${targetGroup.accountCount} line(s) · ${formatPesoDisplay(String(targetGroup.totalAmount))})`,
+          after: `Cancelled & return ${targetGroup.accountCount} SOA(s) to Without RFP`,
+        },
+        ...(onlineRestoreSummary
+          ? [{ field: 'Online_Payment Restore', before: 'Linked to RFP', after: onlineRestoreSummary }]
+          : []),
+      ];
+      onRequestConfirm({
+        title: `Submit RFP Cancellation for Approval (${targetGroup.rfpNo})`,
+        description: `Your account requires approval before cancelling RFP ${targetGroup.rfpNo}. This will submit a Pending request in the Approvals tab without cancelling the live RFP yet.`,
+        details: [
+          `RFP: ${targetGroup.rfpNo} · Developer: ${targetGroup.developer || '—'} · Type: ${targetGroup.payType || '—'}`,
+          `Accounts affected: ${targetGroup.accountCount} · Total: ${formatPesoDisplay(String(targetGroup.totalAmount))}`,
+          ...(onlineRestoreSummary ? [`Online_Payment restore: ${onlineRestoreSummary}`] : []),
+          ...(reasonText ? [`Reason: ${reasonText}`] : ['Reason: (None specified)']),
+        ],
+        confirmLabel: 'Submit Cancellation for Approval',
+        tone: 'danger',
+        onConfirm: async () => {
+          setBusy(true);
+          setError(null);
+          try {
+            const created = await submitApprovalRequest(dbConfig, {
+              requestType: 'RFP_CANCEL',
+              targetLabel: `RFP ${targetGroup.rfpNo} (${targetGroup.developer || '—'} · ${targetGroup.billerSummary || '—'})`,
+              targetKey: targetGroup.rfpNo,
+              summary: `Cancel RFP ${targetGroup.rfpNo} (${targetGroup.accountCount} line(s) · ${formatPesoDisplay(String(targetGroup.totalAmount))})`,
+              reason: reasonText || `Cancel RFP ${targetGroup.rfpNo}`,
+              diffs,
+              payload: {
+                type: 'RFP_CANCEL',
+                rfpNo: targetGroup.rfpNo,
+                cancelReason: reasonText,
+              },
+              requestedBy: currentUser.username,
+              requestedByName: currentUser.fullName || currentUser.username,
+            });
+            setCancelModalGroup(null);
+            setCancelReasonInput('');
+            setStatusNotice(
+              `Submitted approval request ${created.approvalId} to cancel RFP ${targetGroup.rfpNo}. An Approver must approve it in the Approvals tab.`
+            );
+          } catch (err) {
+            setError(err instanceof Error ? err.message : 'Failed to submit cancellation request.');
+            throw err;
+          } finally {
+            setBusy(false);
+          }
+        },
+      });
+      return;
+    }
 
     onRequestConfirm({
       title: `Cancel RFP ${targetGroup.rfpNo}`,
@@ -6589,6 +6650,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           canEditData={canEditRfpData}
           canAddSoa={canAddRfpSoa}
           canRemoveSoa={canRemoveRfpSoa}
+          canBypassApproval={canBypassApproval}
           onRequestConfirm={onRequestConfirm}
           onMutated={async (msg, patchedSnapshot) => {
             setStatusNotice(msg);
@@ -6620,10 +6682,12 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           snapshot={snapshot}
           dbConfig={dbConfig}
           currentUser={currentUser}
+          canBypassApproval={canBypassApproval}
           initialReason={transferInitialReason}
           onRequestConfirm={onRequestConfirm}
           onSwitchToCancelOnly={(reason) => openCancelRfpModal(transferModalGroup, reason)}
           onTransferred={handleRfpTransferred}
+          onApprovalSubmitted={(msg) => setStatusNotice(msg)}
           onClose={() => {
             setTransferModalGroup(null);
             setTransferInitialReason('');

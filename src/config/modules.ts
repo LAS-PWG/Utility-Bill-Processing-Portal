@@ -393,6 +393,26 @@ export const PORTAL_MODULES: PortalModuleDefinition[] = [
 
   // 5. Tools & Admin
   {
+    key: ModuleKey.ApprovalQueue,
+    label: 'Approvals · Review & Approve',
+    tabGroup: '5. Tools & Admin',
+    stepBadge: 'Approvals',
+    category: 'Oversight',
+    description:
+      'Review pending RFP Edit, RFP Cancel/Transfer, and SOA Edit requests, inspect Before/After diffs, and Approve or Reject them.',
+    availableNow: true,
+  },
+  {
+    key: ModuleKey.BypassApproval,
+    label: 'Approvals · Direct Edit & Cancel (No Approval Needed)',
+    tabGroup: '5. Tools & Admin',
+    stepBadge: 'Approvals',
+    category: 'Oversight',
+    description:
+      'When allowed, user can freely Edit SOAs and Edit/Cancel/Transfer RFPs immediately. When unchecked, those actions submit a Pending Approval Request instead.',
+    availableNow: true,
+  },
+  {
     key: ModuleKey.LegacyCutover,
     label: '2026 Cutover · Access',
     tabGroup: '5. Tools & Admin',
@@ -566,6 +586,7 @@ export const INITIAL_ACCESS_LEVEL_DEFAULTS: AccessLevelDefaultsMap = {
     ModuleKey.AccountsManage,
     ModuleKey.BillersView,
     ModuleKey.BillersManage,
+    ModuleKey.ApprovalQueue,
     ModuleKey.AuditReports,
     ModuleKey.MeterValidation,
     ModuleKey.TariffComputation,

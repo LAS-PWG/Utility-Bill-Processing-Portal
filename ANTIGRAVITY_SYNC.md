@@ -7,6 +7,9 @@
 - **Last Updated (AI Studio):** `2026-12-20`
 - **Frontend Stack:** React 19 + TypeScript + Vite 8 + Tailwind CSS v4 (Apps Script Bridge · User-List-Only Login)
 - **GitHub Sync & Hosting Status:** Live on GitHub Pages (`https://las-pwg.github.io/Utility-Bill-Processing-Portal/`)
+- **Standing Engineering Rules (Always Follow):**
+  1. **Always update `SYSTEM_ARCHITECTURE_AND_DATA_FLOW.md`** (Workflow & UI/UX Architecture Report) whenever new features or workflow changes are added.
+  2. **Always ask whether new RBAC `ModuleKey` permissions ("mods") should be created** whenever planning or implementing new features.
 
 ---
 

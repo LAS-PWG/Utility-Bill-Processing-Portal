@@ -51,12 +51,14 @@ interface TopBarProps {
   activeReportTab?: 'account_ledger' | 'cv_report' | 'online_report' | 'historical_archive';
   onSelectReport?: (tab: 'account_ledger' | 'cv_report' | 'online_report' | 'historical_archive') => void;
   canAccessAccounts: boolean;
+  canAccessApprovals?: boolean;
   canAccessChangeLog: boolean;
   canAccessAdmin: boolean;
   queueBadges?: {
     billIntake?: number;
     onlinePay?: number;
     rfpCv?: number;
+    approvals?: number;
   };
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
@@ -105,6 +107,7 @@ export function TopBar({
   activeReportTab = 'account_ledger',
   onSelectReport,
   canAccessAccounts,
+  canAccessApprovals = false,
   canAccessChangeLog,
   canAccessAdmin,
   queueBadges,
@@ -162,6 +165,12 @@ export function TopBar({
       label: 'RFP & CV',
       visible: canAccessRfp,
       badge: queueBadges?.rfpCv,
+    },
+    {
+      route: 'approvals',
+      label: 'Approvals',
+      visible: canAccessApprovals,
+      badge: queueBadges?.approvals,
     },
   ];
   const primaryItems = allPrimaryItems.filter((item) => item.visible);
