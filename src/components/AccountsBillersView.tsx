@@ -1126,8 +1126,19 @@ export function AccountsBillersView({
                   value={billerSearch}
                   onChange={(e) => setBillerSearch(e.target.value)}
                   placeholder="Search biller code, canonical name, legal payee, or OCR alias..."
-                  className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-3 text-xs text-slate-900"
+                  className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-7 text-xs text-slate-900"
                 />
+                {billerSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setBillerSearch('')}
+                    aria-label="Clear biller search"
+                    title="Clear search"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
               <span className="text-xs text-slate-500 tabular-nums">{filteredBillers.length} billers</span>
             </div>

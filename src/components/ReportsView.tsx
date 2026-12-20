@@ -1168,12 +1168,25 @@ export function ReportsView({
                 value={accountSearch}
                 onChange={(e) => setAccountSearch(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Escape' && accountSearch) {
+                  if (e.key === 'Enter' && filteredAccounts.length > 0) {
+                    e.preventDefault();
+                    const qNorm = normalizeAccountKey(accountSearch);
+                    const qLower = accountSearch.trim().toLowerCase();
+                    const exact = qLower
+                      ? filteredAccounts.find(
+                          (acc) =>
+                            acc.accountNo.trim().toLowerCase() === qLower ||
+                            (qNorm && acc.accountKey === qNorm) ||
+                            (acc.lookup?.accntId || '').trim().toLowerCase() === qLower
+                        )
+                      : undefined;
+                    handleSelectAccount(exact || filteredAccounts[0]);
+                  } else if (e.key === 'Escape' && accountSearch) {
                     e.preventDefault();
                     handleClearSearch();
                   }
                 }}
-                placeholder="Smart search acct, payee, site, RFP, CV…"
+                placeholder="Smart search acct, payee, site, RFP, CV… (Enter to select)"
                 aria-label="Smart search accounts"
                 className="w-full rounded-md border border-slate-300 bg-white py-1.5 pl-8 pr-14 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
               />

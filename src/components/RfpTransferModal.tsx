@@ -1043,14 +1043,25 @@ export const RfpTransferModal: React.FC<RfpTransferModalProps> = ({
               <div className="border-b border-emerald-200 bg-emerald-50/50 px-3.5 py-2.5 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="relative flex-1 min-w-[200px]">
-                    <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
                     <input
                       type="text"
                       value={addSoaSearch}
                       onChange={(e) => setAddSoaSearch(e.target.value)}
                       placeholder="Search available SOAs (same Developer & Payee)..."
-                      className="w-full rounded border border-slate-300 bg-white py-1 pl-8 pr-3 text-xs focus:border-emerald-600 focus:outline-none"
+                      className="w-full rounded border border-slate-300 bg-white py-1 pl-8 pr-7 text-xs focus:border-emerald-600 focus:outline-none"
                     />
+                    {addSoaSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setAddSoaSearch('')}
+                        aria-label="Clear search"
+                        title="Clear search"
+                        className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                   </div>
                   <div className="flex items-center gap-1.5 text-[11px]">
                     <span className="font-semibold text-slate-600">Add into:</span>

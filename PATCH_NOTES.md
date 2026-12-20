@@ -54,6 +54,15 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
 
 ---
 
+## v1.24.8 — 2026-12-20 *(Frontend Only — `Code.gs v2.14.1` Unchanged)*
+
+### Improved — Reports > Ledger Enter Auto-Select & App-Wide Search Clear Buttons (`X`)
+- **Reports > Account Ledger (`ReportsView.tsx`):** Pressing **`Enter`** in the Account Smart Search box now automatically selects the matching account (prioritizing exact Account No. / normalized key / AccntID match, otherwise the top filtered match).
+- **App-Wide Search Box Clear (`X`) Buttons:** Added a consistent inline **`X`** clear button to all remaining 22 search/filter boxes across the Main Portal and Online Payment Desk (`RfpDisbursementWorkbench`, `OnlineReportPanel`, `ApprovalsView`, `ContestedSoaPanel`, `ChangeLogView`, `AccountsBillersView` Billers tab, `AdminDashboard`, `RfpEditModal`, `RfpTransferModal`, `DataIntegrityModal`, `OnlinePaymentRfpBackfillModal`, `AccountMigrationPanel`, `TransitoryCutoverWorkbench`, `OnlinePaymentDeskApp`, `OnlineBorrowedPanel`, and `HistoricalGlEntriesModal`), achieving 100% coverage across all 31 search boxes app-wide.
+- **Duplicate Modal Key Fix:** Prefixed `AccountLedgerPopupModal` (`ledger-*`) and `ContestedSoaDialog` (`contest-*`) keys so sibling dialogs never collide on `"none"` when closed.
+
+---
+
 ## v1.24.7 — 2026-12-20 *(Frontend Only — `Code.gs v2.14.1` Unchanged)*
 
 ### Added — 10 Granular RBAC Module Permissions (`portal.ts`, `modules.ts`, `App.tsx`, `TopBar.tsx`, `ReportsView.tsx`, `OnlinePaymentDeskApp.tsx`, `OnlineDeskMobileView.tsx`, `OnlineBorrowedPanel.tsx`, `ContestedSoaPanel.tsx`, `SoaDirectoryView.tsx`, `OnlinePaymentWorkbench.tsx`, `RfpDisbursementWorkbench.tsx`)

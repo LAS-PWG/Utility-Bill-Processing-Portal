@@ -432,8 +432,19 @@ export function OnlineBorrowedPanel({
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Search borrower, purpose..."
-                  className="h-8 w-full rounded-lg border border-slate-200 pl-8 pr-2.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
+                  className="h-8 w-full rounded-lg border border-slate-200 pl-8 pr-7 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                 />
+                {search && (
+                  <button
+                    type="button"
+                    onClick={() => setSearch('')}
+                    aria-label="Clear search"
+                    title="Clear search"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
               {canEdit && (
                 <button
@@ -571,8 +582,19 @@ export function OnlineBorrowedPanel({
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Search borrower, purpose, ref..."
-                  className="w-48 rounded-md border border-slate-200 py-1.5 pl-8 pr-2.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
+                  className="w-48 rounded-md border border-slate-200 py-1.5 pl-8 pr-7 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
                 />
+                {search && (
+                  <button
+                    type="button"
+                    onClick={() => setSearch('')}
+                    aria-label="Clear search"
+                    title="Clear search"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
             </div>
 

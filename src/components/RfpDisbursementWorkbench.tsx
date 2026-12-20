@@ -3296,7 +3296,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                 ))}
               </div>
               <div className="relative flex-1">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <Search className="pointer-events-none w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={sourceSearch}
@@ -3306,8 +3306,19 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                       ? 'Filter SOAs by Developer, Payee, Account No, Site, Month...'
                       : 'Filter Online Payments by Developer, Payee, Account No, Status...'
                   }
-                  className="w-full pl-8 pr-3 py-1.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-600"
+                  className="w-full pl-8 pr-7 py-1.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-600"
                 />
+                {sourceSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setSourceSearch('')}
+                    aria-label="Clear search"
+                    title="Clear search"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
               <span className="text-[11px] text-slate-500 hidden sm:inline whitespace-nowrap">
                 Sorted: <strong>Developer → Payee</strong>
@@ -4365,14 +4376,25 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
               </div>
 
               <div className="relative w-full sm:w-64">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <Search className="pointer-events-none w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={rfpSearch}
                   onChange={(e) => setRfpSearch(e.target.value)}
                   placeholder="Search RFP No, CV No, Account, Biller..."
-                  className="w-full pl-8 pr-3 py-1.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-600"
+                  className="w-full pl-8 pr-7 py-1.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-600"
                 />
+                {rfpSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setRfpSearch('')}
+                    aria-label="Clear RFP search"
+                    title="Clear search"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -4765,14 +4787,25 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         <div className="space-y-3">
           <div className="rounded-lg border border-slate-200 bg-white p-3 flex flex-wrap items-center justify-between gap-2.5">
             <div className="relative flex-1 min-w-[220px]">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <Search className="pointer-events-none w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={orSearch}
                 onChange={(e) => setOrSearch(e.target.value)}
                 placeholder="Search CV_OR by Developer, RFP No, CV No, Receipt Type, Account..."
-                className="w-full pl-8 pr-3 py-1.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-600"
+                className="w-full pl-8 pr-7 py-1.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-600"
               />
+              {orSearch && (
+                <button
+                  type="button"
+                  onClick={() => setOrSearch('')}
+                  aria-label="Clear OR register search"
+                  title="Clear search"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
 
             <button
@@ -4945,14 +4978,25 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
               </div>
 
               <div className="relative w-64">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <Search className="pointer-events-none w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={cancelledSearch}
                   onChange={(e) => setCancelledSearch(e.target.value)}
                   placeholder="Search RFP No, Account, Reason, Payee..."
-                  className="w-full pl-8 pr-3 py-1.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-600"
+                  className="w-full pl-8 pr-7 py-1.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-600"
                 />
+                {cancelledSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setCancelledSearch('')}
+                    aria-label="Clear cancelled RFP search"
+                    title="Clear search"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
 
               <button
@@ -6773,14 +6817,14 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
       )}
 
       <AccountLedgerPopupModal
-        key={ledgerTarget ? `${ledgerTarget.accountNo}-${ledgerTarget.year || ''}` : 'none'}
+        key={ledgerTarget ? `ledger-${ledgerTarget.accountNo}-${ledgerTarget.year || ''}` : 'ledger-none'}
         target={ledgerTarget}
         snapshot={snapshot}
         onClose={() => setLedgerTarget(null)}
       />
 
       <ContestedSoaDialog
-        key={contestTargetSoa ? `${contestTargetSoa.soaId}-${contestTargetSoa.rowIndex}` : 'none'}
+        key={contestTargetSoa ? `contest-${contestTargetSoa.soaId}-${contestTargetSoa.rowIndex}` : 'contest-none'}
         soa={contestTargetSoa}
         saving={Boolean(contestBusyKey)}
         onClose={() => setContestTargetSoa(null)}

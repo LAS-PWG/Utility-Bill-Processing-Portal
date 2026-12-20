@@ -2434,7 +2434,7 @@ export function SoaProcessingWorkbench({
       </div>
 
       <AccountLedgerPopupModal
-        key={ledgerTarget ? `${ledgerTarget.accountNo}-${ledgerTarget.year || ''}` : 'none'}
+        key={ledgerTarget ? `ledger-${ledgerTarget.accountNo}-${ledgerTarget.year || ''}` : 'ledger-none'}
         target={ledgerTarget}
         snapshot={snapshot}
         onClose={() => setLedgerTarget(null)}

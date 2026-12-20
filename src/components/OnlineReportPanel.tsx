@@ -592,8 +592,19 @@ export function OnlineReportPanel({
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Account No, SOA ID, RFP No, CV No, Ref, Paid By..."
-                  className="w-full rounded-md border border-slate-300 py-1.5 pl-8 pr-3 text-xs text-slate-800 placeholder:text-slate-400"
+                  className="w-full rounded-md border border-slate-300 py-1.5 pl-8 pr-7 text-xs text-slate-800 placeholder:text-slate-400"
                 />
+                {search && (
+                  <button
+                    type="button"
+                    onClick={() => setSearch('')}
+                    aria-label="Clear search"
+                    title="Clear search"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
               {(fromDate ||
                 toDate ||

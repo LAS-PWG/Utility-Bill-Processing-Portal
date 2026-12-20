@@ -3552,14 +3552,14 @@ export function OnlinePaymentWorkbench({
       </datalist>
 
       <AccountLedgerPopupModal
-        key={ledgerTarget ? `${ledgerTarget.accountNo}-${ledgerTarget.year || ''}` : 'none'}
+        key={ledgerTarget ? `ledger-${ledgerTarget.accountNo}-${ledgerTarget.year || ''}` : 'ledger-none'}
         target={ledgerTarget}
         snapshot={snapshot}
         onClose={() => setLedgerTarget(null)}
       />
 
       <ContestedSoaDialog
-        key={contestTargetSoa ? `${contestTargetSoa.soaId}-${contestTargetSoa.rowIndex}` : 'none'}
+        key={contestTargetSoa ? `contest-${contestTargetSoa.soaId}-${contestTargetSoa.rowIndex}` : 'contest-none'}
         soa={contestTargetSoa}
         saving={Boolean(contestBusyKey)}
         onClose={() => setContestTargetSoa(null)}

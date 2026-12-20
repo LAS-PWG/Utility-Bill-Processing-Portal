@@ -710,8 +710,19 @@ export function RfpEditModal({
                     value={addSearch}
                     onChange={(e) => setAddSearch(e.target.value)}
                     placeholder="Search eligible same-Developer & same-Payee SOAs..."
-                    className="w-full rounded-md border border-slate-300 bg-white pl-8 pr-3 py-1.5 text-xs text-slate-900"
+                    className="w-full rounded-md border border-slate-300 bg-white pl-8 pr-7 py-1.5 text-xs text-slate-900"
                   />
+                  {addSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setAddSearch('')}
+                      aria-label="Clear search"
+                      title="Clear search"
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                 </div>
                 <button
                   type="button"

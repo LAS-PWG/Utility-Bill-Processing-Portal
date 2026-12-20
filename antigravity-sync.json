@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.24.7",
+  "version": "1.24.8",
   "syncedFrom": "Antigravity",
   "lastUpdated": "2026-12-20",
-  "status": "granular_rbac_modules_online_report_soa_contest_and_online_desk_v1_24_7",
+  "status": "ledger_enter_autoselect_and_appwide_search_clear_v1_24_8",
   "branding": {
     "favicon": "public/favicon.svg",
     "pwaIcons": [
