@@ -5420,7 +5420,31 @@ export async function createRfpBatch(
         backfilledLabels.push(`Payment Date=${receiptDateInput}`);
       }
 
-      const actualAmtInput = (line.onlineReceipt?.amount || line.amount || '').trim();
+      const fees = line.attachedFees || [];
+      const txSum = fees
+        .filter((f) => /transaction\s*fee/i.test(f.type || ''))
+        .reduce((acc, f) => acc + (parseMoneyNumber(f.amount) ?? 0), 0);
+      const trSum = fees
+        .filter((f) => /transfer\s*fee/i.test(f.type || ''))
+        .reduce((acc, f) => acc + (parseMoneyNumber(f.amount) ?? 0), 0);
+      const totalAttachedFees = fees.reduce(
+        (acc, f) => acc + (parseMoneyNumber(f.amount) ?? 0),
+        0
+      );
+
+      // Actual Amount Paid on Online_Payment must ALWAYS be Principal Paid (excluding add-on fees),
+      // because Transaction Fee / Transfer Fee are stored separately and summed into Total Paid.
+      const linePrincipalStr = (line.amount || '').trim();
+      let actualAmtInput = linePrincipalStr;
+      if (!actualAmtInput) {
+        const receiptRaw = (line.onlineReceipt?.amount || '').trim();
+        const receiptNum = parseMoneyNumber(receiptRaw);
+        if (receiptNum !== null && totalAttachedFees > 0 && receiptNum > totalAttachedFees) {
+          actualAmtInput = (receiptNum - totalAttachedFees).toFixed(2);
+        } else {
+          actualAmtInput = receiptRaw;
+        }
+      }
       if (!(matchedOp.actualAmountPaid && matchedOp.actualAmountPaid.trim()) && actualAmtInput) {
         override.actualAmountPaid = actualAmtInput;
         backfilledLabels.push('Actual Amount Paid');
@@ -5441,24 +5465,13 @@ export async function createRfpBatch(
         backfilledLabels.push('Paid By');
       }
 
-      const fees = line.attachedFees || [];
-      if (!(matchedOp.transactionFee && matchedOp.transactionFee.trim())) {
-        const txSum = fees
-          .filter((f) => /transaction\s*fee/i.test(f.type || ''))
-          .reduce((acc, f) => acc + (parseMoneyNumber(f.amount) ?? 0), 0);
-        if (txSum > 0) {
-          override.transactionFee = txSum.toFixed(2);
-          backfilledLabels.push('Transaction Fee');
-        }
+      if (!(matchedOp.transactionFee && matchedOp.transactionFee.trim()) && txSum > 0) {
+        override.transactionFee = txSum.toFixed(2);
+        backfilledLabels.push('Transaction Fee');
       }
-      if (!(matchedOp.transferFee && matchedOp.transferFee.trim())) {
-        const trSum = fees
-          .filter((f) => /transfer\s*fee/i.test(f.type || ''))
-          .reduce((acc, f) => acc + (parseMoneyNumber(f.amount) ?? 0), 0);
-        if (trSum > 0) {
-          override.transferFee = trSum.toFixed(2);
-          backfilledLabels.push('Transfer Fee');
-        }
+      if (!(matchedOp.transferFee && matchedOp.transferFee.trim()) && trSum > 0) {
+        override.transferFee = trSum.toFixed(2);
+        backfilledLabels.push('Transfer Fee');
       }
 
       opEntriesToUpdate.push({

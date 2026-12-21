@@ -60,6 +60,8 @@ export interface OnlinePaymentBackfillCandidate {
   rfpDate: string;
   cvNumber: string;
   missingPaymentDate: boolean;
+  /** True when existing Actual Amount Paid was previously saved with fees included (RFP Principal + Fees) while Fees are also populated */
+  hasFeeDoubleCount: boolean;
 }
 
 export interface OnlinePaymentBackfillScanReport {
@@ -68,6 +70,7 @@ export interface OnlinePaymentBackfillScanReport {
   alreadyCompleteCount: number;
   candidates: OnlinePaymentBackfillCandidate[];
   missingPaymentDateCount: number;
+  feeDoubleCountCount: number;
   fromCvOrDateCount: number;
   fromRfpPaymentDateCount: number;
   fromRfpDateFallbackCount: number;
@@ -151,6 +154,7 @@ export function scanOnlinePaymentRfpBackfillCandidates(
   let totalOnlineRowsWithActiveRfp = 0;
   let alreadyCompleteCount = 0;
   let missingPaymentDateCount = 0;
+  let feeDoubleCountCount = 0;
   let fromCvOrDateCount = 0;
   let fromRfpPaymentDateCount = 0;
   let fromRfpDateFallbackCount = 0;
@@ -255,18 +259,81 @@ export function scanOnlinePaymentRfpBackfillCandidates(
       }
     }
 
+    // Compute sibling RFP fees first so Actual Amount Paid stays strictly principal-only (never double-counting fees)
+    const siblingTxSum = opAcctNorm
+      ? siblingRfpRows
+          .filter(
+            (r) =>
+              normalizeAccountKey(r.accountNo) === opAcctNorm &&
+              /transaction\s*fee/i.test(r.transactionType || '')
+          )
+          .reduce((acc, r) => acc + (parseMoneyNumber(r.rfpAmount) ?? 0), 0)
+      : 0;
+    const siblingTrSum = opAcctNorm
+      ? siblingRfpRows
+          .filter(
+            (r) =>
+              normalizeAccountKey(r.accountNo) === opAcctNorm &&
+              /transfer\s*fee/i.test(r.transactionType || '')
+          )
+          .reduce((acc, r) => acc + (parseMoneyNumber(r.rfpAmount) ?? 0), 0)
+      : 0;
+    const siblingOtherFeeSum = opAcctNorm
+      ? siblingRfpRows
+          .filter(
+            (r) =>
+              r.rowIndex !== matchedRfp.rowIndex &&
+              normalizeAccountKey(r.accountNo) === opAcctNorm &&
+              isFeeTxType(r.transactionType) &&
+              !/transaction\s*fee|transfer\s*fee/i.test(r.transactionType || '')
+          )
+          .reduce((acc, r) => acc + (parseMoneyNumber(r.rfpAmount) ?? 0), 0)
+      : 0;
+
+    let proposedTransactionFee = '';
+    if (!existingTransactionFee && siblingTxSum > 0) {
+      proposedTransactionFee = siblingTxSum.toFixed(2);
+    }
+
+    let proposedTransferFee = '';
+    if (!existingTransferFee && siblingTrSum > 0) {
+      proposedTransferFee = siblingTrSum.toFixed(2);
+    }
+
+    const effectiveTxFee = parseMoneyNumber(existingTransactionFee || proposedTransactionFee) ?? 0;
+    const effectiveTrFee = parseMoneyNumber(existingTransferFee || proposedTransferFee) ?? 0;
+    const effectiveFeeSum = Number((effectiveTxFee + effectiveTrFee).toFixed(2));
+    const allSiblingFeeSum = Number((siblingTxSum + siblingTrSum + siblingOtherFeeSum).toFixed(2));
+
+    const rfpAmt = parseMoneyNumber(matchedRfp.rfpAmount);
+    const cvAmt = isExactAccountCvOr && matchedCvOr ? parseMoneyNumber(matchedCvOr.amount) : null;
+    const opAmt = parseMoneyNumber(op.totalDue) ?? parseMoneyNumber(op.amountBeforeDue);
+    const existingActualNum = parseMoneyNumber(existingActualAmountPaid);
+
+    // Detect prior bug where Actual Amount Paid was saved as (RFP Principal + Fees) while Fees are also stored separately
+    let hasFeeDoubleCount = false;
     let proposedActualAmountPaid = '';
     if (!existingActualAmountPaid) {
-      const cvAmt = isExactAccountCvOr && matchedCvOr ? parseMoneyNumber(matchedCvOr.amount) : null;
-      const rfpAmt = parseMoneyNumber(matchedRfp.rfpAmount);
-      const opAmt = parseMoneyNumber(op.totalDue) ?? parseMoneyNumber(op.amountBeforeDue);
-      if (cvAmt !== null && cvAmt > 0) {
-        proposedActualAmountPaid = cvAmt.toFixed(2);
-      } else if (rfpAmt !== null && rfpAmt > 0) {
+      if (rfpAmt !== null && rfpAmt > 0) {
+        // Always prefer matchedRfp.rfpAmount (bill principal) over CV_OR combined receipt amount
         proposedActualAmountPaid = rfpAmt.toFixed(2);
+      } else if (cvAmt !== null && cvAmt > 0) {
+        const feeDeduct = effectiveFeeSum > 0 ? effectiveFeeSum : allSiblingFeeSum;
+        const principalFromCv =
+          feeDeduct > 0 && cvAmt > feeDeduct ? cvAmt - feeDeduct : cvAmt;
+        proposedActualAmountPaid = principalFromCv.toFixed(2);
       } else if (opAmt !== null && opAmt > 0) {
         proposedActualAmountPaid = opAmt.toFixed(2);
       }
+    } else if (
+      existingActualNum !== null &&
+      rfpAmt !== null &&
+      rfpAmt > 0 &&
+      effectiveFeeSum > 0 &&
+      Math.abs(existingActualNum - (rfpAmt + effectiveFeeSum)) < 0.01
+    ) {
+      hasFeeDoubleCount = true;
+      proposedActualAmountPaid = rfpAmt.toFixed(2);
     }
 
     let proposedPaymentRef = '';
@@ -274,34 +341,6 @@ export function scanOnlinePaymentRfpBackfillCandidates(
       const refCandidate = (matchedCvOr.receiptNo || '').trim();
       if (refCandidate) {
         proposedPaymentRef = refCandidate;
-      }
-    }
-
-    let proposedTransactionFee = '';
-    if (!existingTransactionFee && opAcctNorm) {
-      const txSum = siblingRfpRows
-        .filter(
-          (r) =>
-            normalizeAccountKey(r.accountNo) === opAcctNorm &&
-            /transaction\s*fee/i.test(r.transactionType || '')
-        )
-        .reduce((acc, r) => acc + (parseMoneyNumber(r.rfpAmount) ?? 0), 0);
-      if (txSum > 0) {
-        proposedTransactionFee = txSum.toFixed(2);
-      }
-    }
-
-    let proposedTransferFee = '';
-    if (!existingTransferFee && opAcctNorm) {
-      const trSum = siblingRfpRows
-        .filter(
-          (r) =>
-            normalizeAccountKey(r.accountNo) === opAcctNorm &&
-            /transfer\s*fee/i.test(r.transactionType || '')
-        )
-        .reduce((acc, r) => acc + (parseMoneyNumber(r.rfpAmount) ?? 0), 0);
-      if (trSum > 0) {
-        proposedTransferFee = trSum.toFixed(2);
       }
     }
 
@@ -321,7 +360,8 @@ export function scanOnlinePaymentRfpBackfillCandidates(
         proposedTransactionFee ||
         proposedTransferFee ||
         proposedStatus ||
-        missingPaymentDate
+        missingPaymentDate ||
+        hasFeeDoubleCount
     );
 
     if (!hasAnyProposedBackfill) {
@@ -330,6 +370,7 @@ export function scanOnlinePaymentRfpBackfillCandidates(
     }
 
     if (missingPaymentDate) missingPaymentDateCount++;
+    if (hasFeeDoubleCount) feeDoubleCountCount++;
     if (paymentDateSource === 'cv_or') fromCvOrDateCount++;
     else if (paymentDateSource === 'rfp_payment_date') fromRfpPaymentDateCount++;
     else if (paymentDateSource === 'rfp_date') fromRfpDateFallbackCount++;
@@ -358,11 +399,15 @@ export function scanOnlinePaymentRfpBackfillCandidates(
       rfpDate: parseSheetDateToIso(matchedRfp.rfpDate) || matchedRfp.rfpDate || '',
       cvNumber: (matchedRfp.cvNumber || '').trim(),
       missingPaymentDate,
+      hasFeeDoubleCount,
     });
   }
 
-  // Sort: missing Payment Date first, then newest RFP date / RFP No
+  // Sort: fee double-count fixes & missing Payment Date first, then newest RFP date / RFP No
   candidates.sort((a, b) => {
+    if (a.hasFeeDoubleCount !== b.hasFeeDoubleCount) {
+      return a.hasFeeDoubleCount ? -1 : 1;
+    }
     if (a.missingPaymentDate !== b.missingPaymentDate) {
       return a.missingPaymentDate ? -1 : 1;
     }
@@ -377,6 +422,7 @@ export function scanOnlinePaymentRfpBackfillCandidates(
     alreadyCompleteCount,
     candidates,
     missingPaymentDateCount,
+    feeDoubleCountCount,
     fromCvOrDateCount,
     fromRfpPaymentDateCount,
     fromRfpDateFallbackCount,
@@ -415,9 +461,13 @@ export async function applyOnlinePaymentRfpBackfill(
       override.paymentDate = draft.paymentDate.trim();
       changedLabels.push(`Payment Date=${draft.paymentDate.trim()}`);
     }
-    if (!c.existingActualAmountPaid && draft.actualAmountPaid.trim()) {
+    if ((!c.existingActualAmountPaid || c.hasFeeDoubleCount) && draft.actualAmountPaid.trim()) {
       override.actualAmountPaid = draft.actualAmountPaid.trim();
-      changedLabels.push(`Actual Paid=${draft.actualAmountPaid.trim()}`);
+      changedLabels.push(
+        c.hasFeeDoubleCount
+          ? `Fixed Actual Paid (excl. fee): ${c.existingActualAmountPaid} → ${draft.actualAmountPaid.trim()}`
+          : `Actual Paid=${draft.actualAmountPaid.trim()}`
+      );
     }
     if (!c.existingPaymentRef && draft.paymentRef.trim()) {
       override.paymentRef = draft.paymentRef.trim();

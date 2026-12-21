@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.25.1",
+  "version": "1.25.2",
   "syncedFrom": "AI Studio",
   "lastUpdated": "2026-12-20",
-  "status": "online_report_soa_paid_rfp_reconciliation_v1_25_1",
+  "status": "fee_double_count_fix_and_backfill_repair_v1_25_2",
   "branding": {
     "favicon": "public/favicon.svg",
     "pwaIcons": [

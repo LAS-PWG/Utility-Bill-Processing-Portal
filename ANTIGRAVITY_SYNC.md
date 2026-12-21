@@ -3,7 +3,7 @@
 > **Purpose:** Keep this file synced to GitHub so **Antigravity** can immediately read the current architecture, spreadsheet boundaries, verified operational schemas, authentication rules, completed milestones, and pending handoff tasks from Google AI Studio without re-discovering context.
 
 - **Project Name:** Utility Bills Processing Portal
-- **Current Version:** `v1.25.1` (`Code.gs v2.15.0` unchanged — Online Payment Report upgraded with Original SOA vs. Actual Paid vs. In RFP comparison columns, Before-Due matching, Migrated tagging, Variance filters, and expanded reconciliation CSV export)
+- **Current Version:** `v1.25.2` (`Code.gs v2.15.0` unchanged — fixed 2× add-on fee double-counting in `Online_Payment.Actual Amount Paid` across `createRfpBatch` and `onlinePaymentBackfillService`, added 1-click `Fee 2× Fix` repair in Backfill Online RFPs modal, and flagged affected rows in Online Payment Report)
 - **Last Updated (AI Studio):** `2026-12-20`
 - **Frontend Stack:** React 19 + TypeScript + Vite 8 + Tailwind CSS v4 (Apps Script Bridge · User-List-Only Login)
 - **GitHub Sync & Hosting Status:** Live on GitHub Pages (`https://las-pwg.github.io/Utility-Bill-Processing-Portal/`)

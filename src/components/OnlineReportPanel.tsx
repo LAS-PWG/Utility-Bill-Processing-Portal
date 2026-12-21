@@ -114,6 +114,7 @@ interface EnrichedOnlineReportRow {
   hasPaidRfpVariance: boolean;
   hasSoaRfpVariance: boolean; // ignores exact Before-Due matches
   hasAnyVariance: boolean;
+  hasFeeDoubleCount: boolean; // Actual Paid on Online_Payment already includes Tx/Transfer Fees
   // Metadata
   sourceFund: string;
   paymentDateIso: string;
@@ -376,6 +377,16 @@ export function OnlineReportPanel({
         diffRfpVsSoa !== null && Math.abs(diffRfpVsSoa) >= EPSILON && !rfpMatchedBeforeDue
       );
       const hasAnyVariance = hasSoaPaidVariance || hasPaidRfpVariance || hasSoaRfpVariance;
+      const feesTotal = Number((txFee + trFee).toFixed(2));
+      const hasFeeDoubleCount = Boolean(
+        isPaid &&
+          feesTotal > 0 &&
+          ((hasRfp &&
+            rfpBillAmount > 0 &&
+            Math.abs(actualPaid - (rfpBillAmount + feesTotal)) < EPSILON) ||
+            (soaTotalDue !== null &&
+              Math.abs(actualPaid - (soaTotalDue + feesTotal)) < EPSILON))
+      );
 
       const sourceFund =
         (op.sourceFund || '').trim() ||
@@ -425,6 +436,7 @@ export function OnlineReportPanel({
         hasPaidRfpVariance,
         hasSoaRfpVariance,
         hasAnyVariance,
+        hasFeeDoubleCount,
         sourceFund,
         paymentDateIso: parseSheetDateToIso(op.paymentDate || '') || (op.paymentDate || ''),
         dueDateIso: parseSheetDateToIso(op.dueDate || '') || (op.dueDate || ''),
@@ -1176,12 +1188,20 @@ export function OnlineReportPanel({
                     <div className="font-medium text-slate-900">
                       {r.isPaid ? formatNum(r.actualPaid) : '—'}
                     </div>
-                    {r.matchedBeforeDue && (
+                    {r.hasFeeDoubleCount && (
+                      <div
+                        className="text-[10px] font-sans font-semibold text-rose-700"
+                        title="Actual Amount Paid in Online_Payment includes the fee that is also listed in Fees — run Backfill Online RFPs to fix to principal only"
+                      >
+                        Fee 2× (use Backfill Fix)
+                      </div>
+                    )}
+                    {!r.hasFeeDoubleCount && r.matchedBeforeDue && (
                       <div className="text-[10px] font-sans font-semibold text-sky-700">
                         Before Due
                       </div>
                     )}
-                    {r.hasSoaPaidVariance && r.diffPaidVsSoa !== null && (
+                    {!r.hasFeeDoubleCount && r.hasSoaPaidVariance && r.diffPaidVsSoa !== null && (
                       <div
                         className="text-[10px] font-semibold text-amber-700"
                         title="Actual Paid minus Original SOA Total Due"

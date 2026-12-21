@@ -54,6 +54,16 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
 
 ---
 
+## v1.25.2 — 2026-12-20 *(Frontend Only — `Code.gs v2.15.0` Unchanged)*
+
+### Fixed — Add-On Fee 2× Double-Count in `Online_Payment.Actual Amount Paid` (`billingService.ts`, `onlinePaymentBackfillService.ts`, `OnlinePaymentRfpBackfillModal.tsx`, `OnlineReportPanel.tsx`)
+- **Root Cause Fixed (2 Write Paths):**
+  1. **`createRfpBatch` (`billingService.ts`):** When creating an Online Liquidation RFP with add-on fees (e.g., `127.50` bill + `10.00` Transaction Fee), `Online_Payment.Actual Amount Paid` was backfilled from `line.onlineReceipt.amount` (combined `137.50`) while `Transaction Fee` / `Transfer Fee` also saved `10.00` — causing `Total Paid = Actual Paid + Fees` to double-count the fee (`147.50`). Now always writes **principal-only `line.amount`** (`127.50`) into `Actual Amount Paid` (or subtracts attached fees if falling back to receipt amount).
+  2. **`scanOnlinePaymentRfpBackfillCandidates` (`onlinePaymentBackfillService.ts`):** Previously preferred `CV_OR.amount` (combined principal + fees) over `RFP_Request.RFP Amount` (bill principal) while also backfilling sibling fee columns. Now always prefers `RFP_Request.RFP Amount` (principal-only) first, and subtracts sibling fees if falling back to `CV_OR.amount`.
+- **1-Click Repair for Already-Affected Sheet Rows:** **Backfill Online RFPs** now auto-detects existing `Online_Payment` rows where `Actual Amount Paid === RFP Principal + Fees` (`Fee 2× Fix` filter tab + amber warning showing `was 137.50 → 127.50`) so all previously double-counted rows can be repaired in 1 click (logged to `Audit_Change_Log`), and **Online Payment Report** flags affected rows with **`Fee 2× (use Backfill Fix)`**.
+
+---
+
 ## v1.25.1 — 2026-12-20 *(Frontend Only — `Code.gs v2.15.0` Unchanged)*
 
 ### Improved — Online Payment Report: Original SOA vs. Actual Paid vs. In RFP Reconciliation (`OnlineReportPanel.tsx`)

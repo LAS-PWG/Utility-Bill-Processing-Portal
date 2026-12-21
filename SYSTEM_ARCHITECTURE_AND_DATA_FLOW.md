@@ -1,4 +1,4 @@
-# Utility Bills Processing Portal — Complete System Architecture, Workflow & UI/UX Report (`v1.25.1` / `Code.gs v2.15.0`)
+# Utility Bills Processing Portal — Complete System Architecture, Workflow & UI/UX Report (`v1.25.2` / `Code.gs v2.15.0`)
 
 > **Purpose:** Living end-to-end reference documenting how every module works, where every piece of data lives, how data flows between spreadsheets and UI workbenches, all RBAC permissions, Online Payment Desk scopes, Special Rules governance, and read/write isolation, caching, and audit logging. *(Updated on every feature release per standing workflow rule.)*
 

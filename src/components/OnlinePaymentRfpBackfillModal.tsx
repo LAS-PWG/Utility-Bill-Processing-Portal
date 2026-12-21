@@ -76,7 +76,9 @@ export function OnlinePaymentRfpBackfillModal({
   );
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [filterMode, setFilterMode] = useState<'all' | 'missing_date' | 'migrated_only'>('all');
+  const [filterMode, setFilterMode] = useState<
+    'all' | 'fee_fix' | 'missing_date' | 'migrated_only'
+  >('all');
   const [includeRfpDateFallback, setIncludeRfpDateFallback] = useState(true);
   const [fillBlankPaidBy, setFillBlankPaidBy] = useState(false);
 
@@ -120,6 +122,7 @@ export function OnlinePaymentRfpBackfillModal({
       if (!includeRfpDateFallback && c.missingPaymentDate && c.paymentDateSource === 'rfp_date') {
         return false;
       }
+      if (filterMode === 'fee_fix' && !c.hasFeeDoubleCount) return false;
       if (filterMode === 'missing_date' && !c.missingPaymentDate) return false;
       if (filterMode === 'migrated_only' && !c.isMigrated) return false;
       if (!q) return true;
@@ -240,17 +243,25 @@ export function OnlinePaymentRfpBackfillModal({
     const withAmtCount = selectedDrafts.filter(
       (d) => !d.candidate.existingActualAmountPaid && d.actualAmountPaid.trim()
     ).length;
+    const withFeeFixCount = selectedDrafts.filter(
+      (d) => d.candidate.hasFeeDoubleCount && d.actualAmountPaid.trim()
+    ).length;
     const withStatusCount = selectedDrafts.filter((d) => Boolean(d.candidate.proposedStatus)).length;
 
     const draftsSnapshot = [...selectedDrafts];
     onRequestConfirm({
       title: `Backfill ${draftsSnapshot.length} Online_Payment Row${draftsSnapshot.length === 1 ? '' : 's'}?`,
       description:
-        'Only currently BLANK native fields on Online_Payment will be populated. Existing values will never be overwritten.',
+        withFeeFixCount > 0
+          ? 'Populates blank native fields on Online_Payment and repairs Actual Amount Paid on rows where add-on fees were previously double-counted.'
+          : 'Only currently BLANK native fields on Online_Payment will be populated. Existing values will never be overwritten.',
       details: [
         `Selected Rows: ${draftsSnapshot.length}`,
         `Payment Dates to Backfill: ${withDateCount}`,
         `Actual Paid Amounts to Backfill: ${withAmtCount}`,
+        ...(withFeeFixCount > 0
+          ? [`Fee Double-Count Fixes (Actual Paid → Principal Only): ${withFeeFixCount}`]
+          : []),
         `Statuses to Sync (RFP Created / Paid & Liquidated): ${withStatusCount}`,
         ...(fillBlankPaidBy ? [`Blank Paid By will be set to: ${currentUser.username}`] : []),
       ],
@@ -409,12 +420,18 @@ export function OnlinePaymentRfpBackfillModal({
               {(
                 [
                   { id: 'all', label: `All (${report.candidates.length})` },
+                  ...(report.feeDoubleCountCount > 0
+                    ? [{ id: 'fee_fix' as const, label: `Fee 2× Fix (${report.feeDoubleCountCount})` }]
+                    : []),
                   { id: 'missing_date', label: `No Pay Date (${report.missingPaymentDateCount})` },
                   {
                     id: 'migrated_only',
                     label: `MIG-* (${report.candidates.filter((c) => c.isMigrated).length})`,
                   },
-                ] as const
+                ] as Array<{
+                  id: 'all' | 'fee_fix' | 'missing_date' | 'migrated_only';
+                  label: string;
+                }>
               ).map((tab) => (
                 <button
                   key={tab.id}
@@ -574,7 +591,7 @@ export function OnlinePaymentRfpBackfillModal({
                       </td>
                       <td className="px-3 py-2.5 align-top">{renderDateCell(c)}</td>
                       <td className="px-3 py-2.5 align-top">
-                        {c.existingActualAmountPaid ? (
+                        {c.existingActualAmountPaid && !c.hasFeeDoubleCount ? (
                           <div className="space-y-0.5">
                             <div className="font-mono text-xs text-slate-700">
                               {formatPesoDisplay(c.existingActualAmountPaid)}
@@ -584,15 +601,28 @@ export function OnlinePaymentRfpBackfillModal({
                             </span>
                           </div>
                         ) : (
-                          <input
-                            type="text"
-                            inputMode="decimal"
-                            value={edit?.actualAmountPaid ?? c.proposedActualAmountPaid}
-                            onChange={(e) => updateRowEdit(c.id, 'actualAmountPaid', e.target.value)}
-                            disabled={isApplying || !canApply}
-                            placeholder="0.00"
-                            className="w-24 rounded border border-slate-300 bg-white px-2 py-1 text-right font-mono text-xs text-slate-900 focus:border-blue-500 focus:outline-none disabled:bg-slate-50"
-                          />
+                          <div className="space-y-1">
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              value={edit?.actualAmountPaid ?? c.proposedActualAmountPaid}
+                              onChange={(e) =>
+                                updateRowEdit(c.id, 'actualAmountPaid', e.target.value)
+                              }
+                              disabled={isApplying || !canApply}
+                              placeholder="0.00"
+                              className={`w-24 rounded border bg-white px-2 py-1 text-right font-mono text-xs text-slate-900 focus:border-blue-500 focus:outline-none disabled:bg-slate-50 ${
+                                c.hasFeeDoubleCount
+                                  ? 'border-amber-400 bg-amber-50/40'
+                                  : 'border-slate-300'
+                              }`}
+                            />
+                            {c.hasFeeDoubleCount && (
+                              <div className="text-[10px] font-semibold text-amber-800">
+                                Fix 2× fee (was {formatPesoDisplay(c.existingActualAmountPaid)})
+                              </div>
+                            )}
+                          </div>
                         )}
                       </td>
                       <td className="px-3 py-2.5 align-top">
