@@ -29,6 +29,7 @@ import { DatabaseConfig } from '../services/sheetsDatabase';
 import { formatDisplayDate } from '../utils/billingUi';
 import { submitApprovalRequest } from '../services/approvalService';
 import { ApprovalDiffItem } from '../types/approval';
+import { NumericDateInput } from './NumericDateInput';
 
 interface RfpEditModalProps {
   group: RfpBatchGroup;
@@ -629,11 +630,11 @@ export function RfpEditModal({
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-700">RFP Date</label>
-                  <input
-                    type="date"
+                  <NumericDateInput
                     value={rfpDate}
-                    onChange={(e) => setRfpDate(e.target.value)}
-                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                    onChange={setRfpDate}
+                    aria-label="RFP Date"
+                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
                   />
                 </div>
                 <div>

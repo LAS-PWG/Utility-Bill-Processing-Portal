@@ -1392,20 +1392,18 @@ export function SoaDirectoryView({
               <span className="text-[11px] font-medium text-slate-600 whitespace-nowrap">
                 Date Created
               </span>
-              <input
-                type="date"
+              <NumericDateInput
                 aria-label="Date Created from"
                 value={dateCreatedFrom}
-                onChange={(e) => setDateCreatedFrom(e.target.value)}
-                className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] text-slate-800 focus:border-blue-700 focus:outline-none"
+                onChange={setDateCreatedFrom}
+                className="w-[138px] rounded border border-slate-300 bg-white px-1.5 py-0.5 font-mono text-[11px] text-slate-800 focus:border-blue-700 focus:outline-none"
               />
               <span className="text-slate-400 text-[11px]">–</span>
-              <input
-                type="date"
+              <NumericDateInput
                 aria-label="Date Created to"
                 value={dateCreatedTo}
-                onChange={(e) => setDateCreatedTo(e.target.value)}
-                className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] text-slate-800 focus:border-blue-700 focus:outline-none"
+                onChange={setDateCreatedTo}
+                className="w-[138px] rounded border border-slate-300 bg-white px-1.5 py-0.5 font-mono text-[11px] text-slate-800 focus:border-blue-700 focus:outline-none"
               />
               <button
                 type="button"

@@ -4347,20 +4347,18 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                 <span className="text-[11px] font-medium text-slate-600 whitespace-nowrap">
                   Date Created
                 </span>
-                <input
-                  type="date"
+                <NumericDateInput
                   aria-label="RFP Date Created from"
                   value={rfpDateFrom}
-                  onChange={(e) => setRfpDateFrom(e.target.value)}
-                  className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] text-slate-800 focus:border-blue-600 focus:outline-none"
+                  onChange={setRfpDateFrom}
+                  className="w-[138px] rounded border border-slate-300 bg-white px-1.5 py-0.5 font-mono text-[11px] text-slate-800 focus:border-blue-600 focus:outline-none"
                 />
                 <span className="text-slate-400 text-[11px]">–</span>
-                <input
-                  type="date"
+                <NumericDateInput
                   aria-label="RFP Date Created to"
                   value={rfpDateTo}
-                  onChange={(e) => setRfpDateTo(e.target.value)}
-                  className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] text-slate-800 focus:border-blue-600 focus:outline-none"
+                  onChange={setRfpDateTo}
+                  className="w-[138px] rounded border border-slate-300 bg-white px-1.5 py-0.5 font-mono text-[11px] text-slate-800 focus:border-blue-600 focus:outline-none"
                 />
                 <button
                   type="button"
@@ -4949,20 +4947,18 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                 <span className="text-[11px] font-medium text-slate-600 whitespace-nowrap">
                   Date Created
                 </span>
-                <input
-                  type="date"
+                <NumericDateInput
                   aria-label="Cancelled RFP Date Created from"
                   value={cancelledDateFrom}
-                  onChange={(e) => setCancelledDateFrom(e.target.value)}
-                  className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] text-slate-800 focus:border-blue-600 focus:outline-none"
+                  onChange={setCancelledDateFrom}
+                  className="w-[138px] rounded border border-slate-300 bg-white px-1.5 py-0.5 font-mono text-[11px] text-slate-800 focus:border-blue-600 focus:outline-none"
                 />
                 <span className="text-slate-400 text-[11px]">–</span>
-                <input
-                  type="date"
+                <NumericDateInput
                   aria-label="Cancelled RFP Date Created to"
                   value={cancelledDateTo}
-                  onChange={(e) => setCancelledDateTo(e.target.value)}
-                  className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] text-slate-800 focus:border-blue-600 focus:outline-none"
+                  onChange={setCancelledDateTo}
+                  className="w-[138px] rounded border border-slate-300 bg-white px-1.5 py-0.5 font-mono text-[11px] text-slate-800 focus:border-blue-600 focus:outline-none"
                 />
                 <button
                   type="button"

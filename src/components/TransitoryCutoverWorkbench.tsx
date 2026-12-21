@@ -1905,23 +1905,23 @@ export function TransitoryCutoverWorkbench({
                     <option value="rfpDate">RFP Date</option>
                     <option value="dateSubmitted">Date Submitted</option>
                   </select>
-                  <div className="w-32">
+                  <div className="w-36">
                     <NumericDateInput
                       value={dateFrom}
                       onChange={setDateFrom}
-                      placeholder="From MM-DD-YYYY"
+                      placeholder="MM-DD-YYYY"
                       aria-label="Filter date from"
-                      className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
+                      className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
                     />
                   </div>
                   <span className="text-slate-400">to</span>
-                  <div className="w-32">
+                  <div className="w-36">
                     <NumericDateInput
                       value={dateTo}
                       onChange={setDateTo}
-                      placeholder="To MM-DD-YYYY"
+                      placeholder="MM-DD-YYYY"
                       aria-label="Filter date to"
-                      className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
+                      className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
                     />
                   </div>
                   {(dateFrom || dateTo) && (

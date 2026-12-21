@@ -54,6 +54,20 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
 
 ---
 
+## v1.25.3 — 2026-12-21 *(Frontend Only — `Code.gs v2.15.0` Unchanged)*
+
+### Improved — App-Wide Smart Date Inputs (`NumericDateInput.tsx`, `billingUi.ts`, + 8 Workbenches/Modals)
+- **Effortless Typing + Calendar Picking in Every Date Field (`NumericDateInput`):**
+  - **Live Auto-Hyphen Formatting:** Typing pure digits automatically inserts hyphens as you type (`12202026` → `12-20-2026`) without fighting Backspace or manual single-digit separators (`3-5`, `3/5`).
+  - **Smart Shorthand Parsing (`billingUi.ts`):** Accepts `MMDD` (`1220`), `M/D` / `M-D` / `M.D` (`3/5` — assumes current year), `MMDDYY` (`122026` → `12-20-2026`), `MMDDYYYY` / `YYYYMMDD`, `YYYY-MM-DD`, dot/space separators, and `t` / `today`, with strict real-calendar date validation (rejects impossible dates like `02-31-2026` with a subtle rose border cue).
+  - **Keyboard Shortcuts:** Press **`T`** (when empty or selected) for instant Today, **`↑` / `↓`** to step ±1 day, **`Enter`** to normalize shorthand immediately, and **`Esc`** to revert an invalid draft.
+  - **Inline Controls:** Added 1-click **Clear (`×`)** button and built-in **Calendar Picker** button (`showPicker()` with Safari fallback) inside every `NumericDateInput`, with automatic compact sizing and dark-mode styling.
+- **100% App-Wide Consistency (Replaced All 13 Remaining Raw `<input type="date">` Fields):**
+  - Migrated `OnlineReportPanel` (From/To Date), `OnlinePaymentRfpBackfillModal` (Payment Date), `RfpEditModal` (RFP Date), `SoaDirectoryView` (Date Created From/To), `RfpDisbursementWorkbench` (Active & Cancelled RFP Date Created From/To), and `OnlineBorrowedPanel` (Date Borrowed & Date Returned in both editor and quick-return modal).
+  - Slightly widened narrow date filter boxes in `HistoricalGlEntriesModal` (`w-28` → `w-36`) and `TransitoryCutoverWorkbench` (`w-32` → `w-36`) so `MM-DD-YYYY` + Clear + Calendar buttons always fit cleanly.
+
+---
+
 ## v1.25.2 — 2026-12-20 *(Frontend Only — `Code.gs v2.15.0` Unchanged)*
 
 ### Fixed — Add-On Fee 2× Double-Count in `Online_Payment.Actual Amount Paid` (`billingService.ts`, `onlinePaymentBackfillService.ts`, `OnlinePaymentRfpBackfillModal.tsx`, `OnlineReportPanel.tsx`)

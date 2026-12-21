@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.25.2",
+  "version": "1.25.3",
   "syncedFrom": "AI Studio",
-  "lastUpdated": "2026-12-20",
-  "status": "fee_double_count_fix_and_backfill_repair_v1_25_2",
+  "lastUpdated": "2026-12-21",
+  "status": "unified_smart_date_inputs_v1_25_3",
   "branding": {
     "favicon": "public/favicon.svg",
     "pwaIcons": [
@@ -457,7 +457,8 @@
     "specialRulesEngineAndBocaueAltAccountRfpPrint": true,
     "adminSpecialRulesWindowConfigurableAndBuiltIn": true,
     "specialRulesRbacPermissions47Total": true,
-    "onlineReportSoaVsActualPaidVsRfpReconciliation": true
+    "onlineReportSoaVsActualPaidVsRfpReconciliation": true,
+    "unifiedSmartDateInputsWithAutoFormatShorthandAndCalendarPicker": true
   },
   "accessLevels": [
     "administrator",
@@ -512,6 +513,7 @@
   },
   "plannedFeaturesCount": 2,
   "completedMajorFeatures": [
+    "Unified App-Wide Smart Date Inputs (v1.25.3, zero Code.gs changes): upgraded NumericDateInput + billingUi.ts with live MM-DD-YYYY auto-hyphen formatting, shorthand parsing (MMDD, M/D, MMDDYY, t/today), strict calendar validation, keyboard shortcuts (T for Today, ArrowUp/ArrowDown +/-1 day, Enter normalize), inline Clear (X) & native Calendar picker button, and replaced all 13 remaining raw <input type='date'> fields across OnlineReportPanel, OnlinePaymentRfpBackfillModal, RfpEditModal, SoaDirectoryView, RfpDisbursementWorkbench, and OnlineBorrowedPanel",
     "Online Payment Report 3-Stage Reconciliation — Original SOA vs. Actual Paid vs. In RFP (v1.25.1, zero Code.gs changes): compares Original SOA Total Due & Before Due (plus Queued override cue), Online Actual Paid (+ Fees & Before-Due match recognition), and In RFP Total (bill + connected fee RFP rows) with Paid<->RFP variance highlights, Amount Match / Audit & Migrated filters, 6-card KPI strip, and expanded reconciliation CSV export",
     "Special Rules Engine, Bocaue Water District Alt Account No. on All RFP Print Files, Admin Special Rules Window & 2 Granular RBAC Mods (v1.25.0, zero Code.gs changes): seeded RULE-BWD-ALT-ACCT to use LUT_Accnts.AccountNoAlt across Cover Slip particulars, Multi-Account Summary, 12-Month Account Ledger headers, Attached SOA Bill labels, and Create RFP preview while preserving primary AccountNo for joins/duplicates; added Special_Rules sheet persistence (auto-created on first write with Audit_Change_Log logging), Admin Console -> Rules & Governance -> Special Rules panel (configurable CRUD + 14 built-in system rules registry + LUT_Accnts alt coverage), and special_rules_view / special_rules_manage RBAC mods (47 total)",
     "PRF_Outbound_Feed Writing & Auto-Sync Reliability Fixes (v1.15.4 / Code.gs v2.11.1): hardened server-side syncPrfOutboundFeed_ (auto-expands sheet columns/rows, removes stale filters, preserves @ text format on Account/Helper/RFP columns, writes before clearing trailing rows so sheet is never left blank on error), fixed buildPrfOutboundFeedPayload cancelled-vs-active RFP shadowing + SOA fallbacks and Online Pay targetMonth/targetYear patch, upgraded autoSyncPrfOutboundFeedSilent into a serialized coalescing queue with 3-attempt ScriptLock/network retry and live UI status/warning alerts, added shared Fresh 2027 Only toggle across Online Pay, Replenishment, and Auto-Sync with 1-click Include Promoted & Sync Now, force-refreshes snapshot on manual sync, and wired missing auto-sync triggers (encodeCvOrReceipts, Create-RFP moveOnlinePaymentToCheque, SOA edit/cancel, 2026 Cutover promote/rollback, and pre-print await)",

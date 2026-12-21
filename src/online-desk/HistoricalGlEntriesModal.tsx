@@ -1039,13 +1039,13 @@ export function HistoricalGlEntriesModal({
               <NumericDateInput
                 value={dateFrom}
                 onChange={setDateFrom}
-                className="w-28 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                className="w-36 rounded-md border border-slate-200 bg-white px-2 py-1 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
               />
               <span>To:</span>
               <NumericDateInput
                 value={dateTo}
                 onChange={setDateTo}
-                className="w-28 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                className="w-36 rounded-md border border-slate-200 bg-white px-2 py-1 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
               />
             </div>
 

@@ -20,6 +20,7 @@ import {
 } from '../services/onlinePaymentBackfillService';
 import { DatabaseConfig } from '../services/sheetsDatabase';
 import { formatPesoDisplay } from '../services/billingService';
+import { NumericDateInput } from './NumericDateInput';
 
 interface OnlinePaymentRfpBackfillModalProps {
   snapshot: BillingWorkspaceSnapshot;
@@ -286,12 +287,12 @@ export function OnlinePaymentRfpBackfillModal({
     const badge = SOURCE_BADGE_MAP[c.paymentDateSource];
     return (
       <div className="space-y-1">
-        <input
-          type="date"
+        <NumericDateInput
           value={edit?.paymentDate ?? c.proposedPaymentDate}
-          onChange={(e) => updateRowEdit(c.id, 'paymentDate', e.target.value)}
+          onChange={(val) => updateRowEdit(c.id, 'paymentDate', val)}
           disabled={isApplying || !canApply}
-          className="w-[132px] rounded border border-slate-300 bg-white px-2 py-1 font-mono text-xs text-slate-900 focus:border-blue-500 focus:outline-none disabled:bg-slate-50"
+          aria-label="Payment Date"
+          className="w-[148px] rounded border border-slate-300 bg-white px-2 py-1 font-mono text-xs text-slate-900 focus:border-blue-500 focus:outline-none disabled:bg-slate-50"
         />
         <div>
           <span

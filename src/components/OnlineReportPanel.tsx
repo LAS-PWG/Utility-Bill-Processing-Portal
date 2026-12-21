@@ -17,6 +17,7 @@ import {
 import { fetchOnlineBorrowedRecords } from '../services/onlineDeskService';
 import { DatabaseConfig } from '../services/sheetsDatabase';
 import { exportRowsToCsv, formatDisplayDate } from '../utils/billingUi';
+import { NumericDateInput } from './NumericDateInput';
 
 interface OnlineReportPanelProps {
   snapshot: BillingWorkspaceSnapshot | null;
@@ -767,21 +768,21 @@ export function OnlineReportPanel({
 
           <div>
             <label className="mb-1 block text-[11px] font-medium text-slate-600">From Date</label>
-            <input
-              type="date"
+            <NumericDateInput
               value={fromDate}
-              onChange={(e) => setFromDate(e.target.value)}
-              className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs text-slate-800"
+              onChange={setFromDate}
+              aria-label="From Date"
+              className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-800 focus:border-blue-600 focus:outline-none"
             />
           </div>
 
           <div>
             <label className="mb-1 block text-[11px] font-medium text-slate-600">To Date</label>
-            <input
-              type="date"
+            <NumericDateInput
               value={toDate}
-              onChange={(e) => setToDate(e.target.value)}
-              className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs text-slate-800"
+              onChange={setToDate}
+              aria-label="To Date"
+              className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-800 focus:border-blue-600 focus:outline-none"
             />
           </div>
 

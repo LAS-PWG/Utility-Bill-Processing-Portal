@@ -18,6 +18,7 @@ import {
   saveOnlineBorrowedEntry,
 } from '../services/onlineDeskService';
 import { exportRowsToCsv, formatDisplayDate } from '../utils/billingUi';
+import { NumericDateInput } from '../components/NumericDateInput';
 
 const DEFAULT_SOURCE_FUND_OPTIONS = ['EO Funds', 'Rej GCash', 'E Louie', 'Other'];
 
@@ -875,11 +876,11 @@ export function OnlineBorrowedPanel({
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block font-medium text-slate-700">Date Borrowed</label>
-                  <input
-                    type="date"
+                  <NumericDateInput
                     value={form.dateBorrowed}
-                    onChange={(e) => setForm((p) => ({ ...p, dateBorrowed: e.target.value }))}
-                    className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-slate-900"
+                    onChange={(val) => setForm((p) => ({ ...p, dateBorrowed: val }))}
+                    aria-label="Date Borrowed"
+                    className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-slate-900 focus:border-blue-600 focus:outline-none"
                   />
                 </div>
                 <div>
@@ -982,11 +983,11 @@ export function OnlineBorrowedPanel({
                 </div>
                 <div>
                   <label className="mb-1 block font-medium text-slate-700">Date Returned</label>
-                  <input
-                    type="date"
+                  <NumericDateInput
                     value={form.dateReturned}
-                    onChange={(e) => setForm((p) => ({ ...p, dateReturned: e.target.value }))}
-                    className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-slate-900"
+                    onChange={(val) => setForm((p) => ({ ...p, dateReturned: val }))}
+                    aria-label="Date Returned"
+                    className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-slate-900 focus:border-blue-600 focus:outline-none"
                   />
                 </div>
               </div>
@@ -1071,11 +1072,11 @@ export function OnlineBorrowedPanel({
 
               <div>
                 <label className="mb-1 block font-medium text-slate-700">Date Returned</label>
-                <input
-                  type="date"
+                <NumericDateInput
                   value={returnDate}
-                  onChange={(e) => setReturnDate(e.target.value)}
-                  className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-slate-900"
+                  onChange={setReturnDate}
+                  aria-label="Date Returned"
+                  className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-slate-900 focus:border-blue-600 focus:outline-none"
                 />
               </div>
 
