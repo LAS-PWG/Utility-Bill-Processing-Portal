@@ -1,3 +1,5 @@
+import type { SpecialRuleRecord } from './specialRules';
+
 export const OPERATIONAL_BILLING_TABS = {
   FOR_PROCESS: 'For_Process',
   SOA: 'SOA',
@@ -14,6 +16,7 @@ export const OPERATIONAL_BILLING_TABS = {
   LUT_BILLERS: 'LUT_Billers',
   LUT_SITES: 'LUT_Sites',
   LUT_DROPDOWN: 'LUT_Dropdown',
+  SPECIAL_RULES: 'Special_Rules',
 } as const;
 
 export const SOA_ACTIVE_TRANSACTION_TYPES = [
@@ -835,6 +838,7 @@ export interface BillingWorkspaceSnapshot {
   payMethodLookups: PayMethodLookupEntry[];
   rfpFormatTemplates: RfpFormatTemplate[];
   ebankingLookups: EBankingLookupEntry[];
+  specialRules: SpecialRuleRecord[];
   loadedAt: string;
 }
 

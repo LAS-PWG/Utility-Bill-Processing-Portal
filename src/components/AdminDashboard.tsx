@@ -16,6 +16,7 @@ import {
   Save,
   Search,
   Shield,
+  SlidersHorizontal,
   Trash2,
   Users,
   X,
@@ -52,9 +53,17 @@ import { AccountMigrationPanel } from './AccountMigrationPanel';
 import { HistoricalArchiveMigrationPanel } from './HistoricalArchiveMigrationPanel';
 import { OnlineDeskAccessPanel } from './OnlineDeskAccessPanel';
 import { PasswordResetModal } from './PasswordResetModal';
+import { SpecialRulesAdminPanel } from './SpecialRulesAdminPanel';
 import { UserEditorModal } from './UserEditorModal';
 
-export type AdminTab = 'users' | 'defaults' | 'online_desk' | 'migration' | 'workbooks' | 'scripts';
+export type AdminTab =
+  | 'users'
+  | 'defaults'
+  | 'special_rules'
+  | 'online_desk'
+  | 'migration'
+  | 'workbooks'
+  | 'scripts';
 
 type ScriptTabKey = 'apps_script' | 'setup_guide';
 
@@ -118,6 +127,17 @@ const ADMIN_NAV_GROUPS: AdminNavSection[] = [
     ],
   },
   {
+    group: 'Rules & Governance',
+    items: [
+      {
+        key: 'special_rules',
+        label: 'Special Rules',
+        subtitle: 'Biller exceptions & all system rules',
+        icon: SlidersHorizontal,
+      },
+    ],
+  },
+  {
     group: 'Data & Migration',
     items: [
       {
@@ -157,6 +177,10 @@ interface AdminDashboardProps {
   googleConnected: boolean;
   googleAccountEmail: string | null;
   isConnectingGoogle: boolean;
+  canAdminUsers?: boolean;
+  canAdminRoles?: boolean;
+  canViewSpecialRules?: boolean;
+  canManageSpecialRules?: boolean;
   onConnectGoogleReadOnly: () => Promise<void>;
   onRefresh: () => Promise<void>;
   onNavigate?: (route: PortalRoute) => void;
@@ -178,6 +202,10 @@ export function AdminDashboard({
   googleConnected,
   googleAccountEmail,
   isConnectingGoogle,
+  canAdminUsers = true,
+  canAdminRoles = true,
+  canViewSpecialRules = true,
+  canManageSpecialRules = true,
   onConnectGoogleReadOnly,
   onRefresh,
   onNavigate,
@@ -189,8 +217,27 @@ export function AdminDashboard({
   onInitializeSheets,
 }: AdminDashboardProps) {
   const isFullAdmin = currentUser.accessLevel === AccessLevel.Administrator;
+  const canAccessSpecialRulesTab = canViewSpecialRules || canManageSpecialRules;
 
-  const [activeTab, setActiveTab] = useState<AdminTab>('users');
+  const isTabAllowed = (tab: AdminTab): boolean => {
+    if (tab === 'users') return canAdminUsers;
+    if (tab === 'defaults') return canAdminRoles;
+    if (tab === 'special_rules') return canAccessSpecialRulesTab;
+    return isFullAdmin || canAdminUsers;
+  };
+
+  const visibleNavGroups = useMemo(
+    () =>
+      ADMIN_NAV_GROUPS.map((group) => ({
+        ...group,
+        items: group.items.filter((item) => isTabAllowed(item.key)),
+      })).filter((group) => group.items.length > 0),
+    [canAdminUsers, canAdminRoles, canAccessSpecialRulesTab, isFullAdmin]
+  );
+
+  const firstAllowedTab: AdminTab = visibleNavGroups[0]?.items[0]?.key || 'users';
+  const [activeTab, setActiveTab] = useState<AdminTab>(firstAllowedTab);
+  const resolvedTab: AdminTab = isTabAllowed(activeTab) ? activeTab : firstAllowedTab;
   const [activeScriptKey, setActiveScriptKey] = useState<ScriptTabKey>('apps_script');
   const [copiedScriptKey, setCopiedScriptKey] = useState<ScriptTabKey | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -220,7 +267,7 @@ export function AdminDashboard({
   const [isLoadingScript, setIsLoadingScript] = useState(false);
 
   useEffect(() => {
-    if (activeTab !== 'scripts') return;
+    if (resolvedTab !== 'scripts') return;
     if (loadedScripts[activeScriptKey] !== undefined) return;
     let cancelled = false;
     setIsLoadingScript(true);
@@ -240,7 +287,7 @@ export function AdminDashboard({
     return () => {
       cancelled = true;
     };
-  }, [activeTab, activeScriptKey, loadedScripts]);
+  }, [resolvedTab, activeScriptKey, loadedScripts]);
 
   const appsScriptVersion = useMemo(() => {
     const src = loadedScripts.apps_script || '';
@@ -448,6 +495,12 @@ export function AdminDashboard({
         ? 'Configure the baseline modules inherited by each access level.'
         : 'Read-only view. Only an Administrator can modify default modules per access level.',
     },
+    special_rules: {
+      title: 'Special Rules & System Rules Registry',
+      subtitle: canManageSpecialRules
+        ? 'Manage biller-specific exceptions (such as Alt Account No. substitution on RFP print files) and inspect all built-in portal rules.'
+        : 'Read-only registry of active biller-specific exceptions and built-in portal processing rules.',
+    },
     online_desk: {
       title: 'Online Payment Desk Access & Import',
       subtitle:
@@ -469,7 +522,7 @@ export function AdminDashboard({
     },
   };
 
-  const activeMeta = sectionMeta[activeTab];
+  const activeMeta = sectionMeta[resolvedTab];
 
   return (
     <main className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8">
@@ -493,9 +546,9 @@ export function AdminDashboard({
             aria-label="Admin sections"
             className="flex items-center gap-1.5 overflow-x-auto pb-2 lg:hidden"
           >
-            {ADMIN_NAV_GROUPS.flatMap((group) => group.items).map((item) => {
+            {visibleNavGroups.flatMap((group) => group.items).map((item) => {
               const Icon = item.icon;
-              const isActive = activeTab === item.key;
+              const isActive = resolvedTab === item.key;
               return (
                 <button
                   key={item.key}
@@ -522,7 +575,7 @@ export function AdminDashboard({
             className="hidden rounded-lg border border-slate-200 bg-white p-2 lg:block"
           >
             <div className="space-y-4">
-              {ADMIN_NAV_GROUPS.map((section, idx) => (
+              {visibleNavGroups.map((section, idx) => (
                 <div
                   key={section.group}
                   className={idx > 0 ? 'border-t border-slate-100 pt-3' : ''}
@@ -533,7 +586,7 @@ export function AdminDashboard({
                   <div className="space-y-0.5">
                     {section.items.map((item) => {
                       const Icon = item.icon;
-                      const isActive = activeTab === item.key;
+                      const isActive = resolvedTab === item.key;
                       return (
                         <button
                           key={item.key}
@@ -598,7 +651,7 @@ export function AdminDashboard({
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-              {activeTab === 'users' && (
+              {resolvedTab === 'users' && (
                 <>
                   <button
                     type="button"
@@ -620,7 +673,7 @@ export function AdminDashboard({
                 </>
               )}
 
-              {activeTab === 'defaults' && isFullAdmin && (
+              {resolvedTab === 'defaults' && isFullAdmin && (
                 <>
                   <button
                     type="button"
@@ -645,7 +698,7 @@ export function AdminDashboard({
                 </>
               )}
 
-              {activeTab === 'migration' && onNavigate && (
+              {resolvedTab === 'migration' && onNavigate && (
                 <button
                   type="button"
                   onClick={() => onNavigate('legacy_cutover')}
@@ -656,7 +709,7 @@ export function AdminDashboard({
                 </button>
               )}
 
-              {activeTab === 'workbooks' && (
+              {resolvedTab === 'workbooks' && (
                 <button
                   type="button"
                   onClick={() => void onRefresh()}
@@ -668,7 +721,7 @@ export function AdminDashboard({
                 </button>
               )}
 
-              {activeTab === 'scripts' && (
+              {resolvedTab === 'scripts' && (
                 <>
                   <button
                     type="button"
@@ -696,7 +749,7 @@ export function AdminDashboard({
           </div>
 
           {/* SECTION 1: User Directory */}
-          {activeTab === 'users' && (
+          {resolvedTab === 'users' && (
             <section className="space-y-5">
               {/* Summary metrics strip (only shown in User Directory where relevant) */}
               <div
@@ -974,7 +1027,7 @@ export function AdminDashboard({
           )}
 
           {/* SECTION 2: Access Level Default Modules Matrix */}
-          {activeTab === 'defaults' && (
+          {resolvedTab === 'defaults' && (
             <section>
               <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
                 <table className="w-full border-collapse text-left text-sm">
@@ -1084,7 +1137,7 @@ export function AdminDashboard({
           )}
 
           {/* SECTION 2B: Online Payment Desk Access */}
-          {activeTab === 'online_desk' && (
+          {resolvedTab === 'online_desk' && (
             <section>
               <OnlineDeskAccessPanel
                 currentUser={currentUser}
@@ -1095,8 +1148,18 @@ export function AdminDashboard({
             </section>
           )}
 
+          {/* SECTION 2C: Special Rules & All System Rules Registry */}
+          {resolvedTab === 'special_rules' && (
+            <SpecialRulesAdminPanel
+              currentUser={currentUser}
+              dbConfig={dbConfig}
+              canManage={canManageSpecialRules}
+              onRequestConfirm={onRequestConfirm}
+            />
+          )}
+
           {/* SECTION 3: Migration & Cleanup */}
-          {activeTab === 'migration' && (
+          {resolvedTab === 'migration' && (
             <section className="space-y-6">
               <HistoricalArchiveMigrationPanel
                 currentUser={currentUser}
@@ -1113,7 +1176,7 @@ export function AdminDashboard({
           )}
 
           {/* SECTION 4: Workbooks & Health */}
-          {activeTab === 'workbooks' && (() => {
+          {resolvedTab === 'workbooks' && (() => {
             const connectedWorkbooks: Array<{
               key: string;
               name: string;
@@ -1127,8 +1190,8 @@ export function AdminDashboard({
                 name: 'Operational Billing DB (Utility Bill V2027)',
                 role: 'Read / Write',
                 spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
-                purpose: 'Primary live workspace for billing intake, SOA, Online Payments, RFPs, CV/OR, Outbound PRF Feed, and lookups.',
-                tabs: 'For_Process · SOA · Online_Payment · RFP_Request · CV_OR · PRF_Outbound_Feed · Online_Replenishment · Migrated_Bills_2026 · LUT_*',
+                purpose: 'Primary live workspace for billing intake, SOA, Online Payments, RFPs, CV/OR, Outbound PRF Feed, Special Rules, and lookups.',
+                tabs: 'For_Process · SOA · Online_Payment · RFP_Request · CV_OR · PRF_Outbound_Feed · Online_Replenishment · Special_Rules · Migrated_Bills_2026 · LUT_*',
               },
               {
                 key: 'user_db',
@@ -1326,7 +1389,7 @@ export function AdminDashboard({
           })()}
 
           {/* SECTION 5: Scripts & Developer Tools */}
-          {activeTab === 'scripts' && (
+          {resolvedTab === 'scripts' && (
             <section className="space-y-6">
               {/* Bundled Scripts Viewer */}
               <div className="rounded-lg border border-slate-200 bg-white">

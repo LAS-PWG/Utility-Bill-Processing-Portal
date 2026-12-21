@@ -1,6 +1,6 @@
-# Utility Bills Processing Portal — Complete System Architecture, Workflow & UI/UX Report (`v1.24.8` / `Code.gs v2.15.0`)
+# Utility Bills Processing Portal — Complete System Architecture, Workflow & UI/UX Report (`v1.25.1` / `Code.gs v2.15.0`)
 
-> **Purpose:** Living end-to-end reference documenting how every module works, where every piece of data lives, how data flows between spreadsheets and UI workbenches, all RBAC permissions, Online Payment Desk scopes, and read/write isolation, caching, and audit logging. *(Updated on every feature release per standing workflow rule.)*
+> **Purpose:** Living end-to-end reference documenting how every module works, where every piece of data lives, how data flows between spreadsheets and UI workbenches, all RBAC permissions, Online Payment Desk scopes, Special Rules governance, and read/write isolation, caching, and audit logging. *(Updated on every feature release per standing workflow rule.)*
 
 ---
 
@@ -10,12 +10,12 @@ All browser traffic — both the **Main Portal** (`index.html`) and the **Standa
 
 ```mermaid
 flowchart LR
-  UI["Main Portal PWA\n(index.html · React 19 + Vite 8)\n45 Granular RBAC Modules"]
+  UI["Main Portal PWA\n(index.html · React 19 + Vite 8)\n47 Granular RBAC Modules"]
   DESK["Online Payment Desk PWA\n(online-desk.html · Per-PIC No-Login Links)\nDesktop & Mobile · 4 Scopes"]
   GAS["Unified Apps Script Bridge\nCode.gs v2.15.0 (/exec)\n69 Actions · 23 Lock-Free Reads"]
 
   DB1["1. User & Permissions DB\n(Read/Write)\nUsers · AccessLevelDefaults · Online_Desk_Access"]
-  DB2["2. Operational Billing DB\nUtility Bill V2027 (Read/Write)\nFor_Process · SOA · Online_Payment · Online_Replenishment\nGL_Tracker · Online_Borrowed · Approval_Requests · RFP_Request · CV_OR\nLUT_* · PRF_Outbound_Feed · Migrated_Bills_2026"]
+  DB2["2. Operational Billing DB\nUtility Bill V2027 (Read/Write)\nFor_Process · SOA · Online_Payment · Online_Replenishment\nGL_Tracker · Online_Borrowed · Approval_Requests · Special_Rules\nRFP_Request · CV_OR · LUT_* · PRF_Outbound_Feed · Migrated_Bills_2026"]
   DB3["3. Audit & Change Log DB\n(Read/Write)\nAudit_Change_Log (7-14d rolling)"]
   DB4["4. Historical Archive DB\n(Read/Write · On-Demand)\n_Archive_Manifest · Archive_YYYY"]
   DB5["5. Legacy 2026 Source\nPOWER WATER BILLS (STRICTLY READ-ONLY)\nDatabase · RFP_Request · CV_OR"]
@@ -38,8 +38,8 @@ flowchart LR
 
 | # | Spreadsheet Name | Spreadsheet ID | Portal Access | Tabs & Role |
 | :-: | :--- | :--- | :---: | :--- |
-| **1** | **User & Permissions DB** | `1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY` | Read / Write | `Users` (PBKDF2-SHA256 hashes, per-user module overrides), `AccessLevelDefaults` (5 role templates across **45** permissions), `Online_Desk_Access` (per-PIC no-login tokens & 4 desk scopes). |
-| **2** | **Operational Billing DB (`Utility Bill V2027`)** | `1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc` | Read / Write | Core operational tables (`For_Process` [read-only `=QUERY`], `SOA` [with additive Contest columns], `Online_Payment`, `Online_Replenishment`, `GL_Tracker`, `Online_Borrowed`, `Approval_Requests`, `RFP_Request`, `CV_OR`, `PRF_Outbound_Feed`, `Migrated_Bills_2026`), master tables (`LUT_Accnts`, `LUT_AccntUsage`, `LUT_AccntStatus`, `LUT_Billers`, `LUT_Sites`, `LUT_Dropdown`), and upstream site/AI feeds (`IR_SiteSub`, `IR_BillAIRead`). |
+| **1** | **User & Permissions DB** | `1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY` | Read / Write | `Users` (PBKDF2-SHA256 hashes, per-user module overrides), `AccessLevelDefaults` (5 role templates across **47** permissions), `Online_Desk_Access` (per-PIC no-login tokens & 4 desk scopes). |
+| **2** | **Operational Billing DB (`Utility Bill V2027`)** | `1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc` | Read / Write | Core operational tables (`For_Process` [read-only `=QUERY`], `SOA` [with additive Contest columns], `Online_Payment`, `Online_Replenishment`, `GL_Tracker`, `Online_Borrowed`, `Approval_Requests`, `Special_Rules` [auto-created on first save], `RFP_Request`, `CV_OR`, `PRF_Outbound_Feed`, `Migrated_Bills_2026`), master tables (`LUT_Accnts`, `LUT_AccntUsage`, `LUT_AccntStatus`, `LUT_Billers`, `LUT_Sites`, `LUT_Dropdown`), and upstream site/AI feeds (`IR_SiteSub`, `IR_BillAIRead`). |
 | **3** | **Audit & Change Log DB** | `1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY` | Read / Write | `Audit_Change_Log` (`A:O`, 15 cols, 7–14 day rolling retention + conflict-checked Revert/Remove). |
 | **4** | **Historical Archive DB** | `1JFxI__BlBvGBoYdfp6mhghPw1qb19ptO4ENDIM0z4mc` | Read / Write (On-Demand) | `_Archive_Manifest` + per-year flat zero-formula `Archive_YYYY` tabs (`Archive_2022`..`Archive_2026`, 39 cols with permanent `AccntID` + FNV-1a content hash). |
 | **5** | **Legacy 2026 Source (`POWER WATER BILLS`)** | `1gXmyP3pctlwR75ry9-x3bTwpGqRNZDQ5TK_pAtenYsc` | **Strictly Read-Only** | Historical source for `Archive_YYYY` ETL and `LUT_*` account/biller seeding. Never written to by the portal. |
@@ -120,8 +120,8 @@ flowchart TD
     - `all` (Full PIC access)
 
 ### Stage 3 — RFP Creation, Printing, Editing, CV Release, OR & Replenishment
-- **Create RFP (`RfpDisbursementWorkbench`):** Strict same-Developer + same-Payee lock, `SME Type` badges, connected non-bill fee SOAs, inline **`Ledger`** buttons in both SOA & Online selection tables, `Contested` tab, and Pre-RFP Print Lockout (`pendingRfpLock.ts`).
-- **Multi-Page PDF Printing (`RfpPrintableModal` + `pdfPageRenderer.ts`):** Letter Portrait 2-up Smart Print packing (Cover Slip, Summary with persistent `Checked By`, 12-Month Account Ledgers with **numbers-only** amounts and optional `Include Non-Bill Ledger` toggle), followed by full-page rasterized multi-page Drive PDF attachments (`opsFetchDriveFileBase64` + `pdfjs-dist`).
+- **Create RFP (`RfpDisbursementWorkbench`):** Strict same-Developer + same-Payee lock, `SME Type` badges, connected non-bill fee SOAs, live Special Rules print-account preview (`Print Alt Acct` badge & particulars substitution when a biller rule matches), inline **`Ledger`** buttons in both SOA & Online selection tables, `Contested` tab, and Pre-RFP Print Lockout (`pendingRfpLock.ts`).
+- **Multi-Page PDF Printing (`RfpPrintableModal` + `pdfPageRenderer.ts`):** Letter Portrait 2-up Smart Print packing (Cover Slip, Summary with persistent `Checked By`, 12-Month Account Ledgers with **numbers-only** amounts and optional `Include Non-Bill Ledger` toggle), followed by full-page rasterized multi-page Drive PDF attachments (`opsFetchDriveFileBase64` + `pdfjs-dist`). Honors active **`RFP_PRINT_USE_ALT_ACCOUNT`** Special Rules (seeded with **Bocaue Water District**, `RULE-BWD-ALT-ACCT`) across all RFP print surfaces (Cover Slip particulars, Multi-Account Summary table, 12-Month Account Ledger headers, and Attached SOA Bill labels) while keeping primary `AccountNo` internally for ledger history joins and duplicate checks.
 - **Edit RFP (`RfpEditModal` — 3 Granular Mods):** `rfp_edit_data`, `rfp_add_soa`, `rfp_remove_soa` (non-destructive `-REMOVED` audit trail).
 - **CV & Releases / OR / Replenishment:** Inline **`Ledger`** button inside every expanded CV & Releases account card; Cheque RFPs flow `Record CV & Cheque → Encode OR (CV_OR) → Paid`; Online Liquidation RFPs flow `Receive CV → Paid & Liquidated` independently of `Online_Replenishment`.
 
@@ -130,7 +130,7 @@ flowchart TD
 - **Reports Dropdown (`ReportsView` — 4 Reports, each with its own `ModuleKey`):**
   1. **`Account Ledger` (`reports`):** 12-month corporate ledger with numbers-only amounts (eliminating PDF/Excel `?` currency glyphs), optional on-demand Archive Years, Print, and plain-number UTF-8 BOM CSV export.
   2. **`CV Report` (`cv_report`):** Streetlight-only multi-month matrix (`From–To`), 10 pinned master columns + 5 repeating monthly columns, Snap-to-Cycle, CSV export.
-  3. **`Online Payment Report` (`online_report`):** Date Basis (`Payment Date` / `Due Date` / `RFP Date` / `Date Added`) + Date Range, Status, Source Fund, Developer, Payee, and Search filters, KPI totals + Source Fund breakdown + compact **Non-SOA Borrowed Funds Summary** strip (`Online_Borrowed`: Outstanding Borrowed, Returned Borrowed, and Combined Unreplenished + Borrowed exposure), Print, and plain-number CSV export.
+  3. **`Online Payment Report` (`online_report`):** Compares **Original SOA** (`SOA.Total Due`, `Amount Before Due`, plus `Online_Payment` queued override if different) → **Actual Paid** (`Actual Amount Paid`, `Before Due` match detection, `Tx/Transfer Fees`, `Total Paid`) → **In RFP** (`RFP Amount` + connected fee RFP rows + Paid↔RFP variance badges & row highlight), with **Amount Match / Audit** filter (`Any Variance`, `Actual Paid ≠ In RFP`, `Original SOA ≠ Actual Paid`, `Original SOA ≠ In RFP`, `Matched Before Due`, `Migrated Only`), Date Basis & Date Range, Status, Source Fund, Developer, Payee, and Search filters, 6-card KPI strip, Source Fund breakdown, compact **Non-SOA Borrowed Funds Summary** strip (`Online_Borrowed`), Print, and plain-number CSV export.
   4. **`Historical Archive` (`historical_archive`):** On-demand reader for `Archive_2022`..`Archive_2026`.
 - **Quick Printable Ledger Popup (`AccountLedgerPopupModal`):** Reusable 12-month printable-style ledger overlay available across **Bill Intake**, **SOA Directory**, **Online Pay**, **RFP Creation**, and **CV & Releases**.
 
@@ -138,4 +138,5 @@ flowchart TD
 - **O(1) WeakMap Ledger Index (`v1.24.4`):** `getOrBuildLedgerSnapshotIndex()` in `billingService.ts` indexes `migratedAll`, `soaAll`, `rfpAll`, `onlinePaymentRows`, `cvOrAll`, and `rfpAccountCountByRfpNo` once per snapshot (~2–4 ms) — making Quick Ledger Popups, Multi-Account Printable RFPs, Bill Intake, and Reports ~50× faster (`< 1 ms` per account).
 - **Multi-Layer Caching:** `45s` client snapshot cache + in-flight dedup + optimistic patching + `snapshotBus.ts` live badges; session cache for `Migrated_Bills_2026`; `300s` server chunked `ScriptCache` for slow-changing lookup tabs; `22` lock-free read-only actions in `Code.gs`.
 - **Change Approvals Safeguard (`ApprovalsView` + `Approval_Requests` sheet, `v1.24.8`):** Guarded mutations (**SOA Edit**, **RFP Edit Details / Add SOA / Remove SOA**, **RFP Cancellation**, and **RFP Transfer**) require approval unless the user holds **`Approvals · Direct Edit & Cancel (No Approval Needed)` (`bypass_approval`)**. Users without bypass submit a `Pending` request with full Before → After diff and JSON payload; Approvers holding **`Approvals · Review & Approve` (`approval_queue`)** see a live pending badge in the top-bar **`Approvals`** tab and can **Approve & Execute** (auto-running the exact change against the latest live sheet state with conflict-checked `Pending` status verification) or **Reject** with remarks. Requesters can track or **Withdraw** their own pending requests.
-- **Auth & RBAC (`45` Modules across `7` Tab Groups):** User-List-Only login (`Users` sheet, PBKDF2-SHA256 `100,000` iterations), 5 Access Level defaults + per-user overrides, `ConfirmModal` on mutations, and site-wide `Audit_Change_Log` with conflict-checked revert.
+- **Special Rules Engine & Admin Rules Registry (`SpecialRulesAdminPanel` + `specialRulesEngine.ts` + `Special_Rules` sheet, `v1.25.0`):** Admin Console → **Rules & Governance → Special Rules** centralizes both **Configurable Biller & Print Rules** (persisted in `Utility Bill V2027!Special_Rules` via `opsReadSheet`/`opsAppendRow`/`opsUpdateRow`/`opsDeleteRow` with automatic `Audit_Change_Log` auditing, seeded out-of-the-box with `RULE-BWD-ALT-ACCT` for **Bocaue Water District** to use `LUT_Accnts.AccountNoAlt` on all RFP print files, plus live `LUT_Accnts` alt-account coverage metrics) and a searchable, category-filterable **Built-In System & Processing Rules** registry documenting all 14 portal-wide operational, print, and governance rules. Governed by 2 granular RBAC mods: **`Admin · Special Rules (View)` (`special_rules_view`)** and **`Admin · Special Rules (Manage)` (`special_rules_manage`)**.
+- **Auth & RBAC (`47` Modules across `7` Tab Groups):** User-List-Only login (`Users` sheet, PBKDF2-SHA256 `100,000` iterations), 5 Access Level defaults + per-user overrides, `ConfirmModal` on mutations, and site-wide `Audit_Change_Log` with conflict-checked revert.

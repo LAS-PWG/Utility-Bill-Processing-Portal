@@ -458,6 +458,27 @@ export const PORTAL_MODULES: PortalModuleDefinition[] = [
     description: 'View Role Defaults matrix (editing defaults stays Administrator-only).',
     availableNow: true,
   },
+  {
+    key: ModuleKey.SpecialRulesView,
+    label: 'Admin · Special Rules (View)',
+    tabGroup: '5. Tools & Admin',
+    stepBadge: 'Special Rules',
+    isViewPermission: true,
+    category: 'Administration',
+    description:
+      'Open the Admin Special Rules window to view biller-specific exceptions (e.g. Bocaue Water District Alt Account No. on RFP print files) and all built-in system rules.',
+    availableNow: true,
+  },
+  {
+    key: ModuleKey.SpecialRulesManage,
+    label: 'Admin · Special Rules (Manage)',
+    tabGroup: '5. Tools & Admin',
+    stepBadge: 'Special Rules',
+    category: 'Administration',
+    description:
+      'Add, edit, enable/disable, and delete biller-specific special rules in Google Sheets (Special_Rules) with full Activity Log auditing.',
+    availableNow: true,
+  },
 
   // 6. Upcoming Modules
   {
@@ -588,6 +609,7 @@ export const INITIAL_ACCESS_LEVEL_DEFAULTS: AccessLevelDefaultsMap = {
     ModuleKey.BillersManage,
     ModuleKey.ApprovalQueue,
     ModuleKey.AuditReports,
+    ModuleKey.SpecialRulesView,
     ModuleKey.MeterValidation,
     ModuleKey.TariffComputation,
   ],

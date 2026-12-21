@@ -779,9 +779,13 @@ export default function App() {
     canApproveRequests ||
     (!canBypassApproval &&
       (canEditSoaDirectory || canEditRfpData || canAddRfpSoa || canRemoveRfpSoa || canCancelRfp));
-  const canAccessAdmin =
-    userHasModule(activeUser, defaultsMap, ModuleKey.AdminUsers) ||
-    userHasModule(activeUser, defaultsMap, ModuleKey.AdminRoles);
+  const canAdminUsers = userHasModule(activeUser, defaultsMap, ModuleKey.AdminUsers);
+  const canAdminRoles = userHasModule(activeUser, defaultsMap, ModuleKey.AdminRoles);
+  const canManageSpecialRules =
+    !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.SpecialRulesManage);
+  const canViewSpecialRules =
+    userHasModule(activeUser, defaultsMap, ModuleKey.SpecialRulesView) || canManageSpecialRules;
+  const canAccessAdmin = canAdminUsers || canAdminRoles || canViewSpecialRules;
 
   // 5b. Integrated Online Payment Desk (granular built-in RBAC modules)
   const canAccessOnlineDeskTab = userHasModule(
@@ -1038,6 +1042,10 @@ export default function App() {
           googleConnected={googleConnected}
           googleAccountEmail={null}
           isConnectingGoogle={isConnecting}
+          canAdminUsers={canAdminUsers}
+          canAdminRoles={canAdminRoles}
+          canViewSpecialRules={canViewSpecialRules}
+          canManageSpecialRules={canManageSpecialRules}
           onConnectGoogleReadOnly={handleConnectGoogleReadOnly}
           onRefresh={() => loadDirectoryData(dbConfig)}
           onNavigate={setActiveRoute}

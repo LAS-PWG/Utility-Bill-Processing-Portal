@@ -39,6 +39,7 @@ import {
 } from '../services/billingService';
 import { DatabaseConfig } from '../services/sheetsDatabase';
 import { formatDisplayDate } from '../utils/billingUi';
+import { resolveRfpPrintAccountDisplay } from '../utils/specialRulesEngine';
 import {
   getCachedRenderedPdfPages,
   renderBase64PdfToPageImages,
@@ -915,9 +916,35 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
     for (const entry of snapshot.accountLookups || []) {
       const k = normalizeAccountKey(entry.accountNo);
       if (k) map.set(k, entry);
+      if (entry.accountNoAlt) {
+        const kAlt = normalizeAccountKey(entry.accountNoAlt);
+        if (kAlt && !map.has(kAlt)) map.set(kAlt, entry);
+      }
     }
     return map;
   }, [snapshot.accountLookups]);
+
+  // Special Rules resolver (e.g. Bocaue Water District -> use LUT_Accnts.AccountNoAlt on all RFP print files)
+  const resolvePrintAccount = useCallback(
+    (accountNo: string, biller?: string) => {
+      const lookup = accountLookupByNorm.get(normalizeAccountKey(accountNo));
+      return resolveRfpPrintAccountDisplay({
+        accountNo,
+        biller: biller || group.billerSummary,
+        lookup,
+        masterAccounts: snapshot.masterAccounts,
+        specialRules: snapshot.specialRules,
+        billers: snapshot.billers,
+      });
+    },
+    [
+      accountLookupByNorm,
+      group.billerSummary,
+      snapshot.masterAccounts,
+      snapshot.specialRules,
+      snapshot.billers,
+    ]
+  );
 
   // Quick SOA lookup for resolving Drive links when RFP row's link is blank
   const soaByIdMap = useMemo(() => {
@@ -934,6 +961,10 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
     const list: Array<{
       accountKey: string;
       accountNo: string;
+      printAccountNo: string;
+      usedAltAccount: boolean;
+      missingAltWarning: boolean;
+      matchedRuleName: string;
       biller: string;
       site: string;
       developer: string;
@@ -947,9 +978,14 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
       seen.add(key);
       const lookup = accountLookupByNorm.get(key);
       const biller = r.biller || lookup?.payee || '';
+      const resolvedPrint = resolvePrintAccount(r.accountNo, biller);
       list.push({
         accountKey: key,
         accountNo: r.accountNo,
+        printAccountNo: resolvedPrint.displayAccountNo || r.accountNo,
+        usedAltAccount: resolvedPrint.usedAltAccount,
+        missingAltWarning: resolvedPrint.missingAltWarning,
+        matchedRuleName: resolvedPrint.matchedRule?.ruleName || '',
         biller,
         site: r.site || lookup?.site || '',
         developer: r.developer || group.developer || lookup?.developer || '',
@@ -959,7 +995,21 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
       });
     }
     return list;
-  }, [group, accountLookupByNorm]);
+  }, [group, accountLookupByNorm, resolvePrintAccount]);
+
+  const specialRulePrintSummary = useMemo(() => {
+    const matched = uniqueAccounts.filter((a) => Boolean(a.matchedRuleName));
+    if (matched.length === 0) return null;
+    const substitutedCount = matched.filter((a) => a.usedAltAccount).length;
+    const missingAltAccounts = matched.filter((a) => a.missingAltWarning).map((a) => a.accountNo);
+    const ruleNames = Array.from(new Set(matched.map((a) => a.matchedRuleName).filter(Boolean)));
+    return {
+      ruleNames,
+      matchedCount: matched.length,
+      substitutedCount,
+      missingAltAccounts,
+    };
+  }, [uniqueAccounts]);
 
   // Consolidate primary bill + connected non-bill fee rows sharing the same (Account No + Year + Month)
   // so RFP Cover Slip Particulars and Multi-Account Summary display ONE combined total per bill while
@@ -1118,10 +1168,14 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
             ? `https://drive.google.com/thumbnail?id=${driveFileId}&sz=w2000`
             : '';
         const isPrimary = rowSubIdx === 0;
+        const resolvedPrint = resolvePrintAccount(
+          r.accountNo || '',
+          r.biller || matchedSoa?.payee || group.billerSummary
+        );
         list.push({
           billId: `bill-${r.rowIndex}-${cgIdx}-${rowSubIdx}`,
           soaId: r.requestId || matchedSoa?.soaId || `Line #${cgIdx + 1}`,
-          accountNo: r.accountNo || '—',
+          accountNo: resolvedPrint.displayAccountNo || r.accountNo || '—',
           biller: r.biller || matchedSoa?.payee || group.billerSummary,
           site: r.site || matchedSoa?.site || '—',
           month: r.month || matchedSoa?.month || '',
@@ -1136,7 +1190,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
       });
     });
     return list;
-  }, [consolidatedBillGroups, group.billerSummary, soaByIdMap]);
+  }, [consolidatedBillGroups, group.billerSummary, soaByIdMap, resolvePrintAccount]);
 
   // Attachment selection checkboxes
   const [includeSummary, setIncludeSummary] = useState(isEffectiveMultiEntry);
@@ -1220,18 +1274,28 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
         const chosenId = entryFormatIds[formatKey] || availableTemplates[0]?.id || 'default';
         const tpl =
           availableTemplates.find((t) => t.id === chosenId) || availableTemplates[0];
+        const printRows = cg.allRows.map((row) => ({
+          ...row,
+          accountNo:
+            resolvePrintAccount(row.accountNo, row.biller || group.billerSummary)
+              .displayAccountNo || row.accountNo,
+        }));
+        const primaryPrintAccountNo =
+          resolvePrintAccount(r.accountNo, r.biller || group.billerSummary).displayAccountNo ||
+          r.accountNo;
         return {
           entryKey: `entry-${r.rowIndex}-${idx}`,
           formatKey,
           templateId: tpl.id,
           templateLabel: tpl.label,
           row: r,
+          printAccountNo: primaryPrintAccountNo,
           billedAmount: cg.billedAmount,
           feeAmount: cg.feeAmount,
           feeBreakdown: cg.feeBreakdown,
           text: renderRfpParticularsFromTemplate(
             tpl.template,
-            cg.allRows,
+            printRows,
             group.developer,
             {
               billedAmount: cg.billedAmount,
@@ -1243,7 +1307,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
           amount: cg.totalAmount,
         };
       }),
-    [availableTemplates, entryFormatIds, consolidatedBillGroups, group.developer]
+    [availableTemplates, entryFormatIds, consolidatedBillGroups, group.developer, group.billerSummary, resolvePrintAccount]
   );
   const [customEntryTexts, setCustomEntryTexts] = useState<Record<string, string>>({});
   const effectiveEntries = useMemo(
@@ -1677,7 +1741,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
         list.push({
           id: `ledger-${acct.accountKey}`,
           kind: 'ledger',
-          label: `12-Month Ledger (${acct.accountNo})`,
+          label: `12-Month Ledger (${acct.printAccountNo})`,
           accountKey: acct.accountKey,
           occupiedPx: h,
         });
@@ -2139,6 +2203,35 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
           </div>
         )}
 
+        {/* Screen-Only Active Special Rule Banner (never printed) */}
+        {specialRulePrintSummary && (
+          <div className="rfp-print-hide px-4 py-2 border-b border-indigo-200 bg-indigo-50/90 flex flex-wrap items-center justify-between gap-2 text-xs text-indigo-950 shrink-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center rounded bg-indigo-700 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">
+                Special Rule Active
+              </span>
+              <span className="font-semibold">
+                {specialRulePrintSummary.ruleNames.join(' · ')}
+              </span>
+              <span className="text-indigo-800">
+                — Using Alt Account No. on {specialRulePrintSummary.substitutedCount} of{' '}
+                {specialRulePrintSummary.matchedCount} account
+                {specialRulePrintSummary.matchedCount === 1 ? '' : 's'} across all print files.
+              </span>
+            </div>
+            {specialRulePrintSummary.missingAltAccounts.length > 0 && (
+              <span className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-900">
+                <AlertTriangle className="w-3 h-3 shrink-0" />
+                No Alt Account No. in LUT_Accnts for:{' '}
+                <span className="font-mono">
+                  {specialRulePrintSummary.missingAltAccounts.join(', ')}
+                </span>{' '}
+                (using primary)
+              </span>
+            )}
+          </div>
+        )}
+
         {/* Collapsible Print Fields Editor */}
         {showPrintOptions && (
           <div className="rfp-print-hide px-4 py-3 border-b border-slate-200 bg-slate-50/90 grid grid-cols-1 md:grid-cols-12 gap-3 text-xs shrink-0">
@@ -2263,7 +2356,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                   >
                     <div className="flex flex-wrap items-center justify-between gap-1.5">
                       <span className="text-[10px] font-semibold text-slate-600 font-mono">
-                        #{idx + 1} · {entry.row.accountNo} ({formatPeso(entry.amount, true)})
+                        #{idx + 1} · {entry.printAccountNo} ({formatPeso(entry.amount, true)})
                       </span>
                       <select
                         value={entry.templateId}
@@ -2494,10 +2587,15 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                         />
                         <div className="min-w-0">
                           <div className="font-mono font-semibold text-slate-900 truncate">
-                            Ledger · {acct.accountNo}
+                            Ledger · {acct.printAccountNo}
                           </div>
                           <div className="text-[10px] text-slate-500 truncate">
                             {acct.site || '—'} · 12-Month ({acct.targetYear})
+                            {acct.usedAltAccount && (
+                              <span className="ml-1 text-indigo-700 font-medium">
+                                · Alt (Ref: {acct.accountNo})
+                              </span>
+                            )}
                           </div>
                         </div>
                       </label>
@@ -2506,7 +2604,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                         onClick={() =>
                           triggerPrintJob({ kind: 'single_ledger', accountKey: acct.accountKey })
                         }
-                        title={`Print 12-Month Ledger for ${acct.accountNo} immediately`}
+                        title={`Print 12-Month Ledger for ${acct.printAccountNo} immediately`}
                         className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 text-[10.5px] font-semibold text-slate-700 hover:border-blue-400 hover:text-blue-700 shrink-0"
                       >
                         <Printer className="w-3 h-3" />
@@ -2958,6 +3056,10 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                                   lookup,
                                   r.rfpCategory
                                 );
+                                const resolvedSummaryPrint = resolvePrintAccount(
+                                  r.accountNo,
+                                  r.biller || group.billerSummary
+                                );
                                 const consNum = parseNumericConsumption(r.consumption);
                                 return (
                                   <tr
@@ -2968,7 +3070,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                                       {idx + 1}
                                     </td>
                                     <td className="px-1.5 py-1 text-center font-mono font-medium">
-                                      {r.accountNo || '—'}
+                                      {resolvedSummaryPrint.displayAccountNo || r.accountNo || '—'}
                                     </td>
                                     <td className="px-1.5 py-1 text-center tabular-nums">
                                       {r.year || '—'}
@@ -3032,7 +3134,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                         <div className="space-y-1">
                           <div className="flex items-baseline justify-between text-[10px] px-0.5">
                             <div className="font-mono font-bold text-neutral-900">
-                              {acct.accountNo}
+                              {acct.printAccountNo}
                             </div>
                             <div className="font-semibold text-neutral-800">
                               Last Submission{' '}

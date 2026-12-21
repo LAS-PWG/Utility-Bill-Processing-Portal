@@ -73,6 +73,7 @@ async function getAccessToken(): Promise<string> {
   throw new Error('Google Sign-In OAuth mode is disabled. Use the Apps Script Bridge.');
 }
 import { DatabaseConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID } from './sheetsDatabase';
+import { parseSpecialRulesFromRawTab } from './specialRulesService';
 
 const SHEETS_API_BASE = 'https://sheets.googleapis.com/v4/spreadsheets';
 
@@ -1127,6 +1128,7 @@ const SESSION_LOOKUP_TABS = [
   OPERATIONAL_BILLING_TABS.LUT_BILLERS,
   OPERATIONAL_BILLING_TABS.LUT_SITES,
   OPERATIONAL_BILLING_TABS.LUT_DROPDOWN,
+  OPERATIONAL_BILLING_TABS.SPECIAL_RULES,
 ] as const;
 
 let sessionTabsCacheKey: string | null = null;
@@ -3298,6 +3300,7 @@ function buildBillingSnapshotFromTabs(
     payMethodLookups,
     rfpFormatTemplates,
     ebankingLookups,
+    specialRules: parseSpecialRulesFromRawTab(tabs[OPERATIONAL_BILLING_TABS.SPECIAL_RULES]),
     loadedAt: new Date().toISOString(),
   };
 }

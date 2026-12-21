@@ -83,6 +83,7 @@ import {
 } from '../services/billingService';
 import { DatabaseConfig } from '../services/sheetsDatabase';
 import { formatDisplayDate, matchesIsoDateRange } from '../utils/billingUi';
+import { resolveRfpPrintAccountDisplay } from '../utils/specialRulesEngine';
 import { NumericDateInput } from './NumericDateInput';
 import { OnlineReplenishmentPanel } from './OnlineReplenishmentPanel';
 import {
@@ -3906,6 +3907,18 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                     const entryTpl =
                       availableRfpTemplates.find((t) => t.id === line.rfpFormatId) ||
                       availableRfpTemplates[0];
+                    const lineLookup = snapshot?.accountLookups?.find(
+                      (a) =>
+                        normalizeAccountKey(a.accountNo) === normalizeAccountKey(line.accountNo)
+                    );
+                    const printAcctRes = resolveRfpPrintAccountDisplay({
+                      accountNo: line.accountNo,
+                      biller: line.biller,
+                      lookup: lineLookup,
+                      masterAccounts: snapshot?.masterAccounts,
+                      specialRules: snapshot?.specialRules,
+                      billers: snapshot?.billers,
+                    });
                     const entryPreviewText = entryTpl
                       ? renderRfpParticularsFromTemplate(
                           entryTpl.template,
@@ -3914,7 +3927,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                               site: line.site,
                               month: line.month,
                               year: line.year,
-                              accountNo: line.accountNo,
+                              accountNo: printAcctRes.displayAccountNo || line.accountNo,
                               transactionType: line.transactionType,
                               amount: line.amount,
                             },
@@ -3935,8 +3948,18 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0 flex-1">
-                            <div className="font-mono font-semibold text-slate-900 truncate">
-                              #{idx + 1} · {line.accountNo} · {line.biller || 'Utility'}
+                            <div className="font-mono font-semibold text-slate-900 truncate flex flex-wrap items-center gap-1.5">
+                              <span>
+                                #{idx + 1} · {line.accountNo} · {line.biller || 'Utility'}
+                              </span>
+                              {printAcctRes.usedAltAccount && (
+                                <span
+                                  title={printAcctRes.matchedRule?.ruleName}
+                                  className="rounded bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 text-[10px] font-sans font-semibold text-indigo-800"
+                                >
+                                  Print Alt Acct: {printAcctRes.displayAccountNo}
+                                </span>
+                              )}
                             </div>
                             <div className="text-[10px] text-slate-500 truncate">
                               {line.developer || '—'} · {line.site || 'No Site'} · {line.month}{' '}

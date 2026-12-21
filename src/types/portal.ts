@@ -56,6 +56,8 @@ export enum ModuleKey {
   AuditRevert = 'audit_revert',
   AdminUsers = 'admin_users',
   AdminRoles = 'admin_roles',
+  SpecialRulesView = 'special_rules_view',
+  SpecialRulesManage = 'special_rules_manage',
   // 6. Upcoming
   MeterValidation = 'meter_validation',
   TariffComputation = 'tariff_computation',

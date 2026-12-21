@@ -174,7 +174,12 @@ export function OperationsOverview({
   );
   const canAccessCutover = hasAny(ModuleKey.LegacyCutover);
   const canAccessChangeLog = hasAny(ModuleKey.AuditReports, ModuleKey.AuditRevert);
-  const canAccessAdmin = hasAny(ModuleKey.AdminUsers, ModuleKey.AdminRoles);
+  const canAccessAdmin = hasAny(
+    ModuleKey.AdminUsers,
+    ModuleKey.AdminRoles,
+    ModuleKey.SpecialRulesView,
+    ModuleKey.SpecialRulesManage
+  );
 
   const [snapshot, setSnapshot] = useState<BillingWorkspaceSnapshot | null>(() =>
     getCachedBillingSnapshot(dbConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID)

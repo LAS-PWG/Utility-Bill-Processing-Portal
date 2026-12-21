@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.24.8",
-  "syncedFrom": "Antigravity",
+  "version": "1.25.1",
+  "syncedFrom": "AI Studio",
   "lastUpdated": "2026-12-20",
-  "status": "ledger_enter_autoselect_and_appwide_search_clear_v1_24_8",
+  "status": "online_report_soa_paid_rfp_reconciliation_v1_25_1",
   "branding": {
     "favicon": "public/favicon.svg",
     "pwaIcons": [
@@ -453,7 +453,11 @@
     "historicalGlEntriesExplorer": true,
     "mainPortalOnlineDeskDropdownTab": true,
     "perRowRfpGlHistoryModal": true,
-    "rfpCancelTransferSplitAndCancelledHeader": true
+    "rfpCancelTransferSplitAndCancelledHeader": true,
+    "specialRulesEngineAndBocaueAltAccountRfpPrint": true,
+    "adminSpecialRulesWindowConfigurableAndBuiltIn": true,
+    "specialRulesRbacPermissions47Total": true,
+    "onlineReportSoaVsActualPaidVsRfpReconciliation": true
   },
   "accessLevels": [
     "administrator",
@@ -506,8 +510,10 @@
     "alwaysUpdateReportsAndSyncFiles": true,
     "standingPasswordPolicyTrigger": "remove temporary and placeholder"
   },
-  "plannedFeaturesCount": 1,
+  "plannedFeaturesCount": 2,
   "completedMajorFeatures": [
+    "Online Payment Report 3-Stage Reconciliation — Original SOA vs. Actual Paid vs. In RFP (v1.25.1, zero Code.gs changes): compares Original SOA Total Due & Before Due (plus Queued override cue), Online Actual Paid (+ Fees & Before-Due match recognition), and In RFP Total (bill + connected fee RFP rows) with Paid<->RFP variance highlights, Amount Match / Audit & Migrated filters, 6-card KPI strip, and expanded reconciliation CSV export",
+    "Special Rules Engine, Bocaue Water District Alt Account No. on All RFP Print Files, Admin Special Rules Window & 2 Granular RBAC Mods (v1.25.0, zero Code.gs changes): seeded RULE-BWD-ALT-ACCT to use LUT_Accnts.AccountNoAlt across Cover Slip particulars, Multi-Account Summary, 12-Month Account Ledger headers, Attached SOA Bill labels, and Create RFP preview while preserving primary AccountNo for joins/duplicates; added Special_Rules sheet persistence (auto-created on first write with Audit_Change_Log logging), Admin Console -> Rules & Governance -> Special Rules panel (configurable CRUD + 14 built-in system rules registry + LUT_Accnts alt coverage), and special_rules_view / special_rules_manage RBAC mods (47 total)",
     "PRF_Outbound_Feed Writing & Auto-Sync Reliability Fixes (v1.15.4 / Code.gs v2.11.1): hardened server-side syncPrfOutboundFeed_ (auto-expands sheet columns/rows, removes stale filters, preserves @ text format on Account/Helper/RFP columns, writes before clearing trailing rows so sheet is never left blank on error), fixed buildPrfOutboundFeedPayload cancelled-vs-active RFP shadowing + SOA fallbacks and Online Pay targetMonth/targetYear patch, upgraded autoSyncPrfOutboundFeedSilent into a serialized coalescing queue with 3-attempt ScriptLock/network retry and live UI status/warning alerts, added shared Fresh 2027 Only toggle across Online Pay, Replenishment, and Auto-Sync with 1-click Include Promoted & Sync Now, force-refreshes snapshot on manual sync, and wired missing auto-sync triggers (encodeCvOrReceipts, Create-RFP moveOnlinePaymentToCheque, SOA edit/cancel, 2026 Cutover promote/rollback, and pre-print await)",
     "Full App-Wide Official RFP Number Lockout on Print View Open, New SOA Confirmation & Refresh/Tab-Reopen Recovery (v1.15.3, zero Code.gs changes): locks session in user-scoped localStorage (ubpp_pending_rfp_lock_v2) immediately on opening Draft Print View (even view-only), blocks Print View silent close, locks all other portal routes/sub-tabs and new RFP creation, requires explicit confirmation when adding new SOAs or starting a new RFP, warns on beforeunload, and enforces non-dismissible PendingRfpLockoutModal after refresh/tab-close-reopen/re-login (with attested No RFP Created cancel checkbox and auto-clear if already in RFP_Request)",
     "Impossible-to-Forget Official RFP Number Lock After Pre-RFP Printing (v1.15.2, zero Code.gs changes): enforces Save-Before-Print on Print Everything / Print RFP Slip Only (auto-prints right after saving to RFP_Request), hard-locks closing the Print Window after printing pre-RFP attachments (requires Save or confirmed Discard Printed Packet), persists pending printed packets in localStorage (ubpp_pending_printed_rfp_v1) with beforeunload warning, persistent Action Required banner with Resume & Enter RFP #, and blocks unrelated RFPs until resolved",

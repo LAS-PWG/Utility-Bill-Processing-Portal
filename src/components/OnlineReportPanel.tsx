@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Download, HandCoins, Printer, RefreshCw, Search, X } from 'lucide-react';
+import { AlertTriangle, Download, HandCoins, Printer, RefreshCw, Search, X } from 'lucide-react';
 import {
   BillingWorkspaceSnapshot,
   OnlineBorrowedRecord,
@@ -36,6 +36,17 @@ type ReportStatusBucket =
   | 'MOVED_TO_CHEQUE'
   | 'CONSOLIDATED';
 
+type VarianceFilter =
+  | 'ALL'
+  | 'ANY_VARIANCE'
+  | 'SOA_NEQ_PAID'
+  | 'PAID_NEQ_RFP'
+  | 'SOA_NEQ_RFP'
+  | 'BEFORE_DUE_MATCH'
+  | 'MIGRATED_ONLY';
+
+const EPSILON = 0.01;
+
 function formatNum(value: number): string {
   const safe = Object.is(value, -0) || Math.abs(value) < 0.0005 ? 0 : value;
   const isNeg = safe < 0;
@@ -46,6 +57,11 @@ function formatNum(value: number): string {
   return isNeg ? `-${formatted}` : formatted;
 }
 
+function formatSignedDiff(value: number): string {
+  if (Math.abs(value) < EPSILON) return '0.00';
+  return value > 0 ? `+${formatNum(value)}` : formatNum(value);
+}
+
 function normRfpKey(dev: string, rfpNo: string): string {
   return `${(dev || '').trim().toLowerCase()}-${(rfpNo || '').trim().toLowerCase()}`.replace(
     /\s+/g,
@@ -53,15 +69,52 @@ function normRfpKey(dev: string, rfpNo: string): string {
   );
 }
 
+function isNonBillFeeType(txType: string): boolean {
+  const low = (txType || '').trim().toLowerCase();
+  if (!low || low === 'bills' || low === 'bill' || low === 'advance payment') return false;
+  return (
+    low.includes('fee') ||
+    low.includes('surcharge') ||
+    low.includes('penalt') ||
+    low.includes('recon') ||
+    low.includes('lbc') ||
+    low.includes('charge')
+  );
+}
+
 interface EnrichedOnlineReportRow {
   row: OnlinePaymentRecord;
   site: string;
   periodLabel: string;
+  isMigrated: boolean;
+  // Stage 1: Original SOA values
+  hasLinkedSoa: boolean;
+  soaTotalDue: number | null;
+  soaBeforeDue: number | null;
+  soaDueDateIso: string;
+  // Stage 1b: Online_Payment queued/overridden due
   encodedDue: number;
+  hasOnlineQueueOverride: boolean;
+  // Stage 2: Actual Paid
   actualPaid: number;
   txFee: number;
   trFee: number;
   totalPaid: number;
+  matchedBeforeDue: boolean;
+  // Stage 3: What is in RFP
+  hasRfp: boolean;
+  rfpBillAmount: number;
+  rfpFeeAmount: number;
+  rfpTotalAmount: number;
+  // Variances
+  diffPaidVsSoa: number | null; // actualPaid - soaTotalDue
+  diffRfpVsTotalPaid: number | null; // rfpTotalAmount - totalPaid
+  diffRfpVsSoa: number | null; // rfpBillAmount - soaTotalDue
+  hasSoaPaidVariance: boolean; // ignores exact Before-Due matches
+  hasPaidRfpVariance: boolean;
+  hasSoaRfpVariance: boolean; // ignores exact Before-Due matches
+  hasAnyVariance: boolean;
+  // Metadata
   sourceFund: string;
   paymentDateIso: string;
   dueDateIso: string;
@@ -111,7 +164,8 @@ export function OnlineReportPanel({
     for (const r of borrowedRows) {
       const amt = parseMoneyNumber(r.amount) ?? 0;
       const ret = parseMoneyNumber(r.amountReturned) ?? 0;
-      const isRet = (r.status || '').trim().toLowerCase() === 'returned' || (amt > 0 && ret >= amt - 0.005);
+      const isRet =
+        (r.status || '').trim().toLowerCase() === 'returned' || (amt > 0 && ret >= amt - 0.005);
       if (isRet) {
         returnedCount += 1;
         totalReturned += ret > 0 ? ret : amt;
@@ -123,9 +177,11 @@ export function OnlineReportPanel({
     }
     return { activeCount, returnedCount, totalOutstanding, totalReturned };
   }, [borrowedRows]);
+
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [statusFilter, setStatusFilter] = useState<ReportStatusBucket>('ALL');
+  const [varianceFilter, setVarianceFilter] = useState<VarianceFilter>('ALL');
   const [sourceFundFilter, setSourceFundFilter] = useState('ALL');
   const [developerFilter, setDeveloperFilter] = useState('ALL');
   const [payeeFilter, setPayeeFilter] = useState('ALL');
@@ -135,22 +191,46 @@ export function OnlineReportPanel({
     if (!snapshot) return [];
 
     const soaById = new Map<string, (typeof snapshot.soaAll)[number]>();
+    const soaByPeriodAcct = new Map<string, (typeof snapshot.soaAll)[number]>();
     for (const s of snapshot.soaAll || []) {
       if (s.soaId) soaById.set(s.soaId.trim().toLowerCase(), s);
+      if (!s.isCancelled && !isNonBillFeeType(s.type)) {
+        const pk = `${normalizeAccountKey(s.accountNo)}|${(s.year || '').trim()}|${(s.month || '')
+          .trim()
+          .toLowerCase()}`;
+        if (pk && !soaByPeriodAcct.has(pk)) {
+          soaByPeriodAcct.set(pk, s);
+        }
+      }
     }
 
+    const opSoaIdSet = new Set<string>(
+      (snapshot.onlinePaymentRows || [])
+        .map((r) => (r.soaId || '').trim().toLowerCase())
+        .filter(Boolean)
+    );
+
+    const activeRfps = (snapshot.rfpAll || []).filter((r) => !r.isCancelled);
     const rfpBySoaId = new Map<string, RfpRecord>();
     const rfpByPeriodAcct = new Map<string, RfpRecord>();
-    for (const r of snapshot.rfpAll || []) {
-      if (r.isCancelled) continue;
+    const rfpsByRfpAcctPeriod = new Map<string, RfpRecord[]>();
+
+    for (const r of activeRfps) {
       if (r.requestId) {
         rfpBySoaId.set(r.requestId.trim().toLowerCase(), r);
       }
-      const pk = `${normalizeAccountKey(r.accountNo)}|${(r.year || '').trim()}|${(r.month || '')
-        .trim()
-        .toLowerCase()}`;
-      if (pk && !rfpByPeriodAcct.has(pk)) {
+      const acctKey = normalizeAccountKey(r.accountNo);
+      const yr = (r.year || '').trim();
+      const mo = (r.month || '').trim().toLowerCase();
+      const pk = `${acctKey}|${yr}|${mo}`;
+      if (pk && !isNonBillFeeType(r.transactionType) && !rfpByPeriodAcct.has(pk)) {
         rfpByPeriodAcct.set(pk, r);
+      }
+      if (r.rfpNo) {
+        const rapKey = `${r.rfpNo.trim().toLowerCase()}|${pk}`;
+        const list = rfpsByRfpAcctPeriod.get(rapKey) || [];
+        list.push(r);
+        rfpsByRfpAcctPeriod.set(rapKey, list);
       }
     }
 
@@ -166,16 +246,20 @@ export function OnlineReportPanel({
 
     const out: EnrichedOnlineReportRow[] = [];
     for (const op of snapshot.onlinePaymentRows || []) {
-      const soa = op.soaId ? soaById.get(op.soaId.trim().toLowerCase()) : undefined;
+      const opSoaLow = (op.soaId || '').trim().toLowerCase();
       const pk = `${normalizeAccountKey(op.accountNo)}|${(op.year || '').trim()}|${(op.month || '')
         .trim()
         .toLowerCase()}`;
-      const rfp =
-        (op.soaId ? rfpBySoaId.get(op.soaId.trim().toLowerCase()) : undefined) ||
-        rfpByPeriodAcct.get(pk);
+      const soa = (opSoaLow ? soaById.get(opSoaLow) : undefined) || soaByPeriodAcct.get(pk);
+      const rfp = (opSoaLow ? rfpBySoaId.get(opSoaLow) : undefined) || rfpByPeriodAcct.get(pk);
 
       const repKey = rfp ? normRfpKey(rfp.developer || op.developer, rfp.rfpNo) : '';
       const repl = repKey ? replByKey.get(repKey) : undefined;
+
+      const isMigrated =
+        opSoaLow.startsWith('mig-') ||
+        (soa?.soaId || '').trim().toLowerCase().startsWith('mig-') ||
+        (op.addedBy || '').trim().toLowerCase().includes('cutover');
 
       const stLow = (op.status || '').trim().toLowerCase();
       const isMovedCheque = isMovedToChequeStatus(op.status);
@@ -209,12 +293,89 @@ export function OnlineReportPanel({
         bucketLabel = 'Paid Online (For RFP)';
       }
 
+      // Stage 1: Original SOA values
+      const hasLinkedSoa = Boolean(soa);
+      const soaTotalDue = soa
+        ? parseMoneyNumber(soa.totalDue) ?? parseMoneyNumber(soa.currentDue)
+        : null;
+      const soaBeforeDueRaw = soa ? parseMoneyNumber(soa.amountBeforeDue) : null;
+      const soaBeforeDue =
+        soaBeforeDueRaw !== null && soaBeforeDueRaw > 0 ? soaBeforeDueRaw : null;
+      const soaDueDateIso = soa ? parseSheetDateToIso(soa.dueDate || '') || (soa.dueDate || '') : '';
+
+      // Stage 1b: Online_Payment queued due
       const encodedDue = parseMoneyNumber(op.totalDue) ?? 0;
+      const hasOnlineQueueOverride =
+        soaTotalDue !== null && Math.abs(encodedDue - soaTotalDue) >= EPSILON;
+
+      // Stage 2: Actual Paid
       const actualPaidRaw = parseMoneyNumber(op.actualAmountPaid);
-      const actualPaid = isPaid ? (actualPaidRaw !== null && actualPaidRaw > 0 ? actualPaidRaw : encodedDue) : 0;
+      const actualPaid = isPaid
+        ? actualPaidRaw !== null && actualPaidRaw > 0
+          ? actualPaidRaw
+          : encodedDue
+        : 0;
       const txFee = isPaid ? parseMoneyNumber(op.transactionFee) ?? 0 : 0;
       const trFee = isPaid ? parseMoneyNumber(op.transferFee) ?? 0 : 0;
       const totalPaid = actualPaid + txFee + trFee;
+
+      const matchedBeforeDue = Boolean(
+        isPaid &&
+          soaBeforeDue !== null &&
+          soaTotalDue !== null &&
+          Math.abs(soaBeforeDue - soaTotalDue) >= EPSILON &&
+          Math.abs(actualPaid - soaBeforeDue) < EPSILON
+      );
+
+      // Stage 3: What is in RFP (Bill row + connected non-bill fee rows on the same RFP + account + period)
+      let rfpBillAmount = 0;
+      let rfpFeeAmount = 0;
+      if (hasRfp && rfp) {
+        rfpBillAmount = parseMoneyNumber(rfp.rfpAmount) ?? 0;
+        const rfpPk = `${normalizeAccountKey(rfp.accountNo)}|${(rfp.year || '').trim()}|${(
+          rfp.month || ''
+        )
+          .trim()
+          .toLowerCase()}`;
+        const rapKey = `${rfp.rfpNo.trim().toLowerCase()}|${rfpPk}`;
+        const siblings = rfpsByRfpAcctPeriod.get(rapKey) || [];
+        for (const sib of siblings) {
+          if (sib.rowIndex === rfp.rowIndex) continue;
+          const sibReqLow = (sib.requestId || '').trim().toLowerCase();
+          if (sibReqLow && opSoaIdSet.has(sibReqLow)) continue;
+          if (isNonBillFeeType(sib.transactionType)) {
+            rfpFeeAmount += parseMoneyNumber(sib.rfpAmount) ?? 0;
+          }
+        }
+      }
+      const rfpTotalAmount = rfpBillAmount + rfpFeeAmount;
+
+      // Variances
+      const diffPaidVsSoa =
+        isPaid && soaTotalDue !== null ? Number((actualPaid - soaTotalDue).toFixed(2)) : null;
+      const diffRfpVsTotalPaid =
+        isPaid && hasRfp ? Number((rfpTotalAmount - totalPaid).toFixed(2)) : null;
+      const diffRfpVsSoa =
+        hasRfp && soaTotalDue !== null ? Number((rfpBillAmount - soaTotalDue).toFixed(2)) : null;
+
+      const rfpMatchedBeforeDue = Boolean(
+        hasRfp &&
+          soaBeforeDue !== null &&
+          soaTotalDue !== null &&
+          Math.abs(soaBeforeDue - soaTotalDue) >= EPSILON &&
+          Math.abs(rfpBillAmount - soaBeforeDue) < EPSILON
+      );
+
+      const hasSoaPaidVariance = Boolean(
+        diffPaidVsSoa !== null && Math.abs(diffPaidVsSoa) >= EPSILON && !matchedBeforeDue
+      );
+      const hasPaidRfpVariance = Boolean(
+        diffRfpVsTotalPaid !== null && Math.abs(diffRfpVsTotalPaid) >= EPSILON
+      );
+      const hasSoaRfpVariance = Boolean(
+        diffRfpVsSoa !== null && Math.abs(diffRfpVsSoa) >= EPSILON && !rfpMatchedBeforeDue
+      );
+      const hasAnyVariance = hasSoaPaidVariance || hasPaidRfpVariance || hasSoaRfpVariance;
 
       const sourceFund =
         (op.sourceFund || '').trim() ||
@@ -222,15 +383,48 @@ export function OnlineReportPanel({
         (repl?.sourceFund || '').trim() ||
         '';
 
+      const remarkParts: string[] = [];
+      if ((op.paymentRemarks || '').trim()) remarkParts.push((op.paymentRemarks || '').trim());
+      const coveredPeriodsRaw = (
+        op.cells?.['CoveredPeriods'] ||
+        op.cells?.['Covered Periods'] ||
+        ''
+      ).trim();
+      if (coveredPeriodsRaw) {
+        remarkParts.push(`Covers: ${coveredPeriodsRaw}`);
+      }
+      if (soa?.contestReason) remarkParts.push(`Contested: ${soa.contestReason}`);
+      if (isConsolidated && !remarkParts.some((p) => p.toLowerCase().includes('consolidated'))) {
+        remarkParts.push(op.status);
+      }
+
       out.push({
         row: op,
         site: soa?.site || '',
         periodLabel: `${op.month || ''} ${op.year || ''}`.trim(),
+        isMigrated,
+        hasLinkedSoa,
+        soaTotalDue,
+        soaBeforeDue,
+        soaDueDateIso,
         encodedDue,
+        hasOnlineQueueOverride,
         actualPaid,
         txFee,
         trFee,
         totalPaid,
+        matchedBeforeDue,
+        hasRfp,
+        rfpBillAmount,
+        rfpFeeAmount,
+        rfpTotalAmount,
+        diffPaidVsSoa,
+        diffRfpVsTotalPaid,
+        diffRfpVsSoa,
+        hasSoaPaidVariance,
+        hasPaidRfpVariance,
+        hasSoaRfpVariance,
+        hasAnyVariance,
         sourceFund,
         paymentDateIso: parseSheetDateToIso(op.paymentDate || '') || (op.paymentDate || ''),
         dueDateIso: parseSheetDateToIso(op.dueDate || '') || (op.dueDate || ''),
@@ -240,17 +434,15 @@ export function OnlineReportPanel({
         cvNo: rfp?.cvNumber || '',
         cvDateIso: parseSheetDateToIso(rfp?.cvDate || '') || (rfp?.cvDate || ''),
         replenishmentStatus:
-          repl?.replenishmentStatus || (hasRfp ? 'For Replenishment' : isPaid ? 'Awaiting RFP' : '—'),
+          repl?.replenishmentStatus ||
+          (hasRfp ? 'For Replenishment' : isPaid ? 'Awaiting RFP' : '—'),
         dateReplenishedIso:
           parseSheetDateToIso(repl?.dateReplenished || '') || (repl?.dateReplenished || ''),
         bucket,
         bucketLabel,
         isPaid,
         isReplenished,
-        remarks:
-          (op.paymentRemarks || '').trim() ||
-          (soa?.contestReason ? `Contested: ${soa.contestReason}` : '') ||
-          (isConsolidated ? op.status : ''),
+        remarks: remarkParts.join(' · '),
       });
     }
 
@@ -281,6 +473,13 @@ export function OnlineReportPanel({
     const q = search.trim().toLowerCase();
     return enrichedRows.filter((item) => {
       if (statusFilter !== 'ALL' && item.bucket !== statusFilter) return false;
+      if (varianceFilter === 'ANY_VARIANCE' && !item.hasAnyVariance) return false;
+      if (varianceFilter === 'SOA_NEQ_PAID' && !item.hasSoaPaidVariance) return false;
+      if (varianceFilter === 'PAID_NEQ_RFP' && !item.hasPaidRfpVariance) return false;
+      if (varianceFilter === 'SOA_NEQ_RFP' && !item.hasSoaRfpVariance) return false;
+      if (varianceFilter === 'BEFORE_DUE_MATCH' && !item.matchedBeforeDue) return false;
+      if (varianceFilter === 'MIGRATED_ONLY' && !item.isMigrated) return false;
+
       if (sourceFundFilter !== 'ALL' && item.sourceFund !== sourceFundFilter) return false;
       if (
         developerFilter !== 'ALL' &&
@@ -330,6 +529,7 @@ export function OnlineReportPanel({
   }, [
     enrichedRows,
     statusFilter,
+    varianceFilter,
     sourceFundFilter,
     developerFilter,
     payeeFilter,
@@ -340,19 +540,39 @@ export function OnlineReportPanel({
   ]);
 
   const summary = useMemo(() => {
+    let originalSoaTotal = 0;
     let encodedTotal = 0;
     let paidPrincipal = 0;
     let totalFees = 0;
     let grandTotalPaid = 0;
+    let rfpTotal = 0;
+    let rfpRowCount = 0;
+    let paidForRfpComparison = 0;
+    let varianceCount = 0;
+    let paidRfpVarianceCount = 0;
+    let beforeDueMatchCount = 0;
     let replenishedTotal = 0;
     let unreplenishedTotal = 0;
-    const byFund = new Map<string, { paid: number; replenished: number; pending: number; count: number }>();
+    const byFund = new Map<
+      string,
+      { paid: number; replenished: number; pending: number; count: number }
+    >();
 
     for (const r of filteredRows) {
+      originalSoaTotal += r.soaTotalDue ?? r.encodedDue;
       encodedTotal += r.encodedDue;
       paidPrincipal += r.actualPaid;
       totalFees += r.txFee + r.trFee;
       grandTotalPaid += r.totalPaid;
+      if (r.hasRfp) {
+        rfpTotal += r.rfpTotalAmount;
+        rfpRowCount += 1;
+        if (r.isPaid) paidForRfpComparison += r.totalPaid;
+      }
+      if (r.hasAnyVariance) varianceCount += 1;
+      if (r.hasPaidRfpVariance) paidRfpVarianceCount += 1;
+      if (r.matchedBeforeDue) beforeDueMatchCount += 1;
+
       if (r.isReplenished) {
         replenishedTotal += r.totalPaid;
       } else if (r.isPaid) {
@@ -370,10 +590,17 @@ export function OnlineReportPanel({
     }
 
     return {
+      originalSoaTotal,
       encodedTotal,
       paidPrincipal,
       totalFees,
       grandTotalPaid,
+      rfpTotal,
+      rfpRowCount,
+      rfpVsPaidNetDiff: Number((rfpTotal - paidForRfpComparison).toFixed(2)),
+      varianceCount,
+      paidRfpVarianceCount,
+      beforeDueMatchCount,
       replenishedTotal,
       unreplenishedTotal,
       byFund: Array.from(byFund.entries()).sort((a, b) => b[1].paid - a[1].paid),
@@ -383,6 +610,7 @@ export function OnlineReportPanel({
   const handleExportCsv = () => {
     const headers = [
       'SOA ID',
+      'Migrated',
       'Status',
       'Payment Date',
       'Due Date',
@@ -391,11 +619,19 @@ export function OnlineReportPanel({
       'Payee',
       'Developer',
       'Site',
-      'Encoded Due',
+      'Original SOA Total Due',
+      'Original SOA Before Due',
+      'Online Queued Due',
       'Actual Paid',
       'Transaction Fee',
       'Transfer Fee',
       'Total Paid',
+      'RFP Bill Amount',
+      'RFP Fee Amount',
+      'In RFP Total',
+      'Diff (Actual Paid - SOA)',
+      'Diff (In RFP - Total Paid)',
+      'Matched Before Due',
       'Source Fund',
       'Payment Ref / OR',
       'Paid By',
@@ -409,6 +645,7 @@ export function OnlineReportPanel({
     ];
     const rows = filteredRows.map((r) => [
       r.row.soaId,
+      r.isMigrated ? 'Yes' : 'No',
       r.bucketLabel,
       r.paymentDateIso,
       r.dueDateIso,
@@ -417,11 +654,19 @@ export function OnlineReportPanel({
       r.row.payee,
       r.row.developer,
       r.site,
+      r.soaTotalDue !== null ? r.soaTotalDue.toFixed(2) : '',
+      r.soaBeforeDue !== null ? r.soaBeforeDue.toFixed(2) : '',
       r.encodedDue.toFixed(2),
       r.isPaid ? r.actualPaid.toFixed(2) : '',
       r.txFee > 0 ? r.txFee.toFixed(2) : '',
       r.trFee > 0 ? r.trFee.toFixed(2) : '',
       r.isPaid ? r.totalPaid.toFixed(2) : '',
+      r.hasRfp ? r.rfpBillAmount.toFixed(2) : '',
+      r.hasRfp && r.rfpFeeAmount > 0 ? r.rfpFeeAmount.toFixed(2) : '',
+      r.hasRfp ? r.rfpTotalAmount.toFixed(2) : '',
+      r.diffPaidVsSoa !== null ? r.diffPaidVsSoa.toFixed(2) : '',
+      r.diffRfpVsTotalPaid !== null ? r.diffRfpVsTotalPaid.toFixed(2) : '',
+      r.matchedBeforeDue ? 'Yes' : 'No',
       r.sourceFund,
       r.row.paymentRef || '',
       r.row.paidBy || '',
@@ -437,6 +682,17 @@ export function OnlineReportPanel({
     exportRowsToCsv(`Online_Payment_Report_${today}.csv`, headers, rows);
   };
 
+  const hasActiveFilters = Boolean(
+    fromDate ||
+      toDate ||
+      statusFilter !== 'ALL' ||
+      varianceFilter !== 'ALL' ||
+      sourceFundFilter !== 'ALL' ||
+      developerFilter !== 'ALL' ||
+      payeeFilter !== 'ALL' ||
+      search
+  );
+
   return (
     <div className="space-y-4">
       {/* Filter Card */}
@@ -444,10 +700,11 @@ export function OnlineReportPanel({
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
           <div>
             <h2 className="text-sm font-semibold text-slate-900">
-              Online Payment Report Filters
+              Online Payment Report — SOA vs. Actual Paid vs. In RFP
             </h2>
             <p className="text-xs text-slate-500">
-              All amounts are displayed and exported as plain numbers (PHP).
+              Compares Original SOA values (including Before Due), Online Actual Paid (+ Fees), and
+              what is recorded in RFP. All amounts are plain numbers (PHP).
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -535,6 +792,25 @@ export function OnlineReportPanel({
           </div>
 
           <div>
+            <label className="mb-1 block text-[11px] font-medium text-slate-600">
+              Amount Match / Audit
+            </label>
+            <select
+              value={varianceFilter}
+              onChange={(e) => setVarianceFilter(e.target.value as VarianceFilter)}
+              className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800"
+            >
+              <option value="ALL">All Rows</option>
+              <option value="ANY_VARIANCE">Any Variance (SOA / Paid / RFP)</option>
+              <option value="PAID_NEQ_RFP">Actual Paid ≠ In RFP</option>
+              <option value="SOA_NEQ_PAID">Original SOA ≠ Actual Paid</option>
+              <option value="SOA_NEQ_RFP">Original SOA ≠ In RFP</option>
+              <option value="BEFORE_DUE_MATCH">Matched Before Due</option>
+              <option value="MIGRATED_ONLY">Migrated Only (MIG-*)</option>
+            </select>
+          </div>
+
+          <div>
             <label className="mb-1 block text-[11px] font-medium text-slate-600">Source Fund</label>
             <select
               value={sourceFundFilter}
@@ -582,7 +858,7 @@ export function OnlineReportPanel({
             </select>
           </div>
 
-          <div className="sm:col-span-2 lg:col-span-2 xl:col-span-4">
+          <div className="sm:col-span-2 lg:col-span-3 xl:col-span-3">
             <label className="mb-1 block text-[11px] font-medium text-slate-600">Search</label>
             <div className="flex items-center gap-2">
               <div className="relative flex-1">
@@ -606,19 +882,14 @@ export function OnlineReportPanel({
                   </button>
                 )}
               </div>
-              {(fromDate ||
-                toDate ||
-                statusFilter !== 'ALL' ||
-                sourceFundFilter !== 'ALL' ||
-                developerFilter !== 'ALL' ||
-                payeeFilter !== 'ALL' ||
-                search) && (
+              {hasActiveFilters && (
                 <button
                   type="button"
                   onClick={() => {
                     setFromDate('');
                     setToDate('');
                     setStatusFilter('ALL');
+                    setVarianceFilter('ALL');
                     setSourceFundFilter('ALL');
                     setDeveloperFilter('ALL');
                     setPayeeFilter('ALL');
@@ -635,34 +906,55 @@ export function OnlineReportPanel({
         </div>
       </div>
 
-      {/* KPI Strip */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+      {/* KPI Strip: Original SOA → Actual Paid (+ Fees) → In RFP → Replenishment */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-6">
         <div className="rounded-xl border border-slate-200 bg-white p-3.5">
           <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-            Paid Principal (PHP)
+            Original SOA (PHP)
+          </div>
+          <div className="mt-1 font-mono text-lg font-bold text-slate-900">
+            {formatNum(summary.originalSoaTotal)}
+          </div>
+          <div className="text-[11px] text-slate-500">
+            {filteredRows.length} rows
+            {summary.beforeDueMatchCount > 0 ? ` · ${summary.beforeDueMatchCount} before-due` : ''}
+          </div>
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-white p-3.5">
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+            Actual Paid (PHP)
           </div>
           <div className="mt-1 font-mono text-lg font-bold text-slate-900">
             {formatNum(summary.paidPrincipal)}
           </div>
-          <div className="text-[11px] text-slate-500">{filteredRows.length} rows shown</div>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-3.5">
-          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-            Total Fees (PHP)
+          <div className="text-[11px] text-slate-500">
+            Fees: <span className="font-mono">{formatNum(summary.totalFees)}</span>
           </div>
-          <div className="mt-1 font-mono text-lg font-bold text-slate-900">
-            {formatNum(summary.totalFees)}
-          </div>
-          <div className="text-[11px] text-slate-500">Tx + Transfer Fees</div>
         </div>
         <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-3.5">
           <div className="text-[11px] font-semibold uppercase tracking-wide text-blue-800">
-            Grand Total Paid (PHP)
+            Total Paid (PHP)
           </div>
           <div className="mt-1 font-mono text-lg font-bold text-blue-950">
             {formatNum(summary.grandTotalPaid)}
           </div>
           <div className="text-[11px] text-blue-700">Principal + Fees</div>
+        </div>
+        <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-3.5">
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-indigo-800">
+            In RFP Total (PHP)
+          </div>
+          <div className="mt-1 font-mono text-lg font-bold text-indigo-950">
+            {formatNum(summary.rfpTotal)}
+          </div>
+          <div className="text-[11px] text-indigo-700">
+            {summary.rfpRowCount} in RFP
+            {Math.abs(summary.rfpVsPaidNetDiff) >= EPSILON && (
+              <span className="ml-1 font-mono font-semibold text-amber-800">
+                (Δ {formatSignedDiff(summary.rfpVsPaidNetDiff)})
+              </span>
+            )}
+          </div>
         </div>
         <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3.5">
           <div className="text-[11px] font-semibold uppercase tracking-wide text-emerald-800">
@@ -673,14 +965,29 @@ export function OnlineReportPanel({
           </div>
           <div className="text-[11px] text-emerald-700">Credited back to fund</div>
         </div>
-        <div className="col-span-2 rounded-xl border border-amber-200 bg-amber-50/60 p-3.5 lg:col-span-1">
+        <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3.5">
           <div className="text-[11px] font-semibold uppercase tracking-wide text-amber-800">
             Unreplenished (PHP)
           </div>
           <div className="mt-1 font-mono text-lg font-bold text-amber-950">
             {formatNum(summary.unreplenishedTotal)}
           </div>
-          <div className="text-[11px] text-amber-700">Paid, awaiting replenish</div>
+          <div className="text-[11px] text-amber-700">
+            {summary.varianceCount > 0 ? (
+              <button
+                type="button"
+                onClick={() =>
+                  setVarianceFilter((prev) => (prev === 'ANY_VARIANCE' ? 'ALL' : 'ANY_VARIANCE'))
+                }
+                className="inline-flex items-center gap-1 font-semibold text-amber-900 underline decoration-amber-400 underline-offset-2 hover:text-amber-950"
+              >
+                <AlertTriangle className="h-3 w-3" />
+                {summary.varianceCount} variance{summary.varianceCount === 1 ? '' : 's'}
+              </button>
+            ) : (
+              'Paid, awaiting replenish'
+            )}
+          </div>
         </div>
       </div>
 
@@ -726,7 +1033,9 @@ export function OnlineReportPanel({
             </div>
             <div className="flex flex-wrap items-center gap-3 text-xs">
               <span>
-                <span className="text-purple-700">Outstanding ({borrowedSummary.activeCount}):</span>{' '}
+                <span className="text-purple-700">
+                  Outstanding ({borrowedSummary.activeCount}):
+                </span>{' '}
                 <strong className="font-mono text-amber-900">
                   {formatNum(borrowedSummary.totalOutstanding)}
                 </strong>
@@ -759,10 +1068,11 @@ export function OnlineReportPanel({
               <th className="px-3 py-2.5">Pay Date</th>
               <th className="px-3 py-2.5">Account / Period</th>
               <th className="px-3 py-2.5">Payee / Dev</th>
-              <th className="px-3 py-2.5 text-right">Encoded Due</th>
+              <th className="px-3 py-2.5 text-right">Original SOA</th>
               <th className="px-3 py-2.5 text-right">Actual Paid</th>
               <th className="px-3 py-2.5 text-right">Fees</th>
               <th className="px-3 py-2.5 text-right">Total Paid</th>
+              <th className="px-3 py-2.5 text-right">In RFP</th>
               <th className="px-3 py-2.5">Source Fund</th>
               <th className="px-3 py-2.5">RFP / CV</th>
               <th className="px-3 py-2.5">Replenishment</th>
@@ -772,31 +1082,45 @@ export function OnlineReportPanel({
           <tbody className="divide-y divide-slate-100">
             {filteredRows.length === 0 ? (
               <tr>
-                <td colSpan={12} className="px-4 py-10 text-center text-slate-500">
+                <td colSpan={13} className="px-4 py-10 text-center text-slate-500">
                   No online payment records match the selected filters.
                 </td>
               </tr>
             ) : (
               filteredRows.map((r) => (
-                <tr key={`${r.row.soaId}-${r.row.rowIndex}`} className="hover:bg-slate-50/80">
+                <tr
+                  key={`${r.row.soaId}-${r.row.rowIndex}`}
+                  className={
+                    r.hasPaidRfpVariance
+                      ? 'bg-amber-50/40 hover:bg-amber-50/70'
+                      : 'hover:bg-slate-50/80'
+                  }
+                >
                   <td className="whitespace-nowrap px-3 py-2">
-                    <span
-                      className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                        r.bucket === 'REPLENISHED'
-                          ? 'bg-emerald-100 text-emerald-800'
-                          : r.bucket === 'RFP_CREATED'
-                            ? 'bg-indigo-100 text-indigo-800'
-                            : r.bucket === 'FOR_RFP'
-                              ? 'bg-amber-100 text-amber-800'
-                              : r.bucket === 'CONTESTED'
-                                ? 'bg-rose-100 text-rose-800'
-                                : r.bucket === 'CONSOLIDATED'
-                                  ? 'bg-violet-100 text-violet-800'
-                                  : 'bg-slate-100 text-slate-700'
-                      }`}
-                    >
-                      {r.bucketLabel}
-                    </span>
+                    <div className="flex flex-col items-start gap-1">
+                      <span
+                        className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                          r.bucket === 'REPLENISHED'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : r.bucket === 'RFP_CREATED'
+                              ? 'bg-indigo-100 text-indigo-800'
+                              : r.bucket === 'FOR_RFP'
+                                ? 'bg-amber-100 text-amber-800'
+                                : r.bucket === 'CONTESTED'
+                                  ? 'bg-rose-100 text-rose-800'
+                                  : r.bucket === 'CONSOLIDATED'
+                                    ? 'bg-violet-100 text-violet-800'
+                                    : 'bg-slate-100 text-slate-700'
+                        }`}
+                      >
+                        {r.bucketLabel}
+                      </span>
+                      {r.isMigrated && (
+                        <span className="inline-flex rounded bg-slate-200/80 px-1.5 py-0.2 text-[9px] font-semibold uppercase tracking-wide text-slate-600">
+                          Migrated
+                        </span>
+                      )}
+                    </div>
                   </td>
                   <td className="whitespace-nowrap px-3 py-2 font-mono text-slate-700">
                     <div>{r.paymentDateIso ? formatDisplayDate(r.paymentDateIso) : '—'}</div>
@@ -812,24 +1136,104 @@ export function OnlineReportPanel({
                       {r.periodLabel} {r.site ? `· ${r.site}` : ''}
                     </div>
                   </td>
-                  <td className="max-w-[210px] px-3 py-2">
+                  <td className="max-w-[200px] px-3 py-2">
                     <div className="truncate font-medium text-slate-800" title={r.row.payee}>
                       {r.row.payee || '—'}
                     </div>
                     <div className="text-[10.5px] text-slate-500">{r.row.developer || '—'}</div>
                   </td>
-                  <td className="whitespace-nowrap px-3 py-2 text-right font-mono tabular-nums text-slate-600">
-                    {formatNum(r.encodedDue)}
+
+                  {/* 1. Original SOA Values */}
+                  <td className="whitespace-nowrap px-3 py-2 text-right font-mono tabular-nums">
+                    <div className="font-medium text-slate-800">
+                      {r.soaTotalDue !== null ? formatNum(r.soaTotalDue) : formatNum(r.encodedDue)}
+                    </div>
+                    {r.soaBeforeDue !== null &&
+                      r.soaTotalDue !== null &&
+                      Math.abs(r.soaBeforeDue - r.soaTotalDue) >= EPSILON && (
+                        <div
+                          className="text-[10px] text-sky-700"
+                          title="Original SOA Amount Before Due"
+                        >
+                          Before: {formatNum(r.soaBeforeDue)}
+                        </div>
+                      )}
+                    {r.hasOnlineQueueOverride && (
+                      <div
+                        className="text-[10px] text-amber-700"
+                        title="Online_Payment queued Total Due differs from Original SOA"
+                      >
+                        Queued: {formatNum(r.encodedDue)}
+                      </div>
+                    )}
+                    {!r.hasLinkedSoa && (
+                      <div className="text-[10px] text-slate-400">No SOA link</div>
+                    )}
                   </td>
-                  <td className="whitespace-nowrap px-3 py-2 text-right font-mono tabular-nums font-medium text-slate-900">
-                    {r.isPaid ? formatNum(r.actualPaid) : '—'}
+
+                  {/* 2. Actual Paid */}
+                  <td className="whitespace-nowrap px-3 py-2 text-right font-mono tabular-nums">
+                    <div className="font-medium text-slate-900">
+                      {r.isPaid ? formatNum(r.actualPaid) : '—'}
+                    </div>
+                    {r.matchedBeforeDue && (
+                      <div className="text-[10px] font-sans font-semibold text-sky-700">
+                        Before Due
+                      </div>
+                    )}
+                    {r.hasSoaPaidVariance && r.diffPaidVsSoa !== null && (
+                      <div
+                        className="text-[10px] font-semibold text-amber-700"
+                        title="Actual Paid minus Original SOA Total Due"
+                      >
+                        vs SOA {formatSignedDiff(r.diffPaidVsSoa)}
+                      </div>
+                    )}
                   </td>
+
+                  {/* Fees */}
                   <td className="whitespace-nowrap px-3 py-2 text-right font-mono tabular-nums text-slate-600">
                     {r.txFee + r.trFee > 0 ? formatNum(r.txFee + r.trFee) : '—'}
                   </td>
+
+                  {/* Total Paid */}
                   <td className="whitespace-nowrap px-3 py-2 text-right font-mono tabular-nums font-semibold text-slate-900">
                     {r.isPaid ? formatNum(r.totalPaid) : '—'}
                   </td>
+
+                  {/* 3. What is in RFP */}
+                  <td className="whitespace-nowrap px-3 py-2 text-right font-mono tabular-nums">
+                    {r.hasRfp ? (
+                      <>
+                        <div
+                          className={`font-semibold ${
+                            r.hasPaidRfpVariance ? 'text-amber-900' : 'text-indigo-900'
+                          }`}
+                        >
+                          {formatNum(r.rfpTotalAmount)}
+                        </div>
+                        {r.rfpFeeAmount > 0 && (
+                          <div
+                            className="text-[10px] text-slate-500"
+                            title="Bill RFP row + connected Fee RFP rows"
+                          >
+                            {formatNum(r.rfpBillAmount)} +{formatNum(r.rfpFeeAmount)}
+                          </div>
+                        )}
+                        {r.hasPaidRfpVariance && r.diffRfpVsTotalPaid !== null && (
+                          <div
+                            className="text-[10px] font-semibold text-rose-700"
+                            title="In RFP Total minus Total Paid"
+                          >
+                            vs Paid {formatSignedDiff(r.diffRfpVsTotalPaid)}
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <span className="text-slate-400">—</span>
+                    )}
+                  </td>
+
                   <td className="whitespace-nowrap px-3 py-2 text-slate-700">
                     <div>{r.sourceFund || '—'}</div>
                     {r.row.paidBy && (
@@ -852,7 +1256,11 @@ export function OnlineReportPanel({
                     {r.row.paymentRef && (
                       <div className="font-mono text-slate-800">{r.row.paymentRef}</div>
                     )}
-                    {r.remarks && <div className="truncate" title={r.remarks}>{r.remarks}</div>}
+                    {r.remarks && (
+                      <div className="truncate" title={r.remarks}>
+                        {r.remarks}
+                      </div>
+                    )}
                   </td>
                 </tr>
               ))
@@ -865,7 +1273,7 @@ export function OnlineReportPanel({
                   Totals ({filteredRows.length} rows)
                 </td>
                 <td className="px-3 py-2.5 text-right tabular-nums">
-                  {formatNum(summary.encodedTotal)}
+                  {formatNum(summary.originalSoaTotal)}
                 </td>
                 <td className="px-3 py-2.5 text-right tabular-nums">
                   {formatNum(summary.paidPrincipal)}
@@ -875,6 +1283,9 @@ export function OnlineReportPanel({
                 </td>
                 <td className="px-3 py-2.5 text-right tabular-nums">
                   {formatNum(summary.grandTotalPaid)}
+                </td>
+                <td className="px-3 py-2.5 text-right tabular-nums text-indigo-900">
+                  {formatNum(summary.rfpTotal)}
                 </td>
                 <td colSpan={4} />
               </tr>

@@ -54,7 +54,37 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
 
 ---
 
-## v1.24.8 — 2026-12-20 *(Frontend Only — `Code.gs v2.14.1` Unchanged)*
+## v1.25.1 — 2026-12-20 *(Frontend Only — `Code.gs v2.15.0` Unchanged)*
+
+### Improved — Online Payment Report: Original SOA vs. Actual Paid vs. In RFP Reconciliation (`OnlineReportPanel.tsx`)
+- **Side-by-Side 3-Stage Columns & Totals:** Updated the Online Payment Report table, KPI strip, and CSV export to compare **Original SOA** (`SOA.Total Due`, `Before Due`, and `Queued` override cue if `Online_Payment.Total Due` differs) → **Actual Paid** (`Actual Amount Paid`, `Fees`, `Total Paid`, with `Before Due` match recognition so valid before-due payments aren't false-flagged) → **In RFP** (`RFP_Request` bill amount + connected fee RFP rows, with `vs Paid` variance badges & amber row highlights).
+- **Amount Match / Audit Filter & Migrated Tagging:** Added an **Amount Match / Audit** filter (`Any Variance`, `Actual Paid ≠ In RFP`, `Original SOA ≠ Actual Paid`, `Original SOA ≠ In RFP`, `Matched Before Due`, `Migrated Only (MIG-*)`), clickable KPI variance shortcut, and `Migrated` row badges for quick auditing of migrated & before/after-due differences.
+- **Expanded CSV Export:** Exports `Original SOA Total Due`, `Original SOA Before Due`, `Online Queued Due`, `Actual Paid`, `Transaction Fee`, `Transfer Fee`, `Total Paid`, `RFP Bill Amount`, `RFP Fee Amount`, `In RFP Total`, `Diff (Actual Paid - SOA)`, `Diff (In RFP - Total Paid)`, `Matched Before Due`, and `Migrated`.
+
+---
+
+## v1.25.0 — 2026-12-20 *(Frontend Only — `Code.gs v2.15.0` Unchanged)*
+
+### Added — Special Rules Engine, Bocaue Water District Alt Account No. on RFP Print Files, Admin Special Rules Window & 2 Granular RBAC Mods
+- **Bocaue Water District Special Rule (`RULE-BWD-ALT-ACCT`, Active Out-of-the-Box):**
+  - Automatically resolves and prints **`LUT_Accnts.AccountNoAlt`** (Alt Account Number) across **all RFP print files** for **Bocaue Water District** (matching biller name, legal payee, code, or alias via `LUT_Billers` / `LUT_Accnts`):
+    - **RFP Cover Slip** Particulars (`ACCOUNT NUMBER: <Alt Account No.>`),
+    - **Multi-Account Summary** table Account No. column,
+    - **12-Month Account Historical Ledger** header Account No.,
+    - **Attached SOA Bill** labels & Print sidebar items, and
+    - **Create RFP** live particulars preview (with a `Print Alt Acct` badge on matched selected lines).
+  - Keeps primary `AccountNo` internally in `SOA` / `RFP_Request` and for 12-month ledger history joins & duplicate checks, and falls back cleanly to primary `AccountNo` (with a screen-only warning banner in the Print Window) if a matched account's `AccountNoAlt` is blank in `LUT_Accnts`.
+- **Admin Console → Rules & Governance → Special Rules (`SpecialRulesAdminPanel.tsx`):**
+  - Unified Admin window displaying both:
+    1. **Configurable Biller & Print Rules** backed by the **`Special_Rules`** tab in `Utility Bill V2027` (auto-created with headers on first write using existing `Code.gs v2.15.0` generic CRUD — zero script republish or manual sheet edit required, fully logged to `Audit_Change_Log`), with Add/Edit modal, biller autocomplete (`LUT_Billers` + `LUT_Accnts` + `LUT_Dropdown`), live `LUT_Accnts` alt-account coverage counts, Enable/Disable toggle, and Delete with confirmation.
+    2. **Built-In System & Processing Rules Registry** documenting all 14 portal-wide hardcoded business, print, and governance rules (e.g., `-2d` early pay cutoff, multi-month latest consolidation & arrears backtracking, same-Developer/Payee RFP lock, positive-arrear intake exclusion, Official RFP # lockout, Change Approvals guardrail, etc.) with search (`X` clear) and category filtering.
+- **2 New Granular RBAC Module Permissions (`47` Total across `7` Tab Groups):**
+  - `Admin · Special Rules (View)` (`special_rules_view`) — opens Admin Console → Special Rules in read-only mode (enabled by default for `Administrator`, `Sub-Administrator`, and `Supervisor`).
+  - `Admin · Special Rules (Manage)` (`special_rules_manage`) — allows creating, editing, toggling, and deleting Configurable Special Rules (enabled by default for `Administrator` and `Sub-Administrator`).
+
+---
+
+## v1.24.8 — 2026-12-20 *(Frontend Only — `Code.gs v2.15.0` Unchanged)*
 
 ### Improved — Reports > Ledger Enter Auto-Select & App-Wide Search Clear Buttons (`X`)
 - **Reports > Account Ledger (`ReportsView.tsx`):** Pressing **`Enter`** in the Account Smart Search box now automatically selects the matching account (prioritizing exact Account No. / normalized key / AccntID match, otherwise the top filtered match).
