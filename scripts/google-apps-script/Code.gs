@@ -1,5 +1,5 @@
 /**
- * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.16.1)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.16.2)
  *
  * Single Web App deployment serving FIVE writable + TWO strictly read-only Google Spreadsheets:
  *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
@@ -10796,6 +10796,8 @@ function handleOnlineDeskAction_(userSs, billingSs, action, body) {
         var liqPayload = rawList[ri] || {};
         var rk = String(liqPayload.rfpKey || liqPayload.RfpKey || '').trim();
         if (!rk) continue;
+        var nextRepStatus = String(liqPayload.replenishmentStatus || 'Replenished').trim();
+        var isRevert = /for\s*replenish|pending/i.test(nextRepStatus);
         repItems.push({
           RfpKey: rk,
           Developer: String(liqPayload.developer || '').trim(),
@@ -10808,8 +10810,8 @@ function handleOnlineDeskAction_(userSs, billingSs, action, body) {
           OnlinePaidFees: Number(liqPayload.onlinePaidFees || 0),
           VarianceAmount: Number(liqPayload.varianceAmount || 0),
           CheckStatus: String(liqPayload.checkStatus || 'VERIFIED'),
-          ReplenishmentStatus: 'Replenished',
-          DateReplenished: String(liqPayload.dateReplenished || '').trim(),
+          ReplenishmentStatus: isRevert ? 'For Replenishment' : 'Replenished',
+          DateReplenished: isRevert ? '' : String(liqPayload.dateReplenished || '').trim(),
           ExpectedDate: String(liqPayload.expectedDate || '').trim(),
           SyncSource: 'Online Payment Desk (' + liqPic.picName + ')',
           Remarks: String(liqPayload.remarks || '').trim(),
@@ -10819,6 +10821,7 @@ function handleOnlineDeskAction_(userSs, billingSs, action, body) {
       if (repItems.length === 0) {
         throw new Error('At least one valid RFP Key (Developer-RFPNo) is required to tag replenishment.');
       }
+      var isBatchRevert = repItems.every(function (x) { return x.ReplenishmentStatus === 'For Replenishment'; });
       var repRes = upsertOnlineReplenishment_(
         billingSs,
         { items: repItems },
@@ -10827,7 +10830,7 @@ function handleOnlineDeskAction_(userSs, billingSs, action, body) {
           moduleSource: 'Online Payment Desk (Liquidation)',
           actionType: 'UPDATE',
           recordKey: repItems.length === 1 ? repItems[0].RfpKey : ('BATCH_REPL_' + repItems.length),
-          summary: 'Tagged ' + repItems.length + ' RFP(s) Replenished by ' + liqPic.picName
+          summary: (isBatchRevert ? 'Reverted ' : 'Tagged ') + repItems.length + ' RFP(s) ' + (isBatchRevert ? 'to For Replenishment' : 'Replenished') + ' by ' + liqPic.picName
         }
       );
       return jsonResponse_({ ok: true, data: repRes });

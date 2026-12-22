@@ -786,6 +786,45 @@ export async function submitDeskTagReplenished(
   });
 }
 
+export async function submitDeskRevertReplenished(
+  appsScriptUrl: string,
+  token: string,
+  params: {
+    group: RfpBatchGroup;
+    remarks?: string;
+    sourceFund?: string;
+  }
+): Promise<unknown> {
+  const { group, remarks = '', sourceFund = '' } = params;
+  const coveredLines = group.rows
+    .map((r) => `${normalizeMonthName(r.month)}_${normalizeYearValue(r.year)}_${r.accountNo}`)
+    .join(' | ');
+  return postBridgeJson(appsScriptUrl, {
+    action: 'deskTagReplenished',
+    token,
+    records: [
+      {
+        rfpKey: group.groupKey,
+        developer: group.developer,
+        rfpNo: group.rfpNo,
+        rfpDate: formatIsoToSheetDate(group.rfpDate),
+        accountCount: group.accountCount,
+        coveredLines,
+        rfpTotalAmount: group.totalAmount,
+        onlinePaidPrincipal: group.totalAmount,
+        onlinePaidFees: 0,
+        varianceAmount: 0,
+        checkStatus: 'VERIFIED',
+        replenishmentStatus: 'For Replenishment',
+        dateReplenished: '',
+        expectedDate: formatIsoToSheetDate(group.expectedEbanking),
+        remarks: remarks || 'Reverted to For Replenishment',
+        sourceFund,
+      },
+    ],
+  });
+}
+
 /* ==================== MAIN PORTAL EMBEDDED DESK WRITES (ZERO Code.gs CHANGES) ==================== */
 
 const ONLINE_PAYMENT_NATIVE_EXTRA_HEADERS = [
@@ -972,6 +1011,52 @@ export async function submitPortalTagReplenished(
       actionType: 'UPDATE',
       recordKey: items.length === 1 ? items[0].RfpKey : `BATCH_REPL_${items.length}`,
       summary: `Tagged ${items.length} RFP(s) Replenished by ${actor.picName}`,
+    },
+  });
+}
+
+export async function submitPortalRevertReplenished(
+  appsScriptUrl: string,
+  actor: { picName: string; username: string },
+  params: {
+    group: RfpBatchGroup;
+    remarks?: string;
+    sourceFund?: string;
+  }
+): Promise<unknown> {
+  const { group, remarks = '', sourceFund = '' } = params;
+  const coveredLines = group.rows
+    .map((r) => `${normalizeMonthName(r.month)}_${normalizeYearValue(r.year)}_${r.accountNo}`)
+    .join(' | ');
+  const item = {
+    RfpKey: group.groupKey,
+    Developer: group.developer,
+    'RFP No': group.rfpNo,
+    'RFP Date': formatIsoToSheetDate(group.rfpDate),
+    AccountCount: group.accountCount,
+    CoveredLines: coveredLines,
+    RfpTotalAmount: group.totalAmount,
+    OnlinePaidPrincipal: group.totalAmount,
+    OnlinePaidFees: 0,
+    VarianceAmount: 0,
+    CheckStatus: 'VERIFIED',
+    ReplenishmentStatus: 'For Replenishment',
+    DateReplenished: '',
+    ExpectedDate: formatIsoToSheetDate(group.expectedEbanking),
+    SyncSource: `Portal (${actor.picName})`,
+    Remarks: remarks || 'Reverted to For Replenishment',
+    SourceFund: sourceFund,
+  };
+  return postBridgeJson(appsScriptUrl, {
+    action: 'opsUpsertOnlineReplenishment',
+    spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+    items: [item],
+    auditMeta: {
+      actorUsername: actor.username,
+      moduleSource: 'Online Payment Desk (Liquidation)',
+      actionType: 'UPDATE',
+      recordKey: group.groupKey,
+      summary: `Reverted ${group.groupKey} to For Replenishment by ${actor.picName}`,
     },
   });
 }

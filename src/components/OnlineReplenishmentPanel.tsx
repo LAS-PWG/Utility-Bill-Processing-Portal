@@ -527,6 +527,11 @@ export function OnlineReplenishmentPanel({
                             {formatDisplayDate(ev.effectiveDateReplenished) || ev.effectiveDateReplenished}
                           </div>
                         )}
+                        {ev.portalReplenishment?.syncSource && (
+                          <div className="mt-0.5 text-[10px] text-slate-500">
+                            by {ev.portalReplenishment.syncSource}
+                          </div>
+                        )}
                       </td>
                       <td className="px-3 py-2 text-right whitespace-nowrap">
                         {!canTag ? (
@@ -548,21 +553,45 @@ export function OnlineReplenishmentPanel({
                             Log Cancel Unwind
                           </button>
                         ) : ev.effectiveReplenishmentStatus === 'Replenished' ? (
-                          <button
-                            type="button"
-                            disabled={isSavingKey === ev.rfpKey}
-                            onClick={() =>
-                              void handleSaveReplenishmentRow(
-                                ev,
-                                'Replenished',
-                                ev.effectiveDateReplenished || todayIso,
-                                ev.externalLiquidation?.dateReceived ? 'PRF Schedule (Read-Only)' : 'Portal'
-                              )
-                            }
-                            className="rounded border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-800 hover:bg-emerald-100"
-                          >
-                            Save Sync
-                          </button>
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={isSavingKey === ev.rfpKey}
+                              onClick={() =>
+                                void handleSaveReplenishmentRow(
+                                  ev,
+                                  'Replenished',
+                                  ev.effectiveDateReplenished || todayIso,
+                                  ev.externalLiquidation?.dateReceived ? 'PRF Schedule (Read-Only)' : 'Portal'
+                                )
+                              }
+                              className="rounded border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-800 hover:bg-emerald-100"
+                            >
+                              Save Sync
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isSavingKey === ev.rfpKey}
+                              onClick={() => {
+                                if (
+                                  window.confirm(
+                                    `Revert ${ev.rfpKey} back to "For Replenishment" and clear Date Replenished?`
+                                  )
+                                ) {
+                                  void handleSaveReplenishmentRow(
+                                    ev,
+                                    'For Replenishment',
+                                    '',
+                                    'Portal (Reverted)'
+                                  );
+                                }
+                              }}
+                              className="rounded border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-100"
+                              title="Untag Replenished and revert to For Replenishment"
+                            >
+                              Untag
+                            </button>
+                          </div>
                         ) : (
                           <button
                             type="button"

@@ -18,6 +18,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Undo2,
   X,
 } from 'lucide-react';
 import {
@@ -161,6 +162,7 @@ export interface OnlineDeskMobileViewProps {
   onOpenRfpGlHistory: (group: RfpBatchGroup) => void;
   onOpenLogGlModal: (group: RfpBatchGroup) => void;
   onOpenTagReplenishedModal: (groups: RfpBatchGroup[]) => void;
+  onRevertReplenished?: (group: RfpBatchGroup) => void;
   appsScriptUrl: string;
   deskToken?: string;
   actorName: string;
@@ -242,6 +244,7 @@ export function OnlineDeskMobileView({
   onOpenRfpGlHistory,
   onOpenLogGlModal,
   onOpenTagReplenishedModal,
+  onRevertReplenished,
   appsScriptUrl,
   deskToken,
   actorName,
@@ -742,6 +745,11 @@ export function OnlineDeskMobileView({
                   ? `Overdue +${overdueDays}d`
                   : 'For Replenishment'}
               </div>
+              {isReplenished && rep?.syncSource && (
+                <div className="mt-0.5 truncate text-[10px] text-slate-500 dark:text-slate-400">
+                  by {rep.syncSource}
+                </div>
+              )}
             </div>
           </button>
         </div>
@@ -858,6 +866,16 @@ export function OnlineDeskMobileView({
                 >
                   <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
                   <span>Tag Replenished</span>
+                </button>
+              )}
+              {allowTagLiquidation && isReplenished && onRevertReplenished && (
+                <button
+                  type="button"
+                  onClick={() => onRevertReplenished(g)}
+                  className="inline-flex h-9 w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-rose-200 bg-rose-50 px-3 text-xs font-semibold text-rose-700 hover:bg-rose-100 active:scale-[0.98] dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-200"
+                >
+                  <Undo2 className="h-3.5 w-3.5 shrink-0" />
+                  <span>Untag / Revert to Pending</span>
                 </button>
               )}
             </div>

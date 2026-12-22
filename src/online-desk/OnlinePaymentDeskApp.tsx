@@ -20,6 +20,7 @@ import {
   Search,
   Smartphone,
   Sun,
+  Undo2,
   X,
 } from 'lucide-react';
 import {
@@ -43,9 +44,11 @@ import {
   normalizeGlRfpKey,
   submitDeskLogGlStatus,
   submitDeskMarkPaidOnline,
+  submitDeskRevertReplenished,
   submitDeskTagReplenished,
   submitPortalLogGlStatus,
   submitPortalMarkPaidOnline,
+  submitPortalRevertReplenished,
   submitPortalTagReplenished,
 } from '../services/onlineDeskService';
 import {
@@ -1411,6 +1414,57 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
     }
   };
 
+  const executeRevertReplenished = async (group: RfpBatchGroup) => {
+    setSubmitting(true);
+    setToast(null);
+    try {
+      const sf =
+        rfpSourceFundMap[normalizeGlRfpKey(group.groupKey)] ||
+        rfpSourceFundMap[group.groupKey.toLowerCase()] ||
+        '';
+      if (portalMode) {
+        await submitPortalRevertReplenished(
+          appsScriptUrl,
+          { picName: portalMode.currentUserName, username: portalMode.actorUsername },
+          { group, sourceFund: sf }
+        );
+      } else {
+        await submitDeskRevertReplenished(appsScriptUrl, token, { group, sourceFund: sf });
+      }
+      setToast({
+        tone: 'success',
+        text: `Reverted ${group.groupKey} back to For Replenishment.`,
+      });
+      await loadWorkspace();
+    } catch (err) {
+      setToast({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Failed to revert replenished status.',
+      });
+      throw err;
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleRequestRevertReplenished = (group: RfpBatchGroup) => {
+    const rep = replenishmentByKey.get(normalizeGlRfpKey(group.groupKey));
+    const details: string[] = [
+      `RFP: ${group.groupKey} (${formatPesoDisplay(group.totalAmount)})`,
+      ...(rep?.dateReplenished ? [`Current Date Replenished: ${formatDisplayDate(rep.dateReplenished)}`] : []),
+      ...(rep?.syncSource ? [`Previously Tagged By: ${rep.syncSource}`] : []),
+    ];
+    setConfirmDialog({
+      title: 'Revert Replenished Status to Pending?',
+      description:
+        'This clears Date Replenished and sets this RFP back to "For Replenishment" in Online_Replenishment (logged to Audit_Change_Log).',
+      confirmLabel: 'Yes, Revert to Pending',
+      tone: 'danger',
+      details,
+      onConfirm: () => executeRevertReplenished(group),
+    });
+  };
+
   const handleConfirmTagReplenished = (e: React.FormEvent) => {
     e.preventDefault();
     if (!repModalGroups || repModalGroups.length === 0 || !repDateReceived) return;
@@ -2228,6 +2282,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
               setRepDateReceived(todayIso);
               setRepRemarks('');
             }}
+            onRevertReplenished={handleRequestRevertReplenished}
             appsScriptUrl={appsScriptUrl}
             deskToken={isEmbedded ? undefined : token}
             actorName={data?.pic.picName || portalMode?.currentUserName || 'PIC'}
@@ -3147,6 +3202,14 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                                   <div className="mt-0.5 font-mono text-[10.5px] text-slate-500">
                                     {rep?.dateReplenished ? formatDisplayDate(rep.dateReplenished) : ''}
                                   </div>
+                                  {rep?.syncSource && (
+                                    <div
+                                      className="mt-0.5 max-w-[165px] truncate text-[10px] text-slate-500 dark:text-slate-400"
+                                      title={`Tagged by: ${rep.syncSource}${rep.remarks ? ` · ${rep.remarks}` : ''}`}
+                                    >
+                                      by {rep.syncSource}
+                                    </div>
+                                  )}
                                 </div>
                               ) : (
                                 <span className="inline-block rounded-full bg-amber-100 px-2 py-0.5 text-[10.5px] font-semibold text-amber-900 dark:bg-amber-900/50 dark:text-amber-200">
@@ -3185,7 +3248,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                                     >
                                       <Plus className="h-3 w-3" /> Log GL
                                     </button>
-                                    {!isReplenished && (
+                                    {!isReplenished ? (
                                       <button
                                         type="button"
                                         onClick={() => {
@@ -3196,6 +3259,16 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                                         className="inline-flex items-center gap-1 rounded-md bg-teal-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-teal-700"
                                       >
                                         <CheckCircle2 className="h-3 w-3" /> Tag Replenished
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        disabled={submitting}
+                                        onClick={() => handleRequestRevertReplenished(g)}
+                                        className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-200 dark:hover:bg-rose-900/60"
+                                        title="Untag Replenished and revert back to For Replenishment"
+                                      >
+                                        <Undo2 className="h-3 w-3" /> Untag
                                       </button>
                                     )}
                                   </>
