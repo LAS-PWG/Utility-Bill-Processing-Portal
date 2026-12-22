@@ -6,14 +6,10 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 
 ## Planned Roadmap (2 Remaining Tracked Features)
 
-1. **Phase 2 — Lean-Schema Sheet Normalization & One-Off Payments Table *(Planned — Top Priority, Post-2026 Cutover)***
-   - **Goal:** Minimize duplicate columns across operational tabs to protect Google Sheets' 10M-cell limit long-term and keep the workbook fast & clean once everyone is satisfied with archiving 2026 (`Migrated_Bills_2026` retired into `Archive_2026`) and once `PRF Schedule` naturally retires.
-   - **Lean Operational Schemas (Code-Referenced Joins by `SOA ID` & `AccntID`, Zero Formulas):**
-     - `Online_Payment`: Drop the 6 redundant copied SOA columns (`Type`, `Year`, `Month`, `Payee`, `Developer`, `Link` — resolved live from `SOA`), keeping `SOA ID`, `Account No`, Override fields, `Pay Type`, `Status`, `Date Added`, `Added By`, plus the 6 native payment fields (`Payment Date`, `Transaction Fee`, `Transfer Fee`, `Channel / Source Fund`, `Payment Ref / OR`, `Paid By`).
-     - `RFP_Request`: Slim from 32 → **15 columns, zero drag-down formulas** (drop redundant `Account Status`, `Biller`, `Site`, `Developer`, `Submitted`, `Link`, `View`, `Date From`, `Date To`, `Due Date`, `Consumption`, `Bill Code`, `RFP Code`, `Expected Ebanking`, `Duplicate`, `Multiple` — resolved live from `SOA` + `LUT_Accnts`).
-     - `PRF_Outbound_Feed`: Kept active during parallel transition; delete once both PICs fully adopt **Online Payment Desk** (`v1.22.0`).
-     - `For_Process`: Trim unused blank rows from 50,500 → ~1,000 rows (frees ~940,000 empty allocated cells).
-   - **One-Off / Unregistered Accounts & Sites Support:** Preserve full support for one-time payments on unregistered accounts/sites without forcing them into `LUT_Accnts` — either via fallback fields on `SOA` or a small dedicated **`One_Time_Payments`** table so one-offs remain monitored and auditable separately.
+1. **Phase 2 — Lean-Schema Sheet Normalization, Split Outbound Bridge & One-Off Payments *(2A & 2B Implemented in `v1.26.0` / `Code.gs v2.16.0`; 2C Pending — see `PHASE_2_LEAN_SCHEMA_PLAN.md`)***
+   - **Phase 2A *(Implemented in `v1.26.0` — Ready to Execute in Admin Console → Lean Schema & Outbound)*:** Guided tools to trim `For_Process` (`50,500 → ~1,000`), backfill self-contained `SOA` (`Payee`, `Site`, `Is One-Off`), harden formula-free joins across Portal & Standalone Online Desk, slim `RFP_Request` (`32 → 18` pure-data cols, zero formulas), slim `Online_Payment` (merge `Channel / Source Fund` → `Source Fund` & drop 6 copied SOA cols), and track One-Off / Unregistered Account bills (`P2A-06A`).
+   - **Phase 2B *(Implemented in `v1.26.0` — Split Outbound Bridge Active)*:** Parallel **`P2B-INT`** (`PRF_Outbound_Feed`, 26 cols in `Utility Bill V2027`) + **`P2B-EXT`** (`1yUbh3CxvA85JiAm9SCWOoENciRpxkWK04rzVfKrpNUA!Request_Status_Feed`, 14 ultra-lean cols with `Request ID`, `Account No`, `Year`, `Month`, `Helper`, `Transaction Type`, `RFP Number`, `RFP Date`, `CV Number`, `CV Date`, `Pay Type`, `Pay Date`, `Status`, `Last Updated`) with independent ON/OFF switches and copy-ready Submission System `IMPORTRANGE` / `XLOOKUP` formulas.
+   - **Phase 2C *(Pending Implementation — Post-2026 Cutover)*:** Seal `Archive_2026`, detach `Migrated_Bills_2026` from daily reads, retire Internal `PRF_Outbound_Feed` once Submission formulas point to External Outbound, and remove the 4 monitored temporary migration/cutover/backfill tools.
 
 2. **Phase 3+ Remaining Portal Modules — Meter Reading Validation & Tariff Computation *(Planned — Normal Priority)***
    - **Meter Reading Validation (`meter_validation`):** Validate current vs. previous meter readings, flag abnormal consumption spikes or missing readings against historical baselines, and cross-check billed kWh / cubic meters.
@@ -51,6 +47,23 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
     FILTER(allData, INDEX(allData, 0, 1) <> "")
   )
   ```
+
+---
+
+## v1.26.0 — 2026-12-21 *(`Code.gs v2.16.0` Republish REQUIRED)*
+
+### Added — Phase 2A Live Lean-Schema & Phase 2B Split External Outbound Bridge (`Phase2SchemaOutboundPanel.tsx`, `Code.gs v2.16.0`, `billingService.ts`, `onlineDeskService.ts`)
+- **Phase 2B Split Outbound Bridge (`P2B-INT` + `P2B-EXT`):**
+  - Connected dedicated 5th writable spreadsheet **External Outbound Status DB** (`1yUbh3CxvA85JiAm9SCWOoENciRpxkWK04rzVfKrpNUA`, tab `Request_Status_Feed`, 14 columns: `Request ID`, `Account No`, `Year`, `Month`, `Helper`, `Transaction Type`, `RFP Number`, `RFP Date`, `CV Number`, `CV Date`, `Pay Type` [`Cheque`/`Online`/`Advance`], `Pay Date`, `Status`, `Last Updated`).
+  - Stable-row in-place upsert (`syncExternalOutboundFeed_`) preserves row indices, formats ID/Account/Helper/RFP/CV columns as `@` plain text, and automatically runs alongside Internal Outbound (`PRF_Outbound_Feed`) via `drainAutoOutboundQueue()` with independent ON/OFF switches in Admin Console so you can cut over your Submission System formula with zero downtime.
+- **Phase 2A Lean-Schema Hardening & Guided Admin Execution (`Admin Console → Data & Migration → Lean Schema & Outbound`):**
+  - **`P2A-01` (`opsTrimForProcessBlankRows`):** Safely trims blank trailing grid rows on `For_Process` (`50,500 → ~1,000` + 200-row buffer) without touching Row 1 `=QUERY(...)`.
+  - **`P2A-02` (`opsBackfillSoaPayeeSite`):** Adds `Payee`, `Site`, and `Is One-Off` headers to `SOA` and safely backfills only blank cells from `Online_Payment`, `IR_SiteSub`, `For_Process`, `RFP_Request`, and `LUT_Accnts`.
+  - **`P2A-03` Formula-Free Joins:** Hardened Portal (`billingService.ts`) and Standalone Online Desk (`onlineDeskService.ts`) post-join enrichment so slim `RFP_Request` and `Online_Payment` tabs hydrate cleanly from `SOA` + `LUT_Accnts`, and updated `Code.gs` `deskMarkPaidOnline` to write unified `Source Fund` without recreating legacy `Channel / Source Fund`.
+  - **`P2A-04` (`opsSlimRfpRequestSchema`):** Requires backup confirmation + typed `SLIM RFP` to flatten formula cells and drop the 14 redundant formula/lookup columns from `RFP_Request` (`32 → 18` pure-data cols, keeping `Expected Ebanking`, `Biller`, and `Developer`).
+  - **`P2A-05` (`opsSlimOnlinePaymentSchema`):** Prerequisite-locked behind `P2A-02`, requires backup confirmation + typed `SLIM ONLINE` to merge `Channel / Source Fund` into `Source Fund` and drop the 6 copied SOA columns.
+  - **`P2A-06A` One-Off / Unregistered Account Support:** Added `One-Off / Unregistered Account` checkbox in SOA Intake & Edit SOA modal, plus `One-Off` filter pill and amber `One-Off` badge in SOA Directory.
+- **Phase 2C Preserved (Untouched):** `Migrated_Bills_2026`, 2026 Cutover tools, and Internal `PRF_Outbound_Feed` remain active until Phase 2C is initiated.
 
 ---
 

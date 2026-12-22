@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.25.3",
+  "version": "1.26.0",
   "syncedFrom": "AI Studio",
   "lastUpdated": "2026-12-21",
-  "status": "unified_smart_date_inputs_v1_25_3",
+  "status": "phase_2a_lean_schema_and_2b_split_outbound_v1_26_0",
   "branding": {
     "favicon": "public/favicon.svg",
     "pwaIcons": [
@@ -332,6 +332,32 @@
       "adminComponent": "src/components/HistoricalArchiveMigrationPanel.tsx",
       "reportsComponent": "src/components/HistoricalArchiveView.tsx",
       "status": "requires_republish_code_gs_v2_11_0"
+    },
+    "externalOutboundDb": {
+      "provider": "Google Sheets",
+      "scope": "dedicated_external_request_status_outbound_feed_phase_2b",
+      "spreadsheetId": "1yUbh3CxvA85JiAm9SCWOoENciRpxkWK04rzVfKrpNUA",
+      "tabName": "Request_Status_Feed",
+      "columnCount": 14,
+      "columns": [
+        "Request ID",
+        "Account No",
+        "Year",
+        "Month",
+        "Helper",
+        "Transaction Type",
+        "RFP Number",
+        "RFP Date",
+        "CV Number",
+        "CV Date",
+        "Pay Type",
+        "Pay Date",
+        "Status",
+        "Last Updated"
+      ],
+      "syncStrategy": "Stable-row in-place upsert via opsSyncExternalOutbound running in parallel with Internal PRF_Outbound_Feed (independently toggleable in Admin Console -> Lean Schema & Outbound)",
+      "adminComponent": "src/components/Phase2SchemaOutboundPanel.tsx",
+      "status": "requires_republish_code_gs_v2_16_0"
     }
   },
   "security": {
@@ -458,7 +484,10 @@
     "adminSpecialRulesWindowConfigurableAndBuiltIn": true,
     "specialRulesRbacPermissions47Total": true,
     "onlineReportSoaVsActualPaidVsRfpReconciliation": true,
-    "unifiedSmartDateInputsWithAutoFormatShorthandAndCalendarPicker": true
+    "unifiedSmartDateInputsWithAutoFormatShorthandAndCalendarPicker": true,
+    "phase2aLeanSchemaToolsAndFormulaFreeJoins": true,
+    "phase2aOneOffUnregisteredAccountSoaSupport": true,
+    "phase2bSplitInternalAndExternalOutboundStatusFeed": true
   },
   "accessLevels": [
     "administrator",
@@ -513,6 +542,7 @@
   },
   "plannedFeaturesCount": 2,
   "completedMajorFeatures": [
+    "Phase 2A Live Lean-Schema & Phase 2B Split External Outbound Bridge (v1.26.0 / Code.gs v2.16.0): added dedicated 14-column External Outbound Status Feed (1yUbh3CxvA85JiAm9SCWOoENciRpxkWK04rzVfKrpNUA!Request_Status_Feed) with stable-row in-place upsert running in parallel with Internal PRF_Outbound_Feed (independently toggleable), hardened formula-free Portal & Online Desk joins, added One-Off / Unregistered Account toggle & filter in SOA Intake/Directory, and added Admin Console -> Lean Schema & Outbound panel (P2A-01 For_Process trim, P2A-02 SOA Payee/Site/Is One-Off backfill, P2A-04 slim RFP_Request 32->18 pure-data cols, P2A-05 slim Online_Payment & merge Source Fund, plus copy-ready Submission System IMPORTRANGE/XLOOKUP formulas)",
     "Unified App-Wide Smart Date Inputs (v1.25.3, zero Code.gs changes): upgraded NumericDateInput + billingUi.ts with live MM-DD-YYYY auto-hyphen formatting, shorthand parsing (MMDD, M/D, MMDDYY, t/today), strict calendar validation, keyboard shortcuts (T for Today, ArrowUp/ArrowDown +/-1 day, Enter normalize), inline Clear (X) & native Calendar picker button, and replaced all 13 remaining raw <input type='date'> fields across OnlineReportPanel, OnlinePaymentRfpBackfillModal, RfpEditModal, SoaDirectoryView, RfpDisbursementWorkbench, and OnlineBorrowedPanel",
     "Online Payment Report 3-Stage Reconciliation — Original SOA vs. Actual Paid vs. In RFP (v1.25.1, zero Code.gs changes): compares Original SOA Total Due & Before Due (plus Queued override cue), Online Actual Paid (+ Fees & Before-Due match recognition), and In RFP Total (bill + connected fee RFP rows) with Paid<->RFP variance highlights, Amount Match / Audit & Migrated filters, 6-card KPI strip, and expanded reconciliation CSV export",
     "Special Rules Engine, Bocaue Water District Alt Account No. on All RFP Print Files, Admin Special Rules Window & 2 Granular RBAC Mods (v1.25.0, zero Code.gs changes): seeded RULE-BWD-ALT-ACCT to use LUT_Accnts.AccountNoAlt across Cover Slip particulars, Multi-Account Summary, 12-Month Account Ledger headers, Attached SOA Bill labels, and Create RFP preview while preserving primary AccountNo for joins/duplicates; added Special_Rules sheet persistence (auto-created on first write with Audit_Change_Log logging), Admin Console -> Rules & Governance -> Special Rules panel (configurable CRUD + 14 built-in system rules registry + LUT_Accnts alt coverage), and special_rules_view / special_rules_manage RBAC mods (47 total)",
@@ -667,14 +697,16 @@
     }
   ],
   "pendingUserActions": [
-    "Post-Cutover Reminder (Later): Once all old 2026 bills are closed in POWER WATER BILLS, run the 2026 Closeout Sweep in Admin Console -> Migration & Cleanup to seal Archive_2026, and remove the first IMPORTRANGE from PRF Schedule!IR_RFPReq!A1 so it reads solely from Utility Bill V2027!PRF_Outbound_Feed!A:Z."
+    "REQUIRED NOW: Republish scripts/google-apps-script/Code.gs (v2.16.0) as a New Version in Google Apps Script and confirm the script owner Google account has Editor access to External Outbound spreadsheet 1yUbh3CxvA85JiAm9SCWOoENciRpxkWK04rzVfKrpNUA.",
+    "RECOMMENDED NOW: Open Admin Console -> Data & Migration -> Lean Schema & Outbound to click Sync External Outbound Now, run P2A-01 (Trim For_Process) and P2A-02 (Backfill SOA Payee/Site), make a backup copy of Utility Bill V2027, and run P2A-04 (Slim RFP_Request) & P2A-05 (Slim Online_Payment).",
+    "Post-Cutover Reminder (Phase 2C Later): Once Submission System formulas point to 1yUbh3...NUA!Request_Status_Feed and all old 2026 bills are closed, toggle off Internal Outbound, seal Archive_2026, detach Migrated_Bills_2026, and remove the 4 monitored temporary tools."
   ],
   "plannedRoadmap": [
     {
       "priority": 1,
-      "name": "Phase 2 — Lean-Schema Sheet Normalization & One-Off Payments Table",
-      "timing": "Post-2026 Cutover",
-      "details": "Drop 6 redundant copied SOA columns from Online_Payment (keeping native payment fields) and slim RFP_Request (32->15 cols, zero drag-down formulas) via live SOA ID & AccntID joins; retire PRF_Outbound_Feed once both PICs adopt Online Payment Desk; trim For_Process empty rows (50,500->~1,000); support one-off/unregistered accounts & sites via fallback fields or a dedicated One_Time_Payments table."
+      "name": "Phase 2C — Post-2026 Cutover Cleanup & Internal Outbound Retirement",
+      "timing": "Pending Implementation (Phase 2A & 2B Implemented in v1.26.0)",
+      "details": "Tracked in PHASE_2_LEAN_SCHEMA_PLAN.md. Once Submission System formulas are repointed to 1yUbh3CxvA85JiAm9SCWOoENciRpxkWK04rzVfKrpNUA!Request_Status_Feed and 2026 cutover closes, seal Archive_2026, detach Migrated_Bills_2026 from daily reads, retire Internal PRF_Outbound_Feed, and remove the 4 monitored temporary tools."
     },
     {
       "priority": 2,
@@ -684,8 +716,8 @@
     }
   ],
   "nextMilestones": [
-    "1. Phase 2 (Top Priority, Post-2026 Cutover): Lean-Schema Sheet Normalization, retire PRF_Outbound_Feed once Online Payment Desk adoption is complete, trim For_Process (50,500->~1,000 rows), & One-Off Payments Table",
-    "2. Build Phase 3+ Modules (Meter Reading Validation & Tariff Computation)",
-    "Future Cleanup: Remove remaining 4 monitored temporary migration/cutover/backfill items once backfill and 2026 cutover are complete"
+    "1. Republish Code.gs v2.16.0 & execute Phase 2A/2B actions via Admin Console -> Lean Schema & Outbound",
+    "2. Repoint Submission System formula to External Outbound (1yUbh3...NUA!Request_Status_Feed) and toggle off Internal Outbound",
+    "3. Phase 2C (Pending Post-2026 Cutover): detach Migrated_Bills_2026 & remove 4 monitored temporary tools, plus Phase 3+ Meter Reading & Tariff modules"
   ]
 }

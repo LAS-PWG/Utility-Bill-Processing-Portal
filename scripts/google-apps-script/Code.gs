@@ -1,7 +1,7 @@
 /**
- * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.15.0)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.16.1)
  *
- * Single Web App deployment serving FOUR writable + TWO strictly read-only Google Spreadsheets:
+ * Single Web App deployment serving FIVE writable + TWO strictly read-only Google Spreadsheets:
  *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
  *        Tabs: Users, AccessLevelDefaults
  *        Actions: syncAll, inspect, initialize, readUsers, createUser, updateUser,
@@ -12,7 +12,9 @@
  *                    Migrated_Bills_2026, PRF_Outbound_Feed, Online_Replenishment, IR_SiteSub, LUT_*
  *        Actions: opsInspect (whole workbook),
  *                 opsReadSheet, opsReadMultiple, opsAppendRow, opsBatchAppendRows,
- *                 opsUpdateRow, opsBatchUpdateRows, opsMultiWrite, opsDeleteRow, opsSyncHeaders
+ *                 opsUpdateRow, opsBatchUpdateRows, opsMultiWrite, opsDeleteRow, opsSyncHeaders,
+ *                 opsInspectPhase2Schema, opsTrimForProcessBlankRows, opsBackfillSoaPayeeSite,
+ *                 opsSlimRfpRequestSchema, opsSlimOnlinePaymentSchema
  *
  *   3. Dedicated Audit & Change Log DB: 1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY
  *        Tab: Audit_Change_Log (7-14 day rolling retention, daily pruning & safe revert)
@@ -24,8 +26,12 @@
  *                 archiveCommitYear, archiveCheckChanges, archiveApplyDelta,
  *                 archiveAuditCloseout2026, archiveCloseout2026, archiveSetYearLock
  *
- *   5. Legacy 2026 Source (STRICTLY READ-ONLY): 1gXmyP3pctlwR75ry9-x3bTwpGqRNZDQ5TK_pAtenYsc
- *   6. External PRF Schedule (STRICTLY READ-ONLY): 1M321Iz_6KMhUMzGKlWAu8fvIPeH3um3i3oH61SbA1bI
+ *   5. External Outbound Status DB (Phase 2B): 1yUbh3CxvA85JiAm9SCWOoENciRpxkWK04rzVfKrpNUA
+ *        Tab: Request_Status_Feed (14-col ultra-lean live request status feed for Submission System)
+ *        Actions: opsSyncExternalOutbound, opsInspectPhase2Schema
+ *
+ *   6. Legacy 2026 Source (STRICTLY READ-ONLY): 1gXmyP3pctlwR75ry9-x3bTwpGqRNZDQ5TK_pAtenYsc
+ *   7. External PRF Schedule (STRICTLY READ-ONLY): 1M321Iz_6KMhUMzGKlWAu8fvIPeH3um3i3oH61SbA1bI
  *
  * Performance, Accuracy & Reliability (v2.5.0–v2.11.0):
  *   - 2x-3x faster sheet reads: skips expensive getFormulas()/getRichTextValues() RPCs on blank Link cells
@@ -50,6 +56,8 @@ var USER_DB_SPREADSHEET_ID = '1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY';
 var BILLING_DB_SPREADSHEET_ID = '1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc';
 var AUDIT_LOG_SPREADSHEET_ID = '1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY';
 var HISTORICAL_ARCHIVE_SPREADSHEET_ID = '1JFxI__BlBvGBoYdfp6mhghPw1qb19ptO4ENDIM0z4mc';
+var EXTERNAL_OUTBOUND_SPREADSHEET_ID = '1yUbh3CxvA85JiAm9SCWOoENciRpxkWK04rzVfKrpNUA';
+var EXTERNAL_OUTBOUND_SHEET_NAME = 'Request_Status_Feed';
 var LEGACY_MIGRATION_SPREADSHEET_ID = '1gXmyP3pctlwR75ry9-x3bTwpGqRNZDQ5TK_pAtenYsc';
 var PRF_TAGGING_SPREADSHEET_ID = '1M321Iz_6KMhUMzGKlWAu8fvIPeH3um3i3oH61SbA1bI'; // STRICTLY READ-ONLY (Inbound Compatibility Adapter)
 var PRF_OUTBOUND_FEED_SHEET = 'PRF_Outbound_Feed';
@@ -121,11 +129,54 @@ var ONLINE_PAYMENT_NATIVE_EXTRA_HEADERS = [
   'Transaction Fee',
   'Transfer Fee',
   'Source Fund',
-  'Channel / Source Fund',
   'Payment Ref / OR',
   'Paid By',
   'Payment Remarks',
   'CoveredPeriods'
+];
+
+var EXTERNAL_OUTBOUND_HEADERS = [
+  'Request ID',
+  'Account No',
+  'Year',
+  'Month',
+  'Helper',
+  'Transaction Type',
+  'RFP Number',
+  'RFP Date',
+  'CV Number',
+  'CV Date',
+  'Pay Type',
+  'Pay Date',
+  'Status',
+  'Last Updated'
+];
+
+var PHASE2_RFP_DROPPABLE_HEADERS = [
+  'Account Status',
+  'Site',
+  'Submitted',
+  'Link',
+  'View',
+  'Date From',
+  'Date To',
+  'Due Date',
+  'Consumption',
+  'Bill Code',
+  'RFP Code',
+  'Duplicate',
+  'Multiple',
+  'Type'
+];
+
+var PHASE2_ONLINE_PAYMENT_DROPPABLE_HEADERS = [
+  'Type',
+  'Year',
+  'Month',
+  'Payee',
+  'Developer',
+  'Link',
+  'Channel / Source Fund'
 ];
 
 var PRF_OUTBOUND_FEED_HEADERS = [
@@ -416,7 +467,8 @@ var READ_ONLY_ACTIONS = {
   deskAccessList: true,
   deskReadWorkspace: true,
   opsReadOnlineBorrowed: true,
-  opsReadApprovalRequests: true
+  opsReadApprovalRequests: true,
+  opsInspectPhase2Schema: true
 };
 
 var DESK_ACTIONS = {
@@ -435,6 +487,12 @@ var BILLING_ACTIONS = {
   opsReadPrfInboundBridge: true,
   opsFetchDriveFileBase64: true,
   opsSyncPrfOutboundFeed: true,
+  opsSyncExternalOutbound: true,
+  opsInspectPhase2Schema: true,
+  opsTrimForProcessBlankRows: true,
+  opsBackfillSoaPayeeSite: true,
+  opsSlimRfpRequestSchema: true,
+  opsSlimOnlinePaymentSchema: true,
   opsUpsertOnlineReplenishment: true,
   opsSetMigratedCloseoutStatus: true,
   opsRollbackPromotedMigrated: true,
@@ -637,18 +695,21 @@ function doGet(e) {
       ok: true,
       data: {
         service: 'Utility Bills Processing Portal Unified Sheets Bridge',
-        version: '2.13.3',
+        version: '2.16.1',
         supportsOnlinePaymentDesk: true,
         supportsGlTracker: true,
         supportsDrivePdfBase64: true,
         supportsStablePrfOutboundUpsert: true,
         supportsFastArchiveCloseoutSync: true,
         supportsFormulaFreeFastWrites: true,
+        supportsPhase2LeanSchema: true,
+        supportsExternalOutboundFeed: true,
         userDbSpreadsheetId: USER_DB_SPREADSHEET_ID,
         billingDbSpreadsheetId: BILLING_DB_SPREADSHEET_ID,
         auditLogSpreadsheetId: AUDIT_LOG_SPREADSHEET_ID,
         legacyMigrationSpreadsheetId: LEGACY_MIGRATION_SPREADSHEET_ID,
         historicalArchiveSpreadsheetId: HISTORICAL_ARCHIVE_SPREADSHEET_ID,
+        externalOutboundSpreadsheetId: EXTERNAL_OUTBOUND_SPREADSHEET_ID,
         usersSheetName: DEFAULT_USERS_SHEET,
         auditLogSheetName: AUDIT_LOG_SHEET,
         migratedArchiveSheetName: MIGRATED_ARCHIVE_SHEET,
@@ -1451,6 +1512,36 @@ function handleBillingAction_(ss, action, body) {
     case 'opsSyncPrfOutboundFeed': {
       var outRes = syncPrfOutboundFeed_(ss, body, auditMeta);
       return jsonResponse_({ ok: true, data: outRes });
+    }
+
+    case 'opsSyncExternalOutbound': {
+      var targetExtId = String(body.targetSpreadsheetId || EXTERNAL_OUTBOUND_SPREADSHEET_ID).trim();
+      if (targetExtId !== EXTERNAL_OUTBOUND_SPREADSHEET_ID) {
+        throw new Error('External Outbound sync is restricted to spreadsheet ' + EXTERNAL_OUTBOUND_SPREADSHEET_ID + '.');
+      }
+      var extSs = openSpreadsheetFast_(EXTERNAL_OUTBOUND_SPREADSHEET_ID);
+      var extRes = syncExternalOutboundFeed_(extSs, body, auditMeta);
+      return jsonResponse_({ ok: true, data: extRes });
+    }
+
+    case 'opsInspectPhase2Schema': {
+      return jsonResponse_({ ok: true, data: inspectPhase2Schema_(ss, body) });
+    }
+
+    case 'opsTrimForProcessBlankRows': {
+      return jsonResponse_({ ok: true, data: trimForProcessBlankRows_(ss, auditMeta) });
+    }
+
+    case 'opsBackfillSoaPayeeSite': {
+      return jsonResponse_({ ok: true, data: backfillSoaPayeeSite_(ss, auditMeta) });
+    }
+
+    case 'opsSlimRfpRequestSchema': {
+      return jsonResponse_({ ok: true, data: slimRfpRequestSchema_(ss, body, auditMeta) });
+    }
+
+    case 'opsSlimOnlinePaymentSchema': {
+      return jsonResponse_({ ok: true, data: slimOnlinePaymentSchema_(ss, body, auditMeta) });
     }
 
     case 'opsUpsertOnlineReplenishment': {
@@ -6762,6 +6853,854 @@ function syncPrfOutboundFeed_(billingSs, body, auditMeta) {
   return out;
 }
 
+/* ==================== PHASE 2A LEAN-SCHEMA & PHASE 2B EXTERNAL OUTBOUND (v2.16.0) ==================== */
+
+function normalizePhase2Header_(name) {
+  return String(name || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+}
+
+/**
+ * Phase 2B External Outbound Status Feed (`Request_Status_Feed` in 1yUbh3CxvA85JiAm9SCWOoENciRpxkWK04rzVfKrpNUA).
+ * Stable-row in-place upsert of the 14-column lean request status feed for live Submission System lookups.
+ */
+function syncExternalOutboundFeed_(externalSs, body, auditMeta) {
+  var rows = Array.isArray(body.rows) ? body.rows : [];
+  var targetSheetName = String(body.sheetName || EXTERNAL_OUTBOUND_SHEET_NAME).trim() || EXTERNAL_OUTBOUND_SHEET_NAME;
+  var sheet = findSheetCaseInsensitive_(externalSs, targetSheetName);
+  if (!sheet) {
+    sheet = externalSs.insertSheet(targetSheetName);
+  }
+
+  try {
+    var existingFilter = sheet.getFilter();
+    if (existingFilter) existingFilter.remove();
+  } catch (_) {}
+
+  var numCols = EXTERNAL_OUTBOUND_HEADERS.length;
+  if (sheet.getMaxColumns() < numCols) {
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), numCols - sheet.getMaxColumns());
+  }
+
+  var lastRow = sheet.getLastRow();
+  if (lastRow === 0) {
+    sheet.getRange(1, 1, 1, numCols).setValues([EXTERNAL_OUTBOUND_HEADERS]);
+    sheet.setFrozenRows(1);
+    lastRow = 1;
+  } else {
+    var existingHeaders = sheet.getRange(1, 1, 1, numCols).getDisplayValues()[0];
+    var headerDiff = false;
+    for (var hc = 0; hc < numCols; hc++) {
+      if (String(existingHeaders[hc] || '').trim() !== EXTERNAL_OUTBOUND_HEADERS[hc]) {
+        headerDiff = true;
+        break;
+      }
+    }
+    if (headerDiff) {
+      sheet.getRange(1, 1, 1, numCols).setValues([EXTERNAL_OUTBOUND_HEADERS]);
+    }
+    sheet.setFrozenRows(1);
+  }
+
+  var existingDataCount = lastRow > 1 ? lastRow - 1 : 0;
+  var existingDisplays = existingDataCount > 0
+    ? sheet.getRange(2, 1, existingDataCount, numCols).getDisplayValues()
+    : [];
+
+  var idxReqId = 0;       // Col A: Request ID
+  var idxHelper = 4;      // Col E: Helper
+  var idxTxType = 5;      // Col F: Transaction Type
+  var idxRfpNo = 6;       // Col G: RFP Number
+  var idxStatus = 12;     // Col M: Status
+  var idxLastUpd = 13;    // Col N: Last Updated
+
+  var rowByReqAndRfp = {};
+  var blankRfpRowByReq = {};
+  var rowByHelperAndRfp = {};
+  var blankRfpRowByHelper = {};
+  var activeExistingRows = [];
+
+  for (var er = 0; er < existingDataCount; er++) {
+    var eReq = String(existingDisplays[er][idxReqId] || '').trim().toLowerCase();
+    var eHelper = String(existingDisplays[er][idxHelper] || '').trim().toLowerCase();
+    var eTx = String(existingDisplays[er][idxTxType] || 'bills').trim().toLowerCase();
+    var eRfp = String(existingDisplays[er][idxRfpNo] || '').trim().toLowerCase();
+    if (!eReq && !eHelper) continue;
+
+    var sheetRowNum = er + 2;
+    activeExistingRows.push({ rowIndex: sheetRowNum, arrayIdx: er });
+
+    if (eReq) {
+      if (eRfp) {
+        rowByReqAndRfp[eReq + '|' + eRfp] = sheetRowNum;
+      } else if (!blankRfpRowByReq[eReq]) {
+        blankRfpRowByReq[eReq] = sheetRowNum;
+      }
+    }
+    if (eHelper) {
+      var hTxKey = eHelper + '|' + eTx;
+      if (eRfp) {
+        rowByHelperAndRfp[hTxKey + '|' + eRfp] = sheetRowNum;
+      } else if (!blankRfpRowByHelper[hTxKey]) {
+        blankRfpRowByHelper[hTxKey] = sheetRowNum;
+      }
+    }
+  }
+
+  var toRowArray = function (obj) {
+    return EXTERNAL_OUTBOUND_HEADERS.map(function (h) {
+      var val = obj[h] !== undefined && obj[h] !== null ? String(obj[h]).trim() : '';
+      return val;
+    });
+  };
+
+  // Compare cols 0..12 (ignore Last Updated col 13 so unchanged rows don't cause noisy writes!)
+  var rowsMeaningfullyEqual = function (arrayIdx, nextArr) {
+    var curDisp = existingDisplays[arrayIdx];
+    for (var c = 0; c < idxLastUpd; c++) {
+      if (String(curDisp[c] || '').trim() !== String(nextArr[c] || '').trim()) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  var matchedSheetRows = {};
+  var updatedCount = 0;
+  var unchangedCount = 0;
+  var appendMatrix = [];
+  var plainTextCols = [1, 2, 5, 7, 9]; // Request ID, Account No, Helper, RFP Number, CV Number
+
+  for (var i = 0; i < rows.length; i++) {
+    var obj = rows[i] || {};
+    var nextArr = toRowArray(obj);
+    var inReq = String(obj['Request ID'] || '').trim().toLowerCase();
+    var inHelper = String(obj['Helper'] || '').trim().toLowerCase();
+    var inTx = String(obj['Transaction Type'] || 'bills').trim().toLowerCase();
+    var inRfp = String(obj['RFP Number'] || '').trim().toLowerCase();
+    if (!inReq && !inHelper) continue;
+
+    var targetSheetRow = 0;
+    var hTx = inHelper + '|' + inTx;
+    if (inReq && inRfp && rowByReqAndRfp[inReq + '|' + inRfp]) {
+      targetSheetRow = rowByReqAndRfp[inReq + '|' + inRfp];
+    } else if (inReq && blankRfpRowByReq[inReq] && !matchedSheetRows[blankRfpRowByReq[inReq]]) {
+      targetSheetRow = blankRfpRowByReq[inReq];
+    } else if (inHelper && inRfp && rowByHelperAndRfp[hTx + '|' + inRfp]) {
+      targetSheetRow = rowByHelperAndRfp[hTx + '|' + inRfp];
+    } else if (inHelper && blankRfpRowByHelper[hTx] && !matchedSheetRows[blankRfpRowByHelper[hTx]]) {
+      targetSheetRow = blankRfpRowByHelper[hTx];
+    }
+
+    if (targetSheetRow > 0 && !matchedSheetRows[targetSheetRow]) {
+      matchedSheetRows[targetSheetRow] = true;
+      var arrIdx = targetSheetRow - 2;
+      if (!rowsMeaningfullyEqual(arrIdx, nextArr)) {
+        for (var pt = 0; pt < plainTextCols.length; pt++) {
+          sheet.getRange(targetSheetRow, plainTextCols[pt]).setNumberFormat('@');
+        }
+        sheet.getRange(targetSheetRow, 1, 1, numCols).setValues([nextArr]);
+        updatedCount += 1;
+      } else {
+        unchangedCount += 1;
+      }
+    } else {
+      appendMatrix.push(nextArr);
+    }
+  }
+
+  var retiredCount = 0;
+  var nowStamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
+  for (var a = 0; a < activeExistingRows.length; a++) {
+    var info = activeExistingRows[a];
+    if (matchedSheetRows[info.rowIndex]) continue;
+    var curStatus = String(existingDisplays[info.arrayIdx][idxStatus] || '').trim().toUpperCase();
+    if (curStatus !== 'REMOVED' && curStatus !== 'CANCELLED') {
+      sheet.getRange(info.rowIndex, idxStatus + 1, 1, 2).setValues([['Removed', nowStamp]]);
+      retiredCount += 1;
+    }
+  }
+
+  if (appendMatrix.length > 0) {
+    var startAppendRow = Math.max(2, lastRow + 1);
+    var neededRows = startAppendRow + appendMatrix.length - 1;
+    if (sheet.getMaxRows() < neededRows) {
+      sheet.insertRowsAfter(sheet.getMaxRows(), neededRows - sheet.getMaxRows());
+    }
+    for (var pt2 = 0; pt2 < plainTextCols.length; pt2++) {
+      sheet.getRange(startAppendRow, plainTextCols[pt2], appendMatrix.length, 1).setNumberFormat('@');
+    }
+    sheet.getRange(startAppendRow, 1, appendMatrix.length, numCols).setValues(appendMatrix);
+  }
+
+  SpreadsheetApp.flush();
+
+  appendAuditLogsSafe_([
+    buildAuditEntry_({
+      auditMeta: auditMeta || {},
+      dbScope: 'billing_db',
+      sheetName: targetSheetName + ' (External)',
+      actionType: 'BATCH_UPDATE',
+      recordKey: 'EXTERNAL_OUTBOUND_SYNC',
+      targetRowIndex: 2,
+      summary:
+        'Synced External Outbound (' + targetSheetName + '): ' +
+        appendMatrix.length + ' appended, ' +
+        updatedCount + ' updated, ' +
+        unchangedCount + ' unchanged' +
+        (retiredCount > 0 ? ', ' + retiredCount + ' retired' : '') + '.',
+      beforeObj: null,
+      afterObj: {
+        spreadsheetId: externalSs.getId(),
+        sheetName: targetSheetName,
+        rowCount: rows.length,
+        appended: appendMatrix.length,
+        updated: updatedCount,
+        unchanged: unchangedCount,
+        retired: retiredCount
+      }
+    })
+  ]);
+
+  return {
+    synced: true,
+    spreadsheetId: externalSs.getId(),
+    sheetName: targetSheetName,
+    rowCount: rows.length,
+    updatedCount: updatedCount,
+    appendedCount: appendMatrix.length,
+    unchangedCount: unchangedCount,
+    retiredCount: retiredCount,
+    syncedAt: new Date().toISOString()
+  };
+}
+
+/**
+ * Finds the true last populated data row on `For_Process` by scanning A:E (=QUERY output)
+ * with matchFormulaText(false), ignoring empty trailing drag-down formulas in F/G/J down to row 50,500.
+ */
+function findForProcessTruePopulatedRow_(fpSheet) {
+  if (!fpSheet) return 0;
+  var maxRows = fpSheet.getMaxRows();
+  var probeCols = Math.min(Math.max(fpSheet.getMaxColumns(), 1), 5);
+  if (maxRows < 1) return 0;
+  try {
+    var lastMatch = fpSheet
+      .getRange(1, 1, maxRows, probeCols)
+      .createTextFinder('\\S')
+      .useRegularExpression(true)
+      .matchFormulaText(false)
+      .findPrevious();
+    if (lastMatch) return Math.max(lastMatch.getRow(), 1);
+  } catch (_) {}
+  return Math.max(fpSheet.getLastRow(), 1);
+}
+
+/**
+ * Phase 2A/2B Workbook Health & Schema Inspector (`opsInspectPhase2Schema`).
+ */
+function inspectPhase2Schema_(billingSs, body) {
+  // 1. For_Process inspection (ignores trailing blank drag-down formulas via TextFinder on A:E)
+  var fpSheet = findSheetCaseInsensitive_(billingSs, 'For_Process');
+  var fpMaxRows = fpSheet ? fpSheet.getMaxRows() : 0;
+  var fpMaxCols = fpSheet ? fpSheet.getMaxColumns() : 0;
+  var fpPopulated = findForProcessTruePopulatedRow_(fpSheet);
+  var fpRecommended = Math.min(fpMaxRows, Math.max(fpPopulated + 500, 1000));
+  var fpTotalCells = fpMaxRows * fpMaxCols;
+  var fpReclaimable = fpMaxRows > fpRecommended ? (fpMaxRows - fpRecommended) * fpMaxCols : 0;
+
+  // 2. SOA inspection
+  var soaSheet = findSheetCaseInsensitive_(billingSs, 'SOA');
+  var soaLastRow = soaSheet ? soaSheet.getLastRow() : 0;
+  var soaLastCol = soaSheet ? soaSheet.getLastColumn() : 0;
+  var soaHeaders = soaSheet && soaLastCol > 0 ? soaSheet.getRange(1, 1, 1, soaLastCol).getDisplayValues()[0] : [];
+  var soaPayeeIdx = -1;
+  var soaSiteIdx = -1;
+  var soaOneOffIdx = -1;
+  for (var si = 0; si < soaHeaders.length; si++) {
+    var sn = normalizePhase2Header_(soaHeaders[si]);
+    if (sn === 'payee' || sn === 'biller') soaPayeeIdx = si;
+    if (sn === 'site' || sn === 'project') soaSiteIdx = si;
+    if (sn === 'isoneoff' || sn === 'oneoff') soaOneOffIdx = si;
+  }
+  var soaDataRows = Math.max(0, soaLastRow - 1);
+  var blankPayeeCount = soaPayeeIdx === -1 ? soaDataRows : 0;
+  var blankSiteCount = soaSiteIdx === -1 ? soaDataRows : 0;
+  if (soaSheet && soaDataRows > 0 && (soaPayeeIdx >= 0 || soaSiteIdx >= 0)) {
+    if (soaPayeeIdx >= 0) {
+      var pVals = soaSheet.getRange(2, soaPayeeIdx + 1, soaDataRows, 1).getDisplayValues();
+      for (var pi = 0; pi < pVals.length; pi++) {
+        if (!String(pVals[pi][0] || '').trim()) blankPayeeCount += 1;
+      }
+    }
+    if (soaSiteIdx >= 0) {
+      var sVals = soaSheet.getRange(2, soaSiteIdx + 1, soaDataRows, 1).getDisplayValues();
+      for (var sti = 0; sti < sVals.length; sti++) {
+        if (!String(sVals[sti][0] || '').trim()) blankSiteCount += 1;
+      }
+    }
+  }
+
+  // 3. RFP_Request inspection
+  var rfpSheet = findSheetCaseInsensitive_(billingSs, 'RFP_Request');
+  var rfpLastRow = rfpSheet ? rfpSheet.getLastRow() : 0;
+  var rfpLastCol = rfpSheet ? rfpSheet.getLastColumn() : 0;
+  var rfpHeaders = rfpSheet && rfpLastCol > 0 ? rfpSheet.getRange(1, 1, 1, rfpLastCol).getDisplayValues()[0] : [];
+  var rfpDropLookup = {};
+  for (var rd = 0; rd < PHASE2_RFP_DROPPABLE_HEADERS.length; rd++) {
+    rfpDropLookup[normalizePhase2Header_(PHASE2_RFP_DROPPABLE_HEADERS[rd])] = PHASE2_RFP_DROPPABLE_HEADERS[rd];
+  }
+  var rfpDroppablePresent = [];
+  for (var rh = 0; rh < rfpHeaders.length; rh++) {
+    var rNorm = normalizePhase2Header_(rfpHeaders[rh]);
+    if (rfpDropLookup[rNorm]) {
+      rfpDroppablePresent.push(String(rfpHeaders[rh]).trim());
+    }
+  }
+  var rfpFormulaCellCount = 0;
+  if (rfpSheet && rfpLastRow > 1 && rfpLastCol > 0) {
+    var rfpFormulas = rfpSheet.getRange(2, 1, rfpLastRow - 1, rfpLastCol).getFormulas();
+    for (var fr = 0; fr < rfpFormulas.length; fr++) {
+      for (var fc = 0; fc < rfpFormulas[fr].length; fc++) {
+        if (rfpFormulas[fr][fc]) rfpFormulaCellCount += 1;
+      }
+    }
+  }
+
+  // 4. Online_Payment inspection
+  var opSheet = findSheetCaseInsensitive_(billingSs, 'Online_Payment');
+  var opLastRow = opSheet ? opSheet.getLastRow() : 0;
+  var opLastCol = opSheet ? opSheet.getLastColumn() : 0;
+  var opHeaders = opSheet && opLastCol > 0 ? opSheet.getRange(1, 1, 1, opLastCol).getDisplayValues()[0] : [];
+  var opDropLookup = {};
+  for (var od = 0; od < PHASE2_ONLINE_PAYMENT_DROPPABLE_HEADERS.length; od++) {
+    opDropLookup[normalizePhase2Header_(PHASE2_ONLINE_PAYMENT_DROPPABLE_HEADERS[od])] = PHASE2_ONLINE_PAYMENT_DROPPABLE_HEADERS[od];
+  }
+  var opDroppablePresent = [];
+  var hasDupChannel = false;
+  for (var oh = 0; oh < opHeaders.length; oh++) {
+    var oNorm = normalizePhase2Header_(opHeaders[oh]);
+    if (oNorm === 'channelsourcefund') hasDupChannel = true;
+    if (opDropLookup[oNorm]) {
+      opDroppablePresent.push(String(opHeaders[oh]).trim());
+    }
+  }
+
+  // 5. Internal Outbound (`PRF_Outbound_Feed`)
+  var intSheet = findSheetCaseInsensitive_(billingSs, PRF_OUTBOUND_FEED_SHEET);
+  var intRowCount = intSheet ? Math.max(0, intSheet.getLastRow() - 1) : 0;
+  var intColCount = intSheet ? intSheet.getLastColumn() : 0;
+
+  // 6. External Outbound (`1yUbh3...!Request_Status_Feed`)
+  var extId = String((body && body.externalSpreadsheetId) || EXTERNAL_OUTBOUND_SPREADSHEET_ID).trim();
+  var extInfo = {
+    spreadsheetId: extId,
+    accessible: false,
+    exists: false,
+    sheetName: EXTERNAL_OUTBOUND_SHEET_NAME,
+    rowCount: 0,
+    colCount: 0
+  };
+  try {
+    var extSs = openSpreadsheetFast_(extId);
+    extInfo.accessible = true;
+    var extSheet = findSheetCaseInsensitive_(extSs, EXTERNAL_OUTBOUND_SHEET_NAME);
+    if (extSheet) {
+      extInfo.exists = true;
+      extInfo.rowCount = Math.max(0, extSheet.getLastRow() - 1);
+      extInfo.colCount = extSheet.getLastColumn();
+    }
+  } catch (extErr) {
+    extInfo.accessible = false;
+    extInfo.error = String(extErr && extErr.message ? extErr.message : extErr);
+  }
+
+  return {
+    inspectedAt: new Date().toISOString(),
+    forProcess: {
+      maxRows: fpMaxRows,
+      maxCols: fpMaxCols,
+      populatedRows: fpPopulated,
+      totalCells: fpTotalCells,
+      reclaimableCells: fpReclaimable,
+      recommendedTargetRows: fpRecommended
+    },
+    soa: {
+      rowCount: soaDataRows,
+      colCount: soaLastCol,
+      hasPayeeCol: soaPayeeIdx >= 0,
+      hasSiteCol: soaSiteIdx >= 0,
+      hasOneOffCol: soaOneOffIdx >= 0,
+      blankPayeeCount: blankPayeeCount,
+      blankSiteCount: blankSiteCount
+    },
+    rfpRequest: {
+      rowCount: Math.max(0, rfpLastRow - 1),
+      colCount: rfpLastCol,
+      formulaCellCount: rfpFormulaCellCount,
+      droppableColumnsPresent: rfpDroppablePresent,
+      isAlreadyLean: rfpDroppablePresent.length === 0 && rfpFormulaCellCount === 0
+    },
+    onlinePayment: {
+      rowCount: Math.max(0, opLastRow - 1),
+      colCount: opLastCol,
+      hasDuplicateChannelCol: hasDupChannel,
+      droppableColumnsPresent: opDroppablePresent,
+      isAlreadyLean: opDroppablePresent.length === 0
+    },
+    internalOutbound: {
+      exists: Boolean(intSheet),
+      sheetName: PRF_OUTBOUND_FEED_SHEET,
+      rowCount: intRowCount,
+      colCount: intColCount
+    },
+    externalOutbound: extInfo
+  };
+}
+
+/**
+ * Phase 2A Step P2A-01: Trim empty grid rows on `For_Process` without ever touching Row 1 `=QUERY(...)` or data.
+ */
+function trimForProcessBlankRows_(billingSs, auditMeta) {
+  var sheet = findSheetCaseInsensitive_(billingSs, 'For_Process');
+  if (!sheet) throw new Error('Tab "For_Process" not found.');
+
+  var maxRows = sheet.getMaxRows();
+  var maxCols = sheet.getMaxColumns();
+  var populatedLastRow = findForProcessTruePopulatedRow_(sheet);
+  var targetRows = Math.max(populatedLastRow + 500, 1000);
+
+  if (maxRows <= targetRows) {
+    return {
+      previousMaxRows: maxRows,
+      newMaxRows: maxRows,
+      rowsDeleted: 0,
+      cellsFreed: 0
+    };
+  }
+
+  var rowsToDelete = maxRows - targetRows;
+  sheet.deleteRows(targetRows + 1, rowsToDelete);
+  SpreadsheetApp.flush();
+
+  var newMaxRows = sheet.getMaxRows();
+  var cellsFreed = rowsToDelete * maxCols;
+
+  appendAuditLogsSafe_([
+    buildAuditEntry_({
+      auditMeta: auditMeta || {},
+      dbScope: 'billing_db',
+      sheetName: 'For_Process',
+      actionType: 'BATCH_UPDATE',
+      recordKey: 'P2A-01-TRIM',
+      targetRowIndex: targetRows + 1,
+      summary: 'Trimmed ' + rowsToDelete + ' blank rows from For_Process (' + maxRows + ' -> ' + newMaxRows + ', ~' + cellsFreed + ' cells freed).',
+      beforeObj: { maxRows: maxRows, maxCols: maxCols },
+      afterObj: { maxRows: newMaxRows, rowsDeleted: rowsToDelete, cellsFreed: cellsFreed }
+    })
+  ]);
+
+  return {
+    previousMaxRows: maxRows,
+    newMaxRows: newMaxRows,
+    rowsDeleted: rowsToDelete,
+    cellsFreed: cellsFreed
+  };
+}
+
+/**
+ * Phase 2A Step P2A-02: Make `SOA` self-contained by ensuring `Payee`, `Site`, and `Is One-Off`
+ * headers exist and backfilling ONLY blank `Payee` and `Site` cells from `LUT_Accnts`, `Online_Payment`,
+ * `IR_SiteSub`, and `For_Process`.
+ */
+function backfillSoaPayeeSite_(billingSs, auditMeta) {
+  var soaSheet = findSheetCaseInsensitive_(billingSs, 'SOA');
+  if (!soaSheet) throw new Error('Tab "SOA" not found.');
+
+  var addedHeaders = [];
+  var lastCol = soaSheet.getLastColumn();
+  var existingHeaders = lastCol > 0 ? soaSheet.getRange(1, 1, 1, lastCol).getDisplayValues()[0] : [];
+  var headerSet = {};
+  for (var h = 0; h < existingHeaders.length; h++) {
+    headerSet[normalizePhase2Header_(existingHeaders[h])] = h;
+  }
+
+  var needed = ['Payee', 'Site', 'Is One-Off'];
+  for (var n = 0; n < needed.length; n++) {
+    var normN = normalizePhase2Header_(needed[n]);
+    if (headerSet[normN] === undefined) {
+      addedHeaders.push(needed[n]);
+    }
+  }
+  if (addedHeaders.length > 0) {
+    syncMissingHeaders_(soaSheet, 1, addedHeaders);
+    lastCol = soaSheet.getLastColumn();
+    existingHeaders = soaSheet.getRange(1, 1, 1, lastCol).getDisplayValues()[0];
+    headerSet = {};
+    for (var h2 = 0; h2 < existingHeaders.length; h2++) {
+      headerSet[normalizePhase2Header_(existingHeaders[h2])] = h2;
+    }
+  }
+
+  var soaLastRow = soaSheet.getLastRow();
+  var totalSoaRows = Math.max(0, soaLastRow - 1);
+  if (totalSoaRows === 0) {
+    invalidateCachedTabPayload_(billingSs.getId(), 'SOA');
+    return {
+      addedHeaders: addedHeaders,
+      updatedPayeeCount: 0,
+      updatedSiteCount: 0,
+      totalSoaRows: 0
+    };
+  }
+
+  var idxSoaId = headerSet['soaid'] !== undefined ? headerSet['soaid'] : (headerSet['requestid'] !== undefined ? headerSet['requestid'] : 0);
+  var idxAccNo = headerSet['accountno'] !== undefined ? headerSet['accountno'] : (headerSet['accountnumber'] !== undefined ? headerSet['accountnumber'] : -1);
+  var idxPayee = headerSet['payee'] !== undefined ? headerSet['payee'] : (headerSet['biller'] !== undefined ? headerSet['biller'] : -1);
+  var idxSite = headerSet['site'] !== undefined ? headerSet['site'] : (headerSet['project'] !== undefined ? headerSet['project'] : -1);
+
+  var normAcc = function (v) {
+    return String(v || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  };
+
+  // Build lookup maps: by Request/SOA ID (highest accuracy) and by Account No
+  var payeeByReqId = {};
+  var siteByReqId = {};
+  var payeeByAcc = {};
+  var siteByAcc = {};
+
+  var ingestTab = function (tabName, idAliases, accAliases, payeeAliases, siteAliases) {
+    var sh = findSheetCaseInsensitive_(billingSs, tabName);
+    if (!sh) return;
+    var lr = sh.getLastRow();
+    var lc = sh.getLastColumn();
+    if (lr < 2 || lc < 1) return;
+    var vals = sh.getRange(1, 1, lr, lc).getDisplayValues();
+    var hMap = {};
+    for (var c = 0; c < vals[0].length; c++) {
+      hMap[normalizePhase2Header_(vals[0][c])] = c;
+    }
+    var pickCol = function (aliases) {
+      for (var k = 0; k < aliases.length; k++) {
+        var idx = hMap[normalizePhase2Header_(aliases[k])];
+        if (idx !== undefined) return idx;
+      }
+      return -1;
+    };
+    var cId = pickCol(idAliases);
+    var cAcc = pickCol(accAliases);
+    var cPay = pickCol(payeeAliases);
+    var cSite = pickCol(siteAliases);
+    if (cPay === -1 && cSite === -1) return;
+
+    for (var r = 1; r < vals.length; r++) {
+      var idVal = cId >= 0 ? String(vals[r][cId] || '').trim().toLowerCase() : '';
+      var accVal = cAcc >= 0 ? normAcc(vals[r][cAcc]) : '';
+      var payVal = cPay >= 0 ? String(vals[r][cPay] || '').trim() : '';
+      var siteVal = cSite >= 0 ? String(vals[r][cSite] || '').trim() : '';
+      if (idVal) {
+        if (payVal && !payeeByReqId[idVal]) payeeByReqId[idVal] = payVal;
+        if (siteVal && !siteByReqId[idVal]) siteByReqId[idVal] = siteVal;
+      }
+      if (accVal) {
+        if (payVal && !payeeByAcc[accVal]) payeeByAcc[accVal] = payVal;
+        if (siteVal && !siteByAcc[accVal]) siteByAcc[accVal] = siteVal;
+      }
+    }
+  };
+
+  // Priority order: Online_Payment (has exact historical Payee per SOA ID), IR_SiteSub, For_Process, RFP_Request (Site/Biller), LUT_Accnts
+  ingestTab('Online_Payment', ['SOA ID', 'Request ID'], ['Account No', 'Account_No'], ['Payee', 'Biller'], ['Site']);
+  ingestTab('IR_SiteSub', ['Request ID', 'SOA ID'], ['Account No', 'Account_No', 'AccountNo'], ['Payee', 'Biller'], ['Site', 'Project']);
+  ingestTab('For_Process', ['Request ID', 'SOA ID'], ['Account No', 'Account_No', 'AccountNo'], ['Payee', 'Biller'], ['Site', 'Project']);
+  ingestTab('RFP_Request', ['Request ID', 'SOA ID'], ['Account_No', 'Account No'], ['Biller', 'Payee'], ['Site']);
+  ingestTab('LUT_Accnts', [], ['AccountNo', 'Account No', 'AccountNoAlt'], ['Biller', 'Payee'], ['Site', 'Project']);
+
+  var soaValues = soaSheet.getRange(2, 1, totalSoaRows, lastCol).getDisplayValues();
+  var payeeColOut = [];
+  var siteColOut = [];
+  var updatedPayeeCount = 0;
+  var updatedSiteCount = 0;
+
+  for (var r2 = 0; r2 < soaValues.length; r2++) {
+    var row = soaValues[r2];
+    var rId = idxSoaId >= 0 ? String(row[idxSoaId] || '').trim().toLowerCase() : '';
+    var rAcc = idxAccNo >= 0 ? normAcc(row[idxAccNo]) : '';
+
+    var curPayee = idxPayee >= 0 ? String(row[idxPayee] || '').trim() : '';
+    var nextPayee = curPayee;
+    if (!curPayee) {
+      var foundPayee = (rId && payeeByReqId[rId]) || (rAcc && payeeByAcc[rAcc]) || '';
+      if (foundPayee) {
+        nextPayee = foundPayee;
+        updatedPayeeCount += 1;
+      }
+    }
+    payeeColOut.push([nextPayee]);
+
+    var curSite = idxSite >= 0 ? String(row[idxSite] || '').trim() : '';
+    var nextSite = curSite;
+    if (!curSite) {
+      var foundSite = (rId && siteByReqId[rId]) || (rAcc && siteByAcc[rAcc]) || '';
+      if (foundSite) {
+        nextSite = foundSite;
+        updatedSiteCount += 1;
+      }
+    }
+    siteColOut.push([nextSite]);
+  }
+
+  if (idxPayee >= 0 && updatedPayeeCount > 0) {
+    soaSheet.getRange(2, idxPayee + 1, totalSoaRows, 1).setValues(payeeColOut);
+  }
+  if (idxSite >= 0 && updatedSiteCount > 0) {
+    soaSheet.getRange(2, idxSite + 1, totalSoaRows, 1).setValues(siteColOut);
+  }
+
+  SpreadsheetApp.flush();
+  invalidateCachedTabPayload_(billingSs.getId(), 'SOA');
+
+  appendAuditLogsSafe_([
+    buildAuditEntry_({
+      auditMeta: auditMeta || {},
+      dbScope: 'billing_db',
+      sheetName: 'SOA',
+      actionType: 'BATCH_UPDATE',
+      recordKey: 'P2A-02-BACKFILL',
+      targetRowIndex: 2,
+      summary:
+        'Backfilled SOA self-contained columns: added [' +
+        (addedHeaders.join(', ') || 'none') +
+        '], filled ' + updatedPayeeCount + ' blank Payee(s) and ' + updatedSiteCount + ' blank Site(s).',
+      beforeObj: null,
+      afterObj: {
+        addedHeaders: addedHeaders,
+        updatedPayeeCount: updatedPayeeCount,
+        updatedSiteCount: updatedSiteCount,
+        totalSoaRows: totalSoaRows
+      }
+    })
+  ]);
+
+  return {
+    addedHeaders: addedHeaders,
+    updatedPayeeCount: updatedPayeeCount,
+    updatedSiteCount: updatedSiteCount,
+    totalSoaRows: totalSoaRows
+  };
+}
+
+/**
+ * Phase 2A Step P2A-04: Slim `RFP_Request` from 32 -> 18 pure-data columns (zero formulas).
+ * Deletes ONLY the 14 audited droppable columns right-to-left and flattens any remaining formulas
+ * on kept columns to their plain values.
+ */
+function slimRfpRequestSchema_(billingSs, body, auditMeta) {
+  var phrase = String((body && body.confirmPhrase) || '').trim().toUpperCase();
+  if (phrase !== 'SLIM RFP') {
+    throw new Error('Slimming RFP_Request requires confirmation phrase "SLIM RFP".');
+  }
+
+  var sheet = findSheetCaseInsensitive_(billingSs, 'RFP_Request');
+  if (!sheet) throw new Error('Tab "RFP_Request" not found.');
+
+  var lastRow = sheet.getLastRow();
+  var lastCol = sheet.getLastColumn();
+  if (lastCol < 1) throw new Error('RFP_Request has no headers.');
+
+  var headers = sheet.getRange(1, 1, 1, lastCol).getDisplayValues()[0];
+  var dropSet = {};
+  for (var d = 0; d < PHASE2_RFP_DROPPABLE_HEADERS.length; d++) {
+    dropSet[normalizePhase2Header_(PHASE2_RFP_DROPPABLE_HEADERS[d])] = true;
+  }
+
+  // First count and flatten any formula cells in kept columns (Row 2..lastRow)
+  var formulasCleared = 0;
+  if (lastRow > 1) {
+    var dataRange = sheet.getRange(2, 1, lastRow - 1, lastCol);
+    var formulas = dataRange.getFormulas();
+    var values = dataRange.getValues();
+    var colsWithKeptFormulas = {};
+    for (var r = 0; r < formulas.length; r++) {
+      for (var c = 0; c < formulas[r].length; c++) {
+        if (formulas[r][c]) {
+          formulasCleared += 1;
+          var hNorm = normalizePhase2Header_(headers[c]);
+          if (!dropSet[hNorm]) {
+            colsWithKeptFormulas[c] = true;
+          }
+        }
+      }
+    }
+    var keptColIndices = Object.keys(colsWithKeptFormulas);
+    for (var ki = 0; ki < keptColIndices.length; ki++) {
+      var cIdx = Number(keptColIndices[ki]);
+      var colVals = [];
+      for (var rv = 0; rv < values.length; rv++) {
+        colVals.push([values[rv][cIdx]]);
+      }
+      sheet.getRange(2, cIdx + 1, lastRow - 1, 1).setValues(colVals);
+    }
+  }
+
+  // Delete droppable columns from RIGHT to LEFT so column indices never shift mid-loop
+  var removedColumns = [];
+  for (var col = lastCol - 1; col >= 0; col--) {
+    var hText = String(headers[col] || '').trim();
+    if (dropSet[normalizePhase2Header_(hText)]) {
+      sheet.deleteColumn(col + 1);
+      removedColumns.push(hText);
+    }
+  }
+  removedColumns.reverse();
+
+  SpreadsheetApp.flush();
+  invalidateCachedTabPayload_(billingSs.getId(), 'RFP_Request');
+
+  var newLastCol = sheet.getLastColumn();
+  var remainingColumns = newLastCol > 0
+    ? sheet.getRange(1, 1, 1, newLastCol).getDisplayValues()[0].map(function (v) { return String(v || '').trim(); })
+    : [];
+
+  appendAuditLogsSafe_([
+    buildAuditEntry_({
+      auditMeta: auditMeta || {},
+      dbScope: 'billing_db',
+      sheetName: 'RFP_Request',
+      actionType: 'BATCH_UPDATE',
+      recordKey: 'P2A-04-SLIM-RFP',
+      targetRowIndex: 1,
+      summary:
+        'Slimmed RFP_Request: removed ' + removedColumns.length + ' redundant column(s), cleared ' +
+        formulasCleared + ' formula cell(s), ' + remainingColumns.length + ' pure-data columns remain.',
+      beforeObj: { removedColumns: removedColumns, formulasCleared: formulasCleared },
+      afterObj: { remainingColumns: remainingColumns }
+    })
+  ]);
+
+  return {
+    removedColumns: removedColumns,
+    remainingColumns: remainingColumns,
+    formulasCleared: formulasCleared
+  };
+}
+
+/**
+ * Phase 2A Step P2A-05: Slim `Online_Payment` by merging `Channel / Source Fund` into `Source Fund`
+ * and dropping the 6 copied SOA columns (`Type`, `Year`, `Month`, `Payee`, `Developer`, `Link`)
+ * plus the duplicate `Channel / Source Fund` column.
+ * Safety guard: refuses to run until `SOA` has a `Payee` header (`P2A-02`).
+ */
+function slimOnlinePaymentSchema_(billingSs, body, auditMeta) {
+  var phrase = String((body && body.confirmPhrase) || '').trim().toUpperCase();
+  if (phrase !== 'SLIM ONLINE') {
+    throw new Error('Slimming Online_Payment requires confirmation phrase "SLIM ONLINE".');
+  }
+
+  // Safety guard: verify SOA has Payee column first
+  var soaSheet = findSheetCaseInsensitive_(billingSs, 'SOA');
+  if (!soaSheet || soaSheet.getLastColumn() < 1) {
+    throw new Error('Cannot slim Online_Payment: SOA tab is missing.');
+  }
+  var soaHeaders = soaSheet.getRange(1, 1, 1, soaSheet.getLastColumn()).getDisplayValues()[0];
+  var soaHasPayee = false;
+  for (var sh = 0; sh < soaHeaders.length; sh++) {
+    var sn = normalizePhase2Header_(soaHeaders[sh]);
+    if (sn === 'payee' || sn === 'biller') {
+      soaHasPayee = true;
+      break;
+    }
+  }
+  if (!soaHasPayee) {
+    throw new Error('Run P2A-02 (Backfill SOA Payee & Site) first before slimming Online_Payment so no Payee data is lost.');
+  }
+
+  var opSheet = findSheetCaseInsensitive_(billingSs, 'Online_Payment');
+  if (!opSheet) throw new Error('Tab "Online_Payment" not found.');
+
+  // Ensure canonical `Source Fund` header exists before merging `Channel / Source Fund`
+  syncMissingHeaders_(opSheet, 1, ['Source Fund']);
+
+  var lastRow = opSheet.getLastRow();
+  var lastCol = opSheet.getLastColumn();
+  var headers = opSheet.getRange(1, 1, 1, lastCol).getDisplayValues()[0];
+  var idxSourceFund = -1;
+  var idxChannelFund = -1;
+  for (var c = 0; c < headers.length; c++) {
+    var n = normalizePhase2Header_(headers[c]);
+    if (n === 'sourcefund') idxSourceFund = c;
+    if (n === 'channelsourcefund') idxChannelFund = c;
+  }
+
+  var mergedChannelValues = 0;
+  if (lastRow > 1 && idxSourceFund >= 0 && idxChannelFund >= 0) {
+    var sfVals = opSheet.getRange(2, idxSourceFund + 1, lastRow - 1, 1).getDisplayValues();
+    var chVals = opSheet.getRange(2, idxChannelFund + 1, lastRow - 1, 1).getDisplayValues();
+    var mergedOut = [];
+    for (var r = 0; r < sfVals.length; r++) {
+      var curSf = String(sfVals[r][0] || '').trim();
+      var curCh = String(chVals[r][0] || '').trim();
+      if (!curSf && curCh) {
+        mergedOut.push([curCh]);
+        mergedChannelValues += 1;
+      } else {
+        mergedOut.push([curSf]);
+      }
+    }
+    if (mergedChannelValues > 0) {
+      opSheet.getRange(2, idxSourceFund + 1, lastRow - 1, 1).setValues(mergedOut);
+    }
+  }
+
+  var dropSet = {};
+  for (var d = 0; d < PHASE2_ONLINE_PAYMENT_DROPPABLE_HEADERS.length; d++) {
+    dropSet[normalizePhase2Header_(PHASE2_ONLINE_PAYMENT_DROPPABLE_HEADERS[d])] = true;
+  }
+
+  // Delete droppable columns from RIGHT to LEFT
+  var removedColumns = [];
+  for (var col = lastCol - 1; col >= 0; col--) {
+    var hText = String(headers[col] || '').trim();
+    if (dropSet[normalizePhase2Header_(hText)]) {
+      opSheet.deleteColumn(col + 1);
+      removedColumns.push(hText);
+    }
+  }
+  removedColumns.reverse();
+
+  SpreadsheetApp.flush();
+  invalidateCachedTabPayload_(billingSs.getId(), 'Online_Payment');
+
+  var newLastCol = opSheet.getLastColumn();
+  var remainingColumns = newLastCol > 0
+    ? opSheet.getRange(1, 1, 1, newLastCol).getDisplayValues()[0].map(function (v) { return String(v || '').trim(); })
+    : [];
+
+  appendAuditLogsSafe_([
+    buildAuditEntry_({
+      auditMeta: auditMeta || {},
+      dbScope: 'billing_db',
+      sheetName: 'Online_Payment',
+      actionType: 'BATCH_UPDATE',
+      recordKey: 'P2A-05-SLIM-ONLINE',
+      targetRowIndex: 1,
+      summary:
+        'Slimmed Online_Payment: merged ' + mergedChannelValues + ' Channel/Source Fund value(s) into Source Fund, removed ' +
+        removedColumns.length + ' redundant column(s), ' + remainingColumns.length + ' columns remain.',
+      beforeObj: { mergedChannelValues: mergedChannelValues, removedColumns: removedColumns },
+      afterObj: { remainingColumns: remainingColumns }
+    })
+  ]);
+
+  return {
+    mergedChannelValues: mergedChannelValues,
+    removedColumns: removedColumns,
+    remainingColumns: remainingColumns
+  };
+}
+
 /**
  * Upserts replenishment / liquidation verification rows into `Online_Replenishment`
  * inside `Utility Bill V2027`, keyed strictly by `RfpKey` (`Developer-RFPNo`).
@@ -9689,10 +10628,21 @@ function handleOnlineDeskAction_(userSs, billingSs, action, body) {
       var items = Array.isArray(body.items) ? body.items : [];
       if (items.length === 0) throw new Error('Select at least one Online Payment row to mark paid.');
 
-      // Ensure additive native payment headers exist on Online_Payment
+      // Ensure additive native payment headers exist on Online_Payment (Phase 2A: unified Source Fund)
       var opSheetForDesk = findSheetCaseInsensitive_(billingSs, 'Online_Payment');
+      var opHasLegacyChannelCol = false;
       if (opSheetForDesk) {
         syncMissingHeaders_(opSheetForDesk, 1, ONLINE_PAYMENT_NATIVE_EXTRA_HEADERS);
+        var opDeskLastCol = opSheetForDesk.getLastColumn();
+        if (opDeskLastCol > 0) {
+          var opDeskHeaders = opSheetForDesk.getRange(1, 1, 1, opDeskLastCol).getDisplayValues()[0];
+          for (var dhi = 0; dhi < opDeskHeaders.length; dhi++) {
+            if (normalizePhase2Header_(opDeskHeaders[dhi]) === 'channelsourcefund') {
+              opHasLegacyChannelCol = true;
+              break;
+            }
+          }
+        }
       }
 
       var updates = [];
@@ -9700,18 +10650,21 @@ function handleOnlineDeskAction_(userSs, billingSs, action, body) {
         var it = items[i] || {};
         var rowIndex = Number(it.rowIndex || 0);
         if (rowIndex < 2) continue;
+        var unifiedSourceFund = String(it.sourceFund || it.channelSourceFund || '').trim();
         var rowRec = {
           'Status': String(it.status || 'Paid Online').trim() || 'Paid Online',
           'Payment Date': String(it.paymentDate || '').trim(),
           'Actual Amount Paid': it.actualAmountPaid !== undefined && it.actualAmountPaid !== '' ? it.actualAmountPaid : '',
           'Transaction Fee': it.transactionFee !== undefined && it.transactionFee !== '' ? it.transactionFee : '',
           'Transfer Fee': it.transferFee !== undefined && it.transferFee !== '' ? it.transferFee : '',
-          'Source Fund': String(it.sourceFund || '').trim(),
-          'Channel / Source Fund': String(it.channelSourceFund || '').trim(),
+          'Source Fund': unifiedSourceFund,
           'Payment Ref / OR': String(it.paymentRef || '').trim(),
           'Paid By': payer.picName,
           'Payment Remarks': String(it.paymentRemarks || '').trim()
         };
+        if (opHasLegacyChannelCol) {
+          rowRec['Channel / Source Fund'] = unifiedSourceFund;
+        }
         if (it.coveredPeriods) {
           rowRec['CoveredPeriods'] = String(it.coveredPeriods).trim();
         }

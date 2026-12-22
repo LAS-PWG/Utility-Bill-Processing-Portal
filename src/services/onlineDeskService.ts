@@ -364,10 +364,13 @@ function buildOnlineDeskWorkspaceFromTables(params: {
       (opTable.headers || []).forEach((hdr, i) => {
         if (hdr) cells[hdr] = String(r.values[i] ?? '').trim();
       });
+      const mergedSourceFund =
+        getVal(r, h, ['Source Fund', 'SourceFund']) ||
+        getVal(r, h, ['Channel / Source Fund', 'Channel']);
       onlinePaymentRows.push({
         rowIndex: r.rowIndex,
         soaId,
-        type: getVal(r, h, ['Type', 'Transaction Type']) || 'Bills',
+        type: getVal(r, h, ['Type', 'Transaction Type']) || soaRef?.type || 'Bills',
         year: getVal(r, h, ['Year']) || soaRef?.year || '',
         month: getVal(r, h, ['Month']) || soaRef?.month || '',
         accountNo: accountNo || soaRef?.accountNo || '',
@@ -385,8 +388,8 @@ function buildOnlineDeskWorkspaceFromTables(params: {
         actualAmountPaid: getVal(r, h, ['Actual Amount Paid', 'Actual Paid', 'Amount Paid']),
         transactionFee: getVal(r, h, ['Transaction Fee', 'Tx Fee']),
         transferFee: getVal(r, h, ['Transfer Fee', 'Transfer Fees']),
-        sourceFund: getVal(r, h, ['Source Fund', 'SourceFund']),
-        channelSourceFund: getVal(r, h, ['Channel / Source Fund', 'Channel', 'Source Fund']),
+        sourceFund: mergedSourceFund,
+        channelSourceFund: getVal(r, h, ['Channel / Source Fund', 'Channel']) || mergedSourceFund,
         paymentRef: getVal(r, h, ['Payment Ref / OR', 'Payment Ref', 'OR No']),
         paidBy: getVal(r, h, ['Paid By']),
         paymentRemarks: getVal(r, h, ['Payment Remarks', 'Remarks']),
@@ -452,7 +455,12 @@ function buildOnlineDeskWorkspaceFromTables(params: {
         /online|liquidat/i.test(rfpCat);
       if (!isOnline) continue;
 
-      const developer = getVal(r, h, ['Developer', 'Company']).toUpperCase();
+      const soaRef = requestId ? soaById[requestId.toLowerCase()] : undefined;
+      const developer = (
+        getVal(r, h, ['Developer', 'Company']) ||
+        soaRef?.developer ||
+        ''
+      ).toUpperCase();
       const rfpDate = parseSheetDateToIso(getVal(r, h, ['RFP Date'])) || getVal(r, h, ['RFP Date']);
       const cvDate = parseSheetDateToIso(getVal(r, h, ['CV Date'])) || getVal(r, h, ['CV Date']);
       const cvNumber = getVal(r, h, ['CV Number', 'CV No']);
@@ -461,21 +469,33 @@ function buildOnlineDeskWorkspaceFromTables(params: {
       const rec: RfpRecord = {
         rowIndex: r.rowIndex,
         requestId,
-        accountNo: getVal(r, h, ['Account_No', 'Account No', 'AccountNo']),
-        year: getVal(r, h, ['Year']),
-        month: getVal(r, h, ['Month']),
-        transactionType: getVal(r, h, ['Transaction Type']) || 'Bills',
-        accountStatus: getVal(r, h, ['Account Status']),
-        biller: getVal(r, h, ['Biller', 'Payee']),
-        site: getVal(r, h, ['Site']),
+        accountNo: getVal(r, h, ['Account_No', 'Account No', 'AccountNo']) || soaRef?.accountNo || '',
+        year: getVal(r, h, ['Year']) || soaRef?.year || '',
+        month: getVal(r, h, ['Month']) || soaRef?.month || '',
+        transactionType: getVal(r, h, ['Transaction Type']) || soaRef?.type || 'Bills',
+        accountStatus: getVal(r, h, ['Account Status']) || 'Active',
+        biller: getVal(r, h, ['Biller', 'Payee']) || soaRef?.payee || '',
+        site: getVal(r, h, ['Site']) || soaRef?.site || '',
         developer,
-        rfpCategory: rfpCat,
+        rfpCategory: rfpCat || (isOnline ? 'Online Liquidation' : 'Regular'),
         submitted: getVal(r, h, ['Submitted']),
-        link: getVal(r, h, ['Link'], true),
-        dateFrom: parseSheetDateToIso(getVal(r, h, ['Date From'])) || getVal(r, h, ['Date From']),
-        dateTo: parseSheetDateToIso(getVal(r, h, ['Date To'])) || getVal(r, h, ['Date To']),
-        dueDate: parseSheetDateToIso(getVal(r, h, ['Due Date'])) || getVal(r, h, ['Due Date']),
-        consumption: getVal(r, h, ['Consumption']),
+        link: getVal(r, h, ['Link'], true) || soaRef?.link || '',
+        dateFrom:
+          parseSheetDateToIso(getVal(r, h, ['Date From'])) ||
+          getVal(r, h, ['Date From']) ||
+          soaRef?.dateFrom ||
+          '',
+        dateTo:
+          parseSheetDateToIso(getVal(r, h, ['Date To'])) ||
+          getVal(r, h, ['Date To']) ||
+          soaRef?.dateTo ||
+          '',
+        dueDate:
+          parseSheetDateToIso(getVal(r, h, ['Due Date'])) ||
+          getVal(r, h, ['Due Date']) ||
+          soaRef?.dueDate ||
+          '',
+        consumption: getVal(r, h, ['Consumption']) || soaRef?.consumption || '',
         payType,
         rfpNo,
         rfpDate,

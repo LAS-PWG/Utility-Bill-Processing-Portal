@@ -102,6 +102,7 @@ type StatusFilter =
   | 'advance_credit'
   | 'zero_bill'
   | 'contested'
+  | 'one_off'
   | 'cancelled';
 
 type ModalMode = 'view' | 'edit';
@@ -119,6 +120,7 @@ const STATUS_PILLS: Array<{ key: StatusFilter; label: string }> = [
   { key: 'advance_credit', label: 'Advance / Credit' },
   { key: 'zero_bill', label: 'Zero Bill' },
   { key: 'contested', label: 'Contested' },
+  { key: 'one_off', label: 'One-Off' },
   { key: 'cancelled', label: 'Cancelled' },
 ];
 
@@ -161,6 +163,7 @@ function buildFormFromSoaRecord(record: SoaRecord): SoaFormValues {
     currentDue: record.currentDue,
     amountBeforeDue: record.amountBeforeDue,
     totalDue: record.totalDue,
+    isOneOff: Boolean(record.isOneOff),
   };
 }
 
@@ -476,6 +479,9 @@ export function SoaDirectoryView({
         return false;
       }
       if (statusFilter === 'contested' && (r.isCancelled || !r.isContested)) {
+        return false;
+      }
+      if (statusFilter === 'one_off' && (r.isCancelled || !r.isOneOff)) {
         return false;
       }
       if (statusFilter === 'cancelled' && !r.isCancelled) return false;
@@ -1608,6 +1614,14 @@ export function SoaDirectoryView({
                             Migrated
                           </span>
                         )}
+                        {record.isOneOff && (
+                          <span
+                            title="One-Off / Unregistered Account (no LUT_Accnts master row required)"
+                            className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-amber-800"
+                          >
+                            One-Off
+                          </span>
+                        )}
                       </div>
                     </td>
                     <td className="px-3.5 py-2.5 text-slate-700 tabular-nums whitespace-nowrap">
@@ -2251,6 +2265,20 @@ export function SoaDirectoryView({
                             </option>
                           ))}
                         </datalist>
+                        <label
+                          htmlFor="dir-soa-is-one-off"
+                          className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600 cursor-pointer select-none"
+                          title="Flag this bill as a one-off or unregistered utility account (no LUT_Accnts master row required)"
+                        >
+                          <input
+                            id="dir-soa-is-one-off"
+                            type="checkbox"
+                            checked={Boolean(form.isOneOff)}
+                            onChange={(e) => updateField('isOneOff', e.target.checked)}
+                            className="h-3.5 w-3.5 rounded border-slate-300 text-amber-600 focus:ring-amber-600"
+                          />
+                          <span>One-Off / Unregistered Account</span>
+                        </label>
                       </div>
 
                       <div>

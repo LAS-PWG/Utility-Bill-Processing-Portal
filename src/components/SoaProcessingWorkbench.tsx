@@ -119,6 +119,7 @@ function buildEmptyManualForm(
     currentDue: '',
     amountBeforeDue: '',
     totalDue: '',
+    isOneOff: false,
   };
 }
 
@@ -143,6 +144,7 @@ function buildPrefillFormFromForProcess(item: ForProcessItem): SoaFormValues {
     currentDue: item.prefillCurrentDue,
     amountBeforeDue: item.prefillAmountBeforeDue,
     totalDue: item.prefillTotalDue,
+    isOneOff: false,
   };
 }
 
@@ -167,6 +169,7 @@ function buildFormFromSoaRecord(record: SoaRecord): SoaFormValues {
     currentDue: record.currentDue,
     amountBeforeDue: record.amountBeforeDue,
     totalDue: record.totalDue,
+    isOneOff: Boolean(record.isOneOff),
   };
 }
 
@@ -1796,6 +1799,25 @@ export function SoaProcessingWorkbench({
                             </option>
                           ))}
                         </datalist>
+                        <label
+                          htmlFor="soa-is-one-off"
+                          className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600 cursor-pointer select-none"
+                          title="Flag this bill as a one-off or unregistered utility account (no LUT_Accnts master row required)"
+                        >
+                          <input
+                            id="soa-is-one-off"
+                            type="checkbox"
+                            checked={Boolean(form.isOneOff)}
+                            onChange={(e) => updateField('isOneOff', e.target.checked)}
+                            className="h-3.5 w-3.5 rounded border-slate-300 text-amber-600 focus:ring-amber-600"
+                          />
+                          <span>One-Off / Unregistered Account</span>
+                          {form.isOneOff && (
+                            <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                              One-Off
+                            </span>
+                          )}
+                        </label>
                       </div>
 
                       {/* Developer */}

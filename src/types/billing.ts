@@ -131,6 +131,51 @@ export const SOA_CONTEST_EXTRA_HEADERS = [
   'Contested By',
 ] as const;
 
+export const SOA_ONE_OFF_HEADER = 'Is One-Off' as const;
+
+export const EXTERNAL_OUTBOUND_SPREADSHEET_ID =
+  '1yUbh3CxvA85JiAm9SCWOoENciRpxkWK04rzVfKrpNUA';
+
+export const EXTERNAL_OUTBOUND_SHEET_NAME = 'Request_Status_Feed';
+
+export const EXTERNAL_OUTBOUND_HEADERS = [
+  'Request ID',
+  'Account No',
+  'Year',
+  'Month',
+  'Helper',
+  'Transaction Type',
+  'RFP Number',
+  'RFP Date',
+  'CV Number',
+  'CV Date',
+  'Pay Type',
+  'Pay Date',
+  'Status',
+  'Last Updated',
+] as const;
+
+export const LEAN_RFP_HEADERS = [
+  'Request ID',
+  'Account_No',
+  'Year',
+  'Month',
+  'Transaction Type',
+  'Biller',
+  'Developer',
+  'Pay Type',
+  'RFP No',
+  'RFP Date',
+  'RFP Amount',
+  'RFP Cancel',
+  'RFP Status',
+  'CV Number',
+  'CV Date',
+  'Payment Date',
+  'Expected Ebanking',
+  'Date Received',
+] as const;
+
 export const ONLINE_BORROWED_HEADERS = [
   'Borrow ID',
   'Date Borrowed',
@@ -327,6 +372,7 @@ export interface SoaRecord {
   contestReason?: string;
   contestedDate?: string;
   contestedBy?: string;
+  isOneOff?: boolean;
 }
 
 export interface OnlinePaymentRecord {
@@ -761,6 +807,69 @@ export interface SoaFormValues {
   currentDue: string;
   amountBeforeDue: string;
   totalDue: string;
+  isOneOff?: boolean;
+}
+
+export interface Phase2SchemaInspection {
+  inspectedAt: string;
+  forProcess: {
+    maxRows: number;
+    maxCols: number;
+    populatedRows: number;
+    totalCells: number;
+    reclaimableCells: number;
+    recommendedTargetRows: number;
+  };
+  soa: {
+    rowCount: number;
+    colCount: number;
+    hasPayeeCol: boolean;
+    hasSiteCol: boolean;
+    hasOneOffCol: boolean;
+    blankPayeeCount: number;
+    blankSiteCount: number;
+  };
+  rfpRequest: {
+    rowCount: number;
+    colCount: number;
+    formulaCellCount: number;
+    droppableColumnsPresent: string[];
+    isAlreadyLean: boolean;
+  };
+  onlinePayment: {
+    rowCount: number;
+    colCount: number;
+    hasDuplicateChannelCol: boolean;
+    droppableColumnsPresent: string[];
+    isAlreadyLean: boolean;
+  };
+  internalOutbound: {
+    exists: boolean;
+    sheetName: string;
+    rowCount: number;
+    colCount: number;
+  };
+  externalOutbound: {
+    spreadsheetId: string;
+    accessible: boolean;
+    error?: string;
+    exists: boolean;
+    sheetName: string;
+    rowCount: number;
+    colCount: number;
+  };
+}
+
+export interface ExternalOutboundSyncResult {
+  synced: boolean;
+  spreadsheetId: string;
+  sheetName: string;
+  rowCount: number;
+  updatedCount: number;
+  appendedCount: number;
+  unchangedCount: number;
+  retiredCount: number;
+  syncedAt: string;
 }
 
 export const DEFAULT_CV_OR_HEADERS = [

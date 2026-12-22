@@ -9,6 +9,7 @@ import {
   Download,
   ExternalLink,
   KeyRound,
+  Layers,
   Pencil,
   Plus,
   RefreshCw,
@@ -48,11 +49,13 @@ import {
 } from '../services/billingService';
 import { DEFAULT_AUDIT_LOG_SPREADSHEET_ID } from '../types/audit';
 import { HISTORICAL_ARCHIVE_SPREADSHEET_ID } from '../types/archive';
+import { EXTERNAL_OUTBOUND_SPREADSHEET_ID } from '../types/billing';
 import { hashPassword } from '../utils/crypto';
 import { AccountMigrationPanel } from './AccountMigrationPanel';
 import { HistoricalArchiveMigrationPanel } from './HistoricalArchiveMigrationPanel';
 import { OnlineDeskAccessPanel } from './OnlineDeskAccessPanel';
 import { PasswordResetModal } from './PasswordResetModal';
+import { Phase2SchemaOutboundPanel } from './Phase2SchemaOutboundPanel';
 import { SpecialRulesAdminPanel } from './SpecialRulesAdminPanel';
 import { UserEditorModal } from './UserEditorModal';
 
@@ -61,6 +64,7 @@ export type AdminTab =
   | 'defaults'
   | 'special_rules'
   | 'online_desk'
+  | 'phase2_schema'
   | 'migration'
   | 'workbooks'
   | 'scripts';
@@ -80,7 +84,7 @@ const SCRIPT_DEFINITIONS: Array<{
     filename: 'Code.gs',
     path: 'scripts/google-apps-script/Code.gs',
     description:
-      'Unified Apps Script Web App strictly isolating User DB (1Wxh...YaY), Operational Billing DB (1gcA...swc), Dedicated Change Log DB (1Dz-...MxY), and Dedicated Historical Archive DB (1JFx...4mc). Loaded on demand to keep Admin Console fast.',
+      'Unified Apps Script Web App strictly isolating User DB (1Wxh...YaY), Operational Billing DB (1gcA...swc), Dedicated Change Log DB (1Dz-...MxY), Dedicated Historical Archive DB (1JFx...4mc), and External Outbound Status DB (1yUb...NUA). Loaded on demand to keep Admin Console fast.',
   },
   {
     key: 'setup_guide',
@@ -140,6 +144,12 @@ const ADMIN_NAV_GROUPS: AdminNavSection[] = [
   {
     group: 'Data & Migration',
     items: [
+      {
+        key: 'phase2_schema',
+        label: 'Lean Schema & Outbound',
+        subtitle: 'Phase 2A slimming & 2B feeds',
+        icon: Layers,
+      },
       {
         key: 'migration',
         label: 'Migration & Cleanup',
@@ -505,6 +515,11 @@ export function AdminDashboard({
       title: 'Online Payment Desk Access & Import',
       subtitle:
         'Generate/revoke per-PIC no-login bookmark links for the Online Payment Desk and run non-destructive PRF Schedule imports.',
+    },
+    phase2_schema: {
+      title: 'Lean Schema & Outbound Bridge',
+      subtitle:
+        'Execute audited Phase 2A sheet slimming (For_Process, SOA, RFP_Request, Online_Payment) and manage Phase 2B Internal & External Outbound status feeds.',
     },
     migration: {
       title: 'Migration & Cleanup',
@@ -1158,6 +1173,16 @@ export function AdminDashboard({
             />
           )}
 
+          {/* SECTION 2D: Phase 2A Lean Schema & Phase 2B Split Outbound */}
+          {resolvedTab === 'phase2_schema' && (
+            <Phase2SchemaOutboundPanel
+              currentUser={currentUser}
+              dbConfig={dbConfig}
+              isFullAdmin={isFullAdmin}
+              onRequestConfirm={onRequestConfirm}
+            />
+          )}
+
           {/* SECTION 3: Migration & Cleanup */}
           {resolvedTab === 'migration' && (
             <section className="space-y-6">
@@ -1216,6 +1241,14 @@ export function AdminDashboard({
                 spreadsheetId: HISTORICAL_ARCHIVE_SPREADSHEET_ID,
                 purpose: 'Year-partitioned archival reference and historical reporting exports.',
                 tabs: '_Archive_Manifest · Archive_2024 · Archive_2025 · Archive_2026',
+              },
+              {
+                key: 'external_outbound',
+                name: 'External Outbound Status DB (Phase 2B)',
+                role: 'Read / Write',
+                spreadsheetId: EXTERNAL_OUTBOUND_SPREADSHEET_ID,
+                purpose: 'Dedicated 14-column live request status feed (RFP/CV/Pay Type/Pay Date) for external Submission System lookups.',
+                tabs: 'Request_Status_Feed',
               },
               {
                 key: 'legacy_source',

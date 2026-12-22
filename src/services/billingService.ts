@@ -19,7 +19,10 @@ import {
   DEFAULT_RFP_HEADERS,
   DuplicateMatch,
   EBankingLookupEntry,
+  EXTERNAL_OUTBOUND_SHEET_NAME,
+  EXTERNAL_OUTBOUND_SPREADSHEET_ID,
   EncodeOrEntryInput,
+  ExternalOutboundSyncResult,
   ForProcessItem,
   LegacyFeeAllocationMode,
   LegacyMigrationCommitResult,
@@ -33,6 +36,7 @@ import {
   OnlinePaymentRecord,
   OnlineReplenishmentRecord,
   PayMethodLookupEntry,
+  Phase2SchemaInspection,
   PrfInboundBridgeSnapshot,
   PrfInboundPaidRow,
   RfpBatchGroup,
@@ -41,8 +45,9 @@ import {
   RfpStage,
   SOA_ACTIVE_TRANSACTION_TYPES,
   SOA_CANCELLED_TYPE,
-  SOA_MONTH_OPTIONS,
   SOA_CONTEST_EXTRA_HEADERS,
+  SOA_MONTH_OPTIONS,
+  SOA_ONE_OFF_HEADER,
   SOA_SHEET_HEADERS,
   SiteLookupEntry,
   SoaBillingTreatment,
@@ -2100,6 +2105,7 @@ function buildBillingSnapshotFromTabs(
 
       if (!soaId && !accountNo && !payee && !totalDue) continue;
 
+      const unifiedSourceFund = sourceFund || channelSourceFund;
       const opRec: OnlinePaymentRecord = {
         rowIndex: row.rowIndex,
         soaId,
@@ -2121,8 +2127,8 @@ function buildBillingSnapshotFromTabs(
         actualAmountPaid,
         transactionFee,
         transferFee,
-        sourceFund,
-        channelSourceFund,
+        sourceFund: unifiedSourceFund,
+        channelSourceFund: channelSourceFund || unifiedSourceFund,
         paymentRef,
         paidBy,
         cells,
@@ -2607,6 +2613,8 @@ function buildBillingSnapshotFromTabs(
       const contestedDateRaw = getCellByAliases(row, hIdx, ['Contested Date', 'Contest Date']);
       const contestedBy = getCellByAliases(row, hIdx, ['Contested By']);
       const isContested = contestStatusRaw.trim().toLowerCase() === 'contested';
+      const isOneOffRaw = getCellByAliases(row, hIdx, [SOA_ONE_OFF_HEADER, 'One-Off', 'One Off', 'IsOneOff']);
+      const isOneOff = /^(yes|true|1|y|one-?off)$/i.test(isOneOffRaw.trim());
       const treatmentInfo = classifySoaBillingTreatment({
         type,
         arrear,
@@ -2780,6 +2788,7 @@ function buildBillingSnapshotFromTabs(
         contestReason: contestReason || undefined,
         contestedDate: parseSheetDateToIso(contestedDateRaw) || contestedDateRaw || undefined,
         contestedBy: contestedBy || undefined,
+        isOneOff: isOneOff || undefined,
       };
 
       soaAll.push(record);
@@ -3267,6 +3276,69 @@ function buildBillingSnapshotFromTabs(
     }
   }
 
+  // Phase 2A Formula-Free Lean Join Enrichment:
+  // Enrich Online_Payment and RFP_Request rows from authoritative SOA + LUT_Accnts so slimmed
+  // sheets (dropping copied SOA columns from Online_Payment and 14 formula/copied columns from
+  // RFP_Request) remain 100% transparent to every workbench, print template, report, and outbound sync.
+  const soaByIdLean = new Map<string, SoaRecord>();
+  for (const s of soaAll) {
+    if (s.soaId) soaByIdLean.set(s.soaId.trim().toLowerCase(), s);
+  }
+  const lookupByNormAccLean = new Map<string, AccountLookupEntry>();
+  for (const entry of accountLookupMap.values()) {
+    const k = normalizeAccountKey(entry.accountNo);
+    if (k && !lookupByNormAccLean.has(k)) lookupByNormAccLean.set(k, entry);
+  }
+  for (const op of onlinePaymentRows) {
+    const soa = op.soaId ? soaByIdLean.get(op.soaId.trim().toLowerCase()) : undefined;
+    const accLookup = lookupByNormAccLean.get(
+      normalizeAccountKey(op.accountNo || soa?.accountNo || '')
+    );
+    if (!op.type && soa?.type) op.type = soa.type;
+    if (!op.type) op.type = 'Bills';
+    if (!op.year && soa?.year) op.year = soa.year;
+    if (!op.month && soa?.month) op.month = soa.month;
+    if (!op.accountNo && soa?.accountNo) op.accountNo = soa.accountNo;
+    if (!op.payee) op.payee = soa?.payee || accLookup?.payee || '';
+    if (!op.developer) op.developer = soa?.developer || accLookup?.developer || '';
+    if (!op.link && soa?.link) op.link = soa.link;
+    if (!op.dueDate && soa?.dueDate) op.dueDate = soa.dueDate;
+  }
+  for (const rfp of rfpAll) {
+    const soa = rfp.requestId ? soaByIdLean.get(rfp.requestId.trim().toLowerCase()) : undefined;
+    const accLookup = lookupByNormAccLean.get(
+      normalizeAccountKey(rfp.accountNo || soa?.accountNo || '')
+    );
+    if (!rfp.accountNo && soa?.accountNo) rfp.accountNo = soa.accountNo;
+    if (!rfp.year && soa?.year) rfp.year = soa.year;
+    if (!rfp.month && soa?.month) rfp.month = soa.month;
+    if (!rfp.biller) rfp.biller = soa?.payee || accLookup?.payee || '';
+    if (!rfp.site) rfp.site = soa?.site || accLookup?.site || '';
+    if (!rfp.developer) rfp.developer = soa?.developer || accLookup?.developer || '';
+    if (!rfp.submitted && soa?.dateSubmitted) rfp.submitted = soa.dateSubmitted;
+    if (!rfp.link && soa?.link) rfp.link = soa.link;
+    if (!rfp.dateFrom && soa?.from) rfp.dateFrom = soa.from;
+    if (!rfp.dateTo && soa?.to) rfp.dateTo = soa.to;
+    if (!rfp.dueDate && soa?.dueDate) rfp.dueDate = soa.dueDate;
+    if (!rfp.consumption && soa?.consumption) rfp.consumption = soa.consumption;
+    if (!rfp.accountStatus) rfp.accountStatus = accLookup?.status || 'Active';
+    if (!rfp.rfpCategory) {
+      rfp.rfpCategory = rfp.isOnlineLiquidation ? 'Online Liquidation' : 'Regular';
+    }
+  }
+  for (const grp of rfpGroups) {
+    if (!grp.billerSummary) {
+      const uniqueBillers = Array.from(
+        new Set(grp.rows.map((r) => r.biller.trim()).filter(Boolean))
+      );
+      grp.billerSummary =
+        uniqueBillers.length > 1
+          ? `${uniqueBillers[0]} (+${uniqueBillers.length - 1})`
+          : uniqueBillers[0] || '';
+    }
+    if (!grp.developer) grp.developer = grp.rows.find((r) => r.developer)?.developer || '';
+  }
+
   return {
     forProcessAll,
     forProcessQueue,
@@ -3422,6 +3494,20 @@ function buildSoaRecordPayload(
     specs.push({
       aliases: ['Date Created', 'Created At', 'Created Date', 'Date Encoded'],
       value: formatIsoDateForSheet(todayIsoDate()),
+    });
+  }
+
+  const liveHasOneOff = Boolean(
+    liveHeaders &&
+      liveHeaders.some((h) => {
+        const n = normalizeHeader(h);
+        return n === 'isoneoff' || n === 'oneoff';
+      })
+  );
+  if (form.isOneOff || liveHasOneOff) {
+    specs.push({
+      aliases: [SOA_ONE_OFF_HEADER, 'One-Off', 'One Off'],
+      value: form.isOneOff ? 'Yes' : '',
     });
   }
 
@@ -9579,15 +9665,33 @@ async function drainAutoOutboundQueue(): Promise<boolean> {
   while (pendingAutoOutboundJob) {
     const job = pendingAutoOutboundJob;
     pendingAutoOutboundJob = null;
-    try {
-      await syncPrfOutboundFeed(job.dbConfig, job.snapshot, job.actor, {
-        excludeMigratedToLive: getPrfOutboundExcludeMigratedPref(),
-        trigger: 'auto',
-      });
-      lastSucceeded = true;
-    } catch (err) {
-      lastSucceeded = false;
-      console.warn('[PRF_Outbound_Feed] Background auto-sync failed:', err);
+
+    // 1. Internal Outbound (PRF_Outbound_Feed inside Utility Bill V2027) — kept active until Submission formula switches
+    if (getInternalOutboundEnabledPref()) {
+      try {
+        await syncPrfOutboundFeed(job.dbConfig, job.snapshot, job.actor, {
+          excludeMigratedToLive: getPrfOutboundExcludeMigratedPref(),
+          trigger: 'auto',
+        });
+      } catch (err) {
+        lastSucceeded = false;
+        console.warn('[PRF_Outbound_Feed] Background internal auto-sync failed:', err);
+      }
+    }
+
+    // 2. External Outbound (1yUbh3...NUA!Request_Status_Feed) — ultra-lean 14-col live status feed for Submission System
+    if (getExternalOutboundEnabledPref()) {
+      try {
+        await syncExternalOutboundFeed(job.dbConfig, job.snapshot, job.actor, {
+          trigger: 'auto',
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        // Gracefully ignore if Code.gs v2.16.0 hasn't been republished yet so primary writes stay silent
+        if (!msg.includes('Unsupported operational action')) {
+          console.warn('[External Outbound] Background external auto-sync failed:', err);
+        }
+      }
     }
   }
   return lastSucceeded;
@@ -10004,3 +10108,463 @@ export async function setSoaContestedStatus(
 
   invalidateBillingSnapshotCache();
 }
+
+/* ==================== PHASE 2A LEAN-SCHEMA & PHASE 2B EXTERNAL OUTBOUND ==================== */
+
+const INTERNAL_OUTBOUND_ENABLED_KEY = 'ubpp_phase2b_internal_outbound_enabled_v1';
+const EXTERNAL_OUTBOUND_ENABLED_KEY = 'ubpp_phase2b_external_outbound_enabled_v1';
+
+export function getInternalOutboundEnabledPref(): boolean {
+  try {
+    const raw = window.localStorage.getItem(INTERNAL_OUTBOUND_ENABLED_KEY);
+    if (raw === '0' || raw === 'false') return false;
+  } catch {
+    // ignore storage errors
+  }
+  return true;
+}
+
+export function setInternalOutboundEnabledPref(enabled: boolean): void {
+  try {
+    window.localStorage.setItem(INTERNAL_OUTBOUND_ENABLED_KEY, enabled ? '1' : '0');
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function getExternalOutboundEnabledPref(): boolean {
+  try {
+    const raw = window.localStorage.getItem(EXTERNAL_OUTBOUND_ENABLED_KEY);
+    if (raw === '0' || raw === 'false') return false;
+  } catch {
+    // ignore storage errors
+  }
+  return true;
+}
+
+export function setExternalOutboundEnabledPref(enabled: boolean): void {
+  try {
+    window.localStorage.setItem(EXTERNAL_OUTBOUND_ENABLED_KEY, enabled ? '1' : '0');
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function classifyExternalPayType(
+  rawPayType: string | undefined,
+  isOnlineFlag: boolean,
+  rfpNo?: string
+): 'Online' | 'Cheque' | 'Advance' {
+  const low = (rawPayType || '').trim().toLowerCase();
+  if (low === 'advance' || (rfpNo || '').trim().toUpperCase().endsWith('-ADV')) {
+    return 'Advance';
+  }
+  if (
+    isOnlineFlag ||
+    low.includes('online') ||
+    low.includes('prf') ||
+    low.includes('e-bank') ||
+    low.includes('ebank') ||
+    low.includes('gcash') ||
+    low.includes('maya') ||
+    low.includes('liquidat')
+  ) {
+    return 'Online';
+  }
+  return 'Cheque';
+}
+
+/**
+ * Builds the ultra-lean 14-column External Outbound feed (`Request_Status_Feed` in
+ * `1yUbh3CxvA85JiAm9SCWOoENciRpxkWK04rzVfKrpNUA`) for live Submission System status lookups.
+ *
+ * Includes all required lookup keys (`Request ID`, `Account No`, `Year`, `Month`, `Helper`,
+ * `Transaction Type`) + all 6 critical status fields (`RFP Number`, `RFP Date`, `CV Number`,
+ * `CV Date`, `Pay Type` [Cheque/Online/Advance], `Pay Date`) + `Status` + `Last Updated`.
+ * Covers every live operational request across `SOA`, `Online_Payment`, `RFP_Request`, and `CV_OR`.
+ */
+export function buildExternalOutboundFeedPayload(
+  snapshot: BillingWorkspaceSnapshot
+): { rows: Array<Record<string, string>> } {
+  const nowStamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
+  const soaById = new Map<string, SoaRecord>();
+  for (const s of snapshot.soaAll || []) {
+    if (s.soaId) soaById.set(s.soaId.trim().toLowerCase(), s);
+  }
+
+  const onlineBySoaId = new Map<string, OnlinePaymentRecord>();
+  const onlineByHelper = new Map<string, OnlinePaymentRecord>();
+  for (const op of snapshot.onlinePaymentRows || []) {
+    if (isMovedToChequeStatus(op.status)) continue;
+    if (op.soaId) {
+      const k = op.soaId.trim().toLowerCase();
+      if (!onlineBySoaId.has(k) || isOnlinePaymentRecordPaid(op)) {
+        onlineBySoaId.set(k, op);
+      }
+    }
+    const h = buildPrfHelperKey(op.month, op.year, op.accountNo).toLowerCase();
+    if (h && (!onlineByHelper.has(h) || isOnlinePaymentRecordPaid(op))) {
+      onlineByHelper.set(h, op);
+    }
+  }
+
+  // Latest OR receipt date per RFP No (fallback Pay Date for Cheque RFPs when RFP.Payment Date is blank)
+  const latestOrDateByRfpNo = new Map<string, string>();
+  for (const cv of snapshot.cvOrAll || []) {
+    const key = (cv.rfpNo || '').trim().toLowerCase();
+    const dt = parseSheetDateToIso(cv.receiptDate || '');
+    if (!key || !dt) continue;
+    const prev = latestOrDateByRfpNo.get(key) || '';
+    if (!prev || dt > prev) latestOrDateByRfpNo.set(key, dt);
+  }
+
+  const out: Array<Record<string, string>> = [];
+  const emittedSoaIds = new Set<string>();
+  const emittedRfpKeys = new Set<string>();
+  const emittedHelperTypes = new Set<string>();
+
+  // 1. Emit active RFPs first (then cancelled RFPs only if no active replacement exists for that Request ID / Helper)
+  const orderedRfps = [...(snapshot.rfpAll || [])].sort((a, b) => {
+    if (a.isCancelled !== b.isCancelled) return a.isCancelled ? 1 : -1;
+    return a.rowIndex - b.rowIndex;
+  });
+
+  for (const rfp of orderedRfps) {
+    const soa = rfp.requestId ? soaById.get(rfp.requestId.trim().toLowerCase()) : undefined;
+    const reqId = (rfp.requestId || soa?.soaId || '').trim();
+    const accNo = extractBaseAccountNo(rfp.accountNo || soa?.accountNo || '');
+    const year = normalizeYearValue(rfp.year || soa?.year || '');
+    const month = normalizeMonthName(rfp.month || soa?.month || '');
+    const helper = buildPrfHelperKey(month, year, accNo);
+    const txType = (rfp.transactionType || soa?.type || 'Bills').trim() || 'Bills';
+    if (!reqId && !helper) continue;
+
+    const reqIdLow = reqId.toLowerCase();
+    const helperTypeKey = `${helper.toLowerCase()}|${txType.toLowerCase()}`;
+    const rfpNoClean = (rfp.rfpNo || '').trim();
+    const dedupRfpKey = `${reqIdLow || helperTypeKey}|${rfpNoClean.toLowerCase()}`;
+    if (emittedRfpKeys.has(dedupRfpKey)) continue;
+
+    // Skip cancelled RFP if an active RFP for the same Request ID / Helper+Type was already emitted
+    if (
+      rfp.isCancelled &&
+      ((reqIdLow && emittedSoaIds.has(reqIdLow)) || emittedHelperTypes.has(helperTypeKey))
+    ) {
+      continue;
+    }
+
+    emittedRfpKeys.add(dedupRfpKey);
+    if (!rfp.isCancelled) {
+      if (reqIdLow) emittedSoaIds.add(reqIdLow);
+      if (helper) emittedHelperTypes.add(helperTypeKey);
+    }
+
+    const op =
+      (reqIdLow ? onlineBySoaId.get(reqIdLow) : undefined) ||
+      (helper ? onlineByHelper.get(helper.toLowerCase()) : undefined);
+    const payType = classifyExternalPayType(
+      rfp.payType || op?.payType,
+      rfp.isOnlineLiquidation || Boolean(op),
+      rfpNoClean
+    );
+
+    const orFallbackDate = rfpNoClean
+      ? latestOrDateByRfpNo.get(rfpNoClean.toLowerCase()) || ''
+      : '';
+    const payDateIso =
+      payType === 'Online'
+        ? op?.paymentDate || rfp.paymentDate || ''
+        : rfp.paymentDate || orFallbackDate || '';
+
+    let statusLabel = rfp.rfpStatus || 'RFP Processing';
+    if (rfp.isCancelled) {
+      statusLabel = 'Cancelled';
+    } else if (soa?.lifecycleStatus) {
+      statusLabel = soa.lifecycleStatus;
+    } else if (payType === 'Online') {
+      statusLabel = rfp.cvNumber ? 'Paid & Liquidated' : 'RFP Processing';
+    } else if (payDateIso) {
+      statusLabel = 'Paid';
+    } else if (rfp.cvNumber) {
+      statusLabel = 'Cheque Released';
+    }
+
+    out.push({
+      'Request ID': reqId,
+      'Account No': accNo,
+      Year: year,
+      Month: month,
+      Helper: helper,
+      'Transaction Type': txType,
+      'RFP Number': rfpNoClean,
+      'RFP Date': formatIsoDateForSheet(rfp.rfpDate || ''),
+      'CV Number': (rfp.cvNumber || '').trim(),
+      'CV Date': formatIsoDateForSheet(rfp.cvDate || ''),
+      'Pay Type': payType,
+      'Pay Date': formatIsoDateForSheet(payDateIso),
+      Status: statusLabel,
+      'Last Updated': nowStamp,
+    });
+  }
+
+  // 2. Emit Online_Payment rows that do NOT yet have an RFP (so Online Pay Date & status update immediately!)
+  for (const op of snapshot.onlinePaymentRows || []) {
+    if (isMovedToChequeStatus(op.status)) continue;
+    const soa = op.soaId ? soaById.get(op.soaId.trim().toLowerCase()) : undefined;
+    const reqId = (op.soaId || soa?.soaId || '').trim();
+    const accNo = extractBaseAccountNo(op.accountNo || soa?.accountNo || '');
+    const year = normalizeYearValue(op.year || soa?.year || '');
+    const month = normalizeMonthName(op.month || soa?.month || '');
+    const helper = buildPrfHelperKey(month, year, accNo);
+    const txType = (op.type || soa?.type || 'Bills').trim() || 'Bills';
+    if (!reqId && !helper) continue;
+
+    const reqIdLow = reqId.toLowerCase();
+    const helperTypeKey = `${helper.toLowerCase()}|${txType.toLowerCase()}`;
+    if ((reqIdLow && emittedSoaIds.has(reqIdLow)) || (helper && emittedHelperTypes.has(helperTypeKey))) {
+      continue;
+    }
+
+    if (reqIdLow) emittedSoaIds.add(reqIdLow);
+    if (helper) emittedHelperTypes.add(helperTypeKey);
+
+    const isPaid = isOnlinePaymentRecordPaid(op);
+    const statusLabel = soa?.isContested
+      ? 'Contested'
+      : isPaid
+      ? 'Paid Online (For RFP)'
+      : op.status || 'Queued Online';
+
+    out.push({
+      'Request ID': reqId,
+      'Account No': accNo,
+      Year: year,
+      Month: month,
+      Helper: helper,
+      'Transaction Type': txType,
+      'RFP Number': '',
+      'RFP Date': '',
+      'CV Number': '',
+      'CV Date': '',
+      'Pay Type': 'Online',
+      'Pay Date': formatIsoDateForSheet(op.paymentDate || ''),
+      Status: statusLabel,
+      'Last Updated': nowStamp,
+    });
+  }
+
+  // 3. Emit remaining SOAs (un-RFP'd Cheque SOAs, Contested SOAs, Zero Bill / Advance auto-closed SOAs)
+  for (const soa of snapshot.soaAll || []) {
+    const reqId = (soa.soaId || '').trim();
+    const accNo = extractBaseAccountNo(soa.accountNo || '');
+    const year = normalizeYearValue(soa.year || '');
+    const month = normalizeMonthName(soa.month || '');
+    const helper = buildPrfHelperKey(month, year, accNo);
+    const txType = (soa.type || 'Bills').trim() || 'Bills';
+    if (!reqId && !helper) continue;
+
+    const reqIdLow = reqId.toLowerCase();
+    const helperTypeKey = `${helper.toLowerCase()}|${txType.toLowerCase()}`;
+    if ((reqIdLow && emittedSoaIds.has(reqIdLow)) || (helper && emittedHelperTypes.has(helperTypeKey))) {
+      continue;
+    }
+
+    if (reqIdLow) emittedSoaIds.add(reqIdLow);
+    if (helper) emittedHelperTypes.add(helperTypeKey);
+
+    const payType = classifyExternalPayType(
+      soa.recommendedPayType,
+      (soa.recommendedPayType || '').toLowerCase().includes('online')
+    );
+
+    out.push({
+      'Request ID': reqId,
+      'Account No': accNo,
+      Year: year,
+      Month: month,
+      Helper: helper,
+      'Transaction Type': txType,
+      'RFP Number': '',
+      'RFP Date': '',
+      'CV Number': '',
+      'CV Date': '',
+      'Pay Type': payType,
+      'Pay Date': '',
+      Status: soa.isCancelled ? 'Cancelled' : soa.lifecycleStatus || 'SOA Encoded',
+      'Last Updated': nowStamp,
+    });
+  }
+
+  return { rows: out };
+}
+
+export async function syncExternalOutboundFeed(
+  dbConfig: DatabaseConfig,
+  snapshot: BillingWorkspaceSnapshot,
+  actor?: { username?: string; role?: string },
+  options?: { trigger?: 'auto' | 'manual' }
+): Promise<ExternalOutboundSyncResult> {
+  if (!dbConfig.appsScriptUrl) {
+    throw new Error('Syncing External Outbound requires the deployed Apps Script URL (v2.16.0+).');
+  }
+  const trigger = options?.trigger || 'manual';
+  const { rows } = buildExternalOutboundFeedPayload(snapshot);
+
+  return appsScriptPost<ExternalOutboundSyncResult>(
+    dbConfig.appsScriptUrl,
+    {
+      action: 'opsSyncExternalOutbound',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+      targetSpreadsheetId: EXTERNAL_OUTBOUND_SPREADSHEET_ID,
+      sheetName: EXTERNAL_OUTBOUND_SHEET_NAME,
+      rows,
+      auditMeta: buildAuditMeta({
+        actorUsername: actor?.username || 'user',
+        actorRole: actor?.role || '',
+        moduleSource:
+          trigger === 'auto'
+            ? 'External Outbound Status Feed (Auto)'
+            : 'External Outbound Status Feed',
+      }),
+    },
+    90000
+  );
+}
+
+export async function inspectPhase2Schema(
+  dbConfig: DatabaseConfig
+): Promise<Phase2SchemaInspection> {
+  if (!dbConfig.appsScriptUrl) {
+    throw new Error('Inspecting Phase 2 schema requires Apps Script Bridge mode (Code.gs v2.16.0+).');
+  }
+  return appsScriptPost<Phase2SchemaInspection>(
+    dbConfig.appsScriptUrl,
+    {
+      action: 'opsInspectPhase2Schema',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+      externalSpreadsheetId: EXTERNAL_OUTBOUND_SPREADSHEET_ID,
+    },
+    60000
+  );
+}
+
+export async function trimForProcessBlankRows(
+  dbConfig: DatabaseConfig,
+  actorUsername: string
+): Promise<{ previousMaxRows: number; newMaxRows: number; rowsDeleted: number; cellsFreed: number }> {
+  if (!dbConfig.appsScriptUrl) {
+    throw new Error('Trimming For_Process requires Apps Script Bridge mode (Code.gs v2.16.0+).');
+  }
+  return appsScriptPost(
+    dbConfig.appsScriptUrl,
+    {
+      action: 'opsTrimForProcessBlankRows',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+      auditMeta: buildAuditMeta({
+        actorUsername,
+        moduleSource: 'Phase 2A Lean Schema (P2A-01)',
+      }),
+    },
+    60000
+  );
+}
+
+export async function backfillSoaPayeeSite(
+  dbConfig: DatabaseConfig,
+  actorUsername: string
+): Promise<{
+  addedHeaders: string[];
+  updatedPayeeCount: number;
+  updatedSiteCount: number;
+  totalSoaRows: number;
+}> {
+  if (!dbConfig.appsScriptUrl) {
+    throw new Error('Backfilling SOA Payee/Site requires Apps Script Bridge mode (Code.gs v2.16.0+).');
+  }
+  const res = await appsScriptPost<{
+    addedHeaders: string[];
+    updatedPayeeCount: number;
+    updatedSiteCount: number;
+    totalSoaRows: number;
+  }>(
+    dbConfig.appsScriptUrl,
+    {
+      action: 'opsBackfillSoaPayeeSite',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+      auditMeta: buildAuditMeta({
+        actorUsername,
+        moduleSource: 'Phase 2A Lean Schema (P2A-02)',
+      }),
+    },
+    90000
+  );
+  invalidateBillingSnapshotCache();
+  return res;
+}
+
+export async function slimRfpRequestSchema(
+  dbConfig: DatabaseConfig,
+  confirmPhrase: string,
+  actorUsername: string
+): Promise<{
+  removedColumns: string[];
+  remainingColumns: string[];
+  formulasCleared: number;
+}> {
+  if (!dbConfig.appsScriptUrl) {
+    throw new Error('Slimming RFP_Request requires Apps Script Bridge mode (Code.gs v2.16.0+).');
+  }
+  const res = await appsScriptPost<{
+    removedColumns: string[];
+    remainingColumns: string[];
+    formulasCleared: number;
+  }>(
+    dbConfig.appsScriptUrl,
+    {
+      action: 'opsSlimRfpRequestSchema',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+      confirmPhrase,
+      auditMeta: buildAuditMeta({
+        actorUsername,
+        moduleSource: 'Phase 2A Lean Schema (P2A-04)',
+      }),
+    },
+    90000
+  );
+  invalidateBillingSnapshotCache();
+  return res;
+}
+
+export async function slimOnlinePaymentSchema(
+  dbConfig: DatabaseConfig,
+  confirmPhrase: string,
+  actorUsername: string
+): Promise<{
+  mergedChannelValues: number;
+  removedColumns: string[];
+  remainingColumns: string[];
+}> {
+  if (!dbConfig.appsScriptUrl) {
+    throw new Error('Slimming Online_Payment requires Apps Script Bridge mode (Code.gs v2.16.0+).');
+  }
+  const res = await appsScriptPost<{
+    mergedChannelValues: number;
+    removedColumns: string[];
+    remainingColumns: string[];
+  }>(
+    dbConfig.appsScriptUrl,
+    {
+      action: 'opsSlimOnlinePaymentSchema',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+      confirmPhrase,
+      auditMeta: buildAuditMeta({
+        actorUsername,
+        moduleSource: 'Phase 2A Lean Schema (P2A-05)',
+      }),
+    },
+    90000
+  );
+  invalidateBillingSnapshotCache();
+  return res;
+}
+

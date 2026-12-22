@@ -1,25 +1,26 @@
-# Utility Bills Processing Portal — Complete System Architecture, Workflow & UI/UX Report (`v1.25.3` / `Code.gs v2.15.0`)
+# Utility Bills Processing Portal — Complete System Architecture, Workflow & UI/UX Report (`v1.26.0` / `Code.gs v2.16.0`)
 
-> **Purpose:** Living end-to-end reference documenting how every module works, where every piece of data lives, how data flows between spreadsheets and UI workbenches, all RBAC permissions, Online Payment Desk scopes, Special Rules governance, and read/write isolation, caching, and audit logging. *(Updated on every feature release per standing workflow rule.)*
+> **Purpose:** Living end-to-end reference documenting how every module works, where every piece of data lives, how data flows between spreadsheets and UI workbenches, all RBAC permissions, Online Payment Desk scopes, Special Rules governance, Phase 2A Lean-Schema & Phase 2B Split Outbound Bridge, and read/write isolation, caching, and audit logging. *(Updated on every feature release per standing workflow rule.)*
 
 ---
 
-## 1. High-Level System Architecture (6 Isolated Google Spreadsheets + Dual PWA Apps)
+## 1. High-Level System Architecture (7 Isolated Google Spreadsheets + Dual PWA Apps)
 
-All browser traffic — both the **Main Portal** (`index.html`) and the **Standalone Online Payment Desk PWA** (`online-desk.html`) — flows through **one unified Google Apps Script Web App (`Code.gs v2.15.0`, `VITE_APPS_SCRIPT_URL`)**. Strict action-group allowlists (`BILLING_ACTIONS`, `AUDIT_ACTIONS`, `ARCHIVE_ACTIONS`, `DESK_ACTIONS`, plus User DB handler) pin every action to its own spreadsheet ID so one domain can never mutate another.
+All browser traffic — both the **Main Portal** (`index.html`) and the **Standalone Online Payment Desk PWA** (`online-desk.html`) — flows through **one unified Google Apps Script Web App (`Code.gs v2.16.0`, `VITE_APPS_SCRIPT_URL`)**. Strict action-group allowlists (`BILLING_ACTIONS`, `AUDIT_ACTIONS`, `ARCHIVE_ACTIONS`, `DESK_ACTIONS`, plus User DB handler) pin every action to its own spreadsheet ID so one domain can never mutate another.
 
 ```mermaid
 flowchart LR
   UI["Main Portal PWA\n(index.html · React 19 + Vite 8)\n47 Granular RBAC Modules"]
   DESK["Online Payment Desk PWA\n(online-desk.html · Per-PIC No-Login Links)\nDesktop & Mobile · 4 Scopes"]
-  GAS["Unified Apps Script Bridge\nCode.gs v2.15.0 (/exec)\n69 Actions · 23 Lock-Free Reads"]
+  GAS["Unified Apps Script Bridge\nCode.gs v2.16.0 (/exec)\n75 Actions · 24 Lock-Free Reads"]
 
   DB1["1. User & Permissions DB\n(Read/Write)\nUsers · AccessLevelDefaults · Online_Desk_Access"]
-  DB2["2. Operational Billing DB\nUtility Bill V2027 (Read/Write)\nFor_Process · SOA · Online_Payment · Online_Replenishment\nGL_Tracker · Online_Borrowed · Approval_Requests · Special_Rules\nRFP_Request · CV_OR · LUT_* · PRF_Outbound_Feed · Migrated_Bills_2026"]
+  DB2["2. Operational Billing DB\nUtility Bill V2027 (Read/Write)\nFor_Process · SOA (+Payee/Site/One-Off) · Online_Payment (Lean)\nOnline_Replenishment · GL_Tracker · Online_Borrowed · Approval_Requests\nSpecial_Rules · RFP_Request (Lean 18-col) · CV_OR · LUT_* · PRF_Outbound_Feed · Migrated_Bills_2026"]
   DB3["3. Audit & Change Log DB\n(Read/Write)\nAudit_Change_Log (7-14d rolling)"]
   DB4["4. Historical Archive DB\n(Read/Write · On-Demand)\n_Archive_Manifest · Archive_YYYY"]
-  DB5["5. Legacy 2026 Source\nPOWER WATER BILLS (STRICTLY READ-ONLY)\nDatabase · RFP_Request · CV_OR"]
-  DB6["6. External PRF Schedule\n(STRICTLY READ-ONLY from Portal)\nIR_RFPReq <- IMPORTRANGE(PRF_Outbound_Feed)"]
+  DB5["5. External Outbound Status DB (Phase 2B)\n1yUbh3...NUA (Read/Write)\nRequest_Status_Feed (14 lean status cols)"]
+  DB6["6. Legacy 2026 Source\nPOWER WATER BILLS (STRICTLY READ-ONLY)\nDatabase · RFP_Request · CV_OR"]
+  DB7["7. External PRF Schedule\n(STRICTLY READ-ONLY from Portal)\nIR_RFPReq <- IMPORTRANGE(PRF_Outbound_Feed)"]
   DRV["Google Drive\n(Read-Only via DriveApp)\nMulti-Page SOA PDFs"]
 
   UI <-->|"HTTPS POST/GET JSON"| GAS
@@ -28,9 +29,10 @@ flowchart LR
   GAS <--> DB2
   GAS <--> DB3
   GAS <--> DB4
-  GAS -.->|"Read-Only ETL"| DB5
-  GAS -.->|"Read-Only Inbound Sync"| DB6
-  DB2 -.->|"IMPORTRANGE (Bare Cell)"| DB6
+  GAS <-->|"Stable In-Place Upsert"| DB5
+  GAS -.->|"Read-Only ETL"| DB6
+  GAS -.->|"Read-Only Inbound Sync"| DB7
+  DB2 -.->|"IMPORTRANGE (Bare Cell)"| DB7
   GAS -.->|"Read-Only Base64 PDF"| DRV
 ```
 
@@ -39,11 +41,12 @@ flowchart LR
 | # | Spreadsheet Name | Spreadsheet ID | Portal Access | Tabs & Role |
 | :-: | :--- | :--- | :---: | :--- |
 | **1** | **User & Permissions DB** | `1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY` | Read / Write | `Users` (PBKDF2-SHA256 hashes, per-user module overrides), `AccessLevelDefaults` (5 role templates across **47** permissions), `Online_Desk_Access` (per-PIC no-login tokens & 4 desk scopes). |
-| **2** | **Operational Billing DB (`Utility Bill V2027`)** | `1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc` | Read / Write | Core operational tables (`For_Process` [read-only `=QUERY`], `SOA` [with additive Contest columns], `Online_Payment`, `Online_Replenishment`, `GL_Tracker`, `Online_Borrowed`, `Approval_Requests`, `Special_Rules` [auto-created on first save], `RFP_Request`, `CV_OR`, `PRF_Outbound_Feed`, `Migrated_Bills_2026`), master tables (`LUT_Accnts`, `LUT_AccntUsage`, `LUT_AccntStatus`, `LUT_Billers`, `LUT_Sites`, `LUT_Dropdown`), and upstream site/AI feeds (`IR_SiteSub`, `IR_BillAIRead`). |
+| **2** | **Operational Billing DB (`Utility Bill V2027`)** | `1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc` | Read / Write | Core operational tables (`For_Process` [read-only `=QUERY`, trimmable via P2A-01], `SOA` [self-contained with `Payee`, `Site`, `Is One-Off`, & Contest cols], `Online_Payment` [slimmable via P2A-05], `Online_Replenishment`, `GL_Tracker`, `Online_Borrowed`, `Approval_Requests`, `Special_Rules`, `RFP_Request` [slimmable to 18 pure-data cols via P2A-04], `CV_OR`, `PRF_Outbound_Feed` [Internal Outbound], `Migrated_Bills_2026`), master tables (`LUT_*`), and upstream site/AI feeds (`IR_SiteSub`, `IR_BillAIRead`). |
 | **3** | **Audit & Change Log DB** | `1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY` | Read / Write | `Audit_Change_Log` (`A:O`, 15 cols, 7–14 day rolling retention + conflict-checked Revert/Remove). |
 | **4** | **Historical Archive DB** | `1JFxI__BlBvGBoYdfp6mhghPw1qb19ptO4ENDIM0z4mc` | Read / Write (On-Demand) | `_Archive_Manifest` + per-year flat zero-formula `Archive_YYYY` tabs (`Archive_2022`..`Archive_2026`, 39 cols with permanent `AccntID` + FNV-1a content hash). |
-| **5** | **Legacy 2026 Source (`POWER WATER BILLS`)** | `1gXmyP3pctlwR75ry9-x3bTwpGqRNZDQ5TK_pAtenYsc` | **Strictly Read-Only** | Historical source for `Archive_YYYY` ETL and `LUT_*` account/biller seeding. Never written to by the portal. |
-| **6** | **External PRF Schedule** | `1M321Iz_6KMhUMzGKlWAu8fvIPeH3um3i3oH61SbA1bI` | **Strictly Read-Only** | Legacy teammates' online payment & replenishment workbook (kept in parallel during transition until naturally retired by Online Payment Desk). |
+| **5** | **External Outbound Status DB (Phase 2B)** | `1yUbh3CxvA85JiAm9SCWOoENciRpxkWK04rzVfKrpNUA` | Read / Write | `Request_Status_Feed` (`A:N`, 14 ultra-lean columns: `Request ID`, `Account No`, `Year`, `Month`, `Helper`, `Transaction Type`, `RFP Number`, `RFP Date`, `CV Number`, `CV Date`, `Pay Type`, `Pay Date`, `Status`, `Last Updated`) synced in parallel with Internal Outbound via stable in-place upsert. |
+| **6** | **Legacy 2026 Source (`POWER WATER BILLS`)** | `1gXmyP3pctlwR75ry9-x3bTwpGqRNZDQ5TK_pAtenYsc` | **Strictly Read-Only** | Historical source for `Archive_YYYY` ETL and `LUT_*` account/biller seeding. Never written to by the portal. |
+| **7** | **External PRF Schedule** | `1M321Iz_6KMhUMzGKlWAu8fvIPeH3um3i3oH61SbA1bI` | **Strictly Read-Only** | Legacy teammates' online payment & replenishment workbook (kept in parallel during transition until naturally retired by Online Payment Desk). |
 
 ---
 
