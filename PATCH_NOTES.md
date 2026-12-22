@@ -4,14 +4,18 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 
 ---
 
-## Planned Roadmap (2 Remaining Tracked Features)
+## Planned Roadmap (3 Remaining Tracked Features)
 
-1. **Phase 2C — Post-2026 Cutover Cleanup & Internal Outbound Retirement *(Pending — Phase 2A Executed Live & Phase 2B Running in Parallel as of `2026-12-21`; see `PHASE_2_LEAN_SCHEMA_PLAN.md`)***
+1. **Parallel-User Concurrency Protection — SOA Intake & RFP Creation *(Top Priority — Next Implementation)***
+   - **Layer 1 — Server-Side Uniqueness Guards inside `Code.gs` `ScriptLock`:** Reject duplicate active `SOA` appends (same `SOA ID` or duplicate `Account No + Year + Month + Type` unless explicitly overridden) and block `RFP_Request` creation when the `RFP No` already exists, any selected `Request ID` (`SOA ID`) already has an active non-cancelled/non-`-REMOVED` RFP row, or a linked `Online_Payment` row is already `RFP Created`, prompting the second user to refresh immediately.
+   - **Layer 2 — Live Cross-User Soft-Locks via `CacheService` (Zero Sheet Writes):** Lightweight server-side claim TTL (~10–15 min) displaying live **`In use by [User]`** badges on `For_Process` queue items and `Create RFP` SOA rows, and warning/blocking a second user from opening **Print View** or generating a duplicate external RFP Number for SOAs already held by another user.
+
+2. **Phase 2C — Post-2026 Cutover Cleanup & Internal Outbound Retirement *(Pending — Phase 2A Executed Live & Phase 2B Running in Parallel as of `2026-12-21`; see `PHASE_2_LEAN_SCHEMA_PLAN.md`)***
    - **Phase 2A *(Completed Live `2026-12-21` on `Code.gs v2.16.1`)*:** `For_Process` blank rows trimmed (Row 1 `=QUERY` + 500-row buffer intact), `SOA` backfilled across all 478 rows (`0` blank Payees, `Payee` / `Site` / `Is One-Off` cols live), `RFP_Request` slimmed to 18 pure-data zero-formula columns, `Online_Payment` slimmed to 18 columns (20 `Channel / Source Fund` values merged into `Source Fund`), and One-Off account support live. Pre-slim backup preserved (`Utility Bill V2027 - Backup 2026Dec22 Pre Slimdown`).
    - **Phase 2B *(Live in Parallel `2026-12-21`)*:** External Outbound (`1yUbh3CxvA85JiAm9SCWOoENciRpxkWK04rzVfKrpNUA!Request_Status_Feed`, 14 cols) populated & auto-syncing alongside Internal Outbound (`PRF_Outbound_Feed`, 26 cols) until the Submission System formula switches over, at which point Internal Outbound can be toggled OFF in Admin Console.
    - **Phase 2C *(Pending Implementation — Post-2026 Cutover)*:** Seal `Archive_2026`, detach `Migrated_Bills_2026` from daily reads, delete retired Internal `PRF_Outbound_Feed`, and remove the 4 monitored temporary migration/cutover/backfill tools.
 
-2. **Phase 3+ Remaining Portal Modules — Meter Reading Validation & Tariff Computation *(Planned — Normal Priority)***
+3. **Phase 3+ Remaining Portal Modules — Meter Reading Validation & Tariff Computation *(Planned — Normal Priority)***
    - **Meter Reading Validation (`meter_validation`):** Validate current vs. previous meter readings, flag abnormal consumption spikes or missing readings against historical baselines, and cross-check billed kWh / cubic meters.
    - **Tariff & Rate Computation (`tariff_computation`):** Calculate expected charges from provider tariff schedules and `LUT_Accnts!Modifier` service rates to highlight billing variances before SOA approval.
 
