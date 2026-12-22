@@ -4,7 +4,7 @@
   "version": "1.26.0",
   "syncedFrom": "AI Studio",
   "lastUpdated": "2026-12-21",
-  "status": "phase_2a_lean_schema_and_2b_split_outbound_v1_26_0",
+  "status": "phase_2a_lean_schema_executed_live_and_2b_split_outbound_active_v1_26_0",
   "branding": {
     "favicon": "public/favicon.svg",
     "pwaIcons": [
@@ -146,29 +146,18 @@
             "Arrear",
             "Current Due",
             "Amount Before Due",
-            "Total Due"
+            "Total Due",
+            "Contest Status",
+            "Contest Reason",
+            "Contested Date",
+            "Contested By",
+            "Payee",
+            "Site",
+            "Is One-Off"
           ],
-          "payeeBackfillOrder": [
-            "SOA.Payee (if column added)",
-            "IR_SiteSub (Request ID / Account Number -> Biller)",
-            "Online_Payment (SOA ID -> Payee)",
-            "For_Process (AccountNo -> Payee)",
-            "LUT_Accnts (AccountNo / AccountNoAlt -> Biller)"
-          ],
-          "siteBackfillOrder": [
-            "SOA.Site (if column added)",
-            "IR_SiteSub (Request ID / Account Number -> Site)",
-            "For_Process (Request ID / AccountNo -> Site)",
-            "LUT_Accnts (AccountNo / AccountNoAlt -> Site)",
-            "Composite Account Number segment"
-          ],
-          "dateSubmittedBackfillOrder": [
-            "SOA.Date Submitted (if column added)",
-            "IR_SiteSub (Request ID -> Submitted At)",
-            "For_Process (Request ID -> Submitted At)"
-          ],
+          "phase2aBackfillStatus": "executed_live_2026_12_21_478_rows_0_blank_payees",
           "directoryDefaultSort": "Due Date -> Payee -> Developer -> Pay Method",
-          "optionalFields": ["Site", "Date Submitted", "Grace Period", "Arrear", "Amount Before Due", "Link"],
+          "optionalFields": ["Site", "Date Submitted", "Grace Period", "Arrear", "Amount Before Due", "Link", "Is One-Off"],
           "transactionTypeSource": "LUT_Dropdown!A (includes Cancel)",
           "cancelledTypeValue": "Cancel",
           "recommendedPayMethodSource": "LUT_Dropdown!H:I (Biller -> Suggested Pay Type: Online, Cheque, Cheque-URGENT, Online - GCash to Site)",
@@ -176,24 +165,29 @@
           "queueSorting": "Biller (Payee) ascending, then Developer ascending across all 3 left panes"
         },
         "Online_Payment": {
+          "columnCount": 18,
+          "phase2aSlimStatus": "executed_live_2026_12_21_merged_20_channel_values_removed_7_cols",
           "liveColumns": [
             "SOA ID",
-            "Type",
-            "Year",
-            "Month",
             "Account No",
-            "Payee",
-            "Developer",
             "Due Date",
             "Amount Before Due",
             "Total Due",
             "Pay Type",
-            "Link",
             "Status",
             "Date Added",
-            "Added By"
+            "Added By",
+            "Payment Date",
+            "Actual Amount Paid",
+            "Transaction Fee",
+            "Transfer Fee",
+            "Source Fund",
+            "Payment Ref / OR",
+            "Paid By",
+            "Payment Remarks",
+            "CoveredPeriods"
           ],
-          "mappingStrategy": "Dynamic live header mapping via opsBatchAppendRows with auto-header initialization (ensureOperationalHeaders_)",
+          "mappingStrategy": "Lean 18-column live schema joined in code with SOA via SOA ID; unified Source Fund column",
           "nonDestructiveOverrides": "Pre-posting (Inspect modal) and post-posting (Edit modal via opsUpdateRow) overwrite Total Due, Due Date, Amount Before Due, Pay Type, and Status strictly in Online_Payment without modifying SOA",
           "temporaryInMemorySorters": true,
           "collapsibleLeftPanel": true,
@@ -204,11 +198,31 @@
           "inspectModal": "Inspect button opens split modal with full SOA breakdown, embedded ScannedBillViewer, and Add to Online Payment confirmation action"
         },
         "RFP_Request": {
-          "columnCount": 32,
-          "range": "A:AF",
-          "cancelColumns": ["RFP Cancel (Col V)", "RFP Status (Col W)"],
-          "cvReceivingColumns": ["CV Number", "CV Date", "Date Received (auto-appended trailing column via syncMissingHeaders_)"],
-          "fastTrimming": "Code.gs v2.3.0 trims 1,000 drag-down formula rows to populated rows via TextFinder on A:E"
+          "columnCount": 18,
+          "zeroFormulas": true,
+          "phase2aSlimStatus": "executed_live_2026_12_21_removed_14_formula_redundant_cols",
+          "liveColumns": [
+            "Request ID",
+            "Account_No",
+            "Year",
+            "Month",
+            "Transaction Type",
+            "Biller",
+            "Developer",
+            "Pay Type",
+            "RFP No",
+            "RFP Date",
+            "RFP Amount",
+            "RFP Cancel",
+            "RFP Status",
+            "CV Number",
+            "CV Date",
+            "Payment Date",
+            "Expected Ebanking",
+            "Date Received"
+          ],
+          "cancelColumns": ["RFP Cancel", "RFP Status"],
+          "cvReceivingColumns": ["CV Number", "CV Date", "Date Received"]
         },
         "CV_OR": {
           "columns": ["Developer", "RFP No", "CV No", "CV Date", "Receipt Type", "Receipt Date"]
@@ -357,7 +371,7 @@
       ],
       "syncStrategy": "Stable-row in-place upsert via opsSyncExternalOutbound running in parallel with Internal PRF_Outbound_Feed (independently toggleable in Admin Console -> Lean Schema & Outbound)",
       "adminComponent": "src/components/Phase2SchemaOutboundPanel.tsx",
-      "status": "requires_republish_code_gs_v2_16_0"
+      "status": "deployed_and_synced_live_code_gs_v2_16_1"
     }
   },
   "security": {
@@ -697,15 +711,14 @@
     }
   ],
   "pendingUserActions": [
-    "REQUIRED NOW: Republish scripts/google-apps-script/Code.gs (v2.16.0) as a New Version in Google Apps Script and confirm the script owner Google account has Editor access to External Outbound spreadsheet 1yUbh3CxvA85JiAm9SCWOoENciRpxkWK04rzVfKrpNUA.",
-    "RECOMMENDED NOW: Open Admin Console -> Data & Migration -> Lean Schema & Outbound to click Sync External Outbound Now, run P2A-01 (Trim For_Process) and P2A-02 (Backfill SOA Payee/Site), make a backup copy of Utility Bill V2027, and run P2A-04 (Slim RFP_Request) & P2A-05 (Slim Online_Payment).",
-    "Post-Cutover Reminder (Phase 2C Later): Once Submission System formulas point to 1yUbh3...NUA!Request_Status_Feed and all old 2026 bills are closed, toggle off Internal Outbound, seal Archive_2026, detach Migrated_Bills_2026, and remove the 4 monitored temporary tools."
+    "When Ready for Submission Formula Cutover (Phase 2B): Point the Submission System IMPORTRANGE/XLOOKUP formula to 1yUbh3CxvA85JiAm9SCWOoENciRpxkWK04rzVfKrpNUA!Request_Status_Feed!A:N (copyable in Admin Console -> Lean Schema & Outbound), verify live status reads, and toggle Internal Outbound (P2B-INT) OFF.",
+    "Post-Cutover Reminder (Phase 2C Later): Once all old 2026 bills are closed in POWER WATER BILLS, seal Archive_2026, detach Migrated_Bills_2026 from daily reads, delete retired Internal PRF_Outbound_Feed, and remove the 4 monitored temporary tools."
   ],
   "plannedRoadmap": [
     {
       "priority": 1,
       "name": "Phase 2C — Post-2026 Cutover Cleanup & Internal Outbound Retirement",
-      "timing": "Pending Implementation (Phase 2A & 2B Implemented in v1.26.0)",
+      "timing": "Pending Implementation (Phase 2A Executed Live & Phase 2B Running in Parallel on Code.gs v2.16.1)",
       "details": "Tracked in PHASE_2_LEAN_SCHEMA_PLAN.md. Once Submission System formulas are repointed to 1yUbh3CxvA85JiAm9SCWOoENciRpxkWK04rzVfKrpNUA!Request_Status_Feed and 2026 cutover closes, seal Archive_2026, detach Migrated_Bills_2026 from daily reads, retire Internal PRF_Outbound_Feed, and remove the 4 monitored temporary tools."
     },
     {
@@ -716,8 +729,8 @@
     }
   ],
   "nextMilestones": [
-    "1. Republish Code.gs v2.16.0 & execute Phase 2A/2B actions via Admin Console -> Lean Schema & Outbound",
-    "2. Repoint Submission System formula to External Outbound (1yUbh3...NUA!Request_Status_Feed) and toggle off Internal Outbound",
-    "3. Phase 2C (Pending Post-2026 Cutover): detach Migrated_Bills_2026 & remove 4 monitored temporary tools, plus Phase 3+ Meter Reading & Tariff modules"
+    "1. Phase 2B Formula Switch (When Ready): Repoint Submission System formula to External Outbound (1yUbh3...NUA!Request_Status_Feed) and toggle off Internal Outbound",
+    "2. Phase 2C (Pending Post-2026 Cutover): Seal Archive_2026, detach Migrated_Bills_2026 & remove 4 monitored temporary tools",
+    "3. Phase 3+ Modules: Meter Reading Validation & Tariff Computation"
   ]
 }

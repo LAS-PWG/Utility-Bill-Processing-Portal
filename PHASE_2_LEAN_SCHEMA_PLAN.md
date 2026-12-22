@@ -7,24 +7,24 @@
 
 ## Quick Code Directory
 
-### Phase 2A — Audited Live Lean-Schema *(Implemented in `v1.26.0` / `Code.gs v2.16.0` — Execute via Admin Console → Lean Schema & Outbound)*
-| Code | Item | Status | Main Benefit |
+### Phase 2A — Audited Live Lean-Schema *(Completed Live `2026-12-21` on `v1.26.0` / `Code.gs v2.16.1`)*
+| Code | Item | Status | Main Benefit / Live Result |
 | :--- | :--- | :---: | :--- |
-| **`P2A-PRE`** | Backup copy of `Utility Bill V2027` | User Action | Instant rollback safety net before running `P2A-04` / `P2A-05` |
-| **`P2A-01`** | Trim `For_Process` blank rows (`50,500 → ~1,000`) | Implemented (`v1.26.0`) | 1-click Admin action frees **~940,000** wasted cells (zero code risk) |
-| **`P2A-02`** | Make `SOA` self-contained (`Payee`, `Site`, `Is One-Off` cols; keep Contest cols) | Implemented (`v1.26.0`) | 1-click Admin backfill unlocks safe `Online_Payment` slimming + Online Desk lookups |
-| **`P2A-03`** | Portal, Standalone Online Desk & `Code.gs` formula-free join hardening (`SOA ID` / `AccntID`) | Implemented (`v1.26.0`) | Dual-compatible code for lean tabs while feeding both Internal & External Outbound |
-| **`P2A-04`** | Slim `RFP_Request` (**`32 → 18` pure-data cols, zero formulas**) | Implemented (`v1.26.0`) | Guarded Admin action (`SLIM RFP`) removes 14 formula/redundant cols while **protecting** `Expected Ebanking`, `Biller`, & `Developer` |
-| **`P2A-05`** | Slim `Online_Payment` (drop 6 copied SOA cols & merge `Source Fund`) | Implemented (`v1.26.0`) | Guarded Admin action (`SLIM ONLINE`, locked until `P2A-02`) keeps all native Desk/Fee/Consolidation cols |
-| **`P2A-06A`** | One-Off / Unregistered Account Support (`Is One-Off` toggle, badge & filter) | Implemented (`v1.26.0`) | Clean ad-hoc bill tracking in SOA Intake & Directory without cluttering `LUT_Accnts` |
+| **`P2A-PRE`** | Backup copy of `Utility Bill V2027` | **Done (`2026-12-21`)** | Saved as `Utility Bill V2027 - Backup 2026Dec22 Pre Slimdown` |
+| **`P2A-01`** | Trim `For_Process` blank rows (`50,500 → ~1,000`) | **Done Live (`2026-12-21`)** | Trimmed trailing blank rows (Row 1 `=QUERY` + 500-row buffer intact; ~940k cells freed) |
+| **`P2A-02`** | Make `SOA` self-contained (`Payee`, `Site`, `Is One-Off` cols; keep Contest cols) | **Done Live (`2026-12-21`)** | All **478 SOA rows** backfilled (`0` blank Payees) |
+| **`P2A-03`** | Portal, Standalone Online Desk & `Code.gs` formula-free join hardening (`SOA ID` / `AccntID`) | **Done Live (`2026-12-21`)** | Live joins verified across Portal, Online Desk, and both Outbound feeds |
+| **`P2A-04`** | Slim `RFP_Request` (**`32 → 18` pure-data cols, zero formulas**) | **Done Live (`2026-12-21`)** | Removed 14 formula/redundant cols while protecting `Expected Ebanking`, `Biller`, & `Developer` |
+| **`P2A-05`** | Slim `Online_Payment` (drop 6 copied SOA cols & merge `Source Fund`) | **Done Live (`2026-12-21`)** | Merged **20** `Channel / Source Fund` values into `Source Fund`, removed 7 cols (**18** lean cols live) |
+| **`P2A-06A`** | One-Off / Unregistered Account Support (`Is One-Off` toggle, badge & filter) | **Done Live (`2026-12-21`)** | Active in SOA Intake & SOA Directory |
 | **`P2A-07`** | Optional Read-Only Google Sheet Summary View | Optional | Convenience tab if anyone still browses raw Google Sheets |
 
-### Phase 2B — Split Outbound Bridge *(Implemented in `v1.26.0` — Parallel Active Until Submission Formula Cutover)*
+### Phase 2B — Split Outbound Bridge *(Active in Parallel `2026-12-21` — Ready for Submission Formula Cutover)*
 | Code | Track | Item | Status |
 | :--- | :--- | :--- | :---: |
-| **`P2B-INT-01`** | **Internal Outbound** | Keep `PRF_Outbound_Feed` (`A:Z`) active inside `Utility Bill V2027` with Admin ON/OFF toggle | Active Now (`v1.26.0`) |
-| **`P2B-EXT-01`** | **External Outbound** | Confirmed 14-col schema: Lookup keys (`Request ID`, `Account No`, `Year`, `Month`, `Helper`, `Transaction Type`) + 6 critical fields (`RFP Number`, `RFP Date`, `CV Number`, `CV Date`, `Pay Type`, `Pay Date`) + `Status` + `Last Updated` | Implemented (`v1.26.0`) |
-| **`P2B-EXT-02`** | **External Outbound** | Connected dedicated External Spreadsheet **`1yUbh3CxvA85JiAm9SCWOoENciRpxkWK04rzVfKrpNUA`** (`Request_Status_Feed`) with stable-row in-place auto-sync + manual sync button & copy-ready formulas in Admin Console | Implemented (`v1.26.0`) |
+| **`P2B-INT-01`** | **Internal Outbound** | Keep `PRF_Outbound_Feed` (`A:Z`) active inside `Utility Bill V2027` with Admin ON/OFF toggle | **Active Live** |
+| **`P2B-EXT-01`** | **External Outbound** | Confirmed 14-col schema: Lookup keys (`Request ID`, `Account No`, `Year`, `Month`, `Helper`, `Transaction Type`) + 6 critical fields (`RFP Number`, `RFP Date`, `CV Number`, `CV Date`, `Pay Type`, `Pay Date`) + `Status` + `Last Updated` | **Done Live (`2026-12-21`)** |
+| **`P2B-EXT-02`** | **External Outbound** | Dedicated External Spreadsheet **`1yUbh3CxvA85JiAm9SCWOoENciRpxkWK04rzVfKrpNUA`** (`Request_Status_Feed`) populated & auto-syncing in parallel | **Done Live (`2026-12-21`)** |
 | **`P2B-EXT-03`** | **External Outbound** | Repoint Submission System `IMPORTRANGE` / `XLOOKUP` to External file & toggle off Internal `PRF_Outbound_Feed` | Ready When You Are |
 
 ### Phase 2C — Post-2026 Cutover Cleanup *(Pending Implementation)*
