@@ -6,7 +6,7 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 
 ## Planned Roadmap (2 Remaining Tracked Features)
 
-1. **Phase 2C — Post-2026 Cutover Cleanup & Internal Outbound Retirement *(Pending — Phase 2A Executed Live & Phase 2B Running in Parallel as of `2026-12-21`; see `PHASE_2_LEAN_SCHEMA_PLAN.md`)***
+1. **Phase 2C — Post-2026 Cutover Cleanup & Internal Outbound Retirement *(Pending — Phase 2A Executed Live & Phase 2B Running in Parallel as of `2026-12-21`)***
    - **Phase 2A *(Completed Live `2026-12-21` on `Code.gs v2.16.1`)*:** `For_Process` blank rows trimmed (Row 1 `=QUERY` + 500-row buffer intact), `SOA` backfilled across all 478 rows (`0` blank Payees, `Payee` / `Site` / `Is One-Off` cols live), `RFP_Request` slimmed to 18 pure-data zero-formula columns, `Online_Payment` slimmed to 18 columns (20 `Channel / Source Fund` values merged into `Source Fund`), and One-Off account support live. Pre-slim backup preserved (`Utility Bill V2027 - Backup 2026Dec22 Pre Slimdown`).
    - **Phase 2B *(Live in Parallel `2026-12-21`)*:** External Outbound (`1yUbh3CxvA85JiAm9SCWOoENciRpxkWK04rzVfKrpNUA!Request_Status_Feed`, 14 cols) populated & auto-syncing alongside Internal Outbound (`PRF_Outbound_Feed`, 26 cols) until the Submission System formula switches over, at which point Internal Outbound can be toggled OFF in Admin Console.
    - **Phase 2C *(Pending Implementation — Post-2026 Cutover)*:** Seal `Archive_2026`, detach `Migrated_Bills_2026` from daily reads, delete retired Internal `PRF_Outbound_Feed`, and remove the 4 monitored temporary migration/cutover/backfill tools.
@@ -25,7 +25,7 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 *(Completed in `v1.9.0`: Former Plan #2 — **Account Management (`LUT_Accnts`, `LUT_AccntUsage`, `LUT_AccntStatus`) & Biller Management (`LUT_Billers`)** — effective-dated master registries with permanent `AccntID`, unified cross-account history linking, adaptive billing cadence, and 4-stage migration wizard from `POWER WATER BILLS`.)*
 *(Completed in `v1.8.4`: Former Plan #2 — **Pull Migrated Bills History (`Migrated_Bills_2025`)** — 4,941 flat historical rows committed live from `POWER WATER BILLS` and active in Reports & Ledgers.)*
 
-## Monitored Temporary / Non-Primary Code Registry (4 Active Items — Tracked for Future Removal)
+## Monitored Temporary / Non-Primary Code Registry (5 Active Items — Tracked for Future Removal)
 
 These non-primary-flow migration & cutover tools are intentionally kept for now and tracked here for clean removal once 2026 cutover is complete:
 
@@ -33,6 +33,7 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
 2. **2026 Cutover Transitory Workbench (`_Transitory_*` & `Migrated_Bills_2026`):** `src/components/TransitoryCutoverWorkbench.tsx` + TopBar `2026 Cutover` route + `billingService.ts` transitory methods + `Code.gs` (`readTransitorySandbox_`, `stageTransitorySandbox_`, `clearTransitorySandbox_`, `promoteTransitoryToLive_`, `rollbackPromotedMigrated_`).
 3. **Pre-Cutover Formula-Safe Operational Test Data Wipe (`WIPE TEST DATA`):** `billingService.ts` + `Code.gs` (`wipeOperationalTestDataSafe_`).
 4. **Temporary Backfill Online RFPs Tool (`Backfill Online RFPs` button next to Integrity Checker):** `src/services/onlinePaymentBackfillService.ts` + `src/components/OnlinePaymentRfpBackfillModal.tsx` + toolbar buttons in `src/components/RfpDisbursementWorkbench.tsx` & `src/components/SoaDirectoryView.tsx`.
+5. **Duplicate Lockfile (`bun.lock`):** Kept alongside `package-lock.json` for AI Studio compatibility; remove once confirmed unneeded.
 
 *(Removed in `v1.21.0`: Former Monitored Item #4 — `src/components/TempAdvanceAuditModal.tsx` and the temporary `Check Previous Advances [TEMP]` button & modal wiring in `src/components/SoaDirectoryView.tsx`.)*
 *(Removed in `v1.18.0`: Former Monitored Item #1 — `src/components/LegacyMigrationPanel.tsx` retired in favor of `HistoricalArchiveMigrationPanel.tsx`; `Migrated_Bills_2026` sheet reads remain active until 2026 cutover closes.)*

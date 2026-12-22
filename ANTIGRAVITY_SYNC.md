@@ -3,8 +3,8 @@
 > **Purpose:** Keep this file synced to GitHub so **Antigravity** can immediately read the current architecture, spreadsheet boundaries, verified operational schemas, authentication rules, completed milestones, and pending handoff tasks from Google AI Studio without re-discovering context.
 
 - **Project Name:** Utility Bills Processing Portal
-- **Current Version:** `v1.26.1` *(Frontend Only — `Code.gs v2.16.1` unchanged)* — 100% Bill Intake Arrears & Advances parity across Bills Intake, RFP `Encode Paper Bill` modal, and SOA Directory Edit (shared `computeEffectiveSoaTotal` / `computeSoaMathCheck` excluding positive arrears & applying negative credits, Zero Bill RFP batching guard) + reviewable **Data Integrity → `Arrears & Advances` Backfill** tab; Phase 2A Lean-Schema executed live & Phase 2B Split Outbound Bridge live in parallel (`PRF_Outbound_Feed` + `1yUbh3CxvA85JiAm9SCWOoENciRpxkWK04rzVfKrpNUA!Request_Status_Feed`); Phase 2C pending
-- **Last Updated (AI Studio):** `2026-12-21`
+- **Current Version:** `v1.27.0` *(`Code.gs v2.17.0`)* — Parallel-User Concurrency Protection (Layer 1 server-side `ScriptLock` uniqueness guards on SOA / Online Payment / RFP + Layer 2 zero-sheet-write `CacheService` soft-locks with live `In use by [User]` / `Printing` badges & `Concurrency · Force Unlock` RBAC mod [48 total]); Online Desk Tab 3 `by <SyncSource>` attribution, confirmation-guarded `Untag / Revert to Pending`, visible-only Select All & `No GL Status` warning; 100% Bill Intake Arrears & Advances parity + backfill; Phase 2A Lean-Schema executed live & Phase 2B Split Outbound Bridge live in parallel (`PRF_Outbound_Feed` + `1yUbh3CxvA85JiAm9SCWOoENciRpxkWK04rzVfKrpNUA!Request_Status_Feed`); Phase 2C pending
+- **Last Updated (Antigravity):** `2026-12-22`
 - **Frontend Stack:** React 19 + TypeScript + Vite 8 + Tailwind CSS v4 (Apps Script Bridge · User-List-Only Login)
 - **GitHub Sync & Hosting Status:** Live on GitHub Pages (`https://las-pwg.github.io/Utility-Bill-Processing-Portal/`)
 - **Standing Engineering Rules (Always Follow):**
