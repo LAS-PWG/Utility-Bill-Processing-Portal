@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowRightLeft,
   BookOpen,
+  Calculator,
   Calendar,
   CalendarClock,
   CheckCircle2,
@@ -40,6 +41,7 @@ import {
   SOA_MONTH_OPTIONS,
   SoaFormValues,
   SoaRecord,
+  isCancelledSoaType,
   isNonBillConnectedSoaType,
 } from '../types/billing';
 import { ConfirmDialogState, PortalUser } from '../types/portal';
@@ -47,15 +49,22 @@ import {
   PrfOutboundSyncStatus,
   appendSoaWithAutoAdvance,
   autoSyncPrfOutboundFeedSilent,
+  buildAccountHistoricalLedger,
   cancelRfpBatch,
   classifySoaBillingTreatment,
+  computeAccountAdvanceSummary,
   computeBeforeAfterDueInfo,
+  computeEffectiveSoaTotal,
+  computeSoaMathCheck,
   createRfpBatch,
   encodeCvOrReceipts,
   fetchBillingWorkspaceSnapshot,
+  findDuplicatesForForm,
   isAutoAdvanceBillingTreatment,
   isMigratedSoaId,
+  isOnlinePayMethod,
   formatPesoDisplay,
+  formatSoaTreatmentSummary,
   generateManualSoaId,
   generateNextAdvanceRfpAndCvNumbers,
   getCachedBillingSnapshot,
@@ -65,6 +74,7 @@ import {
   isMovedToChequeStatus,
   isOnlinePaymentRecordPaid,
   isPaidOnlineStatus,
+  lookupRecommendedPayMethod,
   moveOnlinePaymentToCheque,
   normalizeAccountKey,
   parseMoneyNumber,
@@ -411,6 +421,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
 
   // Manual SOA Modal state
   const [manualSoaOpen, setManualSoaOpen] = useState(false);
+  const [manualSoaError, setManualSoaError] = useState<string | null>(null);
   const [manualSoaForm, setManualSoaForm] = useState<SoaFormValues>({
     soaId: '',
     type: 'Bills',
@@ -431,6 +442,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     currentDue: '',
     amountBeforeDue: '',
     totalDue: '',
+    isOneOff: false,
   });
 
   // --- TAB 2: RFP & CV RELEASING STATE ---
@@ -2000,12 +2012,96 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
 
   /* ======================= ACTION HANDLERS ======================= */
 
+  const manualSoaPayeeSuggestions = useMemo(() => {
+    const set = new Set<string>();
+    for (const entry of snapshot?.payMethodLookups || []) {
+      if (entry.payee) set.add(entry.payee);
+    }
+    for (const entry of snapshot?.accountLookups || []) {
+      if (entry.payee) set.add(entry.payee);
+    }
+    for (const item of snapshot?.forProcessAll || []) {
+      if (item.payee) set.add(item.payee);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [snapshot]);
+
+  const manualSoaRecommendedPayMethod = useMemo(() => {
+    if (!snapshot || !manualSoaOpen) return '';
+    return lookupRecommendedPayMethod(manualSoaForm.payee, snapshot.recommendedPayMethodMap);
+  }, [snapshot, manualSoaOpen, manualSoaForm.payee]);
+
+  const manualSoaDuplicates = useMemo(() => {
+    if (!manualSoaOpen || !snapshot) return [];
+    return findDuplicatesForForm(
+      snapshot,
+      manualSoaForm.accountNo,
+      manualSoaForm.year,
+      manualSoaForm.month,
+      manualSoaForm.type
+    );
+  }, [
+    manualSoaOpen,
+    snapshot,
+    manualSoaForm.accountNo,
+    manualSoaForm.year,
+    manualSoaForm.month,
+    manualSoaForm.type,
+  ]);
+
+  const manualSoaMathCheck = useMemo(
+    () =>
+      manualSoaOpen
+        ? computeSoaMathCheck(
+            manualSoaForm.arrear,
+            manualSoaForm.currentDue,
+            manualSoaForm.totalDue
+          )
+        : null,
+    [manualSoaOpen, manualSoaForm.arrear, manualSoaForm.currentDue, manualSoaForm.totalDue]
+  );
+
+  const manualSoaTreatmentInfo = useMemo(
+    () =>
+      classifySoaBillingTreatment({
+        type: manualSoaForm.type,
+        arrear: manualSoaForm.arrear,
+        currentDue: manualSoaForm.currentDue,
+        totalDue: manualSoaForm.totalDue,
+        isCancelled: isCancelledSoaType(manualSoaForm.type),
+      }),
+    [manualSoaForm.type, manualSoaForm.arrear, manualSoaForm.currentDue, manualSoaForm.totalDue]
+  );
+
+  const manualSoaTreatmentSummary = useMemo(
+    () => formatSoaTreatmentSummary(manualSoaTreatmentInfo),
+    [manualSoaTreatmentInfo]
+  );
+
+  const manualSoaBeforeAfterInfo = useMemo(
+    () =>
+      computeBeforeAfterDueInfo({
+        amountBeforeDue: manualSoaForm.amountBeforeDue,
+        totalDue: manualSoaForm.totalDue,
+        dueDate: manualSoaForm.dueDate,
+      }),
+    [manualSoaForm.amountBeforeDue, manualSoaForm.totalDue, manualSoaForm.dueDate]
+  );
+
+  const manualSoaAdvanceSummary = useMemo(() => {
+    if (!manualSoaOpen || !snapshot || !manualSoaForm.accountNo.trim()) return null;
+    const ledger = buildAccountHistoricalLedger(manualSoaForm.accountNo, snapshot);
+    if (ledger.length === 0) return null;
+    return computeAccountAdvanceSummary(ledger);
+  }, [manualSoaOpen, snapshot, manualSoaForm.accountNo]);
+
   const openManualSoaModalNow = () => {
     const existingIds = new Set(
       (snapshot?.soaAll || []).map((s) => s.soaId.trim().toLowerCase()).filter(Boolean)
     );
     const yr = String(new Date().getFullYear());
     const mo = SOA_MONTH_OPTIONS[new Date().getMonth()];
+    setManualSoaError(null);
     setManualSoaForm({
       soaId: generateManualSoaId(existingIds, yr, mo),
       type: snapshot?.transactionTypes[0] || 'Bills',
@@ -2026,6 +2122,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
       currentDue: '',
       amountBeforeDue: '',
       totalDue: '',
+      isOneOff: false,
     });
     setManualSoaOpen(true);
   };
@@ -2046,37 +2143,94 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     openManualSoaModalNow();
   };
 
-  const handleManualAccountLookup = (val: string) => {
-    const found = snapshot?.accountLookups.find(
-      (a) =>
-        normalizeAccountKey(a.accountNo) === normalizeAccountKey(val) ||
-        a.compositeAccount.toLowerCase() === val.trim().toLowerCase()
-    );
-    setManualSoaForm((prev) => ({
-      ...prev,
-      accountNo: val,
-      payee: found?.payee || prev.payee,
-      site: found?.site || prev.site,
-      developer: found?.developer || prev.developer,
-    }));
+  const updateManualSoaField = <K extends keyof SoaFormValues>(
+    key: K,
+    value: SoaFormValues[K]
+  ) => {
+    setManualSoaForm((prev) => {
+      const next = { ...prev, [key]: value };
+      if (key === 'accountNo') {
+        const val = String(value);
+        const normVal = normalizeAccountKey(val);
+        const found = snapshot?.accountLookups.find(
+          (a) =>
+            normalizeAccountKey(a.accountNo) === normVal ||
+            (a.accountNoAlt && normalizeAccountKey(a.accountNoAlt) === normVal) ||
+            (a.linkedAccountNos || []).some((lnk) => normalizeAccountKey(lnk) === normVal) ||
+            a.compositeAccount.toLowerCase() === val.trim().toLowerCase()
+        );
+        if (found) {
+          next.payee = found.payee || prev.payee;
+          next.site = found.site || prev.site;
+          next.developer = found.developer || prev.developer;
+        }
+      }
+      // Parity with Bills Intake & For_Process: auto-sync Total Due (excluding positive arrears,
+      // applying negative advance credits) whenever Total Due hasn't been customized.
+      if (key === 'currentDue' || key === 'arrear') {
+        const prevCalc = computeEffectiveSoaTotal(prev.arrear, prev.currentDue);
+        const prevTotal = parseMoneyNumber(prev.totalDue);
+        const isAutoSynced =
+          !prev.totalDue.trim() ||
+          (prevCalc.expectedTotal !== null &&
+            prevTotal !== null &&
+            Math.abs(prevTotal - prevCalc.expectedTotal) <= 0.01);
+        if (isAutoSynced) {
+          const nextCalc = computeEffectiveSoaTotal(next.arrear, next.currentDue);
+          next.totalDue =
+            nextCalc.expectedTotal !== null ? nextCalc.expectedTotal.toFixed(2) : '';
+        }
+      }
+      return next;
+    });
+    setManualSoaError(null);
+  };
+
+  const validateManualSoaForm = (): string | null => {
+    if (!manualSoaForm.soaId.trim()) return 'SOA ID is required.';
+    if (!manualSoaForm.type.trim()) return 'Transaction Type is required.';
+    if (!/^\d{4}$/.test(manualSoaForm.year.trim())) return 'Enter a valid 4-digit billing Year.';
+    if (!manualSoaForm.month.trim()) return 'Select a billing Month.';
+    if (!manualSoaForm.accountNo.trim()) return 'Account No is required.';
+    if (!manualSoaForm.payee.trim()) return 'Payee / Biller is required.';
+    if (!manualSoaForm.developer.trim()) return 'Developer is required.';
+    if (!isCancelledSoaType(manualSoaForm.type)) {
+      if (!manualSoaForm.from.trim()) return 'Billing Cycle From date is required.';
+      if (!manualSoaForm.to.trim()) return 'Billing Cycle To date is required.';
+      if (!manualSoaForm.dueDate.trim()) return 'Due Date is required.';
+      if (parseMoneyNumber(manualSoaForm.currentDue) === null) {
+        return 'Enter a valid Current Due amount.';
+      }
+      if (parseMoneyNumber(manualSoaForm.totalDue) === null) {
+        return 'Enter a valid Total Due amount.';
+      }
+    }
+    return null;
   };
 
   const requestSaveManualSoaConfirm = () => {
     if (!snapshot) return;
-    const treatmentInfo = classifySoaBillingTreatment({
-      type: manualSoaForm.type,
-      arrear: manualSoaForm.arrear,
-      currentDue: manualSoaForm.currentDue,
-      totalDue: manualSoaForm.totalDue,
-      isCancelled: false,
-    });
-    const willAutoAdvance = isAutoAdvanceBillingTreatment(treatmentInfo.treatment);
+    const validationErr = validateManualSoaForm();
+    if (validationErr) {
+      setManualSoaError(validationErr);
+      return;
+    }
+
+    const isCancelled = isCancelledSoaType(manualSoaForm.type);
+    const treatmentInfo = manualSoaTreatmentInfo;
+    const willAutoAdvance = !isCancelled && isAutoAdvanceBillingTreatment(treatmentInfo.treatment);
     const advPreview = willAutoAdvance
       ? generateNextAdvanceRfpAndCvNumbers(snapshot, manualSoaForm.dueDate || manualSoaForm.to)
       : null;
+    const dupSummary =
+      manualSoaDuplicates.length > 0
+        ? `WARNING: Duplicate key (${manualSoaForm.accountNo} · ${manualSoaForm.year} · ${manualSoaForm.month} · ${manualSoaForm.type}) found in ${manualSoaDuplicates
+            .map((m) => `${m.source} (${m.referenceId})`)
+            .join(', ')}.`
+        : 'Duplicate check passed (no match in RFP_Request, Migrated_Bills_2026, or active SOA).';
 
     onRequestConfirm({
-      title: willAutoAdvance ? 'Save & Auto-Process Advance SOA' : 'Save Manual SOA',
+      title: willAutoAdvance ? 'Save & Auto-Process Advance SOA' : 'Save Paper Bill / Manual SOA',
       description: willAutoAdvance
         ? `Append advance-settled SOA ${manualSoaForm.soaId} and automatically generate ${advPreview?.rfpNo} / ${advPreview?.cvNumber} + ADVANCE OR in CV_OR using the Due Date?`
         : `Append manual SOA ${manualSoaForm.soaId} for Account ${manualSoaForm.accountNo} (${manualSoaForm.month} ${manualSoaForm.year}, ${formatPesoDisplay(manualSoaForm.totalDue)}) to the SOA sheet?`,
@@ -2084,16 +2238,21 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         willAutoAdvance
           ? 'Target: Utility Bill V2027 / SOA + RFP_Request + CV_OR'
           : 'Target: Utility Bill V2027 / SOA',
-        `SOA ID: ${manualSoaForm.soaId} · Account: ${manualSoaForm.accountNo}`,
-        `Period: ${manualSoaForm.month} ${manualSoaForm.year} · Total Due: ${formatPesoDisplay(manualSoaForm.totalDue)}`,
+        `SOA ID: ${manualSoaForm.soaId} · Type: ${manualSoaForm.type}`,
+        `Payee: ${manualSoaForm.payee} · Account: ${manualSoaForm.accountNo} (${manualSoaForm.developer})`,
+        `Period: ${manualSoaForm.month} ${manualSoaForm.year} · Current Due: ${formatPesoDisplay(manualSoaForm.currentDue)}${manualSoaForm.arrear.trim() ? ` · Arrear: ${formatPesoDisplay(manualSoaForm.arrear)}` : ''} · Total Due: ${formatPesoDisplay(manualSoaForm.totalDue)}`,
         ...(advPreview
           ? [
               `Auto-Advance RFP & CV: ${advPreview.rfpNo} · ${advPreview.cvNumber} (Pay Type: ADVANCE · OR Type: ADVANCE · All Dates: ${manualSoaForm.dueDate || manualSoaForm.to || 'Today'})`,
             ]
           : []),
+        ...(treatmentInfo.treatment !== 'standard'
+          ? [`Billing Treatment: ${treatmentInfo.label} — ${manualSoaTreatmentSummary}`]
+          : []),
+        dupSummary,
       ],
-      confirmLabel: willAutoAdvance ? 'Save & Auto-Process Advance' : 'Save SOA',
-      tone: 'primary',
+      confirmLabel: willAutoAdvance ? 'Save & Auto-Process Advance' : 'Save Paper Bill',
+      tone: manualSoaDuplicates.length > 0 ? 'danger' : 'primary',
       onConfirm: async () => {
         setBusy(true);
         setError(null);
@@ -2118,6 +2277,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           let addedToCurrentRfp = false;
           if (
             !autoAdvanced &&
+            treatmentInfo.requiresDisbursement &&
             createSource === 'soa_regular' &&
             matchesLockedGroup(manualSoaForm.developer, manualSoaForm.payee)
           ) {
@@ -2128,6 +2288,10 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
               manualSoaForm.accountNo,
               patched
             );
+            const effectiveAmount =
+              manualSoaBeforeAfterInfo.recommendedAmount !== null
+                ? manualSoaBeforeAfterInfo.recommendedAmount.toFixed(2)
+                : manualSoaForm.totalDue || manualSoaForm.currentDue || '';
             setSelectedLines((prev) => [
               ...prev,
               {
@@ -2145,7 +2309,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                 dateTo: manualSoaForm.to,
                 dueDate: manualSoaForm.dueDate,
                 consumption: manualSoaForm.consumption.trim(),
-                amount: manualSoaForm.totalDue || manualSoaForm.currentDue || '',
+                amount: effectiveAmount,
                 rfpFormatId: inferredFormatId,
               },
             ]);
@@ -2155,9 +2319,11 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           setStatusNotice(
             autoAdvanced
               ? `Advance SOA ${manualSoaForm.soaId} saved and auto-processed as ${autoAdvanced.rfpNo} / ${autoAdvanced.cvNumber} (OR: ADVANCE, Date: ${autoAdvanced.dueDateIso}).`
+              : !treatmentInfo.requiresDisbursement
+              ? `${treatmentInfo.label} SOA ${manualSoaForm.soaId} saved and auto-closed (skipped RFP batch).`
               : addedToCurrentRfp
-              ? `Manual SOA ${manualSoaForm.soaId} added to SOA tab and selected for RFP.`
-              : `Manual SOA ${manualSoaForm.soaId} saved to SOA tab (not added to active batch because current RFP is locked to ${lockedDeveloper || '—'} · ${lockedPayee || '—'}).`
+              ? `Paper Bill SOA ${manualSoaForm.soaId} added to SOA tab and selected for RFP.`
+              : `Paper Bill SOA ${manualSoaForm.soaId} saved to SOA tab (not added to active batch because current RFP is locked to ${lockedDeveloper || '—'} · ${lockedPayee || '—'}).`
           );
         } catch (err) {
           setError(err instanceof Error ? err.message : 'Failed to add manual SOA.');
@@ -5158,15 +5324,17 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         </div>
       )}
 
-      {/* ==================== MODAL: MANUAL SOA ==================== */}
+      {/* ==================== MODAL: ENCODE PAPER BILL / MANUAL SOA (FULL INTAKE PARITY) ==================== */}
       {manualSoaOpen && (
         <div className="fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-[1px] flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
               <div>
-                <h3 className="text-sm font-bold text-slate-900">Add Manual SOA</h3>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Encode Paper Bill (Manual SOA)
+                </h3>
                 <p className="text-[11px] text-slate-500">
-                  Saves directly to the <span className="font-mono">SOA</span> sheet and immediately selects it for your RFP.
+                  Full parity with Bills Intake — saves to <span className="font-mono">SOA</span> and automatically selects payable bills for your RFP (skips Zero / Advance-settled bills).
                 </p>
               </div>
               <button
@@ -5178,186 +5346,634 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
               </button>
             </div>
 
-            <div className="p-5 overflow-y-auto grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">SOA ID *</label>
-                <input
-                  type="text"
-                  value={manualSoaForm.soaId}
-                  onChange={(e) => setManualSoaForm((p) => ({ ...p, soaId: e.target.value }))}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Account No *</label>
-                <input
-                  type="text"
-                  list="rfp-manual-acct-list"
-                  value={manualSoaForm.accountNo}
-                  onChange={(e) => handleManualAccountLookup(e.target.value)}
-                  placeholder="Type or pick account..."
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono"
-                />
-                <datalist id="rfp-manual-acct-list">
-                  {(snapshot?.accountLookups || []).map((a, idx) => (
-                    <option key={`${a.accntId || idx}-${a.accountNo}`} value={a.accountNo}>
-                      {a.payee} · {a.site}
-                    </option>
-                  ))}
-                </datalist>
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Transaction Type</label>
-                <select
-                  value={manualSoaForm.type}
-                  onChange={(e) => setManualSoaForm((p) => ({ ...p, type: e.target.value }))}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white"
+            <div className="p-5 overflow-y-auto space-y-5 text-xs">
+              {/* Duplicate Detection Alert */}
+              {manualSoaDuplicates.length > 0 && (
+                <div
+                  role="alert"
+                  className="rounded-md border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950"
                 >
-                  {(snapshot?.transactionTypes || ['Bills']).map((t) => (
-                    <option key={t} value={t}>
-                      {t}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                    <div className="min-w-0">
+                      <p className="font-semibold">
+                        Duplicate Combination Detected ({manualSoaForm.accountNo} · {manualSoaForm.year} ·{' '}
+                        {manualSoaForm.month} · {manualSoaForm.type})
+                      </p>
+                      <ul className="mt-1 space-y-0.5 text-amber-900">
+                        {manualSoaDuplicates.map((m, idx) => (
+                          <li key={`${m.source}-${m.rowIndex}-${idx}`}>
+                            Found in <span className="font-mono font-medium">{m.source}</span> — Ref{' '}
+                            <span className="font-mono">{m.referenceId}</span> (Row #{m.rowIndex})
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                </div>
+              )}
 
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Payee / Biller</label>
-                <input
-                  type="text"
-                  value={manualSoaForm.payee}
-                  onChange={(e) => setManualSoaForm((p) => ({ ...p, payee: e.target.value }))}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Site</label>
-                <input
-                  type="text"
-                  value={manualSoaForm.site}
-                  onChange={(e) => setManualSoaForm((p) => ({ ...p, site: e.target.value }))}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Developer</label>
-                <input
-                  type="text"
-                  value={manualSoaForm.developer}
-                  onChange={(e) => setManualSoaForm((p) => ({ ...p, developer: e.target.value }))}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300"
-                />
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Month *</label>
-                <select
-                  value={manualSoaForm.month}
-                  onChange={(e) => setManualSoaForm((p) => ({ ...p, month: e.target.value }))}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white"
+              {/* Arithmetic Mismatch Alert */}
+              {manualSoaMathCheck && (
+                <div
+                  role="status"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-red-200 bg-red-50 px-3.5 py-2 text-xs text-red-900"
                 >
-                  {SOA_MONTH_OPTIONS.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                  <div className="flex items-center gap-2">
+                    <Calculator className="h-4 w-4 shrink-0 text-red-700" />
+                    <span>
+                      {manualSoaMathCheck.positiveArrearExcluded
+                        ? 'Current Due (excluding positive arrears) equals '
+                        : 'Arrear + Current Due equals '}
+                      <strong className="font-mono tabular-nums">
+                        {formatPesoDisplay(String(manualSoaMathCheck.expected))}
+                      </strong>
+                      , which differs from Total Due (
+                      <span className="font-mono tabular-nums">
+                        {formatPesoDisplay(manualSoaForm.totalDue)}
+                      </span>
+                      ).{' '}
+                      {manualSoaMathCheck.positiveArrearExcluded
+                        ? 'Positive arrears belong to a separate prior-month SOA.'
+                        : 'Verify against the paper bill.'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateManualSoaField('totalDue', manualSoaMathCheck.expected.toFixed(2))
+                    }
+                    className="rounded border border-red-300 bg-white px-2.5 py-1 text-[11px] font-medium text-red-800 hover:bg-red-100 whitespace-nowrap"
+                  >
+                    Set Total to {formatPesoDisplay(String(manualSoaMathCheck.expected))}
+                  </button>
+                </div>
+              )}
+
+              {/* Inline Validation Error */}
+              {manualSoaError && (
+                <div
+                  role="alert"
+                  className="rounded-md border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-medium text-red-800"
+                >
+                  {manualSoaError}
+                </div>
+              )}
+
+              {/* Section 1: Statement & Account */}
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Year *</label>
-                <input
-                  type="text"
-                  value={manualSoaForm.year}
-                  onChange={(e) => setManualSoaForm((p) => ({ ...p, year: e.target.value }))}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Due Date</label>
-                <NumericDateInput
-                  value={manualSoaForm.dueDate}
-                  onChange={(val) => setManualSoaForm((p) => ({ ...p, dueDate: val }))}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono tabular-nums"
-                />
+                <h4 className="mb-2.5 border-b border-slate-100 pb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  Statement &amp; Account
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      SOA ID <span className="text-red-600">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={manualSoaForm.soaId}
+                      onChange={(e) => updateManualSoaField('soaId', e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Transaction Type <span className="text-red-600">*</span>
+                    </label>
+                    <select
+                      value={manualSoaForm.type}
+                      onChange={(e) => updateManualSoaField('type', e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white"
+                    >
+                      {(snapshot?.transactionTypes || ['Bills']).map((t) => (
+                        <option key={t} value={t}>
+                          {t}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Month <span className="text-red-600">*</span>
+                      </label>
+                      <select
+                        value={manualSoaForm.month}
+                        onChange={(e) => updateManualSoaField('month', e.target.value)}
+                        className="w-full px-2 py-1.5 rounded border border-slate-300 bg-white"
+                      >
+                        {SOA_MONTH_OPTIONS.map((m) => (
+                          <option key={m} value={m}>
+                            {m}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Year <span className="text-red-600">*</span>
+                      </label>
+                      <input
+                        type="number"
+                        min={2020}
+                        max={2099}
+                        value={manualSoaForm.year}
+                        onChange={(e) => updateManualSoaField('year', e.target.value)}
+                        className="w-full px-2 py-1.5 rounded border border-slate-300 font-mono tabular-nums"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label className="block font-semibold text-slate-700">
+                        Account No <span className="text-red-600">*</span>
+                      </label>
+                      <button
+                        type="button"
+                        disabled={!manualSoaForm.accountNo.trim() || !snapshot}
+                        onClick={() =>
+                          setLedgerTarget({
+                            accountNo: manualSoaForm.accountNo.trim(),
+                            developer: manualSoaForm.developer.trim(),
+                            biller: manualSoaForm.payee.trim(),
+                            year: manualSoaForm.year.trim() || undefined,
+                            highlightMonth: manualSoaForm.month.trim() || undefined,
+                          })
+                        }
+                        className="inline-flex items-center gap-1 rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-40"
+                      >
+                        <BookOpen className="h-3 w-3" />
+                        Ledger
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      list="rfp-manual-acct-list"
+                      value={manualSoaForm.accountNo}
+                      onChange={(e) => updateManualSoaField('accountNo', e.target.value)}
+                      placeholder="Type or pick account..."
+                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono"
+                    />
+                    <datalist id="rfp-manual-acct-list">
+                      {(snapshot?.accountLookups || []).map((a, idx) => (
+                        <option key={`${a.accntId || idx}-${a.accountNo}`} value={a.accountNo}>
+                          {a.developer ? `${a.developer} · ` : ''}
+                          {a.payee || a.site}
+                        </option>
+                      ))}
+                    </datalist>
+                    <label className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(manualSoaForm.isOneOff)}
+                        onChange={(e) => updateManualSoaField('isOneOff', e.target.checked)}
+                        className="h-3.5 w-3.5 rounded border-slate-300 text-amber-600 focus:ring-amber-600"
+                      />
+                      <span>One-Off / Unregistered Account</span>
+                      {manualSoaForm.isOneOff && (
+                        <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                          One-Off
+                        </span>
+                      )}
+                    </label>
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Developer <span className="text-red-600">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={manualSoaForm.developer}
+                      onChange={(e) => updateManualSoaField('developer', e.target.value)}
+                      placeholder="e.g. CDC, TNADC"
+                      className="w-full px-2.5 py-1.5 rounded border border-slate-300"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label className="block font-semibold text-slate-700">
+                        Payee / Biller <span className="text-red-600">*</span>
+                      </label>
+                      {manualSoaRecommendedPayMethod ? (
+                        <span
+                          className={`text-[11px] font-medium whitespace-nowrap ${
+                            isOnlinePayMethod(manualSoaRecommendedPayMethod)
+                              ? 'text-emerald-700'
+                              : 'text-slate-600'
+                          }`}
+                        >
+                          Recommended: {manualSoaRecommendedPayMethod}
+                        </span>
+                      ) : manualSoaForm.payee.trim() ? (
+                        <span className="text-[11px] text-slate-400">No LUT_Dropdown match</span>
+                      ) : null}
+                    </div>
+                    <input
+                      type="text"
+                      list="rfp-manual-payee-list"
+                      value={manualSoaForm.payee}
+                      onChange={(e) => updateManualSoaField('payee', e.target.value)}
+                      placeholder="e.g. Meralco, Bocaue Water District"
+                      className="w-full px-2.5 py-1.5 rounded border border-slate-300"
+                    />
+                    <datalist id="rfp-manual-payee-list">
+                      {manualSoaPayeeSuggestions.map((p) => (
+                        <option key={p} value={p} />
+                      ))}
+                    </datalist>
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Site <span className="font-normal text-slate-400">(Optional)</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={manualSoaForm.site}
+                      onChange={(e) => updateManualSoaField('site', e.target.value)}
+                      placeholder="e.g. B4, SJC"
+                      className="w-full px-2.5 py-1.5 rounded border border-slate-300"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Date Submitted <span className="font-normal text-slate-400">(Optional)</span>
+                    </label>
+                    <NumericDateInput
+                      value={manualSoaForm.dateSubmitted}
+                      onChange={(val) => updateManualSoaField('dateSubmitted', val)}
+                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono tabular-nums"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Scanned Bill / Drive Link{' '}
+                      <span className="font-normal text-slate-400">(Optional)</span>
+                    </label>
+                    <input
+                      type="url"
+                      value={manualSoaForm.link}
+                      onChange={(e) => updateManualSoaField('link', e.target.value)}
+                      placeholder="https://drive.google.com/..."
+                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono"
+                    />
+                  </div>
+                </div>
               </div>
 
+              {/* Section 2: Billing Cycle & Dates */}
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Cycle From</label>
-                <NumericDateInput
-                  value={manualSoaForm.from}
-                  onChange={(val) => setManualSoaForm((p) => ({ ...p, from: val }))}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Cycle To</label>
-                <NumericDateInput
-                  value={manualSoaForm.to}
-                  onChange={(val) => setManualSoaForm((p) => ({ ...p, to: val }))}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Consumption</label>
-                <input
-                  type="text"
-                  value={manualSoaForm.consumption}
-                  onChange={(e) => setManualSoaForm((p) => ({ ...p, consumption: e.target.value }))}
-                  placeholder="e.g. 420 kWh"
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300"
-                />
+                <h4 className="mb-2.5 border-b border-slate-100 pb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  Billing Cycle &amp; Dates
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Cycle From <span className="text-red-600">*</span>
+                    </label>
+                    <NumericDateInput
+                      value={manualSoaForm.from}
+                      onChange={(val) => updateManualSoaField('from', val)}
+                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Cycle To <span className="text-red-600">*</span>
+                    </label>
+                    <NumericDateInput
+                      value={manualSoaForm.to}
+                      onChange={(val) => updateManualSoaField('to', val)}
+                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Due Date <span className="text-red-600">*</span>
+                    </label>
+                    <NumericDateInput
+                      value={manualSoaForm.dueDate}
+                      onChange={(val) => updateManualSoaField('dueDate', val)}
+                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Grace Period <span className="font-normal text-slate-400">(Optional)</span>
+                    </label>
+                    <NumericDateInput
+                      value={manualSoaForm.gracePeriod}
+                      onChange={(val) => updateManualSoaField('gracePeriod', val)}
+                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono tabular-nums"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block font-semibold text-slate-700 mb-1">Consumption</label>
+                    <input
+                      type="text"
+                      value={manualSoaForm.consumption}
+                      onChange={(e) => updateManualSoaField('consumption', e.target.value)}
+                      placeholder="e.g. 420 kWh or 15 cu.m"
+                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono"
+                    />
+                  </div>
+                </div>
               </div>
 
+              {/* Section 3: Amounts (₱) — Arrears, Advances & Before/After Due */}
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Current Due</label>
-                <input
-                  type="text"
-                  value={manualSoaForm.currentDue}
-                  onChange={(e) => setManualSoaForm((p) => ({ ...p, currentDue: e.target.value }))}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Total Due *</label>
-                <input
-                  type="text"
-                  value={manualSoaForm.totalDue}
-                  onChange={(e) => setManualSoaForm((p) => ({ ...p, totalDue: e.target.value }))}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono font-semibold"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Bill Scan Link</label>
-                <input
-                  type="url"
-                  value={manualSoaForm.link}
-                  onChange={(e) => setManualSoaForm((p) => ({ ...p, link: e.target.value }))}
-                  placeholder="https://drive.google.com/..."
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300"
-                />
+                <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-1">
+                  <h4 className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    Amounts (₱)
+                  </h4>
+                  <span className="text-[11px] text-slate-400">
+                    Use negative Arrear (e.g. -2000) for advance credits · Positive arrears excluded from Total Due
+                  </span>
+                </div>
+
+                {manualSoaAdvanceSummary &&
+                  manualSoaAdvanceSummary.currentAdvanceBalance > 0 &&
+                  !isCancelledSoaType(manualSoaForm.type) &&
+                  manualSoaTreatmentInfo.treatment !== 'advance_deposit' && (
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-blue-200 bg-blue-50/70 px-3 py-2 text-xs text-blue-900">
+                      <div className="min-w-0">
+                        <span className="font-semibold">Available Advance / Credit Balance: </span>
+                        <span className="font-mono font-semibold tabular-nums">
+                          {formatPesoDisplay(manualSoaAdvanceSummary.currentAdvanceBalance)}
+                        </span>
+                        <span className="ml-1.5 text-[11px] text-blue-700">
+                          (Deposits {formatPesoDisplay(manualSoaAdvanceSummary.totalAdvanceDeposited)} · Applied {formatPesoDisplay(manualSoaAdvanceSummary.totalAdvanceApplied)})
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const credit = manualSoaAdvanceSummary.currentAdvanceBalance;
+                          const current = parseMoneyNumber(manualSoaForm.currentDue) ?? 0;
+                          const netTotal = Number((current - credit).toFixed(2));
+                          setManualSoaForm((prev) => ({
+                            ...prev,
+                            arrear: (-credit).toFixed(2),
+                            totalDue: netTotal.toFixed(2),
+                          }));
+                          setManualSoaError(null);
+                        }}
+                        className="rounded border border-blue-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap"
+                      >
+                        Apply -{formatPesoDisplay(manualSoaAdvanceSummary.currentAdvanceBalance)} as Arrear
+                      </button>
+                    </div>
+                  )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Arrear / Prior Credit (₱){' '}
+                      <span className="font-normal text-slate-400">(Optional)</span>
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={manualSoaForm.arrear}
+                      onChange={(e) => updateManualSoaField('arrear', e.target.value)}
+                      placeholder="0.00 or -2000.00"
+                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 text-right font-mono tabular-nums"
+                    />
+                    {(parseMoneyNumber(manualSoaForm.arrear) ?? 0) > 0.005 && (
+                      <p className="mt-0.5 text-[10px] leading-snug text-amber-700">
+                        Positive arrears excluded from Total Due — encode the prior unpaid month as its own SOA if missing.
+                      </p>
+                    )}
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Current Due (₱) <span className="text-red-600">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={manualSoaForm.currentDue}
+                      onChange={(e) => updateManualSoaField('currentDue', e.target.value)}
+                      placeholder="0.00"
+                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 text-right font-mono tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Amount Before Due (₱){' '}
+                      <span className="font-normal text-slate-400">(Optional)</span>
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={manualSoaForm.amountBeforeDue}
+                      onChange={(e) => updateManualSoaField('amountBeforeDue', e.target.value)}
+                      placeholder="Early payment amt"
+                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 text-right font-mono tabular-nums"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                      <label className="block font-semibold text-slate-700">
+                        Total Due (₱) <span className="text-red-600">*</span>
+                      </label>
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setManualSoaForm((prev) => ({
+                              ...prev,
+                              arrear: '0.00',
+                              currentDue: '0.00',
+                              totalDue: '0.00',
+                            }));
+                            setManualSoaError(null);
+                          }}
+                          className="text-[11px] font-medium text-slate-600 hover:text-slate-900 hover:underline"
+                        >
+                          Set as ₱0 Bill
+                        </button>
+                        <span className="text-slate-300" aria-hidden="true">·</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const calc = computeEffectiveSoaTotal(
+                              manualSoaForm.arrear,
+                              manualSoaForm.currentDue
+                            );
+                            if (calc.expectedTotal !== null) {
+                              updateManualSoaField('totalDue', calc.expectedTotal.toFixed(2));
+                            } else {
+                              updateManualSoaField('totalDue', calc.effectiveArrear.toFixed(2));
+                            }
+                          }}
+                          className="text-[11px] font-medium text-blue-700 hover:underline"
+                        >
+                          {(parseMoneyNumber(manualSoaForm.arrear) ?? 0) > 0.005
+                            ? 'Auto-calc (Excl. +Arrear)'
+                            : (parseMoneyNumber(manualSoaForm.arrear) ?? 0) < -0.005
+                            ? 'Auto-calc (Current − Credit)'
+                            : 'Match Current Due'}
+                        </button>
+                      </div>
+                    </div>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={manualSoaForm.totalDue}
+                      onChange={(e) => updateManualSoaField('totalDue', e.target.value)}
+                      placeholder="0.00"
+                      className="w-full px-3 py-2 rounded border border-slate-300 text-right font-mono text-sm font-semibold tabular-nums"
+                    />
+
+                    {/* Before vs After Due Diff Banner */}
+                    {!isCancelledSoaType(manualSoaForm.type) &&
+                      manualSoaBeforeAfterInfo.amountBeforeDue !== null && (
+                        <div
+                          className={`mt-2 rounded-md border px-3 py-2 text-[11px] leading-relaxed ${
+                            manualSoaBeforeAfterInfo.hasPositiveDiff
+                              ? manualSoaBeforeAfterInfo.isPastDue
+                                ? 'border-amber-200 bg-amber-50/80 text-amber-900'
+                                : 'border-emerald-200 bg-emerald-50/80 text-emerald-900'
+                              : manualSoaBeforeAfterInfo.difference < -0.005
+                              ? 'border-red-200 bg-red-50/80 text-red-900'
+                              : 'border-slate-200 bg-slate-50 text-slate-700'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-semibold">
+                              {manualSoaBeforeAfterInfo.hasAnyDiff ? (
+                                <>
+                                  Before vs. After Due Diff:{' '}
+                                  <span className="font-mono tabular-nums">
+                                    {manualSoaBeforeAfterInfo.difference >= 0 ? '+' : ''}
+                                    {formatPesoDisplay(manualSoaBeforeAfterInfo.difference)}
+                                  </span>
+                                  {manualSoaBeforeAfterInfo.percentDiff !== null && (
+                                    <span className="ml-1 font-mono text-[10px] opacity-80">
+                                      ({manualSoaBeforeAfterInfo.percentDiff >= 0 ? '+' : ''}
+                                      {manualSoaBeforeAfterInfo.percentDiff.toFixed(1)}%)
+                                    </span>
+                                  )}
+                                </>
+                              ) : (
+                                'Amount Before Due matches Total Due (₱0.00 difference)'
+                              )}
+                            </span>
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const before = parseMoneyNumber(manualSoaForm.amountBeforeDue);
+                                  if (before !== null) {
+                                    updateManualSoaField('totalDue', (before * 1.1).toFixed(2));
+                                  }
+                                }}
+                                className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-700 hover:bg-slate-100"
+                              >
+                                Set After Due (+10%)
+                              </button>
+                              {manualSoaBeforeAfterInfo.difference < -0.005 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const before = parseMoneyNumber(manualSoaForm.amountBeforeDue);
+                                    if (before !== null) {
+                                      updateManualSoaField('totalDue', before.toFixed(2));
+                                    }
+                                  }}
+                                  className="rounded border border-red-300 bg-white px-2 py-0.5 text-[10px] font-medium text-red-700 hover:bg-red-50"
+                                >
+                                  Match Before Due
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                    {/* Live Billing Treatment Preview */}
+                    {!isCancelledSoaType(manualSoaForm.type) &&
+                      manualSoaTreatmentInfo.treatment !== 'standard' && (
+                        <div
+                          className={`mt-2 rounded-md border px-3 py-2 text-[11px] leading-relaxed ${
+                            manualSoaTreatmentInfo.treatment === 'advance_deposit' ||
+                            manualSoaTreatmentInfo.treatment === 'full_advance'
+                              ? 'border-emerald-200 bg-emerald-50/80 text-emerald-900'
+                              : manualSoaTreatmentInfo.treatment === 'overpayment_credit' ||
+                                manualSoaTreatmentInfo.treatment === 'partial_advance'
+                              ? 'border-blue-200 bg-blue-50/80 text-blue-900'
+                              : 'border-slate-200 bg-slate-50 text-slate-700'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-semibold">
+                              Billing Treatment: {manualSoaTreatmentInfo.label}
+                            </span>
+                            <span className="font-mono text-[10px] font-semibold uppercase tracking-wide">
+                              {manualSoaTreatmentInfo.requiresDisbursement
+                                ? 'Proceeds to Online / RFP'
+                                : 'Auto-Closes at SOA (Skips Online / RFP)'}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 opacity-90">{manualSoaTreatmentSummary}</p>
+                        </div>
+                      )}
+                  </div>
+                </div>
               </div>
             </div>
 
-            <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setManualSoaOpen(false)}
-                className="px-3.5 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={
-                  !manualSoaForm.soaId.trim() ||
-                  !manualSoaForm.accountNo.trim() ||
-                  !manualSoaForm.totalDue.trim()
-                }
-                onClick={requestSaveManualSoaConfirm}
-                className="px-4 py-1.5 rounded-md bg-emerald-700 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
-              >
-                Save Manual SOA
-              </button>
+            <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs">
+                <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                  Total {formatPesoDisplay(manualSoaForm.totalDue)}
+                </span>
+                <span className="text-slate-300" aria-hidden="true">·</span>
+                {manualSoaDuplicates.length > 0 ? (
+                  <span className="inline-flex items-center gap-1 font-medium text-amber-700">
+                    <AlertTriangle className="h-3.5 w-3.5" />
+                    Duplicate ({manualSoaDuplicates.length})
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 font-medium text-emerald-700">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Clear
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setManualSoaOpen(false)}
+                  className="px-3.5 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    busy ||
+                    !manualSoaForm.soaId.trim() ||
+                    !manualSoaForm.accountNo.trim() ||
+                    !manualSoaForm.totalDue.trim()
+                  }
+                  onClick={requestSaveManualSoaConfirm}
+                  className="px-4 py-1.5 rounded-md bg-emerald-700 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                >
+                  {!isCancelledSoaType(manualSoaForm.type) &&
+                  isAutoAdvanceBillingTreatment(manualSoaTreatmentInfo.treatment)
+                    ? 'Save & Auto-Process Advance'
+                    : 'Save Paper Bill'}
+                </button>
+              </div>
             </div>
           </div>
         </div>

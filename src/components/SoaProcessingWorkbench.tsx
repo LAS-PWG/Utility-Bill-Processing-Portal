@@ -32,9 +32,12 @@ import {
   classifySoaBillingTreatment,
   computeAccountAdvanceSummary,
   computeBeforeAfterDueInfo,
+  computeEffectiveSoaTotal,
+  computeSoaMathCheck,
   fetchBillingWorkspaceSnapshot,
   findDuplicatesForForm,
   formatPesoDisplay,
+  formatSoaTreatmentSummary,
   generateManualSoaId,
   generateNextAdvanceRfpAndCvNumbers,
   getCachedBillingSnapshot,
@@ -423,20 +426,13 @@ export function SoaProcessingWorkbench({
     );
   }, [snapshot, selection, form.accountNo, form.year, form.month, form.type]);
 
-  // Live math sanity check:
+  // Live math sanity check (shared single source of truth):
   // Positive arrears represent an unpaid prior billing month (encoded as its own SOA) and are EXCLUDED from Total Due.
   // Negative arrears (advance/overpayment credits) remain applied to reduce Total Due.
-  const mathCheck = useMemo(() => {
-    const arrear = parseMoneyNumber(form.arrear) ?? 0;
-    const current = parseMoneyNumber(form.currentDue);
-    const total = parseMoneyNumber(form.totalDue);
-    if (current === null || total === null) return null;
-    const effectiveArrear = arrear < 0 ? arrear : 0;
-    const expected = Number((effectiveArrear + current).toFixed(2));
-    const diff = Math.abs(expected - total);
-    if (diff <= 0.05) return null;
-    return { expected, diff, positiveArrearExcluded: arrear > 0.005 };
-  }, [form.arrear, form.currentDue, form.totalDue]);
+  const mathCheck = useMemo(
+    () => computeSoaMathCheck(form.arrear, form.currentDue, form.totalDue),
+    [form.arrear, form.currentDue, form.totalDue]
+  );
 
   // Live billing treatment classification (Standard, Advance Deposit, Partial/Full Advance, Overpayment Credit, Zero Bill)
   const liveTreatmentInfo = useMemo(
@@ -461,22 +457,10 @@ export function SoaProcessingWorkbench({
     [form.amountBeforeDue, form.totalDue, form.dueDate]
   );
 
-  const liveTreatmentSummary = useMemo(() => {
-    switch (liveTreatmentInfo.treatment) {
-      case 'advance_deposit':
-        return `Advance payment deposit of ${formatPesoDisplay(liveTreatmentInfo.advanceDepositAmount)} flows through Online/RFP and adds to this account's running advance credit pool.`;
-      case 'partial_advance':
-        return `Prior credit of ${formatPesoDisplay(liveTreatmentInfo.advanceApplied)} offsets Current Due; remaining net payable of ${formatPesoDisplay(liveTreatmentInfo.netPayable)} proceeds normally to Online Payment / RFP.`;
-      case 'full_advance':
-        return `Current bill of ${formatPesoDisplay(liveTreatmentInfo.currentCharge)} is fully covered by advance credit (${formatPesoDisplay(liveTreatmentInfo.advanceApplied)}). Automatically generates a unique -ADV RFP, -ADV CV, and ADVANCE OR in CV_OR using the Due Date and tags as Paid.`;
-      case 'overpayment_credit':
-        return `Advance credit exceeds current bill, leaving ${formatPesoDisplay(liveTreatmentInfo.creditRemaining)} credit carryover for future SOAs. Automatically generates a unique -ADV RFP, -ADV CV, and ADVANCE OR in CV_OR using the Due Date and tags as Paid.`;
-      case 'zero_bill':
-        return 'Zero current charge and zero net balance. Auto-closes at SOA as Zero Bill (skips Online Payment / RFP) while preserving duplicate checks and ledger month history.';
-      default:
-        return '';
-    }
-  }, [liveTreatmentInfo]);
+  const liveTreatmentSummary = useMemo(
+    () => formatSoaTreatmentSummary(liveTreatmentInfo),
+    [liveTreatmentInfo]
+  );
 
   // Live account advance/credit pool summary from historical + live ledger
   const accountAdvanceSummary = useMemo(() => {
@@ -530,6 +514,22 @@ export function SoaProcessingWorkbench({
           if (!prev.site.trim() && match.site) {
             next.site = match.site;
           }
+        }
+      }
+      // Parity with For_Process prefill: on manual paper bill entry, auto-sync Total Due
+      // (excluding positive arrears, applying negative credits) when Total Due hasn't been customized.
+      if (selection.mode === 'manual' && (key === 'currentDue' || key === 'arrear')) {
+        const prevCalc = computeEffectiveSoaTotal(prev.arrear, prev.currentDue);
+        const prevTotal = parseMoneyNumber(prev.totalDue);
+        const isAutoSynced =
+          !prev.totalDue.trim() ||
+          (prevCalc.expectedTotal !== null &&
+            prevTotal !== null &&
+            Math.abs(prevTotal - prevCalc.expectedTotal) <= 0.01);
+        if (isAutoSynced) {
+          const nextCalc = computeEffectiveSoaTotal(next.arrear, next.currentDue);
+          next.totalDue =
+            nextCalc.expectedTotal !== null ? nextCalc.expectedTotal.toFixed(2) : '';
         }
       }
       return next;
@@ -2224,14 +2224,20 @@ export function SoaProcessingWorkbench({
                             <button
                               type="button"
                               onClick={() => {
-                                const sum =
-                                  (parseMoneyNumber(form.arrear) ?? 0) +
-                                  (parseMoneyNumber(form.currentDue) ?? 0);
-                                updateField('totalDue', sum.toFixed(2));
+                                const calc = computeEffectiveSoaTotal(form.arrear, form.currentDue);
+                                if (calc.expectedTotal !== null) {
+                                  updateField('totalDue', calc.expectedTotal.toFixed(2));
+                                } else {
+                                  updateField('totalDue', calc.effectiveArrear.toFixed(2));
+                                }
                               }}
                               className="text-[11px] font-medium text-blue-700 hover:underline"
                             >
-                              Auto-sum (Arrear + Current)
+                              {(parseMoneyNumber(form.arrear) ?? 0) > 0.005
+                                ? 'Auto-calc (Excl. +Arrear)'
+                                : (parseMoneyNumber(form.arrear) ?? 0) < -0.005
+                                ? 'Auto-calc (Current − Credit)'
+                                : 'Match Current Due'}
                             </button>
                           </div>
                         </div>

@@ -3,7 +3,7 @@
 > **Purpose:** Keep this file synced to GitHub so **Antigravity** can immediately read the current architecture, spreadsheet boundaries, verified operational schemas, authentication rules, completed milestones, and pending handoff tasks from Google AI Studio without re-discovering context.
 
 - **Project Name:** Utility Bills Processing Portal
-- **Current Version:** `v1.26.0` (`Code.gs v2.16.1` deployed & verified live — Phase 2A Live Lean-Schema executed live [`For_Process` trimmed, `SOA` self-contained across 478 rows, `RFP_Request` 18-col zero-formula, `Online_Payment` 18-col lean w/ 20 merged Source Funds, `One-Off` SOA support] + Phase 2B Split Outbound Bridge live in parallel [`PRF_Outbound_Feed` + `1yUbh3CxvA85JiAm9SCWOoENciRpxkWK04rzVfKrpNUA!Request_Status_Feed`]; Phase 2C pending)
+- **Current Version:** `v1.26.1` *(Frontend Only — `Code.gs v2.16.1` unchanged)* — 100% Bill Intake Arrears & Advances parity across Bills Intake, RFP `Encode Paper Bill` modal, and SOA Directory Edit (shared `computeEffectiveSoaTotal` / `computeSoaMathCheck` excluding positive arrears & applying negative credits, Zero Bill RFP batching guard) + reviewable **Data Integrity → `Arrears & Advances` Backfill** tab; Phase 2A Lean-Schema executed live & Phase 2B Split Outbound Bridge live in parallel (`PRF_Outbound_Feed` + `1yUbh3CxvA85JiAm9SCWOoENciRpxkWK04rzVfKrpNUA!Request_Status_Feed`); Phase 2C pending
 - **Last Updated (AI Studio):** `2026-12-21`
 - **Frontend Stack:** React 19 + TypeScript + Vite 8 + Tailwind CSS v4 (Apps Script Bridge · User-List-Only Login)
 - **GitHub Sync & Hosting Status:** Live on GitHub Pages (`https://las-pwg.github.io/Utility-Bill-Processing-Portal/`)

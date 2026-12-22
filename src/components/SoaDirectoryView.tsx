@@ -34,14 +34,19 @@ import { ConfirmDialogState, PortalUser } from '../types/portal';
 import {
   autoProcessAdvanceSoas,
   autoSyncPrfOutboundFeedSilent,
+  buildAccountHistoricalLedger,
   cancelSoaRecord,
   classifySoaBillingTreatment,
+  computeAccountAdvanceSummary,
   computeBeforeAfterDueInfo,
+  computeEffectiveSoaTotal,
+  computeSoaMathCheck,
   fetchBillingWorkspaceSnapshot,
   isAutoAdvanceBillingTreatment,
   isMigratedSoaId,
   findDuplicatesForForm,
   formatPesoDisplay,
+  formatSoaTreatmentSummary,
   generateNextAdvanceRfpAndCvNumbers,
   getCachedBillingSnapshot,
   isOnlinePayMethod,
@@ -690,15 +695,31 @@ export function SoaDirectoryView({
 
   const mathCheck = useMemo(() => {
     if (!form) return null;
-    const arrear = parseMoneyNumber(form.arrear) ?? 0;
-    const current = parseMoneyNumber(form.currentDue);
-    const total = parseMoneyNumber(form.totalDue);
-    if (current === null || total === null) return null;
-    const expected = Number((arrear + current).toFixed(2));
-    const diff = Math.abs(expected - total);
-    if (diff <= 0.05) return null;
-    return { expected, diff };
+    return computeSoaMathCheck(form.arrear, form.currentDue, form.totalDue);
   }, [form]);
+
+  const liveEditTreatmentInfo = useMemo(() => {
+    if (!form) return null;
+    return classifySoaBillingTreatment({
+      type: form.type,
+      arrear: form.arrear,
+      currentDue: form.currentDue,
+      totalDue: form.totalDue,
+      isCancelled: isCancelledSoaType(form.type),
+    });
+  }, [form]);
+
+  const liveEditTreatmentSummary = useMemo(
+    () => (liveEditTreatmentInfo ? formatSoaTreatmentSummary(liveEditTreatmentInfo) : ''),
+    [liveEditTreatmentInfo]
+  );
+
+  const editAccountAdvanceSummary = useMemo(() => {
+    if (!snapshot || !form?.accountNo.trim() || modalMode !== 'edit') return null;
+    const ledger = buildAccountHistoricalLedger(form.accountNo, snapshot);
+    if (ledger.length === 0) return null;
+    return computeAccountAdvanceSummary(ledger);
+  }, [snapshot, form?.accountNo, modalMode]);
 
   const selectedRecordBeforeAfterInfo = useMemo(() => {
     if (!selectedRecord) return null;
@@ -2152,17 +2173,23 @@ export function SoaDirectoryView({
                       >
                         <span className="inline-flex items-center gap-1.5">
                           <Calculator className="h-3.5 w-3.5 text-red-700 shrink-0" />
-                          Arrear + Current Due ={' '}
-                          <strong className="font-mono tabular-nums">
-                            {formatPesoDisplay(String(mathCheck.expected))}
-                          </strong>
+                          <span>
+                            {mathCheck.positiveArrearExcluded
+                              ? 'Current Due (excluding positive arrears) = '
+                              : 'Arrear + Current Due = '}
+                            <strong className="font-mono tabular-nums">
+                              {formatPesoDisplay(String(mathCheck.expected))}
+                            </strong>
+                            {mathCheck.positiveArrearExcluded &&
+                              ' · Positive arrears belong to a separate prior-month SOA.'}
+                          </span>
                         </span>
                         <button
                           type="button"
                           onClick={() => updateField('totalDue', mathCheck.expected.toFixed(2))}
-                          className="rounded border border-red-300 bg-white px-2 py-0.5 text-[11px] font-medium text-red-800 hover:bg-red-100"
+                          className="rounded border border-red-300 bg-white px-2 py-0.5 text-[11px] font-medium text-red-800 hover:bg-red-100 whitespace-nowrap"
                         >
-                          Set Total
+                          Set Total to {formatPesoDisplay(String(mathCheck.expected))}
                         </button>
                       </div>
                     )}
@@ -2425,9 +2452,52 @@ export function SoaDirectoryView({
                         />
                       </div>
 
+                      {editAccountAdvanceSummary &&
+                        editAccountAdvanceSummary.currentAdvanceBalance > 0 &&
+                        !isCancelledSoaType(form.type) &&
+                        liveEditTreatmentInfo?.treatment !== 'advance_deposit' && (
+                          <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-blue-200 bg-blue-50/70 px-3 py-2 text-xs text-blue-900">
+                            <div className="min-w-0">
+                              <span className="font-semibold">
+                                Available Advance / Credit Balance:{' '}
+                              </span>
+                              <span className="font-mono font-semibold tabular-nums">
+                                {formatPesoDisplay(
+                                  editAccountAdvanceSummary.currentAdvanceBalance
+                                )}
+                              </span>
+                              <span className="ml-1.5 text-[11px] text-blue-700">
+                                (Deposits {formatPesoDisplay(editAccountAdvanceSummary.totalAdvanceDeposited)} · Applied {formatPesoDisplay(editAccountAdvanceSummary.totalAdvanceApplied)})
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const credit = editAccountAdvanceSummary.currentAdvanceBalance;
+                                const current = parseMoneyNumber(form.currentDue) ?? 0;
+                                const netTotal = Number((current - credit).toFixed(2));
+                                setForm((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        arrear: (-credit).toFixed(2),
+                                        totalDue: netTotal.toFixed(2),
+                                      }
+                                    : prev
+                                );
+                                setFormError(null);
+                              }}
+                              className="rounded border border-blue-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap"
+                            >
+                              Apply -{formatPesoDisplay(editAccountAdvanceSummary.currentAdvanceBalance)} as Arrear
+                            </button>
+                          </div>
+                        )}
+
                       <div>
                         <label htmlFor="dir-soa-arrear" className="block text-xs font-medium text-slate-700">
-                          Arrear (₱)
+                          Arrear / Prior Credit (₱){' '}
+                          <span className="font-normal text-slate-400">(Neg = credit)</span>
                         </label>
                         <input
                           id="dir-soa-arrear"
@@ -2435,8 +2505,14 @@ export function SoaDirectoryView({
                           inputMode="decimal"
                           value={form.arrear}
                           onChange={(e) => updateField('arrear', e.target.value)}
-                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-right font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                          placeholder="0.00 or -2000.00"
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-right font-mono text-xs text-slate-900 tabular-nums placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
                         />
+                        {(parseMoneyNumber(form.arrear) ?? 0) > 0.005 && (
+                          <p className="mt-0.5 text-[11px] text-amber-700">
+                            Positive arrears excluded from Total Due — encode the prior unpaid month as its own SOA if missing.
+                          </p>
+                        )}
                       </div>
 
                       <div>
@@ -2468,22 +2544,50 @@ export function SoaDirectoryView({
                       </div>
 
                       <div className="sm:col-span-2">
-                        <div className="flex items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                           <label htmlFor="dir-soa-total" className="block text-xs font-medium text-slate-700">
                             Total Due (₱) <span className="text-red-600">*</span>
                           </label>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const sum =
-                                (parseMoneyNumber(form.arrear) ?? 0) +
-                                (parseMoneyNumber(form.currentDue) ?? 0);
-                              updateField('totalDue', sum.toFixed(2));
-                            }}
-                            className="text-[11px] font-medium text-blue-700 hover:underline"
-                          >
-                            Auto-sum (Arrear + Current)
-                          </button>
+                          <div className="flex items-center gap-3">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setForm((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        arrear: '0.00',
+                                        currentDue: '0.00',
+                                        totalDue: '0.00',
+                                      }
+                                    : prev
+                                );
+                                setFormError(null);
+                              }}
+                              className="text-[11px] font-medium text-slate-600 hover:text-slate-900 hover:underline"
+                            >
+                              Set as ₱0 Bill
+                            </button>
+                            <span className="text-slate-300" aria-hidden="true">·</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const calc = computeEffectiveSoaTotal(form.arrear, form.currentDue);
+                                if (calc.expectedTotal !== null) {
+                                  updateField('totalDue', calc.expectedTotal.toFixed(2));
+                                } else {
+                                  updateField('totalDue', calc.effectiveArrear.toFixed(2));
+                                }
+                              }}
+                              className="text-[11px] font-medium text-blue-700 hover:underline"
+                            >
+                              {(parseMoneyNumber(form.arrear) ?? 0) > 0.005
+                                ? 'Auto-calc (Excl. +Arrear)'
+                                : (parseMoneyNumber(form.arrear) ?? 0) < -0.005
+                                ? 'Auto-calc (Current − Credit)'
+                                : 'Match Current Due'}
+                            </button>
+                          </div>
                         </div>
                         <input
                           id="dir-soa-total"
@@ -2542,6 +2646,33 @@ export function SoaDirectoryView({
                             </div>
                           </div>
                         )}
+                        {!isCancelledSoaType(form.type) &&
+                          liveEditTreatmentInfo &&
+                          liveEditTreatmentInfo.treatment !== 'standard' && (
+                            <div
+                              className={`mt-2 rounded-md border px-3 py-2 text-[11px] leading-relaxed ${
+                                liveEditTreatmentInfo.treatment === 'advance_deposit' ||
+                                liveEditTreatmentInfo.treatment === 'full_advance'
+                                  ? 'border-emerald-200 bg-emerald-50/80 text-emerald-900'
+                                  : liveEditTreatmentInfo.treatment === 'overpayment_credit' ||
+                                    liveEditTreatmentInfo.treatment === 'partial_advance'
+                                  ? 'border-blue-200 bg-blue-50/80 text-blue-900'
+                                  : 'border-slate-200 bg-slate-50 text-slate-700'
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-semibold">
+                                  Billing Treatment: {liveEditTreatmentInfo.label}
+                                </span>
+                                <span className="font-mono text-[10px] font-semibold uppercase tracking-wide">
+                                  {liveEditTreatmentInfo.requiresDisbursement
+                                    ? 'Proceeds to Online / RFP'
+                                    : 'Auto-Closes at SOA (Skips Online / RFP)'}
+                                </span>
+                              </div>
+                              <p className="mt-0.5 opacity-90">{liveEditTreatmentSummary}</p>
+                            </div>
+                          )}
                       </div>
                     </div>
                   </div>

@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.26.0",
+  "version": "1.26.1",
   "syncedFrom": "AI Studio",
   "lastUpdated": "2026-12-21",
-  "status": "phase_2a_lean_schema_executed_live_and_2b_split_outbound_active_v1_26_0",
+  "status": "bill_intake_arrears_advances_parity_and_backfill_v1_26_1",
   "branding": {
     "favicon": "public/favicon.svg",
     "pwaIcons": [

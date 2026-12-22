@@ -5,24 +5,55 @@ import {
   OPERATIONAL_BILLING_TABS,
   OnlinePaymentRecord,
   RfpRecord,
+  SOA_SHEET_HEADERS,
   SoaRecord,
+  isAdvancePaymentType,
 } from '../types/billing';
 import {
   isMovedToChequeStatus,
+  isOnlinePaymentRecordPaid,
   normalizeAccountKey,
   normalizeMonthName,
   normalizeYearValue,
+  parseMoneyNumber,
   parseSheetDateToIso,
 } from './billingService';
 import { DatabaseConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID } from './sheetsDatabase';
 
 export type IntegrityCategory =
+  | 'soa_arrear_advance'
   | 'rfp_batch_disparity'
   | 'soa_online_mismatch'
   | 'soa_rfp_mismatch'
   | 'orphaned_record'
   | 'duplicate_active'
   | 'unregistered_oneoff';
+
+export type SoaArrearAdvanceBackfillKind =
+  | 'positive_arrear_in_total'
+  | 'missing_negative_arrear';
+
+export interface SoaArrearAdvanceBackfillItem {
+  id: string;
+  kind: SoaArrearAdvanceBackfillKind;
+  rowIndex: number;
+  soaId: string;
+  accountNo: string;
+  payee: string;
+  developer: string;
+  period: string;
+  txType: string;
+  currentArrear: string;
+  currentDue: string;
+  currentTotalDue: string;
+  proposedField: 'Total Due' | 'Arrear';
+  proposedFieldAliases: string[];
+  proposedValue: string;
+  reason: string;
+  isLinkedToDisbursement: boolean;
+  disbursementNote: string;
+  safeByDefault: boolean;
+}
 
 export interface RfpBatchDisparityItem {
   id: string;
@@ -87,6 +118,7 @@ export interface UnregisteredOneOffItem {
 
 export interface DataIntegrityReport {
   scannedAt: string;
+  soaArrearAdvanceBackfills: SoaArrearAdvanceBackfillItem[];
   rfpBatchDisparities: RfpBatchDisparityItem[];
   soaOnlineMismatches: CrossSheetMismatchItem[];
   soaRfpMismatches: CrossSheetMismatchItem[];
@@ -129,6 +161,7 @@ function findLiveHeaderName(headers: string[], aliases: string[]): string | null
  * Pure, instant (< 50 ms) client-side integrity & mismatch scan across all live operational tables.
  */
 export function runDataIntegrityScan(snapshot: BillingWorkspaceSnapshot): DataIntegrityReport {
+  const soaArrearAdvanceBackfills: SoaArrearAdvanceBackfillItem[] = [];
   const rfpBatchDisparities: RfpBatchDisparityItem[] = [];
   const soaOnlineMismatches: CrossSheetMismatchItem[] = [];
   const soaRfpMismatches: CrossSheetMismatchItem[] = [];
@@ -139,6 +172,105 @@ export function runDataIntegrityScan(snapshot: BillingWorkspaceSnapshot): DataIn
   const soaById = new Map<string, SoaRecord>();
   for (const s of snapshot.soaAll || []) {
     if (s.soaId) soaById.set(s.soaId.trim().toLowerCase(), s);
+  }
+
+  // 0. SOA Arrears & Advances Backfill Scan
+  //    (A) Positive arrears accidentally added into Total Due -> restore Total Due = Current Due
+  //    (B) Implicit partial/full advance (Total Due < Current Due) with blank/zero Arrear -> backfill negative Arrear credit
+  const activeOnlineBySoaId = new Map<string, OnlinePaymentRecord>();
+  for (const op of snapshot.onlinePaymentRows || []) {
+    if (isMovedToChequeStatus(op.status)) continue;
+    const key = (op.soaId || '').trim().toLowerCase();
+    if (key) activeOnlineBySoaId.set(key, op);
+  }
+  const activeRfpNoBySoaId = new Map<string, string>();
+  for (const r of snapshot.rfpAll || []) {
+    if (r.isCancelled) continue;
+    const key = (r.requestId || '').trim().toLowerCase();
+    if (key && r.rfpNo) activeRfpNoBySoaId.set(key, r.rfpNo.trim());
+  }
+
+  for (const s of snapshot.soaAll || []) {
+    if (s.isCancelled) continue;
+    if (isAdvancePaymentType(s.type)) continue;
+
+    const arrearNum = parseMoneyNumber(s.arrear) ?? 0;
+    const currentNum = parseMoneyNumber(s.currentDue);
+    const totalNum = parseMoneyNumber(s.totalDue);
+    const beforeDueNum = parseMoneyNumber(s.amountBeforeDue);
+    if (currentNum === null || totalNum === null) continue;
+
+    const soaKey = (s.soaId || '').trim().toLowerCase();
+    const linkedRfpNo = soaKey ? activeRfpNoBySoaId.get(soaKey) || '' : '';
+    const linkedOp = soaKey ? activeOnlineBySoaId.get(soaKey) : undefined;
+    const isPaidOnline = linkedOp ? isOnlinePaymentRecordPaid(linkedOp) : false;
+    const isLinkedToDisbursement = Boolean(s.hasRfp || linkedRfpNo || isPaidOnline);
+    const disbursementNote = linkedRfpNo
+      ? `Linked to RFP ${linkedRfpNo}`
+      : isPaidOnline
+      ? `Paid Online (${linkedOp?.status || 'Paid'})`
+      : linkedOp
+      ? `In Online Queue (${linkedOp.status || 'Pending'})`
+      : 'Unlinked SOA';
+
+    // Case A: Positive Arrear was summed into Total Due (Total Due ≈ Current Due + Arrear)
+    if (arrearNum > 0.005 && currentNum >= 0 && Math.abs(totalNum - (currentNum + arrearNum)) <= 0.05) {
+      soaArrearAdvanceBackfills.push({
+        id: `soa-arrear-pos-${s.rowIndex}`,
+        kind: 'positive_arrear_in_total',
+        rowIndex: s.rowIndex,
+        soaId: s.soaId || `Row #${s.rowIndex}`,
+        accountNo: s.accountNo,
+        payee: s.payee || '—',
+        developer: s.developer || '—',
+        period: `${s.month} ${s.year}`.trim(),
+        txType: s.type || 'Bills',
+        currentArrear: arrearNum.toFixed(2),
+        currentDue: currentNum.toFixed(2),
+        currentTotalDue: totalNum.toFixed(2),
+        proposedField: 'Total Due',
+        proposedFieldAliases: ['Total Due', 'Total Amount'],
+        proposedValue: currentNum.toFixed(2),
+        reason: `Positive Arrear (${arrearNum.toFixed(2)}) was added into Total Due. Per intake policy, positive arrears belong to a prior-month SOA and are excluded from Total Due.`,
+        isLinkedToDisbursement,
+        disbursementNote,
+        safeByDefault: !isLinkedToDisbursement,
+      });
+      continue;
+    }
+
+    // Case B: Implicit Advance Credit missing negative Arrear (Total Due < Current Due with blank/zero Arrear)
+    const explainedByBeforeDue =
+      beforeDueNum !== null && Math.abs(totalNum - beforeDueNum) <= 0.05;
+    if (
+      Math.abs(arrearNum) <= 0.005 &&
+      currentNum > 0.005 &&
+      totalNum < currentNum - 0.05 &&
+      !explainedByBeforeDue
+    ) {
+      const creditArrear = Number((totalNum - currentNum).toFixed(2));
+      soaArrearAdvanceBackfills.push({
+        id: `soa-adv-credit-${s.rowIndex}`,
+        kind: 'missing_negative_arrear',
+        rowIndex: s.rowIndex,
+        soaId: s.soaId || `Row #${s.rowIndex}`,
+        accountNo: s.accountNo,
+        payee: s.payee || '—',
+        developer: s.developer || '—',
+        period: `${s.month} ${s.year}`.trim(),
+        txType: s.type || 'Bills',
+        currentArrear: s.arrear?.trim() || '0.00',
+        currentDue: currentNum.toFixed(2),
+        currentTotalDue: totalNum.toFixed(2),
+        proposedField: 'Arrear',
+        proposedFieldAliases: ['Arrear', 'Arrears'],
+        proposedValue: creditArrear.toFixed(2),
+        reason: `Total Due (${totalNum.toFixed(2)}) is lower than Current Due (${currentNum.toFixed(2)}) with blank/0 Arrear. Backfills negative credit Arrear (${creditArrear.toFixed(2)}) without changing Total Due.`,
+        isLinkedToDisbursement,
+        disbursementNote,
+        safeByDefault: true,
+      });
+    }
   }
 
   // 1. RFP Batch Consistency Discrepancies (keyed by Developer + RFP No so different developers sharing an RFP No don't collide)
@@ -565,6 +697,7 @@ export function runDataIntegrityScan(snapshot: BillingWorkspaceSnapshot): DataIn
   }
 
   const totalActionableIssues =
+    soaArrearAdvanceBackfills.length +
     rfpBatchDisparities.length +
     soaOnlineMismatches.length +
     soaRfpMismatches.length +
@@ -573,6 +706,7 @@ export function runDataIntegrityScan(snapshot: BillingWorkspaceSnapshot): DataIn
 
   return {
     scannedAt: new Date().toISOString(),
+    soaArrearAdvanceBackfills,
     rfpBatchDisparities,
     soaOnlineMismatches,
     soaRfpMismatches,
@@ -703,4 +837,58 @@ export async function repairCrossSheetMismatch(
     actorUsername,
     item.rfpNo || item.soaId
   );
+}
+
+/**
+ * Batch-backfills selected SOA rows for Arrears & Advances intake parity:
+ * - `positive_arrear_in_total`: sets Total Due = Current Due (excluding positive arrears)
+ * - `missing_negative_arrear`: fills blank/zero Arrear with negative credit (Total Due - Current Due)
+ * Uses existing `opsBatchUpdateRows` on SOA (no Code.gs changes required).
+ */
+export async function backfillSoaArrearsAndAdvances(
+  dbConfig: DatabaseConfig,
+  snapshot: BillingWorkspaceSnapshot,
+  items: SoaArrearAdvanceBackfillItem[],
+  actorUsername: string
+): Promise<{ updatedCount: number }> {
+  if (items.length === 0) return { updatedCount: 0 };
+
+  const headers: string[] =
+    snapshot.soaHeaders && snapshot.soaHeaders.length > 0
+      ? snapshot.soaHeaders
+      : Array.from(SOA_SHEET_HEADERS);
+
+  const updates: Array<Record<string, unknown>> = [];
+  for (const it of items) {
+    const colName = findLiveHeaderName(headers, it.proposedFieldAliases);
+    if (!colName) {
+      throw new Error(`Column "${it.proposedField}" not found in SOA headers.`);
+    }
+    updates.push({
+      rowIndex: it.rowIndex,
+      record: { [colName]: it.proposedValue },
+      recordKey: it.soaId,
+      expectedKeyColumn: it.soaId && !it.soaId.startsWith('Row #') ? 'SOA ID' : '',
+      expectedKeyValue: it.soaId && !it.soaId.startsWith('Row #') ? it.soaId : '',
+      summary:
+        it.kind === 'positive_arrear_in_total'
+          ? `Backfilled SOA ${it.soaId}: excluded positive arrear (${it.currentArrear}) from Total Due (${it.currentTotalDue} → ${it.proposedValue})`
+          : `Backfilled SOA ${it.soaId}: recorded negative advance credit Arrear (${it.currentArrear} → ${it.proposedValue})`,
+    });
+  }
+
+  const CHUNK_SIZE = 75;
+  for (let i = 0; i < updates.length; i += CHUNK_SIZE) {
+    const chunk = updates.slice(i, i + CHUNK_SIZE);
+    await postAppsScriptBatchUpdate(
+      dbConfig,
+      OPERATIONAL_BILLING_TABS.SOA,
+      chunk,
+      `Backfilled ${chunk.length} SOA row(s) for Arrears & Advances intake parity`,
+      actorUsername,
+      `SOA-ARREAR-ADV-${chunk.length}`
+    );
+  }
+
+  return { updatedCount: updates.length };
 }

@@ -1,11 +1,13 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  CheckSquare,
   Download,
   RefreshCw,
   Search,
   ShieldCheck,
+  Square,
   Wrench,
   X,
 } from 'lucide-react';
@@ -16,10 +18,13 @@ import {
   DataIntegrityReport,
   IntegrityCategory,
   RfpBatchDisparityItem,
+  SoaArrearAdvanceBackfillItem,
+  backfillSoaArrearsAndAdvances,
   repairCrossSheetMismatch,
   repairRfpBatchDisparity,
   runDataIntegrityScan,
 } from '../services/dataIntegrityService';
+import { formatPesoDisplay } from '../services/billingService';
 import { DatabaseConfig } from '../services/sheetsDatabase';
 import { exportRowsToCsv } from '../utils/billingUi';
 
@@ -45,7 +50,9 @@ export function DataIntegrityModal({
   const report = useMemo<DataIntegrityReport>(() => runDataIntegrityScan(snapshot), [snapshot]);
 
   const defaultTab: IntegrityCategory =
-    report.rfpBatchDisparities.length > 0
+    report.soaArrearAdvanceBackfills.length > 0
+      ? 'soa_arrear_advance'
+      : report.rfpBatchDisparities.length > 0
       ? 'rfp_batch_disparity'
       : report.soaRfpMismatches.length > 0
       ? 'soa_rfp_mismatch'
@@ -60,10 +67,40 @@ export function DataIntegrityModal({
   const [activeTab, setActiveTab] = useState<IntegrityCategory>(defaultTab);
   const [searchQuery, setSearchQuery] = useState('');
   const [chosenCanonicalById, setChosenCanonicalById] = useState<Record<string, string>>({});
+  const [selectedArrearIds, setSelectedArrearIds] = useState<Set<string>>(() => new Set());
   const [busyId, setBusyId] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
 
+  useEffect(() => {
+    const next = new Set<string>();
+    for (const item of report.soaArrearAdvanceBackfills) {
+      if (item.safeByDefault) next.add(item.id);
+    }
+    setSelectedArrearIds(next);
+  }, [report.soaArrearAdvanceBackfills]);
+
   const q = searchQuery.trim().toLowerCase();
+
+  const filteredArrearBackfills = useMemo(
+    () =>
+      report.soaArrearAdvanceBackfills.filter((it) => {
+        if (!q) return true;
+        return (
+          it.soaId.toLowerCase().includes(q) ||
+          it.accountNo.toLowerCase().includes(q) ||
+          it.payee.toLowerCase().includes(q) ||
+          it.developer.toLowerCase().includes(q) ||
+          it.period.toLowerCase().includes(q) ||
+          it.disbursementNote.toLowerCase().includes(q)
+        );
+      }),
+    [report.soaArrearAdvanceBackfills, q]
+  );
+
+  const selectedArrearItems = useMemo<SoaArrearAdvanceBackfillItem[]>(
+    () => report.soaArrearAdvanceBackfills.filter((it) => selectedArrearIds.has(it.id)),
+    [report.soaArrearAdvanceBackfills, selectedArrearIds]
+  );
 
   const filteredRfpDisp = useMemo(
     () =>
@@ -214,8 +251,75 @@ export function DataIntegrityModal({
     });
   };
 
+  const handleBackfillArrearAdvance = (itemsToApply: SoaArrearAdvanceBackfillItem[]) => {
+    if (itemsToApply.length === 0) return;
+    const posCount = itemsToApply.filter((i) => i.kind === 'positive_arrear_in_total').length;
+    const negCount = itemsToApply.filter((i) => i.kind === 'missing_negative_arrear').length;
+    const linkedPosCount = itemsToApply.filter(
+      (i) => i.kind === 'positive_arrear_in_total' && i.isLinkedToDisbursement
+    ).length;
+
+    onRequestConfirm({
+      title: `Backfill ${itemsToApply.length} SOA Row${itemsToApply.length === 1 ? '' : 's'} (Arrears & Advances)`,
+      description:
+        'Updates the selected SOA rows in Utility Bill V2027 to match unified intake parity (logged to Audit_Change_Log).',
+      details: [
+        `Selected SOA Rows: ${itemsToApply.length}`,
+        ...(posCount > 0
+          ? [`Positive Arrear Total Due Fixes (Total Due → Current Due): ${posCount}`]
+          : []),
+        ...(negCount > 0
+          ? [`Missing Negative Advance Credit Arrear Backfills (Additive): ${negCount}`]
+          : []),
+        ...(linkedPosCount > 0
+          ? [
+              `WARNING: ${linkedPosCount} selected Total Due fix(es) already have a linked RFP or Online Payment — confirm actual paid amount matches before proceeding.`,
+            ]
+          : []),
+      ],
+      confirmLabel: `Backfill ${itemsToApply.length} SOA Row${itemsToApply.length === 1 ? '' : 's'}`,
+      tone: linkedPosCount > 0 ? 'danger' : 'primary',
+      onConfirm: async () => {
+        setBusyId('soa-arrear-backfill');
+        setNotice(null);
+        try {
+          const res = await backfillSoaArrearsAndAdvances(
+            dbConfig,
+            snapshot,
+            itemsToApply,
+            currentUser.username
+          );
+          await onRefreshSnapshot();
+          setNotice({
+            tone: 'success',
+            text: `Backfilled ${res.updatedCount} SOA row(s) for Arrears & Advances parity.`,
+          });
+        } catch (err) {
+          setNotice({
+            tone: 'error',
+            text: err instanceof Error ? err.message : 'Failed to backfill SOA rows.',
+          });
+        } finally {
+          setBusyId(null);
+        }
+      },
+    });
+  };
+
   const handleExportCsv = () => {
     const rows: Array<Array<string | number>> = [];
+    for (const it of report.soaArrearAdvanceBackfills) {
+      rows.push([
+        it.kind === 'positive_arrear_in_total'
+          ? 'SOA Positive Arrear in Total Due'
+          : 'SOA Missing Negative Advance Arrear',
+        'SOA',
+        it.rowIndex,
+        it.soaId,
+        it.accountNo,
+        `${it.proposedField}: ${it.kind === 'positive_arrear_in_total' ? it.currentTotalDue : it.currentArrear} -> ${it.proposedValue} (${it.disbursementNote})`,
+      ]);
+    }
     for (const it of report.rfpBatchDisparities) {
       rows.push([
         'RFP Batch Disparity',
@@ -267,6 +371,12 @@ export function DataIntegrityModal({
   };
 
   const tabs: Array<{ key: IntegrityCategory; label: string; count: number; tone: string }> = [
+    {
+      key: 'soa_arrear_advance',
+      label: 'Arrears & Advances',
+      count: report.soaArrearAdvanceBackfills.length,
+      tone: report.soaArrearAdvanceBackfills.length > 0 ? 'text-amber-700' : 'text-slate-600',
+    },
     {
       key: 'rfp_batch_disparity',
       label: 'RFP Batch Disparities',
@@ -419,6 +529,168 @@ export function DataIntegrityModal({
             >
               {notice.text}
             </div>
+          )}
+
+          {/* TAB 0: SOA ARREARS & ADVANCES BACKFILL */}
+          {activeTab === 'soa_arrear_advance' && (
+            filteredArrearBackfills.length === 0 ? (
+              <EmptyHealthy label="All active SOA rows follow unified Arrears & Advances parity (no positive arrears included in Total Due and no missing negative advance credits)." />
+            ) : (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/50 px-3.5 py-2.5 text-xs">
+                  <div className="text-amber-950">
+                    <span className="font-semibold">
+                      {report.soaArrearAdvanceBackfills.filter((i) => i.kind === 'positive_arrear_in_total').length}
+                    </span>{' '}
+                    positive-arrear Total Due fix(es) ·{' '}
+                    <span className="font-semibold">
+                      {report.soaArrearAdvanceBackfills.filter((i) => i.kind === 'missing_negative_arrear').length}
+                    </span>{' '}
+                    missing negative-credit Arrear backfill(s). Safe rows are pre-selected; already-RFP’d Total Due rows require manual check.
+                  </div>
+                  {canRepair && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = new Set<string>();
+                          for (const it of filteredArrearBackfills) {
+                            if (it.safeByDefault) next.add(it.id);
+                          }
+                          setSelectedArrearIds(next);
+                        }}
+                        className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        Select Safe
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedArrearIds(new Set(filteredArrearBackfills.map((i) => i.id)))
+                        }
+                        className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        Select All ({filteredArrearBackfills.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedArrearIds(new Set())}
+                        className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
+                      >
+                        Clear
+                      </button>
+                      <button
+                        type="button"
+                        disabled={selectedArrearItems.length === 0 || busyId === 'soa-arrear-backfill'}
+                        onClick={() => handleBackfillArrearAdvance(selectedArrearItems)}
+                        className="inline-flex items-center gap-1 rounded-md bg-blue-700 px-3 py-1 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap"
+                      >
+                        <Wrench className="h-3.5 w-3.5" />
+                        Backfill Selected ({selectedArrearItems.length})
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-2">
+                  {filteredArrearBackfills.map((it) => {
+                    const checked = selectedArrearIds.has(it.id);
+                    const isPos = it.kind === 'positive_arrear_in_total';
+                    return (
+                      <div
+                        key={it.id}
+                        className={`flex flex-wrap items-start justify-between gap-3 rounded-lg border p-3 text-xs ${
+                          checked
+                            ? 'border-blue-200 bg-blue-50/30'
+                            : 'border-slate-200 bg-white'
+                        }`}
+                      >
+                        <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                          {canRepair && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSelectedArrearIds((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(it.id)) next.delete(it.id);
+                                  else next.add(it.id);
+                                  return next;
+                                })
+                              }
+                              className="mt-0.5 text-slate-600 hover:text-blue-700 shrink-0"
+                              aria-label={`Select ${it.soaId}`}
+                            >
+                              {checked ? (
+                                <CheckSquare className="h-4 w-4 text-blue-700" />
+                              ) : (
+                                <Square className="h-4 w-4 text-slate-400" />
+                              )}
+                            </button>
+                          )}
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono font-bold text-slate-900">{it.soaId}</span>
+                              <span className="font-mono text-slate-700">{it.accountNo}</span>
+                              <span className="text-slate-500">
+                                {it.payee} · {it.period}
+                              </span>
+                              <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
+                                Row #{it.rowIndex}
+                              </span>
+                              <span
+                                className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                  isPos
+                                    ? 'bg-red-100 text-red-800'
+                                    : 'bg-blue-100 text-blue-800'
+                                }`}
+                              >
+                                {isPos ? '+Arrear in Total Due' : 'Missing Advance Credit Arrear'}
+                              </span>
+                              <span
+                                className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                  isPos && it.isLinkedToDisbursement
+                                    ? 'bg-amber-100 text-amber-900'
+                                    : 'bg-emerald-50 text-emerald-800'
+                                }`}
+                              >
+                                {it.disbursementNote}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                              <span className="rounded border border-slate-200 bg-white px-2 py-0.5 font-mono tabular-nums">
+                                Arrear: {formatPesoDisplay(it.currentArrear)} · Current:{' '}
+                                {formatPesoDisplay(it.currentDue)} · Total:{' '}
+                                {formatPesoDisplay(it.currentTotalDue)}
+                              </span>
+                              <span className="rounded border border-emerald-200 bg-emerald-50/70 px-2 py-0.5 font-mono font-semibold text-emerald-900 tabular-nums">
+                                Fix {it.proposedField}:{' '}
+                                <span className="text-red-700 line-through">
+                                  {formatPesoDisplay(isPos ? it.currentTotalDue : it.currentArrear)}
+                                </span>{' '}
+                                → {formatPesoDisplay(it.proposedValue)}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-600">{it.reason}</p>
+                          </div>
+                        </div>
+
+                        {canRepair && (
+                          <button
+                            type="button"
+                            disabled={busyId === 'soa-arrear-backfill'}
+                            onClick={() => handleBackfillArrearAdvance([it])}
+                            className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+                          >
+                            <Wrench className="h-3 w-3" />
+                            Fix Row
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )
           )}
 
           {/* TAB 1: RFP BATCH DISPARITIES (e.g., 1 RFP No with 2 RFP Dates) */}

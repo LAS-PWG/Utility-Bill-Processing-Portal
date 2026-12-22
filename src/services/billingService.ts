@@ -569,7 +569,7 @@ export function classifySoaBillingTreatment(params: {
         : 0;
     return {
       treatment: 'overpayment_credit',
-      label: 'Overpayment Â· Credit Carryover',
+      label: 'Overpayment · Credit Carryover',
       shortLabel: 'Credit Carryover',
       requiresDisbursement: false,
       currentCharge: currentNum,
@@ -645,6 +645,82 @@ export function classifySoaBillingTreatment(params: {
     advanceApplied: 0,
     creditRemaining: 0,
   };
+}
+
+/**
+ * Single source of truth for SOA Total Due math across Bills Intake, Paper Bill entry,
+ * SOA Directory edit, and Arrears/Advances backfill:
+ * - Positive arrears belong to a separate prior-month SOA and are EXCLUDED from Total Due.
+ * - Negative arrears represent advance/overpayment credits and REDUCE Total Due.
+ */
+export function computeEffectiveSoaTotal(
+  arrearInput: string | undefined,
+  currentDueInput: string | undefined
+): {
+  arrear: number;
+  current: number | null;
+  effectiveArrear: number;
+  expectedTotal: number | null;
+  positiveArrearExcluded: boolean;
+  hasNegativeCredit: boolean;
+} {
+  const arrear = parseMoneyNumber(arrearInput) ?? 0;
+  const current = parseMoneyNumber(currentDueInput);
+  const positiveArrearExcluded = arrear > 0.005;
+  const hasNegativeCredit = arrear < -0.005;
+  const effectiveArrear = hasNegativeCredit ? arrear : 0;
+  const expectedTotal =
+    current !== null ? Number((effectiveArrear + current).toFixed(2)) : null;
+  return {
+    arrear,
+    current,
+    effectiveArrear,
+    expectedTotal,
+    positiveArrearExcluded,
+    hasNegativeCredit,
+  };
+}
+
+export interface SoaMathCheckResult {
+  expected: number;
+  diff: number;
+  positiveArrearExcluded: boolean;
+  hasNegativeCredit: boolean;
+}
+
+export function computeSoaMathCheck(
+  arrearInput: string | undefined,
+  currentDueInput: string | undefined,
+  totalDueInput: string | undefined
+): SoaMathCheckResult | null {
+  const calc = computeEffectiveSoaTotal(arrearInput, currentDueInput);
+  const total = parseMoneyNumber(totalDueInput);
+  if (calc.expectedTotal === null || total === null) return null;
+  const diff = Math.abs(calc.expectedTotal - total);
+  if (diff <= 0.05) return null;
+  return {
+    expected: calc.expectedTotal,
+    diff,
+    positiveArrearExcluded: calc.positiveArrearExcluded,
+    hasNegativeCredit: calc.hasNegativeCredit,
+  };
+}
+
+export function formatSoaTreatmentSummary(info: SoaBillingTreatmentInfo): string {
+  switch (info.treatment) {
+    case 'advance_deposit':
+      return `Advance payment deposit of ${formatPesoDisplay(info.advanceDepositAmount)} flows through Online/RFP and adds to this account's running advance credit pool.`;
+    case 'partial_advance':
+      return `Prior credit of ${formatPesoDisplay(info.advanceApplied)} offsets Current Due; remaining net payable of ${formatPesoDisplay(info.netPayable)} proceeds normally to Online Payment / RFP.`;
+    case 'full_advance':
+      return `Current bill of ${formatPesoDisplay(info.currentCharge)} is fully covered by advance credit (${formatPesoDisplay(info.advanceApplied)}). Automatically generates a unique -ADV RFP, -ADV CV, and ADVANCE OR in CV_OR using the Due Date and tags as Paid.`;
+    case 'overpayment_credit':
+      return `Advance credit exceeds current bill, leaving ${formatPesoDisplay(info.creditRemaining)} credit carryover for future SOAs. Automatically generates a unique -ADV RFP, -ADV CV, and ADVANCE OR in CV_OR using the Due Date and tags as Paid.`;
+    case 'zero_bill':
+      return 'Zero current charge and zero net balance. Auto-closes at SOA as Zero Bill (skips Online Payment / RFP) while preserving duplicate checks and ledger month history.';
+    default:
+      return '';
+  }
 }
 
 /**

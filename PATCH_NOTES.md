@@ -50,6 +50,23 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
 
 ---
 
+## v1.26.1 — 2026-12-21 *(Frontend Only — `Code.gs v2.16.1` Unchanged)*
+
+### Added & Unified — 100% Bill Intake Arrears & Advances Parity + Safe SOA Backfill (`billingService.ts`, `SoaProcessingWorkbench.tsx`, `SoaDirectoryView.tsx`, `RfpDisbursementWorkbench.tsx`, `dataIntegrityService.ts`, `DataIntegrityModal.tsx`)
+- **Single-Source-of-Truth Arrears & Advances Calculation (`billingService.ts`):**
+  - Exported shared `computeEffectiveSoaTotal()`, `computeSoaMathCheck()`, and `formatSoaTreatmentSummary()` helpers enforcing one universal rule across every intake and edit surface: **positive arrears (`Arrear > 0`) are excluded from `Total Due`** (`Expected Total = Current Due`), while **negative arrears / advance credits (`Arrear < 0`) reduce `Total Due`** (`Expected Total = Current Due + Arrear`). Fixed mojibake bullet in `'Overpayment · Credit Carryover'`.
+- **Full 3-Screen Intake & Edit Parity:**
+  - **Bills Intake (`SoaProcessingWorkbench.tsx`):** Manual `Encode Paper Bill` mode now auto-syncs `Total Due` via `computeEffectiveSoaTotal` when editing `Current Due` or `Arrear` (without overwriting manual overrides), and `Auto-sum` now excludes positive arrears with clear contextual button labels (`Auto-calc (Excl. +Arrear)` / `Auto-calc (Current − Credit)`).
+  - **SOA Directory Edit (`SoaDirectoryView.tsx`):** Fixed arithmetic mismatch alert & `Auto-calc` button (formerly added positive arrears), added **Available Advance / Credit Balance** banner with one-click `Apply -₱X as Arrear`, positive-arrear exclusion warning, `Set as ₱0 Bill` shortcut, and live **Billing Treatment** preview.
+  - **RFP → `Encode Paper Bill` Modal (`RfpDisbursementWorkbench.tsx`):** Upgraded to 100% parity with Bills Intake — added `Arrear / Prior Credit (₱)` with positive-arrear warning, `Amount Before Due (₱)` with Before-vs-After Due diff banner (`+10% After Due` / `Match Before Due`), `Grace Period`, `Date Submitted`, `One-Off / Unregistered Account`, `Ledger` popup button, Payee autocomplete, `Recommended Pay Method` badge, live Duplicate Detection, Arithmetic Mismatch check, Available Advance Credit banner, live Billing Treatment preview, and full validation. Fixed Zero Bill RFP batching bug so auto-closed Zero Bills / Full Advances never enter the active RFP batch.
+- **Safe Reviewable SOA Arrears & Advances Backfill (`DataIntegrityModal.tsx` + `dataIntegrityService.ts`):**
+  - Added new **`Arrears & Advances`** tab inside **Data Integrity Checker** (accessible from both **SOA Directory** and **RFP & Disbursement**) scanning existing active `SOA` rows for two patterns:
+    1. **Positive Arrear Included in Total Due:** `Arrear > 0` where `Total Due ≈ Current Due + Arrear` → proposes resetting `Total Due` to `Current Due`. Rows already linked to an active RFP or Paid `Online_Payment` are flagged and **unchecked by default** (`Select Safe` skips them) so you consciously verify actual disbursed amounts before changing `Total Due`.
+    2. **Missing Negative Arrear / Advance Credit:** `Arrear = 0` where `Total Due < Current Due` (not explained by `Amount Before Due`) → safely proposes additive `Arrear = Total Due − Current Due` (`safeByDefault = true`).
+  - Reuses existing `opsBatchUpdateRows` on `SOA` with `SOA ID` row-safety guards and `Audit_Change_Log` auditing (zero `Code.gs` changes required).
+
+---
+
 ## v1.26.0 — 2026-12-21 *(`Code.gs v2.16.1` Deployed & Verified Live)*
 
 ### Added & Executed Live — Phase 2A Live Lean-Schema & Phase 2B Split External Outbound Bridge (`Phase2SchemaOutboundPanel.tsx`, `Code.gs v2.16.1`, `billingService.ts`, `onlineDeskService.ts`)
