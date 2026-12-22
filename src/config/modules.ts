@@ -413,6 +413,16 @@ export const PORTAL_MODULES: PortalModuleDefinition[] = [
     availableNow: true,
   },
   {
+    key: ModuleKey.ConcurrencyForceUnlock,
+    label: 'Concurrency · Force Unlock',
+    tabGroup: '5. Tools & Admin',
+    stepBadge: 'Concurrency',
+    category: 'Oversight',
+    description:
+      'Break or take over another user’s active soft-lock on a Bills Intake item or Create RFP SOA (e.g., if a user closed their laptop mid-edit).',
+    availableNow: true,
+  },
+  {
     key: ModuleKey.LegacyCutover,
     label: '2026 Cutover · Access',
     tabGroup: '5. Tools & Admin',
@@ -608,6 +618,7 @@ export const INITIAL_ACCESS_LEVEL_DEFAULTS: AccessLevelDefaultsMap = {
     ModuleKey.BillersView,
     ModuleKey.BillersManage,
     ModuleKey.ApprovalQueue,
+    ModuleKey.ConcurrencyForceUnlock,
     ModuleKey.AuditReports,
     ModuleKey.SpecialRulesView,
     ModuleKey.MeterValidation,

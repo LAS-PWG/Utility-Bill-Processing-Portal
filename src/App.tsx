@@ -772,6 +772,7 @@ export default function App() {
   const canAccessLegacyCutover = userHasModule(activeUser, defaultsMap, ModuleKey.LegacyCutover);
   const canApproveRequests = !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.ApprovalQueue);
   const canBypassApproval = !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.BypassApproval);
+  const canForceUnlock = !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.ConcurrencyForceUnlock);
   const canViewChangeLog = userHasModule(activeUser, defaultsMap, ModuleKey.AuditReports);
   const canRevertAudit = !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.AuditRevert);
   const canAccessChangeLog = canViewChangeLog || canRevertAudit;
@@ -894,6 +895,7 @@ export default function App() {
           currentUser={activeUser}
           dbConfig={dbConfig}
           canEdit={canEditSoa}
+          canForceUnlock={canForceUnlock}
           onRequestConfirm={setConfirmDialog}
         />
       )}
@@ -962,6 +964,7 @@ export default function App() {
           canRecordCv={canRecordCv}
           canCancelRfp={canCancelRfp}
           canBypassApproval={canBypassApproval}
+          canForceUnlock={canForceUnlock}
           canAccessOr={canAccessRfpOr}
           canEncodeOr={!isViewer && canAccessRfpOr}
           canViewReplenishment={canViewReplenishment || canTagReplenishment}

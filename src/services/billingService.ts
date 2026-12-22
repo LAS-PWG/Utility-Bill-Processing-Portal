@@ -3604,7 +3604,8 @@ export async function appendSoaRecord(
   dbConfig: DatabaseConfig,
   form: SoaFormValues,
   spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID,
-  liveHeaders?: string[]
+  liveHeaders?: string[],
+  options?: { allowDuplicateOverride?: boolean }
 ): Promise<{ rowIndex: number }> {
   const effectiveHeaders =
     liveHeaders && liveHeaders.length > 0 ? liveHeaders : Array.from(SOA_SHEET_HEADERS);
@@ -3617,9 +3618,18 @@ export async function appendSoaRecord(
       sheetName: OPERATIONAL_BILLING_TABS.SOA,
       record,
       headers: effectiveHeaders,
+      concurrencyGuard: {
+        type: 'soa_unique',
+        soaId: form.soaId.trim(),
+        accountNo: form.accountNo.trim(),
+        year: form.year.trim(),
+        month: form.month.trim(),
+        transactionType: form.type.trim() || 'Bills',
+        allowDuplicateOverride: Boolean(options?.allowDuplicateOverride),
+      },
       auditMeta: buildAuditMeta({
         recordKey: form.soaId.trim() || form.accountNo.trim(),
-        summary: `Encoded SOA ${form.soaId.trim() || form.accountNo.trim()} (${form.month} ${form.year} Â· ${form.payee || form.accountNo})`,
+        summary: `Encoded SOA ${form.soaId.trim() || form.accountNo.trim()} (${form.month} ${form.year} · ${form.payee || form.accountNo})`,
       }),
     });
     return { rowIndex: res.rowIndex };
@@ -4110,7 +4120,8 @@ export async function appendSoaWithAutoAdvance(
   form: SoaFormValues,
   snapshot: BillingWorkspaceSnapshot | null,
   actorUsername: string,
-  spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID
+  spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+  options?: { allowDuplicateOverride?: boolean }
 ): Promise<{ rowIndex: number; autoAdvanced: AutoAdvanceProcessedItem | null }> {
   const isCancelled = isCancelledSoaType(form.type);
   const treatmentInfo = classifySoaBillingTreatment({
@@ -4122,7 +4133,13 @@ export async function appendSoaWithAutoAdvance(
   });
 
   if (isCancelled || !isAutoAdvanceBillingTreatment(treatmentInfo.treatment)) {
-    const res = await appendSoaRecord(dbConfig, form, spreadsheetId, snapshot?.soaHeaders);
+    const res = await appendSoaRecord(
+      dbConfig,
+      form,
+      spreadsheetId,
+      snapshot?.soaHeaders,
+      options
+    );
     return { rowIndex: res.rowIndex, autoAdvanced: null };
   }
 
@@ -4179,6 +4196,15 @@ export async function appendSoaWithAutoAdvance(
         action: 'opsMultiWrite',
         spreadsheetId,
         auditMeta: rfpAuditMeta,
+        concurrencyGuard: {
+          type: 'soa_unique',
+          soaId: form.soaId.trim(),
+          accountNo: form.accountNo.trim(),
+          year: form.year.trim(),
+          month: form.month.trim(),
+          transactionType: form.type.trim() || 'Bills',
+          allowDuplicateOverride: Boolean(options?.allowDuplicateOverride),
+        },
         operations: [
           {
             op: 'batchAppend',
@@ -4685,6 +4711,10 @@ export async function appendOnlinePaymentRecords(
         records: payloads,
         headers: effectiveHeaders,
         createIfMissing: true,
+        concurrencyGuard: {
+          type: 'online_payment_unique',
+          soaIds: records.map((r) => r.soaId).filter(Boolean),
+        },
         auditMeta: buildAuditMeta({
           actorUsername,
           moduleSource: 'Online Payment',
@@ -5810,12 +5840,20 @@ export async function createRfpBatch(
             }),
           });
         }
+        const rfpGuard = {
+          type: 'rfp_unique',
+          rfpNo: payload.rfpNo.trim(),
+          allowExistingRfpNo: false,
+          soaIds: payload.lines.map((l) => l.soaId).filter(Boolean),
+          onlineSoaIds: opEntriesToUpdate.map((e) => e.row.soaId).filter(Boolean),
+        };
         const multiRes = await appsScriptPost<{
           results?: Array<{ createdCount?: number; startRowIndex?: number }>;
         }>(dbConfig.appsScriptUrl, {
           action: 'opsMultiWrite',
           spreadsheetId,
           auditMeta: rfpAuditMeta,
+          concurrencyGuard: rfpGuard,
           operations: multiOps,
         });
         const firstRes = multiRes.results?.[0];
@@ -5841,6 +5879,13 @@ export async function createRfpBatch(
           sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
           records,
           headers: rfpHeaders,
+          concurrencyGuard: {
+            type: 'rfp_unique',
+            rfpNo: payload.rfpNo.trim(),
+            allowExistingRfpNo: false,
+            soaIds: payload.lines.map((l) => l.soaId).filter(Boolean),
+            onlineSoaIds: opEntriesToUpdate.map((e) => e.row.soaId).filter(Boolean),
+          },
           auditMeta: rfpAuditMeta,
         }
       );
@@ -8923,6 +8968,13 @@ export async function addSoasToExistingRfp(
     action: 'opsMultiWrite',
     spreadsheetId,
     auditMeta,
+    concurrencyGuard: {
+      type: 'rfp_unique',
+      rfpNo: group.rfpNo,
+      allowExistingRfpNo: true,
+      soaIds: lines.map((l) => l.soaId).filter(Boolean),
+      onlineSoaIds: opUpdates.map((u) => u.expectedKeyValue).filter(Boolean),
+    },
     operations,
   });
 

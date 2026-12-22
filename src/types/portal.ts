@@ -51,6 +51,7 @@ export enum ModuleKey {
   // 5. Tools & Admin
   ApprovalQueue = 'approval_queue',
   BypassApproval = 'bypass_approval',
+  ConcurrencyForceUnlock = 'concurrency_force_unlock',
   LegacyCutover = 'legacy_cutover',
   AuditReports = 'audit_reports',
   AuditRevert = 'audit_revert',

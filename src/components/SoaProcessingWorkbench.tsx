@@ -61,11 +61,23 @@ import {
   AccountLedgerPopupModal,
   AccountLedgerPopupTarget,
 } from './AccountLedgerPopupModal';
+import {
+  SoftLockRecord,
+  acquireSoftLocks,
+  buildForProcessLockKey,
+  fetchSoftLocks,
+  forceReleaseSoftLocks,
+  formatConcurrencyConflictMessage,
+  getForeignLock,
+  isConcurrencyConflictError,
+  releaseSoftLocks,
+} from '../services/concurrencyService';
 
 interface SoaProcessingWorkbenchProps {
   currentUser: PortalUser;
   dbConfig: DatabaseConfig;
   canEdit?: boolean;
+  canForceUnlock?: boolean;
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
 }
 
@@ -180,6 +192,7 @@ export function SoaProcessingWorkbench({
   currentUser,
   dbConfig,
   canEdit = true,
+  canForceUnlock = false,
   onRequestConfirm,
 }: SoaProcessingWorkbenchProps) {
   const [snapshot, setSnapshot] = useState<BillingWorkspaceSnapshot | null>(() =>
@@ -228,6 +241,102 @@ export function SoaProcessingWorkbench({
   });
   const [formError, setFormError] = useState<string | null>(null);
   const [rightLayout, setRightLayout] = useState<RightPaneLayout>('split');
+  const [softLocks, setSoftLocks] = useState<SoftLockRecord[]>([]);
+  const [unlockingKey, setUnlockingKey] = useState<string | null>(null);
+
+  const softLocksByKey = useMemo(() => {
+    const map = new Map<string, SoftLockRecord>();
+    for (const l of softLocks) {
+      map.set(l.key, l);
+    }
+    return map;
+  }, [softLocks]);
+
+  // Poll active soft-locks every 30s (paused when tab is hidden)
+  useEffect(() => {
+    let active = true;
+    const poll = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      fetchSoftLocks(dbConfig)
+        .then((list) => {
+          if (active) setSoftLocks(list);
+        })
+        .catch(() => {});
+    };
+    poll();
+    const timer = window.setInterval(poll, 30000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [dbConfig]);
+
+  // Acquire & heartbeat soft-lock for the currently selected For_Process item
+  const activeForProcessReqId =
+    selection.mode === 'for_process' && canEdit ? (selection.item.requestId || '').trim() : '';
+  const activeForProcessLabel =
+    selection.mode === 'for_process'
+      ? `${selection.item.accountNo || selection.item.requestId} (${selection.item.inferredMonth} ${selection.item.inferredYear})`
+      : '';
+
+  useEffect(() => {
+    if (!activeForProcessReqId) return;
+    const lockKey = buildForProcessLockKey(activeForProcessReqId);
+    let cancelled = false;
+    const claim = () => {
+      acquireSoftLocks(dbConfig, {
+        items: [{ key: lockKey, scope: 'for_process', label: activeForProcessLabel, mode: 'editing' }],
+        ownerUsername: currentUser.username,
+        ownerName: currentUser.fullName || currentUser.username,
+      })
+        .then((res) => {
+          if (!cancelled && res.locks) setSoftLocks(res.locks);
+        })
+        .catch(() => {});
+    };
+    claim();
+    const hb = window.setInterval(claim, 4 * 60 * 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(hb);
+      releaseSoftLocks(dbConfig, {
+        ownerUsername: currentUser.username,
+        keys: [lockKey],
+      }).catch(() => {});
+    };
+  }, [activeForProcessReqId, activeForProcessLabel, dbConfig, currentUser.username, currentUser.fullName]);
+
+  const activeForeignLock = useMemo(() => {
+    if (selection.mode !== 'for_process') return null;
+    const reqId = (selection.item.requestId || '').trim();
+    if (!reqId) return null;
+    return getForeignLock(softLocksByKey, buildForProcessLockKey(reqId), currentUser.username);
+  }, [selection, softLocksByKey, currentUser.username]);
+
+  const handleForceUnlockItem = async (lock: SoftLockRecord) => {
+    setUnlockingKey(lock.key);
+    try {
+      const nextLocks = await forceReleaseSoftLocks(dbConfig, {
+        keys: [lock.key],
+        actorUsername: currentUser.username,
+      });
+      setSoftLocks(nextLocks);
+      setStatusNotice(`Force-unlocked "${lock.label}" (was held by ${lock.ownerName || lock.ownerUsername}).`);
+      // Re-claim immediately if this is the currently selected item
+      if (activeForProcessReqId && buildForProcessLockKey(activeForProcessReqId) === lock.key) {
+        const res = await acquireSoftLocks(dbConfig, {
+          items: [{ key: lock.key, scope: 'for_process', label: activeForProcessLabel, mode: 'editing' }],
+          ownerUsername: currentUser.username,
+          ownerName: currentUser.fullName || currentUser.username,
+        });
+        if (res.locks) setSoftLocks(res.locks);
+      }
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Failed to force unlock item.');
+    } finally {
+      setUnlockingKey(null);
+    }
+  };
 
   const loadWorkspace = useCallback(
     async (preserveSelection = false, forceRefresh = false) => {
@@ -617,54 +726,71 @@ export function SoaProcessingWorkbench({
         : 'Add to SOA',
       tone: liveDuplicateMatches.length > 0 ? 'danger' : 'primary',
       onConfirm: async () => {
-        const { rowIndex, autoAdvanced } = await appendSoaWithAutoAdvance(
-          dbConfig,
-          form,
-          snapshot,
-          currentUser.username,
-          DEFAULT_OPERATIONAL_SPREADSHEET_ID
-        );
-        setStatusNotice(
-          autoAdvanced
-            ? `Encoded Advance SOA ${form.soaId} and auto-generated ${autoAdvanced.rfpNo} / ${autoAdvanced.cvNumber} (OR: ADVANCE, Date: ${autoAdvanced.dueDateIso}).`
-            : isForProcess
-            ? `Transferred ${form.soaId} to SOA (encoded by ${currentUser.username}).`
-            : `Added manual SOA ${form.soaId} to the SOA tab.`
-        );
-        if (snapshot) {
-          let next = patchSnapshotAfterAppendSoa(
+        try {
+          const { rowIndex, autoAdvanced } = await appendSoaWithAutoAdvance(
             dbConfig,
-            snapshot,
             form,
-            rowIndex,
-            DEFAULT_OPERATIONAL_SPREADSHEET_ID
+            snapshot,
+            currentUser.username,
+            DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+            { allowDuplicateOverride: liveDuplicateMatches.length > 0 }
           );
-          if (autoAdvanced) {
-            next = patchSnapshotAfterAutoAdvance(
+          if (isForProcess && selection.mode === 'for_process' && selection.item.requestId) {
+            void releaseSoftLocks(dbConfig, {
+              ownerUsername: currentUser.username,
+              keys: [buildForProcessLockKey(selection.item.requestId)],
+            });
+          }
+          setStatusNotice(
+            autoAdvanced
+              ? `Encoded Advance SOA ${form.soaId} and auto-generated ${autoAdvanced.rfpNo} / ${autoAdvanced.cvNumber} (OR: ADVANCE, Date: ${autoAdvanced.dueDateIso}).`
+              : isForProcess
+              ? `Transferred ${form.soaId} to SOA (encoded by ${currentUser.username}).`
+              : `Added manual SOA ${form.soaId} to the SOA tab.`
+          );
+          if (snapshot) {
+            let next = patchSnapshotAfterAppendSoa(
               dbConfig,
-              next,
-              [autoAdvanced],
+              snapshot,
+              form,
+              rowIndex,
               DEFAULT_OPERATIONAL_SPREADSHEET_ID
             );
-          }
-          setSnapshot(next);
-          void autoSyncPrfOutboundFeedSilent(dbConfig, next, {
-            username: currentUser.username,
-            role: currentUser.accessLevel,
-          });
-          if (next.forProcessQueue.length > 0) {
-            const first = next.forProcessQueue[0];
-            setSelection({ mode: 'for_process', item: first, isDuplicatePane: false });
-            setForm(buildPrefillFormFromForProcess(first));
-          } else if (next.soaWithoutRfp.length > 0) {
-            const created = next.soaAll.find((r) => r.rowIndex === rowIndex) || next.soaWithoutRfp[0];
-            setSelection({ mode: 'encoded_soa', record: created });
-            setForm(buildFormFromSoaRecord(created));
+            if (autoAdvanced) {
+              next = patchSnapshotAfterAutoAdvance(
+                dbConfig,
+                next,
+                [autoAdvanced],
+                DEFAULT_OPERATIONAL_SPREADSHEET_ID
+              );
+            }
+            setSnapshot(next);
+            void autoSyncPrfOutboundFeedSilent(dbConfig, next, {
+              username: currentUser.username,
+              role: currentUser.accessLevel,
+            });
+            if (next.forProcessQueue.length > 0) {
+              const first = next.forProcessQueue[0];
+              setSelection({ mode: 'for_process', item: first, isDuplicatePane: false });
+              setForm(buildPrefillFormFromForProcess(first));
+            } else if (next.soaWithoutRfp.length > 0) {
+              const created = next.soaAll.find((r) => r.rowIndex === rowIndex) || next.soaWithoutRfp[0];
+              setSelection({ mode: 'encoded_soa', record: created });
+              setForm(buildFormFromSoaRecord(created));
+            } else {
+              setSelection({ mode: 'none' });
+            }
           } else {
-            setSelection({ mode: 'none' });
+            await loadWorkspace(false, true);
           }
-        } else {
-          await loadWorkspace(false, true);
+        } catch (err) {
+          if (isConcurrencyConflictError(err)) {
+            setFormError(formatConcurrencyConflictMessage(err));
+            await loadWorkspace(false, true);
+            fetchSoftLocks(dbConfig).then(setSoftLocks).catch(() => {});
+            return;
+          }
+          throw err;
         }
       },
     });
@@ -1070,6 +1196,13 @@ export function SoaProcessingWorkbench({
                       selection.mode === 'for_process' &&
                       !selection.isDuplicatePane &&
                       selection.item.rowIndex === item.rowIndex;
+                    const foreignLock = item.requestId
+                      ? getForeignLock(
+                          softLocksByKey,
+                          buildForProcessLockKey(item.requestId),
+                          currentUser.username
+                        )
+                      : null;
 
                     return (
                       <button
@@ -1079,6 +1212,8 @@ export function SoaProcessingWorkbench({
                         className={`block w-full px-3.5 py-2.5 text-left transition-colors ${
                           isSelected
                             ? 'bg-blue-50/80 ring-1 ring-inset ring-blue-200'
+                            : foreignLock
+                            ? 'bg-amber-50/40 hover:bg-amber-50/70'
                             : 'hover:bg-slate-50'
                         }`}
                       >
@@ -1090,6 +1225,13 @@ export function SoaProcessingWorkbench({
                             {[item.inferredMonth, item.inferredYear].filter(Boolean).join(' ') || 'Period blank'}
                           </span>
                         </div>
+                        {foreignLock && (
+                          <div className="mt-1 flex items-center gap-1 text-[10.5px] font-semibold text-amber-800">
+                            <span className="inline-flex items-center rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5">
+                              In use by {foreignLock.ownerName || foreignLock.ownerUsername}
+                            </span>
+                          </div>
+                        )}
                         <div className="mt-0.5 flex items-baseline justify-between gap-2 text-xs">
                           <span className="truncate text-slate-700">
                             {item.payee || 'Utility Statement'}
@@ -1424,6 +1566,21 @@ export function SoaProcessingWorkbench({
                         )}
                         <span className="mx-1.5" aria-hidden="true">·</span>
                         <span className="tabular-nums">For_Process Row #{selection.item.rowIndex}</span>
+                        {activeForeignLock && (
+                          <span className="ml-2 inline-flex items-center gap-1.5 rounded border border-amber-300 bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
+                            In use by {activeForeignLock.ownerName || activeForeignLock.ownerUsername}
+                            {canForceUnlock && (
+                              <button
+                                type="button"
+                                disabled={unlockingKey === activeForeignLock.key}
+                                onClick={() => void handleForceUnlockItem(activeForeignLock)}
+                                className="ml-1 rounded bg-amber-700 px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-amber-800 disabled:opacity-50"
+                              >
+                                {unlockingKey === activeForeignLock.key ? 'Unlocking…' : 'Force Unlock'}
+                              </button>
+                            )}
+                          </span>
+                        )}
                       </>
                     )}
                     {selection.mode === 'encoded_soa' && (

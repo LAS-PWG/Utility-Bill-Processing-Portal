@@ -1,5 +1,5 @@
 /**
- * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.16.2)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.17.0)
  *
  * Single Web App deployment serving FIVE writable + TWO strictly read-only Google Spreadsheets:
  *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
@@ -468,7 +468,8 @@ var READ_ONLY_ACTIONS = {
   deskReadWorkspace: true,
   opsReadOnlineBorrowed: true,
   opsReadApprovalRequests: true,
-  opsInspectPhase2Schema: true
+  opsInspectPhase2Schema: true,
+  opsLockList: true
 };
 
 var DESK_ACTIONS = {
@@ -522,7 +523,11 @@ var BILLING_ACTIONS = {
   opsDeleteOnlineBorrowed: true,
   opsReadApprovalRequests: true,
   opsCreateApprovalRequest: true,
-  opsResolveApprovalRequest: true
+  opsResolveApprovalRequest: true,
+  opsLockList: true,
+  opsLockAcquire: true,
+  opsLockRelease: true,
+  opsLockForceRelease: true
 };
 
 var AUDIT_ACTIONS = {
@@ -1218,6 +1223,7 @@ function handleBillingAction_(ss, action, body) {
     case 'opsAppendRow': {
       var appendSheetName = String(body.sheetName || '');
       assertWritableOperationalTab_(appendSheetName);
+      runConcurrencyGuards_(ss, body.concurrencyGuards || (body.concurrencyGuard ? [body.concurrencyGuard] : []));
       var appended = appendOperationalRow_(
         ss,
         appendSheetName,
@@ -1250,6 +1256,7 @@ function handleBillingAction_(ss, action, body) {
     case 'opsBatchAppendRows': {
       var batchSheetName = String(body.sheetName || '');
       assertWritableOperationalTab_(batchSheetName);
+      runConcurrencyGuards_(ss, body.concurrencyGuards || (body.concurrencyGuard ? [body.concurrencyGuard] : []));
       var batchResult = batchAppendOperationalRows_(
         ss,
         batchSheetName,
@@ -1374,6 +1381,7 @@ function handleBillingAction_(ss, action, body) {
       for (var ov = 0; ov < ops.length; ov++) {
         assertWritableOperationalTab_(String((ops[ov] && ops[ov].sheetName) || ''));
       }
+      runConcurrencyGuards_(ss, body.concurrencyGuards || (body.concurrencyGuard ? [body.concurrencyGuard] : []));
       var multiBatchId = auditMeta.batchId || generateBatchId_();
       var multiResults = [];
       var combinedAuditEntries = [];
@@ -1668,6 +1676,22 @@ function handleBillingAction_(ss, action, body) {
     case 'opsResolveApprovalRequest': {
       var resolvedApr = resolveApprovalRequest_(ss, body, auditMeta);
       return jsonResponse_({ ok: true, data: resolvedApr });
+    }
+
+    case 'opsLockList': {
+      return jsonResponse_({ ok: true, data: listSoftLocks_() });
+    }
+
+    case 'opsLockAcquire': {
+      return jsonResponse_({ ok: true, data: acquireSoftLocks_(body) });
+    }
+
+    case 'opsLockRelease': {
+      return jsonResponse_({ ok: true, data: releaseSoftLocks_(body) });
+    }
+
+    case 'opsLockForceRelease': {
+      return jsonResponse_({ ok: true, data: forceReleaseSoftLocks_(body, auditMeta) });
     }
 
     default:
@@ -11097,6 +11121,393 @@ function resolveApprovalRequest_(billingSs, body, auditMeta) {
     reviewedAt: nowIso,
     reviewerRemarks: reviewerRemarks
   };
+}
+
+/* ==================== PARALLEL-USER CONCURRENCY GUARDS & SOFT-LOCKS (v2.17.0) ==================== */
+
+var SOFT_LOCKS_CACHE_KEY = 'ubpp_soft_locks_v1';
+var SOFT_LOCK_DEFAULT_TTL_MS = 12 * 60 * 1000; // 12 minutes
+var SOFT_LOCK_CACHE_SECONDS = 3600; // 1 hour outer ScriptCache TTL
+
+function normConcKey_(v) {
+  return String(v || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function normConcAcct_(v) {
+  return String(v || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+function findHeaderColIndex_(headers, aliases) {
+  var normHeaders = headers.map(function (h) {
+    return String(h || '').trim().toLowerCase().replace(/[_\s]+/g, ' ');
+  });
+  for (var a = 0; a < aliases.length; a++) {
+    var target = String(aliases[a] || '').trim().toLowerCase().replace(/[_\s]+/g, ' ');
+    var idx = normHeaders.indexOf(target);
+    if (idx >= 0) return idx;
+  }
+  return -1;
+}
+
+/**
+ * Layer 1 Hard Uniqueness Guards — executed atomically inside ScriptLock BEFORE any write.
+ * Throws "CONFLICT: ..." if another parallel user has already processed the same SOA / RFP.
+ */
+function runConcurrencyGuards_(ss, guards) {
+  if (!Array.isArray(guards) || guards.length === 0) return;
+
+  for (var gi = 0; gi < guards.length; gi++) {
+    var guard = guards[gi];
+    if (!guard || !guard.type) continue;
+
+    if (guard.type === 'soa_unique') {
+      var soaSheet = findSheetCaseInsensitive_(ss, 'SOA');
+      if (!soaSheet || soaSheet.getLastRow() < 2) continue;
+      var soaLastRow = soaSheet.getLastRow();
+      var soaLastCol = Math.max(1, soaSheet.getLastColumn());
+      var soaVals = soaSheet.getRange(1, 1, soaLastRow, soaLastCol).getDisplayValues();
+      var soaHeaders = soaVals[0];
+      var iSoaId = findHeaderColIndex_(soaHeaders, ['SOA ID', 'Request ID']);
+      var iType = findHeaderColIndex_(soaHeaders, ['Type', 'Transaction Type']);
+      var iYear = findHeaderColIndex_(soaHeaders, ['Year']);
+      var iMonth = findHeaderColIndex_(soaHeaders, ['Month']);
+      var iAcct = findHeaderColIndex_(soaHeaders, ['Account No', 'Account_No']);
+
+      var existingSoaIds = {};
+      var existingComposite = {};
+      for (var sr = 1; sr < soaVals.length; sr++) {
+        var sRow = soaVals[sr];
+        var sType = iType >= 0 ? String(sRow[iType] || '').trim() : '';
+        if (/^cancel(led)?$/i.test(sType)) continue;
+        var sId = iSoaId >= 0 ? normConcKey_(sRow[iSoaId]) : '';
+        if (sId) existingSoaIds[sId] = String(sRow[iSoaId] || '').trim();
+        var sAcct = iAcct >= 0 ? normConcAcct_(sRow[iAcct]) : '';
+        var sYr = iYear >= 0 ? normConcKey_(sRow[iYear]) : '';
+        var sMo = iMonth >= 0 ? normConcKey_(sRow[iMonth]) : '';
+        if (sAcct && sYr && sMo) {
+          existingComposite[sAcct + '|' + sYr + '|' + sMo + '|' + normConcKey_(sType || 'bills')] =
+            (sId ? String(sRow[iSoaId] || '').trim() : ('Row #' + (sr + 1)));
+        }
+      }
+
+      var checkSoaId = normConcKey_(guard.soaId);
+      if (checkSoaId && existingSoaIds[checkSoaId]) {
+        throw new Error(
+          'CONFLICT: SOA "' + existingSoaIds[checkSoaId] +
+          '" was already saved by another user. Your workspace will refresh automatically.'
+        );
+      }
+
+      if (!guard.allowDuplicateOverride) {
+        var compKey =
+          normConcAcct_(guard.accountNo) + '|' +
+          normConcKey_(guard.year) + '|' +
+          normConcKey_(guard.month) + '|' +
+          normConcKey_(guard.transactionType || 'bills');
+        if (normConcAcct_(guard.accountNo) && normConcKey_(guard.year) && normConcKey_(guard.month) && existingComposite[compKey]) {
+          throw new Error(
+            'CONFLICT: An active SOA for Account "' + String(guard.accountNo || '').trim() +
+            '" (' + String(guard.month || '').trim() + ' ' + String(guard.year || '').trim() +
+            ' · ' + String(guard.transactionType || 'Bills').trim() +
+            ') already exists (' + existingComposite[compKey] + '). Please refresh.'
+          );
+        }
+      }
+    } else if (guard.type === 'online_payment_unique') {
+      var opSheet = findSheetCaseInsensitive_(ss, 'Online_Payment');
+      if (!opSheet || opSheet.getLastRow() < 2) continue;
+      var opVals = opSheet.getRange(1, 1, opSheet.getLastRow(), Math.max(1, opSheet.getLastColumn())).getDisplayValues();
+      var opHeaders = opVals[0];
+      var iOpSoa = findHeaderColIndex_(opHeaders, ['SOA ID', 'Request ID']);
+      var iOpStatus = findHeaderColIndex_(opHeaders, ['Status']);
+      var existingOpSoas = {};
+      for (var opr = 1; opr < opVals.length; opr++) {
+        var opSt = iOpStatus >= 0 ? String(opVals[opr][iOpStatus] || '').trim() : '';
+        if (/cancel/i.test(opSt)) continue;
+        var opSid = iOpSoa >= 0 ? normConcKey_(opVals[opr][iOpSoa]) : '';
+        if (opSid) existingOpSoas[opSid] = String(opVals[opr][iOpSoa] || '').trim();
+      }
+      var incomingOpSoas = Array.isArray(guard.soaIds) ? guard.soaIds : [];
+      var dupOp = [];
+      for (var oi2 = 0; oi2 < incomingOpSoas.length; oi2++) {
+        var kOp = normConcKey_(incomingOpSoas[oi2]);
+        if (kOp && existingOpSoas[kOp]) dupOp.push(existingOpSoas[kOp]);
+      }
+      if (dupOp.length > 0) {
+        throw new Error(
+          'CONFLICT: SOA(s) ' + dupOp.slice(0, 4).join(', ') +
+          ' were already queued to Online Payment by another user. Please refresh.'
+        );
+      }
+    } else if (guard.type === 'rfp_unique') {
+      var rfpSheet = findSheetCaseInsensitive_(ss, 'RFP_Request');
+      if (rfpSheet && rfpSheet.getLastRow() >= 2) {
+        var rfpVals = rfpSheet.getRange(1, 1, rfpSheet.getLastRow(), Math.max(1, rfpSheet.getLastColumn())).getDisplayValues();
+        var rfpHeaders = rfpVals[0];
+        var iRfpNo = findHeaderColIndex_(rfpHeaders, ['RFP No', 'RFP Number']);
+        var iRfpReqId = findHeaderColIndex_(rfpHeaders, ['Request ID', 'SOA ID']);
+        var iRfpCancel = findHeaderColIndex_(rfpHeaders, ['RFP Cancel']);
+        var iRfpStatus = findHeaderColIndex_(rfpHeaders, ['RFP Status', 'Status']);
+
+        var activeRfpNos = {};
+        var activeRfpSoaIds = {};
+        for (var rr = 1; rr < rfpVals.length; rr++) {
+          var rNoRaw = iRfpNo >= 0 ? String(rfpVals[rr][iRfpNo] || '').trim() : '';
+          var rCan = iRfpCancel >= 0 ? String(rfpVals[rr][iRfpCancel] || '').trim() : '';
+          var rSt = iRfpStatus >= 0 ? String(rfpVals[rr][iRfpStatus] || '').trim() : '';
+          if (/-removed$/i.test(rNoRaw) || /cancel|void|removed/i.test(rCan) || /cancel|void|removed/i.test(rSt)) {
+            continue;
+          }
+          var rNoKey = normConcKey_(rNoRaw);
+          if (rNoKey) activeRfpNos[rNoKey] = rNoRaw;
+          var rReqRaw = iRfpReqId >= 0 ? String(rfpVals[rr][iRfpReqId] || '').trim() : '';
+          var rReqKey = normConcKey_(rReqRaw);
+          if (rReqKey && rNoKey) {
+            activeRfpSoaIds[rReqKey] = rNoRaw;
+          }
+        }
+
+        if (!guard.allowExistingRfpNo && guard.rfpNo) {
+          var targetRfpKey = normConcKey_(guard.rfpNo);
+          if (targetRfpKey && activeRfpNos[targetRfpKey]) {
+            throw new Error(
+              'CONFLICT: RFP Number "' + activeRfpNos[targetRfpKey] +
+              '" was already created by another user. Please refresh and use a new RFP Number.'
+            );
+          }
+        }
+
+        var checkSoaIds = Array.isArray(guard.soaIds) ? guard.soaIds : [];
+        var conflictingSoas = [];
+        for (var si = 0; si < checkSoaIds.length; si++) {
+          var ck = normConcKey_(checkSoaIds[si]);
+          if (ck && activeRfpSoaIds[ck]) {
+            conflictingSoas.push(String(checkSoaIds[si]).trim() + ' (in ' + activeRfpSoaIds[ck] + ')');
+          }
+        }
+        if (conflictingSoas.length > 0) {
+          throw new Error(
+            'CONFLICT: Selected SOA(s) already belong to an active RFP: ' +
+            conflictingSoas.slice(0, 4).join(', ') +
+            '. Please refresh your workspace.'
+          );
+        }
+      }
+
+      var checkOnlineSoaIds = Array.isArray(guard.onlineSoaIds) ? guard.onlineSoaIds : [];
+      if (checkOnlineSoaIds.length > 0) {
+        var opSheet2 = findSheetCaseInsensitive_(ss, 'Online_Payment');
+        if (opSheet2 && opSheet2.getLastRow() >= 2) {
+          var opVals2 = opSheet2.getRange(1, 1, opSheet2.getLastRow(), Math.max(1, opSheet2.getLastColumn())).getDisplayValues();
+          var opHeaders2 = opVals2[0];
+          var iOpSoa2 = findHeaderColIndex_(opHeaders2, ['SOA ID', 'Request ID']);
+          var iOpSt2 = findHeaderColIndex_(opHeaders2, ['Status']);
+          var alreadyRfpCreated = {};
+          for (var o2 = 1; o2 < opVals2.length; o2++) {
+            var st2 = iOpSt2 >= 0 ? String(opVals2[o2][iOpSt2] || '').trim() : '';
+            if (/rfp\s*created/i.test(st2)) {
+              var sid2 = iOpSoa2 >= 0 ? normConcKey_(opVals2[o2][iOpSoa2]) : '';
+              if (sid2) alreadyRfpCreated[sid2] = String(opVals2[o2][iOpSoa2] || '').trim();
+            }
+          }
+          var badOp = [];
+          for (var coi = 0; coi < checkOnlineSoaIds.length; coi++) {
+            var ck2 = normConcKey_(checkOnlineSoaIds[coi]);
+            if (ck2 && alreadyRfpCreated[ck2]) badOp.push(alreadyRfpCreated[ck2]);
+          }
+          if (badOp.length > 0) {
+            throw new Error(
+              'CONFLICT: Online Payment row(s) ' + badOp.slice(0, 4).join(', ') +
+              ' are already marked "RFP Created" by another user. Please refresh.'
+            );
+          }
+        }
+      }
+    }
+  }
+}
+
+/* ==================== LAYER 2: ZERO-SHEET-WRITE SOFT-LOCKS (CacheService) ==================== */
+
+function readSoftLocksMap_() {
+  var cache = CacheService.getScriptCache();
+  var raw = cache.get(SOFT_LOCKS_CACHE_KEY);
+  var map = {};
+  if (raw) {
+    try {
+      var parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') map = parsed;
+    } catch (e) {
+      map = {};
+    }
+  }
+  var nowMs = new Date().getTime();
+  var pruned = {};
+  var keys = Object.keys(map);
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    var entry = map[k];
+    if (entry && Number(entry.expiresAtMs || 0) > nowMs) {
+      pruned[k] = entry;
+    }
+  }
+  return pruned;
+}
+
+function writeSoftLocksMap_(map) {
+  var cache = CacheService.getScriptCache();
+  var json = JSON.stringify(map || {});
+  if (json.length > 95000) {
+    // Safety cap under ScriptCache 100KB limit: keep newest 250 locks
+    var arr = Object.keys(map).map(function (k) { return map[k]; });
+    arr.sort(function (a, b) { return Number(b.expiresAtMs || 0) - Number(a.expiresAtMs || 0); });
+    var trimmed = {};
+    for (var i = 0; i < Math.min(arr.length, 250); i++) {
+      trimmed[arr[i].key] = arr[i];
+    }
+    json = JSON.stringify(trimmed);
+  }
+  cache.put(SOFT_LOCKS_CACHE_KEY, json, SOFT_LOCK_CACHE_SECONDS);
+}
+
+function softLocksMapToArray_(map) {
+  return Object.keys(map).map(function (k) { return map[k]; });
+}
+
+function listSoftLocks_() {
+  var map = readSoftLocksMap_();
+  return { locks: softLocksMapToArray_(map), serverTime: new Date().toISOString() };
+}
+
+function acquireSoftLocks_(body) {
+  var items = Array.isArray(body.items) ? body.items : [];
+  var ownerUsername = String(body.ownerUsername || '').trim();
+  var ownerName = String(body.ownerName || ownerUsername).trim();
+  var ttlMs = Math.max(60000, Math.min(30 * 60 * 1000, Number(body.ttlMs || SOFT_LOCK_DEFAULT_TTL_MS)));
+  if (!ownerUsername) throw new Error('ownerUsername is required to acquire soft locks.');
+
+  var map = readSoftLocksMap_();
+  var nowMs = new Date().getTime();
+  var nowIso = new Date(nowMs).toISOString();
+  var expMs = nowMs + ttlMs;
+  var expIso = new Date(expMs).toISOString();
+  var ownerLower = ownerUsername.toLowerCase();
+
+  var conflicts = [];
+  for (var i = 0; i < items.length; i++) {
+    var it = items[i] || {};
+    var k = String(it.key || '').trim();
+    if (!k) continue;
+    var existing = map[k];
+    if (existing && String(existing.ownerUsername || '').toLowerCase() !== ownerLower) {
+      conflicts.push(existing);
+    }
+  }
+
+  if (conflicts.length > 0) {
+    return {
+      acquired: false,
+      conflicts: conflicts,
+      locks: softLocksMapToArray_(map),
+      serverTime: nowIso
+    };
+  }
+
+  for (var j = 0; j < items.length; j++) {
+    var it2 = items[j] || {};
+    var k2 = String(it2.key || '').trim();
+    if (!k2) continue;
+    map[k2] = {
+      key: k2,
+      scope: String(it2.scope || 'general'),
+      label: String(it2.label || k2),
+      mode: String(it2.mode || 'editing'),
+      ownerUsername: ownerUsername,
+      ownerName: ownerName,
+      acquiredAt: (map[k2] && map[k2].acquiredAt) || nowIso,
+      expiresAt: expIso,
+      expiresAtMs: expMs
+    };
+  }
+
+  writeSoftLocksMap_(map);
+  return {
+    acquired: true,
+    conflicts: [],
+    locks: softLocksMapToArray_(map),
+    serverTime: nowIso
+  };
+}
+
+function releaseSoftLocks_(body) {
+  var ownerUsername = String(body.ownerUsername || '').trim().toLowerCase();
+  var keys = Array.isArray(body.keys) ? body.keys : [];
+  var scope = String(body.scope || '').trim();
+  if (!ownerUsername) return { releasedCount: 0, locks: softLocksMapToArray_(readSoftLocksMap_()) };
+
+  var map = readSoftLocksMap_();
+  var releasedCount = 0;
+  if (keys.length > 0) {
+    for (var i = 0; i < keys.length; i++) {
+      var k = String(keys[i] || '').trim();
+      if (k && map[k] && String(map[k].ownerUsername || '').toLowerCase() === ownerUsername) {
+        delete map[k];
+        releasedCount += 1;
+      }
+    }
+  } else if (scope) {
+    var allKeys = Object.keys(map);
+    for (var j = 0; j < allKeys.length; j++) {
+      var ak = allKeys[j];
+      if (
+        map[ak] &&
+        String(map[ak].ownerUsername || '').toLowerCase() === ownerUsername &&
+        String(map[ak].scope || '') === scope
+      ) {
+        delete map[ak];
+        releasedCount += 1;
+      }
+    }
+  }
+
+  if (releasedCount > 0) {
+    writeSoftLocksMap_(map);
+  }
+  return { releasedCount: releasedCount, locks: softLocksMapToArray_(map) };
+}
+
+function forceReleaseSoftLocks_(body, auditMeta) {
+  var keys = Array.isArray(body.keys) ? body.keys : [];
+  var actorUsername = String(body.actorUsername || (auditMeta && auditMeta.actorUsername) || '').trim();
+  var map = readSoftLocksMap_();
+  var released = [];
+  for (var i = 0; i < keys.length; i++) {
+    var k = String(keys[i] || '').trim();
+    if (k && map[k]) {
+      released.push(map[k]);
+      delete map[k];
+    }
+  }
+  if (released.length > 0) {
+    writeSoftLocksMap_(map);
+    try {
+      appendAuditLogsSafe_([
+        buildAuditEntry_({
+          auditMeta: auditMeta || { actorUsername: actorUsername, moduleSource: 'Concurrency' },
+          dbScope: 'billing_db',
+          sheetName: 'Soft_Locks',
+          actionType: 'UPDATE',
+          recordKey: released.length === 1 ? released[0].key : ('FORCE_UNLOCK_' + released.length),
+          targetRowIndex: 0,
+          summary: 'Force-unlocked ' + released.length + ' soft lock(s) by ' + actorUsername +
+            ' (was held by ' + released.map(function (r) { return r.ownerName || r.ownerUsername; }).join(', ') + ')',
+          beforeObj: { released: released.map(function (r) { return r.key + ' (' + r.ownerUsername + ')'; }) },
+          afterObj: { status: 'Unlocked' }
+        })
+      ]);
+    } catch (e) {}
+  }
+  return { releasedCount: released.length, locks: softLocksMapToArray_(map) };
 }
 
 function jsonResponse_(payload) {

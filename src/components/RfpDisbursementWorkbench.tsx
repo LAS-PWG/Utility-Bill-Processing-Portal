@@ -116,6 +116,17 @@ import { ToastBanner } from './ToastBanner';
 import { submitApprovalRequest } from '../services/approvalService';
 import { ApprovalDiffItem } from '../types/approval';
 import {
+  SoftLockRecord,
+  acquireSoftLocks,
+  buildRfpSoaLockKey,
+  fetchSoftLocks,
+  forceReleaseSoftLocks,
+  formatConcurrencyConflictMessage,
+  getForeignLock,
+  isConcurrencyConflictError,
+  releaseSoftLocks,
+} from '../services/concurrencyService';
+import {
   PendingRfpLockRecord,
   buildRfpLinesSignature,
   clearPendingRfpLock,
@@ -142,6 +153,7 @@ interface RfpDisbursementWorkbenchProps {
   canRecordCv?: boolean;
   canCancelRfp?: boolean;
   canBypassApproval?: boolean;
+  canForceUnlock?: boolean;
   canAccessOr?: boolean;
   canEncodeOr?: boolean;
   canViewReplenishment?: boolean;
@@ -290,6 +302,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   canRecordCv = true,
   canCancelRfp = true,
   canBypassApproval = true,
+  canForceUnlock = false,
   canAccessOr = true,
   canEncodeOr = true,
   canViewReplenishment = true,
@@ -453,6 +466,124 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   const [expandedGroupKeys, setExpandedGroupKeys] = useState<Record<string, boolean>>({});
   const [printableGroup, setPrintableGroup] = useState<RfpBatchGroup | null>(null);
   const [printableIsDraft, setPrintableIsDraft] = useState(false);
+  const [softLocks, setSoftLocks] = useState<SoftLockRecord[]>([]);
+  const [unlockingKey, setUnlockingKey] = useState<string | null>(null);
+
+  const softLocksByKey = useMemo(() => {
+    const map = new Map<string, SoftLockRecord>();
+    for (const l of softLocks) {
+      map.set(l.key, l);
+    }
+    return map;
+  }, [softLocks]);
+
+  // Poll active cross-user soft-locks every 30s (paused when tab is hidden)
+  useEffect(() => {
+    let active = true;
+    const poll = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      fetchSoftLocks(dbConfig)
+        .then((list) => {
+          if (active) setSoftLocks(list);
+        })
+        .catch(() => {});
+    };
+    poll();
+    const timer = window.setInterval(poll, 30000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [dbConfig]);
+
+  // Acquire & heartbeat soft-locks for currently selected Create RFP lines (mode='printing' when Print View is open)
+  const selectedSoaLockSig = useMemo(
+    () =>
+      selectedLines
+        .map((l) => (l.soaId || '').trim().toLowerCase())
+        .filter(Boolean)
+        .sort()
+        .join('|'),
+    [selectedLines]
+  );
+  const isDraftPrintingNow = Boolean(printableIsDraft && printableGroup);
+
+  useEffect(() => {
+    if (!canCreateRfp) return;
+    if (!selectedSoaLockSig) {
+      releaseSoftLocks(dbConfig, {
+        ownerUsername: currentUser.username,
+        scope: 'rfp_soa',
+      })
+        .then(setSoftLocks)
+        .catch(() => {});
+      return;
+    }
+    const items = selectedLines
+      .filter((l) => Boolean(l.soaId && l.soaId.trim()))
+      .map((l) => ({
+        key: buildRfpSoaLockKey(l.soaId),
+        scope: 'rfp_soa' as const,
+        label: `${l.accountNo} (${l.month} ${l.year})`,
+        mode: (isDraftPrintingNow ? 'printing' : 'selected') as 'printing' | 'selected',
+      }));
+    if (items.length === 0) return;
+
+    let cancelled = false;
+    const claim = () => {
+      acquireSoftLocks(dbConfig, {
+        items,
+        ownerUsername: currentUser.username,
+        ownerName: currentUser.fullName || currentUser.username,
+      })
+        .then((res) => {
+          if (!cancelled && res.locks) setSoftLocks(res.locks);
+        })
+        .catch(() => {});
+    };
+    claim();
+    const hb = window.setInterval(claim, 4 * 60 * 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(hb);
+    };
+  }, [
+    selectedSoaLockSig,
+    isDraftPrintingNow,
+    canCreateRfp,
+    dbConfig,
+    currentUser.username,
+    currentUser.fullName,
+  ]);
+
+  // Release any rfp_soa soft-locks owned by this user on unmount
+  useEffect(() => {
+    return () => {
+      releaseSoftLocks(dbConfig, {
+        ownerUsername: currentUser.username,
+        scope: 'rfp_soa',
+      }).catch(() => {});
+    };
+  }, [dbConfig, currentUser.username]);
+
+  const handleForceUnlockSoa = async (e: React.MouseEvent, lock: SoftLockRecord) => {
+    e.stopPropagation();
+    setUnlockingKey(lock.key);
+    try {
+      const nextLocks = await forceReleaseSoftLocks(dbConfig, {
+        keys: [lock.key],
+        actorUsername: currentUser.username,
+      });
+      setSoftLocks(nextLocks);
+      setStatusNotice(
+        `Force-unlocked "${lock.label}" (was held by ${lock.ownerName || lock.ownerUsername}).`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to force unlock SOA.');
+    } finally {
+      setUnlockingKey(null);
+    }
+  };
   const [pendingAutoPrintJob, setPendingAutoPrintJob] = useState<'all' | 'rfp' | null>(null);
   const [pendingPrintedDraft, setPendingPrintedDraft] = useState<PendingRfpLockRecord | null>(() =>
     loadPendingRfpLock(currentUser.username)
@@ -1066,6 +1197,17 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
 
   const toggleSelectSoa = (soa: SoaRecord) => {
     const key = `${soa.soaId.toLowerCase()}|${normalizeAccountKey(soa.accountNo)}`;
+    const foreignLock = soa.soaId
+      ? getForeignLock(softLocksByKey, buildRfpSoaLockKey(soa.soaId), currentUser.username)
+      : null;
+    if (foreignLock && !selectedKeySet.has(key)) {
+      setError(
+        `Account ${soa.accountNo} (${soa.month} ${soa.year}) is currently ${
+          foreignLock.mode === 'printing' ? 'being printed for RFP' : 'selected in Create RFP'
+        } by ${foreignLock.ownerName || foreignLock.ownerUsername}.`
+      );
+      return;
+    }
 
     // If this non-bill SOA is already attached inside a selected parent bill, open its connected-fee editor
     if (attachedExistingFeeSoaKeySet.has(key)) {
@@ -1232,6 +1374,17 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
 
   const toggleSelectOnline = (op: OnlinePaymentRecord) => {
     const key = `${op.soaId.toLowerCase()}|${normalizeAccountKey(op.accountNo)}`;
+    const foreignLock = op.soaId
+      ? getForeignLock(softLocksByKey, buildRfpSoaLockKey(op.soaId), currentUser.username)
+      : null;
+    if (foreignLock && !selectedKeySet.has(key)) {
+      setError(
+        `Online payment ${op.accountNo} (${op.month} ${op.year}) is currently ${
+          foreignLock.mode === 'printing' ? 'being printed for RFP' : 'selected in Create RFP'
+        } by ${foreignLock.ownerName || foreignLock.ownerUsername}.`
+      );
+      return;
+    }
     if (selectedKeySet.has(key)) {
       if (pendingPrintedDraft) {
         if (selectedLines.length <= 1) {
@@ -1729,7 +1882,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     [currentUser.username, snapshot?.ebankingLookups]
   );
 
-  const handleOpenDraftPrintWindow = () => {
+  const handleOpenDraftPrintWindow = async () => {
     if (!snapshot || selectedLines.length === 0) return;
     if (hasMixedDeveloperOrPayee) {
       setError('Each RFP must belong to the same Developer and same Payee before printing.');
@@ -1745,6 +1898,34 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
       return;
     }
     setError(null);
+
+    // Verify & acquire cross-user 'printing' soft-locks before opening Print View
+    const lockItems = selectedLines
+      .filter((l) => Boolean(l.soaId && l.soaId.trim()))
+      .map((l) => ({
+        key: buildRfpSoaLockKey(l.soaId),
+        scope: 'rfp_soa' as const,
+        label: `${l.accountNo} (${l.month} ${l.year})`,
+        mode: 'printing' as const,
+      }));
+    if (lockItems.length > 0) {
+      const lockRes = await acquireSoftLocks(dbConfig, {
+        items: lockItems,
+        ownerUsername: currentUser.username,
+        ownerName: currentUser.fullName || currentUser.username,
+      });
+      if (lockRes.locks) setSoftLocks(lockRes.locks);
+      if (!lockRes.acquired && lockRes.conflicts.length > 0) {
+        const c = lockRes.conflicts[0];
+        setError(
+          `Cannot open Print View: "${c.label}" is currently ${
+            c.mode === 'printing' ? 'being printed' : 'held'
+          } by ${c.ownerName || c.ownerUsername}. Please wait or ask an Approver/Supervisor to Force Unlock.`
+        );
+        return;
+      }
+    }
+
     // Immediately engage persistent lock the moment Print View opens (even before clicking Print)
     const nextLock = buildPendingLockRecord(
       selectedLines,
@@ -2558,6 +2739,10 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           setRfpSeq('');
           setPendingPrintedDraft(null);
           clearPendingRfpLock(currentUser.username);
+          void releaseSoftLocks(dbConfig, {
+            ownerUsername: currentUser.username,
+            scope: 'rfp_soa',
+          }).then(setSoftLocks);
 
           const fresh = await fetchBillingWorkspaceSnapshot(dbConfig, undefined, {
             forceRefresh: true,
@@ -2596,6 +2781,18 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
             }`
           );
         } catch (err) {
+          if (isConcurrencyConflictError(err)) {
+            setError(formatConcurrencyConflictMessage(err));
+            const freshAfterConflict = await fetchBillingWorkspaceSnapshot(dbConfig, undefined, {
+              forceRefresh: true,
+            }).catch(() => null);
+            if (freshAfterConflict) {
+              setSnapshot(freshAfterConflict);
+              onSnapshotUpdated?.(freshAfterConflict);
+            }
+            fetchSoftLocks(dbConfig).then(setSoftLocks).catch(() => {});
+            return;
+          }
           setError(err instanceof Error ? err.message : 'Failed to create RFP.');
           throw err;
         } finally {
@@ -3539,7 +3736,15 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                         const key = `${soa.soaId.toLowerCase()}|${normalizeAccountKey(soa.accountNo)}`;
                         const isAttachedFee = attachedExistingFeeSoaKeySet.has(key);
                         const checked = selectedKeySet.has(key) || isAttachedFee;
-                        const compatible = checked || matchesLockedGroup(soa.developer, soa.payee);
+                        const foreignLock = soa.soaId
+                          ? getForeignLock(
+                              softLocksByKey,
+                              buildRfpSoaLockKey(soa.soaId),
+                              currentUser.username
+                            )
+                          : null;
+                        const compatible =
+                          !foreignLock && (checked || matchesLockedGroup(soa.developer, soa.payee));
                         const isFeeRow = isNonBillConnectedSoaType(soa.type);
                         const connectedFees = !isFeeRow
                           ? findConnectedNonBillSoas(soa.accountNo, soa.year, soa.month, soa.soaId)
@@ -3603,6 +3808,22 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                                 {isAttachedFee && (
                                   <span className="rounded border border-indigo-300 bg-indigo-100 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-indigo-800">
                                     Bundled with Bill
+                                  </span>
+                                )}
+                                {foreignLock && (
+                                  <span className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-amber-900">
+                                    {foreignLock.mode === 'printing' ? 'Printing' : 'In use'} ·{' '}
+                                    {foreignLock.ownerName || foreignLock.ownerUsername}
+                                    {canForceUnlock && (
+                                      <button
+                                        type="button"
+                                        disabled={unlockingKey === foreignLock.key}
+                                        onClick={(ev) => void handleForceUnlockSoa(ev, foreignLock)}
+                                        className="ml-0.5 rounded bg-amber-700 px-1 py-0.2 text-[9.5px] font-bold text-white hover:bg-amber-800 disabled:opacity-50"
+                                      >
+                                        Unlock
+                                      </button>
+                                    )}
                                   </span>
                                 )}
                                 {!isFeeRow && connectedFees.length > 0 && (
@@ -3715,7 +3936,15 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                           : undefined;
                         const rowDev = op.developer || matchedSoa?.developer || '';
                         const rowPayee = op.payee || matchedSoa?.payee || '';
-                        const compatible = checked || matchesLockedGroup(rowDev, rowPayee);
+                        const foreignLock = op.soaId
+                          ? getForeignLock(
+                              softLocksByKey,
+                              buildRfpSoaLockKey(op.soaId),
+                              currentUser.username
+                            )
+                          : null;
+                        const compatible =
+                          !foreignLock && (checked || matchesLockedGroup(rowDev, rowPayee));
                         const smeType = smeTypeByNormAcc.get(normalizeAccountKey(op.accountNo)) || '';
                         return (
                           <tr
@@ -3766,6 +3995,22 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                                     className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-indigo-700"
                                   >
                                     Migrated
+                                  </span>
+                                )}
+                                {foreignLock && (
+                                  <span className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-amber-900">
+                                    {foreignLock.mode === 'printing' ? 'Printing' : 'In use'} ·{' '}
+                                    {foreignLock.ownerName || foreignLock.ownerUsername}
+                                    {canForceUnlock && (
+                                      <button
+                                        type="button"
+                                        disabled={unlockingKey === foreignLock.key}
+                                        onClick={(ev) => void handleForceUnlockSoa(ev, foreignLock)}
+                                        className="ml-0.5 rounded bg-amber-700 px-1 py-0.2 text-[9.5px] font-bold text-white hover:bg-amber-800 disabled:opacity-50"
+                                      >
+                                        Unlock
+                                      </button>
+                                    )}
                                   </span>
                                 )}
                               </div>

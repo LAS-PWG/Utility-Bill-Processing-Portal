@@ -1011,6 +1011,19 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
     [filteredRfpGroups, replenishmentByKey]
   );
 
+  const visibleSelectablePendingRfpGroups = useMemo(() => {
+    if (!liqGroupExpected) return selectablePendingRfpGroups;
+    return selectablePendingRfpGroups.filter((g) => {
+      const expKey = (g.expectedEbanking || '').trim() || 'NO_EXPECTED';
+      return expandedLiqExpectedKeys.has(expKey);
+    });
+  }, [liqGroupExpected, selectablePendingRfpGroups, expandedLiqExpectedKeys]);
+
+  // Clear stale RFP selections whenever Tab 3 filters change
+  useEffect(() => {
+    setSelectedRfpKeys(new Set());
+  }, [liqStatusFilter, liqGlStatusFilter, devFilter, sourceFundFilter, search, liqGroupExpected]);
+
   const developers = useMemo(() => {
     const s = new Set<string>();
     (data?.onlinePaymentRows || []).forEach((r) => {
@@ -1487,6 +1500,15 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
     ];
     if (repRemarks.trim()) {
       details.push(`Bank Credit Ref / Remarks: ${repRemarks.trim()}`);
+    }
+    const noGlRfps = repModalGroups.filter((g) => getGlTimelineForGroup(g).length === 0);
+    if (noGlRfps.length > 0) {
+      details.push(
+        `⚠ Warning: ${noGlRfps.length} selected RFP(s) have NO GL Status yet (${noGlRfps
+          .slice(0, 3)
+          .map((g) => g.groupKey)
+          .join(', ')}${noGlRfps.length > 3 ? '…' : ''})`
+      );
     }
 
     const groupsSnapshot = [...repModalGroups];
@@ -3010,14 +3032,22 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                       {canTagLiquidation && (
                         <input
                           type="checkbox"
+                          title={
+                            liqGroupExpected
+                              ? 'Select all pending RFPs in currently expanded groups'
+                              : 'Select all visible pending RFPs'
+                          }
+                          disabled={visibleSelectablePendingRfpGroups.length === 0}
                           checked={
-                            selectablePendingRfpGroups.length > 0 &&
-                            selectedRfpKeys.size === selectablePendingRfpGroups.length
+                            visibleSelectablePendingRfpGroups.length > 0 &&
+                            visibleSelectablePendingRfpGroups.every((g) =>
+                              selectedRfpKeys.has(g.groupKey)
+                            )
                           }
                           onChange={(e) => {
                             if (e.target.checked) {
                               setSelectedRfpKeys(
-                                new Set(selectablePendingRfpGroups.map((g) => g.groupKey))
+                                new Set(visibleSelectablePendingRfpGroups.map((g) => g.groupKey))
                               );
                             } else {
                               setSelectedRfpKeys(new Set());
