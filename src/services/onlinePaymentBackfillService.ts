@@ -296,13 +296,44 @@ export function scanOnlinePaymentRfpBackfillCandidates(
           .reduce((acc, r) => acc + (parseMoneyNumber(r.rfpAmount) ?? 0), 0)
       : 0;
 
+    // Check whether another Online_Payment row for the same account in this same RFP
+    // already carries the Transaction Fee or Transfer Fee (prevents multi-month fee double-counting!)
+    const siblingAcctSoaIds = new Set<string>(
+      siblingRfpRows
+        .filter(
+          (r) =>
+            !isFeeTxType(r.transactionType) &&
+            normalizeAccountKey(r.accountNo) === opAcctNorm &&
+            r.requestId
+        )
+        .map((r) => r.requestId.trim().toLowerCase())
+    );
+    const anotherSiblingHasTxFee = (snapshot.onlinePaymentRows || []).some(
+      (other) =>
+        other.rowIndex !== op.rowIndex &&
+        !isMovedToChequeStatus(other.status) &&
+        normalizeAccountKey(other.accountNo) === opAcctNorm &&
+        (siblingAcctSoaIds.has((other.soaId || '').trim().toLowerCase()) ||
+          (other.status || '').toLowerCase().includes(matchedRfp.rfpNo.trim().toLowerCase())) &&
+        (parseMoneyNumber(other.transactionFee) ?? 0) > 0.005
+    );
+    const anotherSiblingHasTrFee = (snapshot.onlinePaymentRows || []).some(
+      (other) =>
+        other.rowIndex !== op.rowIndex &&
+        !isMovedToChequeStatus(other.status) &&
+        normalizeAccountKey(other.accountNo) === opAcctNorm &&
+        (siblingAcctSoaIds.has((other.soaId || '').trim().toLowerCase()) ||
+          (other.status || '').toLowerCase().includes(matchedRfp.rfpNo.trim().toLowerCase())) &&
+        (parseMoneyNumber(other.transferFee) ?? 0) > 0.005
+    );
+
     let proposedTransactionFee = '';
-    if (!existingTransactionFee && siblingTxSum > 0) {
+    if (!existingTransactionFee && siblingTxSum > 0 && !anotherSiblingHasTxFee) {
       proposedTransactionFee = siblingTxSum.toFixed(2);
     }
 
     let proposedTransferFee = '';
-    if (!existingTransferFee && siblingTrSum > 0) {
+    if (!existingTransferFee && siblingTrSum > 0 && !anotherSiblingHasTrFee) {
       proposedTransferFee = siblingTrSum.toFixed(2);
     }
 
