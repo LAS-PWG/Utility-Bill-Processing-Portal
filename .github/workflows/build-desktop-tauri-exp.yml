@@ -1,0 +1,53 @@
+name: "[EXPERIMENTAL] Build Windows Desktop (.exe) — Tauri v2"
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-tauri-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install frontend dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Build frontend bundle for desktop (root base path)
+        env:
+          VITE_BASE_PATH: "/"
+          VITE_SPREADSHEET_ID: ${{ vars.VITE_SPREADSHEET_ID || '1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY' }}
+          VITE_USERS_SHEET_NAME: ${{ vars.VITE_USERS_SHEET_NAME || 'Users' }}
+          VITE_APPS_SCRIPT_URL: ${{ vars.VITE_APPS_SCRIPT_URL || '' }}
+        run: npm run build
+
+      - name: Generate Windows app icons from portal PWA icon
+        run: npx --yes @tauri-apps/cli@2 icon public/pwa-512x512.png
+
+      - name: Build Tauri v2 Windows .exe & NSIS installer
+        run: npx --yes @tauri-apps/cli@2 build --bundles nsis
+
+      - name: Upload Windows .exe & Installer Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Utility-Bills-Portal-Tauri-Windows-x64-Experimental
+          path: |
+            src-tauri/target/release/utility-bills-portal-desktop.exe
+            src-tauri/target/release/bundle/nsis/*.exe
+          retention-days: 14
