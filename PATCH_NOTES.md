@@ -15,6 +15,8 @@ All notable changes to the Utility Bills Processing Portal are documented here.
    - **Meter Reading Validation (`meter_validation`):** Validate current vs. previous meter readings, flag abnormal consumption spikes or missing readings against historical baselines, and cross-check billed kWh / cubic meters.
    - **Tariff & Rate Computation (`tariff_computation`):** Calculate expected charges from provider tariff schedules and `LUT_Accnts!Modifier` service rates to highlight billing variances before SOA approval.
 
+*(Optional Future Packaging Note — Verified `2026-12-23`: The portal can be packaged as a lightweight ~6–10 MB Windows `.exe` via **Tauri v2** + GitHub Actions `windows-latest`, including a **Live-URL mode** pointing to GitHub Pages so the `.exe` stays auto-updated without re-distributing binaries. Removed experimental scaffold to keep the repo lean while continuing with the Web / PWA app.)*
+
 *(Completed in `v1.27.0` / `Code.gs v2.17.0`: Former Plan #1 — **Parallel-User Concurrency Protection — SOA Intake & RFP Creation** — Layer 1 atomic `ScriptLock` uniqueness guards + Layer 2 zero-sheet-write `CacheService` soft-locks with live `In use by [User]` / `Printing` badges and `Concurrency · Force Unlock` RBAC mod.)*
 
 *(Completed in `v1.22.0`: Former Plan #2 — **Online Payment Desk (3-Tab Inside Fork + Admin-Managed Per-PIC No-Login Links + `GL_Tracker` Timeline & Stage Aging + Non-Destructive PRF Schedule Import)** — `PRF_Outbound_Feed` intentionally kept active in parallel until `PRF Schedule` retires naturally.)*
