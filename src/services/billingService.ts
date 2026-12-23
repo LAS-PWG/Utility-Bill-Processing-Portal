@@ -970,7 +970,7 @@ export function sanitizeExternalUrl(raw: string | undefined): string {
   return /^https?:\/\//i.test(url) ? url : '';
 }
 
-async function appsScriptPost<T>(
+export async function appsScriptPost<T>(
   appsScriptUrl: string,
   payload: Record<string, unknown>,
   timeoutMs = 30000
@@ -3467,14 +3467,14 @@ export function findDuplicatesForForm(
 
 /* ======================= WRITE OPERATIONS (SOA & ONLINE_PAYMENT) ======================= */
 
-function formatOptionalNumericForSheet(raw: string): number | string {
+export function formatOptionalNumericForSheet(raw: string): number | string {
   const cleaned = parseMoneyString(raw);
   if (!cleaned) return '';
   const num = Number(cleaned);
   return Number.isFinite(num) ? num : '';
 }
 
-function mapCanonicalFieldsToLiveHeaders(
+export function mapCanonicalFieldsToLiveHeaders(
   liveHeaders: string[],
   fieldSpecs: Array<{ aliases: string[]; value: string | number }>
 ): Record<string, string | number> {
@@ -5924,7 +5924,7 @@ export function resolveEbankingLookup(
   );
 }
 
-function ensureDateReceivedHeader(headers: string[]): string[] {
+export function ensureDateReceivedHeader(headers: string[]): string[] {
   const idx = buildHeaderIndex(headers);
   if (
     idx.has('datereceived') ||

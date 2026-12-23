@@ -25,7 +25,7 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 *(Completed in `v1.9.0`: Former Plan #2 — **Account Management (`LUT_Accnts`, `LUT_AccntUsage`, `LUT_AccntStatus`) & Biller Management (`LUT_Billers`)** — effective-dated master registries with permanent `AccntID`, unified cross-account history linking, adaptive billing cadence, and 4-stage migration wizard from `POWER WATER BILLS`.)*
 *(Completed in `v1.8.4`: Former Plan #2 — **Pull Migrated Bills History (`Migrated_Bills_2025`)** — 4,941 flat historical rows committed live from `POWER WATER BILLS` and active in Reports & Ledgers.)*
 
-## Monitored Temporary / Non-Primary Code Registry (5 Active Items — Tracked for Future Removal)
+## Monitored Temporary / Non-Primary Code Registry (6 Active Items — Tracked for Future Removal)
 
 These non-primary-flow migration & cutover tools are intentionally kept for now and tracked here for clean removal once 2026 cutover is complete:
 
@@ -33,7 +33,8 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
 2. **2026 Cutover Transitory Workbench (`_Transitory_*` & `Migrated_Bills_2026`):** `src/components/TransitoryCutoverWorkbench.tsx` + TopBar `2026 Cutover` route + `billingService.ts` transitory methods + `Code.gs` (`readTransitorySandbox_`, `stageTransitorySandbox_`, `clearTransitorySandbox_`, `promoteTransitoryToLive_`, `rollbackPromotedMigrated_`).
 3. **Pre-Cutover Formula-Safe Operational Test Data Wipe (`WIPE TEST DATA`):** `billingService.ts` + `Code.gs` (`wipeOperationalTestDataSafe_`).
 4. **Temporary Backfill Online RFPs Tool (`Backfill Online RFPs` button next to Integrity Checker):** `src/services/onlinePaymentBackfillService.ts` + `src/components/OnlinePaymentRfpBackfillModal.tsx` + toolbar buttons in `src/components/RfpDisbursementWorkbench.tsx` & `src/components/SoaDirectoryView.tsx`.
-5. **Duplicate Lockfile (`bun.lock`):** Kept alongside `package-lock.json` for AI Studio compatibility; remove once confirmed unneeded.
+5. **Temporary Pending CV/OR Advance RFP Check & Migration Tool (`Advance RFPs` button next to Backfill Online RFPs):** `src/services/advanceRfpMigrationService.ts` + `src/components/PendingAdvanceRfpModal.tsx` + toolbar button & modal wiring in `src/components/RfpDisbursementWorkbench.tsx`.
+6. **Duplicate Lockfile (`bun.lock`):** Kept alongside `package-lock.json` for AI Studio compatibility; remove once confirmed unneeded.
 
 *(Removed in `v1.21.0`: Former Monitored Item #4 — `src/components/TempAdvanceAuditModal.tsx` and the temporary `Check Previous Advances [TEMP]` button & modal wiring in `src/components/SoaDirectoryView.tsx`.)*
 *(Removed in `v1.18.0`: Former Monitored Item #1 — `src/components/LegacyMigrationPanel.tsx` retired in favor of `HistoricalArchiveMigrationPanel.tsx`; `Migrated_Bills_2026` sheet reads remain active until 2026 cutover closes.)*
@@ -50,6 +51,16 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
     FILTER(allData, INDEX(allData, 0, 1) <> "")
   )
   ```
+
+---
+
+## v1.27.4 — 2026-12-22 *(Zero `Code.gs` Changes — Temporary Pending CV/OR Advance RFP Check & Migration Tool)*
+
+### Added — Temporary Pending CV / OR Advance RFP Check & Move to Advance Payment Processing (`advanceRfpMigrationService.ts`, `PendingAdvanceRfpModal.tsx`, `RfpDisbursementWorkbench.tsx`)
+- **Temporary Toolbar Button (`Advance RFPs`):** Added next to `Backfill Online RFPs` in the **RFP & CV Disbursement** header with a live badge showing how many active Pending CV or Pending OR (`Cheque Released`) RFP rows contain `ADV` or `advance`.
+- **Smart Pending CV & OR Scanner (`scanPendingAdvanceRfpCandidates`):** Inspects every active `Pending CV` and `Cheque Released` (pending OR) RFP row across `RFP No`, `Pay Type`, `Transaction Type`, `CV No`, `RFP Status`, `Category`, `Remarks`, and `Request ID` with matched-field pills, search, stage/match filters, and a **`Verify: Advance Deposit?`** guardrail badge (auto-unchecked by default) for rows matching only `Transaction Type = Advance Payment` with a regular non-ADV RFP No so cash/cheque advance deposits are not accidentally closed.
+- **One-Click Move to Advance Payment Processing (`movePendingRfpsToAdvanceProcessing`):** Atomically updates selected `RFP_Request` rows via `opsMultiWrite` (`Pay Type = ADVANCE`, unique `YYYY-MM-NNNNNNN-ADV` RFP No & `CV-YYYY-MM-NNNNNNN-ADV` CV No — or optional **`Keep existing RFP No`** toggle, `RFP Status = Paid`, `CV Date` / `Date Received` / `Payment Date` set to each row's editable Settlement Date defaulting to SOA Due Date → RFP Due Date → RFP Date → Today), appends matching `Receipt Type = ADVANCE` rows to `CV_OR`, syncs any linked `Online_Payment` row to `Paid & Liquidated`, records `Audit_Change_Log` entries, refreshes the workspace, and triggers silent `PRF_Outbound_Feed` & External `Request_Status_Feed` auto-sync.
+- **Tracked for Cleanup:** Registered as Item #5 in the Monitored Temporary / Non-Primary Code Registry (`PATCH_NOTES.md`, `antigravity-sync.json`).
 
 ---
 

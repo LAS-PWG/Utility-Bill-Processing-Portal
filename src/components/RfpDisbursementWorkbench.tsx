@@ -11,6 +11,7 @@ import {
   ChevronRight,
   CreditCard,
   Download,
+  FastForward,
   FilePlus2,
   FileText,
   Landmark,
@@ -107,6 +108,8 @@ import { DataIntegrityModal } from './DataIntegrityModal';
 import { runDataIntegrityScan } from '../services/dataIntegrityService';
 import { OnlinePaymentRfpBackfillModal } from './OnlinePaymentRfpBackfillModal';
 import { scanOnlinePaymentRfpBackfillCandidates } from '../services/onlinePaymentBackfillService';
+import { PendingAdvanceRfpModal } from './PendingAdvanceRfpModal';
+import { scanPendingAdvanceRfpCandidates } from '../services/advanceRfpMigrationService';
 import { ContestedSoaDialog, ContestedSoasTabPanel } from './ContestedSoaPanel';
 import {
   AccountLedgerPopupModal,
@@ -330,6 +333,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   } | null>(null);
   const [showDataIntegrity, setShowDataIntegrity] = useState(false);
   const [showOnlineBackfill, setShowOnlineBackfill] = useState(false);
+  const [showAdvanceRfpTool, setShowAdvanceRfpTool] = useState(false);
 
   const integrityIssueCount = useMemo(
     () => (snapshot ? runDataIntegrityScan(snapshot).totalActionableIssues : 0),
@@ -338,6 +342,11 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
 
   const onlineBackfillCount = useMemo(
     () => (snapshot ? scanOnlinePaymentRfpBackfillCandidates(snapshot).candidates.length : 0),
+    [snapshot]
+  );
+
+  const pendingAdvanceRfpCount = useMemo(
+    () => (snapshot ? scanPendingAdvanceRfpCandidates(snapshot).matchedRowCount : 0),
     [snapshot]
   );
 
@@ -3552,6 +3561,26 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
             {onlineBackfillCount > 0 && (
               <span className="rounded-full bg-amber-600 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-white tabular-nums">
                 {onlineBackfillCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowAdvanceRfpTool(true)}
+            disabled={!snapshot}
+            title="Temporary tool: Check all pending CV / OR RFPs containing ADV or advance and move them to Advance Payment Processing"
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-dashed text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
+              pendingAdvanceRfpCount > 0
+                ? 'border-amber-400 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            <FastForward className="w-3.5 h-3.5" />
+            Advance RFPs
+            {pendingAdvanceRfpCount > 0 && (
+              <span className="rounded-full bg-amber-600 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-white tabular-nums">
+                {pendingAdvanceRfpCount}
               </span>
             )}
           </button>
@@ -7712,6 +7741,28 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           onRefreshSnapshot={async () => { await syncWorkspace(true); }}
           onAppliedNotice={(msg) => setStatusNotice(msg)}
           onClose={() => setShowOnlineBackfill(false)}
+        />
+      )}
+
+      {/* ==================== TEMPORARY: PENDING CV/OR ADVANCE RFP CHECK & MIGRATION ==================== */}
+      {showAdvanceRfpTool && snapshot && (
+        <PendingAdvanceRfpModal
+          snapshot={snapshot}
+          dbConfig={dbConfig}
+          currentUser={currentUser}
+          canApply={canRecordCv || canEncodeOr || canEditRfpData || canCreateRfp}
+          onRequestConfirm={onRequestConfirm}
+          onRefreshSnapshot={async () => {
+            const fresh = await syncWorkspace(true);
+            if (fresh) {
+              void autoSyncPrfOutboundFeedSilent(dbConfig, fresh, {
+                username: currentUser.username,
+                role: currentUser.accessLevel,
+              });
+            }
+          }}
+          onAppliedNotice={(msg) => setStatusNotice(msg)}
+          onClose={() => setShowAdvanceRfpTool(false)}
         />
       )}
 

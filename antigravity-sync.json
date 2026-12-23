@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.27.3",
+  "version": "1.27.4",
   "syncedFrom": "AI Studio",
   "lastUpdated": "2026-12-22",
-  "status": "composite_developer_rfp_no_uniqueness_v1_27_3",
+  "status": "temporary_pending_advance_rfp_migration_tool_v1_27_4",
   "branding": {
     "favicon": "public/favicon.svg",
     "pwaIcons": [
@@ -504,7 +504,8 @@
     "phase2bSplitInternalAndExternalOutboundStatusFeed": true,
     "parallelUserConcurrencyGuardsAndSoftLocks": true,
     "parallelUserDataVersionAutoRefreshQueues": true,
-    "compositeDeveloperPlusRfpNoUniqueness": true
+    "compositeDeveloperPlusRfpNoUniqueness": true,
+    "temporaryPendingAdvanceRfpMigrationTool": true
   },
   "accessLevels": [
     "administrator",
@@ -711,6 +712,17 @@
         "src/components/SoaDirectoryView.tsx"
       ],
       "purpose": "Temporary backfill button & review modal to populate blank Payment Date, Actual Amount Paid, Payment Ref/OR, Fees, and Status on historical Online_Payment rows that already have active RFPs."
+    },
+    {
+      "id": 5,
+      "name": "Temporary Pending CV/OR Advance RFP Check & Migration Tool (Advance RFPs button)",
+      "status": "kept_monitored",
+      "files": [
+        "src/services/advanceRfpMigrationService.ts",
+        "src/components/PendingAdvanceRfpModal.tsx",
+        "src/components/RfpDisbursementWorkbench.tsx"
+      ],
+      "purpose": "Temporary scanner & migration modal checking active Pending CV and Pending OR RFPs for ADV or advance and atomically moving selected rows into standard Advance Payment Processing (-ADV RFP/CV, Pay Type = ADVANCE, Paid, and CV_OR = ADVANCE)."
     }
   ],
   "pendingUserActions": [
