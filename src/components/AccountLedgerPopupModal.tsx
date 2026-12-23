@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { BookOpen, Printer, X } from 'lucide-react';
 import {
   AccountLedgerRow,
@@ -12,6 +12,7 @@ import {
   parseMoneyNumber,
 } from '../services/billingService';
 import { formatDisplayDate } from '../utils/billingUi';
+import { subscribeBillingSnapshotUpdates } from '../utils/snapshotBus';
 
 const DEVELOPER_DISPLAY_MAP: Record<string, string> = {
   TNADC: 'The New Apec Development Corporation',
@@ -88,13 +89,32 @@ export function AccountLedgerPopupModal({
   const defaultYear = target?.year || String(new Date().getFullYear());
   const [selectedYear, setSelectedYear] = useState<string>(defaultYear);
   const [includeNonBill, setIncludeNonBill] = useState<boolean>(false);
+  const [liveSnapshot, setLiveSnapshot] = useState<BillingWorkspaceSnapshot | null>(snapshot);
+
+  useEffect(() => {
+    setLiveSnapshot((prev) => {
+      if (!snapshot) return prev;
+      if (prev && (prev.migratedAll?.length || 0) > 0 && (snapshot.migratedAll?.length || 0) === 0) {
+        return { ...snapshot, migratedAll: prev.migratedAll };
+      }
+      return snapshot;
+    });
+  }, [snapshot]);
+
+  useEffect(() => {
+    return subscribeBillingSnapshotUpdates((updated) => {
+      setLiveSnapshot(updated);
+    });
+  }, []);
+
+  const effectiveSnapshot = liveSnapshot || snapshot;
 
   const ledgerData = useMemo(() => {
-    if (!target || !snapshot) return null;
+    if (!target || !effectiveSnapshot) return null;
 
     const allHistory = buildAccountHistoricalLedger(
       target.accountNo,
-      snapshot,
+      effectiveSnapshot,
       target.highlightRfpNo
     );
 
@@ -183,7 +203,7 @@ export function AccountLedgerPopupModal({
     }
 
     const normKey = normalizeAccountKey(target.accountNo);
-    const lookup = (snapshot.accountLookups || []).find((a) => {
+    const lookup = (effectiveSnapshot.accountLookups || []).find((a) => {
       if (normalizeAccountKey(a.accountNo) === normKey) return true;
       if (a.accountNoAlt && normalizeAccountKey(a.accountNoAlt) === normKey) return true;
       return (a.linkedAccountNos || []).some((l) => normalizeAccountKey(l) === normKey);
@@ -212,7 +232,7 @@ export function AccountLedgerPopupModal({
       totalPaid: totalBillPaid + totalNonBillPaid,
       totalCombinedAmount: totalBillAmount + totalNonBillAmount,
     };
-  }, [target, snapshot, selectedYear, defaultYear]);
+  }, [target, effectiveSnapshot, selectedYear, defaultYear]);
 
   if (!target || !ledgerData) return null;
 

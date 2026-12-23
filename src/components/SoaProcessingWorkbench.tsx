@@ -57,6 +57,7 @@ import {
 } from '../services/billingService';
 import { DatabaseConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID } from '../services/sheetsDatabase';
 import { formatDisplayDate, getDueDateUrgency } from '../utils/billingUi';
+import { subscribeBillingSnapshotUpdates } from '../utils/snapshotBus';
 import { NumericDateInput } from './NumericDateInput';
 import { ScannedBillViewer } from './ScannedBillViewer';
 import { ToastBanner } from './ToastBanner';
@@ -254,7 +255,16 @@ export function SoaProcessingWorkbench({
   const [formError, setFormError] = useState<string | null>(null);
   const [rightLayout, setRightLayout] = useState<RightPaneLayout>('split');
   const [priorMonthDrafts, setPriorMonthDrafts] = useState<
-    Array<{ id: string; month: string; year: string; amount: string }>
+    Array<{
+      id: string;
+      month: string;
+      year: string;
+      amount: string;
+      from: string;
+      to: string;
+      dueDate: string;
+      consumption: string;
+    }>
   >([]);
   const [showPriorMonthSection, setShowPriorMonthSection] = useState(false);
   const [advanceCreditInput, setAdvanceCreditInput] = useState('');
@@ -555,6 +565,19 @@ export function SoaProcessingWorkbench({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadWorkspace]);
 
+  // Receive background Migrated_Bills_2026 hydration automatically so Quick Ledgers, Duplicates & Prior-Month checks populate immediately without visiting Reports first
+  useEffect(() => {
+    return subscribeBillingSnapshotUpdates((updated) => {
+      setSnapshot((prev) => {
+        if (!prev) return updated;
+        if ((updated.migratedAll?.length || 0) > (prev.migratedAll?.length || 0)) {
+          return updated;
+        }
+        return prev;
+      });
+    });
+  }, []);
+
   const existingSoaIdSet = useMemo(() => {
     const set = new Set<string>();
     for (const r of snapshot?.soaAll || []) {
@@ -734,9 +757,52 @@ export function SoaProcessingWorkbench({
     return due < today;
   }, [form.dueDate]);
 
+  const shiftIsoByMonths = (iso: string | undefined, monthsBack: number): string => {
+    const clean = (iso || '').trim();
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(clean);
+    if (!m) return '';
+    const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1 - monthsBack, Number(m[3])));
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toISOString().slice(0, 10);
+  };
+
   useEffect(() => {
-    setPriorMonthDrafts([]);
-    setShowPriorMonthSection(false);
+    const ocrArrear =
+      selection.mode === 'for_process'
+        ? Math.max(0, parseMoneyNumber(selection.item.prefillArrear) ?? 0)
+        : 0;
+    const insp =
+      ocrArrear > 0.005
+        ? inspectAccountPriorMonths(snapshot, {
+            accountNo: form.accountNo,
+            year: form.year,
+            month: form.month,
+          })
+        : null;
+
+    if (ocrArrear > 0.005) {
+      setShowPriorMonthSection(true);
+      if (insp?.recommendation === 'prior_missing') {
+        const prev = getPreviousBillingPeriod(form.year, form.month, 1);
+        setPriorMonthDrafts([
+          {
+            id: `pm-auto-${Date.now()}`,
+            month: prev?.month || SOA_MONTH_OPTIONS[0],
+            year: prev?.year || form.year || String(new Date().getFullYear()),
+            amount: ocrArrear.toFixed(2),
+            from: shiftIsoByMonths(form.from, 1),
+            to: shiftIsoByMonths(form.to, 1),
+            dueDate: shiftIsoByMonths(form.dueDate, 1) || form.dueDate || '',
+            consumption: '',
+          },
+        ]);
+      } else {
+        setPriorMonthDrafts([]);
+      }
+    } else {
+      setPriorMonthDrafts([]);
+      setShowPriorMonthSection(false);
+    }
     setApplyPastDuePenaltyNow(false);
     setAdminOverrideUnlocked(false);
     const arrearNum = parseMoneyNumber(form.arrear);
@@ -768,6 +834,10 @@ export function SoaProcessingWorkbench({
         month: fallbackMonth,
         year: prev?.year || fallbackYear,
         amount: prefillAmt ?? '',
+        from: shiftIsoByMonths(form.from, stepsBack),
+        to: shiftIsoByMonths(form.to, stepsBack),
+        dueDate: shiftIsoByMonths(form.dueDate, stepsBack) || form.dueDate || '',
+        consumption: '',
       },
     ]);
     setShowPriorMonthSection(true);
@@ -1010,9 +1080,10 @@ export function SoaProcessingWorkbench({
                 type: 'Bills',
                 year: draft.year.trim(),
                 month: draft.month.trim(),
-                from: '',
-                to: '',
-                consumption: '',
+                from: draft.from.trim(),
+                to: draft.to.trim(),
+                dueDate: draft.dueDate.trim() || form.dueDate,
+                consumption: draft.consumption.trim(),
                 arrear: '',
                 currentDue: amtStr,
                 amountBeforeDue: '',
@@ -2572,7 +2643,7 @@ export function SoaProcessingWorkbench({
                             <button
                               type="button"
                               onClick={() => {
-                                if (priorMonthDrafts.length === 0) {
+                                if (!showPriorMonthSection && priorMonthDrafts.length === 0) {
                                   handleAddPriorMonthDraft(
                                     ocrDetectedPositiveArrear > 0
                                       ? ocrDetectedPositiveArrear.toFixed(2)
@@ -2582,9 +2653,11 @@ export function SoaProcessingWorkbench({
                                   setShowPriorMonthSection((v) => !v);
                                 }
                               }}
-                              className="text-[11px] font-semibold text-amber-700 hover:text-amber-900 hover:underline"
+                              className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-900 shadow-2xs hover:bg-amber-100"
                             >
-                              + Bill has unpaid prior month(s)
+                              {showPriorMonthSection || priorMonthDrafts.length > 0
+                                ? 'Arrears Panel Open'
+                                : '+ Add Arrears / Prior Month'}
                             </button>
                           )}
                         </div>
@@ -2663,64 +2736,159 @@ export function SoaProcessingWorkbench({
                                       + Split Another Month
                                     </button>
                                   </div>
-                                  {priorMonthDrafts.map((draft) => (
-                                    <div key={draft.id} className="grid grid-cols-12 items-center gap-2">
-                                      <select
-                                        value={draft.month}
-                                        onChange={(e) =>
-                                          setPriorMonthDrafts((list) =>
-                                            list.map((d) =>
-                                              d.id === draft.id ? { ...d, month: e.target.value } : d
+                                  {priorMonthDrafts.map((draft, idx) => (
+                                    <div
+                                      key={draft.id}
+                                      className="space-y-2 rounded-md border border-amber-200 bg-white/80 p-2.5"
+                                    >
+                                      <div className="flex items-center justify-between text-[10.5px] font-semibold text-amber-900">
+                                        <span>Prior Month SOA #{idx + 1} (inherits Account, Payee, Site, Developer &amp; Link)</span>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setPriorMonthDrafts((list) =>
+                                              list.filter((d) => d.id !== draft.id)
                                             )
-                                          )
-                                        }
-                                        className="col-span-5 rounded border border-amber-300 bg-white px-2 py-1 text-xs text-slate-900"
-                                      >
-                                        {SOA_MONTH_OPTIONS.map((m) => (
-                                          <option key={m} value={m}>
-                                            {m}
-                                          </option>
-                                        ))}
-                                      </select>
-                                      <input
-                                        type="text"
-                                        value={draft.year}
-                                        onChange={(e) =>
-                                          setPriorMonthDrafts((list) =>
-                                            list.map((d) =>
-                                              d.id === draft.id ? { ...d, year: e.target.value } : d
-                                            )
-                                          )
-                                        }
-                                        placeholder="YYYY"
-                                        className="col-span-2 rounded border border-amber-300 bg-white px-2 py-1 font-mono text-xs text-slate-900"
-                                      />
-                                      <input
-                                        type="text"
-                                        inputMode="decimal"
-                                        value={draft.amount}
-                                        onChange={(e) =>
-                                          setPriorMonthDrafts((list) =>
-                                            list.map((d) =>
-                                              d.id === draft.id ? { ...d, amount: e.target.value } : d
-                                            )
-                                          )
-                                        }
-                                        placeholder="Amount (₱)"
-                                        className="col-span-4 rounded border border-amber-300 bg-white px-2 py-1 text-right font-mono text-xs text-slate-900"
-                                      />
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setPriorMonthDrafts((list) =>
-                                            list.filter((d) => d.id !== draft.id)
-                                          )
-                                        }
-                                        className="col-span-1 text-center text-xs font-bold text-rose-600 hover:text-rose-800"
-                                        title="Remove prior month row"
-                                      >
-                                        ×
-                                      </button>
+                                          }
+                                          className="rounded px-1.5 py-0.5 text-rose-600 hover:bg-rose-50 hover:text-rose-800"
+                                          title="Remove prior month row"
+                                        >
+                                          Remove ×
+                                        </button>
+                                      </div>
+                                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                                        <div>
+                                          <label className="block text-[10px] font-medium text-slate-600">
+                                            Month *
+                                          </label>
+                                          <select
+                                            value={draft.month}
+                                            onChange={(e) =>
+                                              setPriorMonthDrafts((list) =>
+                                                list.map((d) =>
+                                                  d.id === draft.id ? { ...d, month: e.target.value } : d
+                                                )
+                                              )
+                                            }
+                                            className="mt-0.5 w-full rounded border border-amber-300 bg-white px-2 py-1 text-xs text-slate-900"
+                                          >
+                                            {SOA_MONTH_OPTIONS.map((m) => (
+                                              <option key={m} value={m}>
+                                                {m}
+                                              </option>
+                                            ))}
+                                          </select>
+                                        </div>
+                                        <div>
+                                          <label className="block text-[10px] font-medium text-slate-600">
+                                            Year *
+                                          </label>
+                                          <input
+                                            type="text"
+                                            value={draft.year}
+                                            onChange={(e) =>
+                                              setPriorMonthDrafts((list) =>
+                                                list.map((d) =>
+                                                  d.id === draft.id ? { ...d, year: e.target.value } : d
+                                                )
+                                              )
+                                            }
+                                            placeholder="YYYY"
+                                            className="mt-0.5 w-full rounded border border-amber-300 bg-white px-2 py-1 font-mono text-xs text-slate-900"
+                                          />
+                                        </div>
+                                        <div>
+                                          <label className="block text-[10px] font-medium text-slate-600">
+                                            Amount (₱) *
+                                          </label>
+                                          <input
+                                            type="text"
+                                            inputMode="decimal"
+                                            value={draft.amount}
+                                            onChange={(e) =>
+                                              setPriorMonthDrafts((list) =>
+                                                list.map((d) =>
+                                                  d.id === draft.id ? { ...d, amount: e.target.value } : d
+                                                )
+                                              )
+                                            }
+                                            placeholder="0.00"
+                                            className="mt-0.5 w-full rounded border border-amber-300 bg-white px-2 py-1 text-right font-mono text-xs font-semibold text-slate-900"
+                                          />
+                                        </div>
+                                        <div>
+                                          <label className="block text-[10px] font-medium text-slate-600">
+                                            Consumption
+                                          </label>
+                                          <input
+                                            type="text"
+                                            inputMode="decimal"
+                                            value={draft.consumption}
+                                            onChange={(e) =>
+                                              setPriorMonthDrafts((list) =>
+                                                list.map((d) =>
+                                                  d.id === draft.id ? { ...d, consumption: e.target.value } : d
+                                                )
+                                              )
+                                            }
+                                            placeholder="Optional"
+                                            className="mt-0.5 w-full rounded border border-amber-300 bg-white px-2 py-1 text-right font-mono text-xs text-slate-900"
+                                          />
+                                        </div>
+                                      </div>
+                                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                                        <div>
+                                          <label className="block text-[10px] font-medium text-slate-600">
+                                            Cycle From
+                                          </label>
+                                          <NumericDateInput
+                                            value={draft.from}
+                                            onChange={(val) =>
+                                              setPriorMonthDrafts((list) =>
+                                                list.map((d) =>
+                                                  d.id === draft.id ? { ...d, from: val } : d
+                                                )
+                                              )
+                                            }
+                                            placeholder="MM-DD-YYYY"
+                                            className="mt-0.5 w-full rounded border border-amber-300 bg-white px-2 py-1 font-mono text-xs text-slate-900"
+                                          />
+                                        </div>
+                                        <div>
+                                          <label className="block text-[10px] font-medium text-slate-600">
+                                            Cycle To
+                                          </label>
+                                          <NumericDateInput
+                                            value={draft.to}
+                                            onChange={(val) =>
+                                              setPriorMonthDrafts((list) =>
+                                                list.map((d) =>
+                                                  d.id === draft.id ? { ...d, to: val } : d
+                                                )
+                                              )
+                                            }
+                                            placeholder="MM-DD-YYYY"
+                                            className="mt-0.5 w-full rounded border border-amber-300 bg-white px-2 py-1 font-mono text-xs text-slate-900"
+                                          />
+                                        </div>
+                                        <div>
+                                          <label className="block text-[10px] font-medium text-slate-600">
+                                            Due Date
+                                          </label>
+                                          <NumericDateInput
+                                            value={draft.dueDate}
+                                            onChange={(val) =>
+                                              setPriorMonthDrafts((list) =>
+                                                list.map((d) =>
+                                                  d.id === draft.id ? { ...d, dueDate: val } : d
+                                                )
+                                              )
+                                            }
+                                            placeholder="MM-DD-YYYY"
+                                            className="mt-0.5 w-full rounded border border-amber-300 bg-white px-2 py-1 font-mono text-xs text-slate-900"
+                                          />
+                                        </div>
+                                      </div>
                                     </div>
                                   ))}
                                 </div>

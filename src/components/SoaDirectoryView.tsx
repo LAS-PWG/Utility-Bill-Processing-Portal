@@ -82,6 +82,7 @@ import { runDataIntegrityScan } from '../services/dataIntegrityService';
 import { OnlinePaymentRfpBackfillModal } from './OnlinePaymentRfpBackfillModal';
 import { scanOnlinePaymentRfpBackfillCandidates } from '../services/onlinePaymentBackfillService';
 import { ToastBanner } from './ToastBanner';
+import { subscribeBillingSnapshotUpdates } from '../utils/snapshotBus';
 import { submitApprovalRequest } from '../services/approvalService';
 import { ApprovalDiffItem } from '../types/approval';
 
@@ -326,6 +327,19 @@ export function SoaDirectoryView({
   useEffect(() => {
     void loadDirectory(false);
   }, [loadDirectory]);
+
+  // Receive background Migrated_Bills_2026 hydration automatically so Quick Ledgers populate without visiting Reports first
+  useEffect(() => {
+    return subscribeBillingSnapshotUpdates((updated) => {
+      setSnapshot((prev) => {
+        if (!prev) return updated;
+        if ((updated.migratedAll?.length || 0) > (prev.migratedAll?.length || 0)) {
+          return updated;
+        }
+        return prev;
+      });
+    });
+  }, []);
 
   useEffect(() => {
     if (!selectedRecord) return;
