@@ -55,6 +55,7 @@ import {
   classifySoaBillingTreatment,
   computeAccountAdvanceSummary,
   computeBeforeAfterDueInfo,
+  classifyBeforeAfterDueMode,
   computeEffectiveSoaTotal,
   computeSoaMathCheck,
   createRfpBatch,
@@ -160,6 +161,7 @@ interface RfpDisbursementWorkbenchProps {
   canCancelRfp?: boolean;
   canBypassApproval?: boolean;
   canForceUnlock?: boolean;
+  canOverrideSoaTotal?: boolean;
   canAccessOr?: boolean;
   canEncodeOr?: boolean;
   canViewReplenishment?: boolean;
@@ -309,6 +311,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   canCancelRfp = true,
   canBypassApproval = true,
   canForceUnlock = false,
+  canOverrideSoaTotal = false,
   canAccessOr = true,
   canEncodeOr = true,
   canViewReplenishment = true,
@@ -448,6 +451,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   // Manual SOA Modal state
   const [manualSoaOpen, setManualSoaOpen] = useState(false);
   const [manualSoaError, setManualSoaError] = useState<string | null>(null);
+  const [manualSoaAdminOverride, setManualSoaAdminOverride] = useState(false);
   const [manualSoaForm, setManualSoaForm] = useState<SoaFormValues>({
     soaId: '',
     type: 'Bills',
@@ -2375,7 +2379,8 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         ? computeSoaMathCheck(
             manualSoaForm.arrear,
             manualSoaForm.currentDue,
-            manualSoaForm.totalDue
+            manualSoaForm.totalDue,
+            manualSoaForm.amountBeforeDue
           )
         : null,
     [manualSoaOpen, manualSoaForm.arrear, manualSoaForm.currentDue, manualSoaForm.totalDue]
@@ -6159,26 +6164,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label className="block font-semibold text-slate-700 mb-1">
-                      Arrear / Prior Credit (₱){' '}
-                      <span className="font-normal text-slate-400">(Optional)</span>
-                    </label>
-                    <input
-                      type="text"
-                      inputMode="decimal"
-                      value={manualSoaForm.arrear}
-                      onChange={(e) => updateManualSoaField('arrear', e.target.value)}
-                      placeholder="0.00 or -2000.00"
-                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 text-right font-mono tabular-nums"
-                    />
-                    {(parseMoneyNumber(manualSoaForm.arrear) ?? 0) > 0.005 && (
-                      <p className="mt-0.5 text-[10px] leading-snug text-amber-700">
-                        Positive arrears excluded from Total Due — encode the prior unpaid month as its own SOA if missing.
-                      </p>
-                    )}
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">
-                      Current Due (₱) <span className="text-red-600">*</span>
+                      Current Month Charges (₱) <span className="text-red-600">*</span>
                     </label>
                     <input
                       type="text"
@@ -6191,7 +6177,34 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                   </div>
                   <div>
                     <label className="block font-semibold text-slate-700 mb-1">
-                      Amount Before Due (₱){' '}
+                      Less: Advance / Credit (₱){' '}
+                      <span className="font-normal text-slate-400">(Optional)</span>
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={(() => {
+                        const n = parseMoneyNumber(manualSoaForm.arrear);
+                        if (n !== null && n < -0.005) return Math.abs(n).toFixed(2);
+                        return '';
+                      })()}
+                      onChange={(e) => {
+                        const raw = e.target.value.trim();
+                        if (!raw) {
+                          updateManualSoaField('arrear', '');
+                          return;
+                        }
+                        const cleaned = raw.replace(/^-+/, '');
+                        const n = parseMoneyNumber(cleaned);
+                        updateManualSoaField('arrear', n !== null && n > 0 ? `-${cleaned}` : '');
+                      }}
+                      placeholder="0.00 (no minus sign)"
+                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 text-right font-mono tabular-nums placeholder:font-sans"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Amount On/Before Due (₱){' '}
                       <span className="font-normal text-slate-400">(Optional)</span>
                     </label>
                     <input
@@ -6199,17 +6212,57 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                       inputMode="decimal"
                       value={manualSoaForm.amountBeforeDue}
                       onChange={(e) => updateManualSoaField('amountBeforeDue', e.target.value)}
-                      placeholder="Early payment amt"
-                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 text-right font-mono tabular-nums"
+                      placeholder="Discount / pre-penalty"
+                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 text-right font-mono tabular-nums placeholder:font-sans"
                     />
+                    {(() => {
+                      const bm = classifyBeforeAfterDueMode({
+                        currentDue: manualSoaForm.currentDue,
+                        arrear: manualSoaForm.arrear,
+                        amountBeforeDue: manualSoaForm.amountBeforeDue,
+                        totalDue: manualSoaForm.totalDue,
+                      });
+                      if (bm.mode === 'standard') return null;
+                      return (
+                        <div
+                          className={`mt-1 inline-flex rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                            bm.mode === 'early_discount'
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                              : 'border-amber-200 bg-amber-50 text-amber-900'
+                          }`}
+                        >
+                          {bm.label}
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   <div className="sm:col-span-3">
                     <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
-                      <label className="block font-semibold text-slate-700">
-                        Total Due (₱) <span className="text-red-600">*</span>
+                      <label className="flex items-center gap-1.5 font-semibold text-slate-700">
+                        <span>
+                          Total Due (₱) <span className="text-red-600">*</span>
+                        </span>
+                        {!manualSoaAdminOverride && (
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                            Auto-calculated
+                          </span>
+                        )}
                       </label>
-                      <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-2.5">
+                        {canOverrideSoaTotal && (
+                          <button
+                            type="button"
+                            onClick={() => setManualSoaAdminOverride((v) => !v)}
+                            className={`rounded border px-2 py-0.5 text-[10.5px] font-semibold transition ${
+                              manualSoaAdminOverride
+                                ? 'border-amber-400 bg-amber-100 text-amber-900'
+                                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                            }`}
+                          >
+                            {manualSoaAdminOverride ? 'Admin Override: ON' : 'Admin Override'}
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
@@ -6252,10 +6305,18 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                     <input
                       type="text"
                       inputMode="decimal"
+                      readOnly={!manualSoaAdminOverride}
                       value={manualSoaForm.totalDue}
-                      onChange={(e) => updateManualSoaField('totalDue', e.target.value)}
+                      onChange={(e) => {
+                        if (!manualSoaAdminOverride) return;
+                        updateManualSoaField('totalDue', e.target.value);
+                      }}
                       placeholder="0.00"
-                      className="w-full px-3 py-2 rounded border border-slate-300 text-right font-mono text-sm font-semibold tabular-nums"
+                      className={`w-full px-3 py-2 rounded border text-right font-mono text-sm font-semibold tabular-nums ${
+                        !manualSoaAdminOverride
+                          ? 'border-slate-200 bg-slate-50 text-slate-800 cursor-default'
+                          : 'border-amber-400 bg-white text-slate-900'
+                      }`}
                     />
 
                     {/* Before vs After Due Diff Banner */}

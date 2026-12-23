@@ -52,7 +52,9 @@ import {
   submitPortalTagReplenished,
 } from '../services/onlineDeskService';
 import {
+  classifyBeforeAfterDueMode,
   formatPesoDisplay,
+  getPreviousBillingPeriod,
   isMovedToChequeStatus,
   isOnlinePaymentRecordPaid,
   normalizeAccountKey,
@@ -3564,15 +3566,64 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                           </span>
                         </div>
                         <div className="flex justify-between">
-                          <span className="text-slate-600 dark:text-slate-400">Amount Before Due</span>
+                          <span className="text-slate-600 dark:text-slate-400">Amount On/Before Due</span>
                           <span className="font-mono font-semibold">
                             {inspectRow.amountBeforeDue || inspectSoa?.amountBeforeDue
                               ? formatPesoDisplay(inspectRow.amountBeforeDue || inspectSoa?.amountBeforeDue)
                               : '—'}
                           </span>
                         </div>
+                        {(() => {
+                          const bm = classifyBeforeAfterDueMode({
+                            currentDue: inspectSoa?.currentDue,
+                            arrear: inspectSoa?.arrear,
+                            amountBeforeDue: inspectRow.amountBeforeDue || inspectSoa?.amountBeforeDue,
+                            totalDue: inspectRow.totalDue || inspectSoa?.totalDue,
+                          });
+                          if (bm.mode === 'standard') return null;
+                          return (
+                            <div
+                              className={`mt-1.5 rounded-md border px-2 py-1 text-[10.5px] font-semibold ${
+                                bm.mode === 'early_discount'
+                                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'
+                                  : 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200'
+                              }`}
+                            >
+                              {bm.label}
+                            </div>
+                          );
+                        })()}
                       </div>
                     </div>
+
+                    {/* Late-Payment Cutoff Notice when prior month is already paid / in RFP */}
+                    {(() => {
+                      const prevPeriod = getPreviousBillingPeriod(inspectRow.year, inspectRow.month, 1);
+                      if (!prevPeriod || !data) return null;
+                      const normAcct = normalizeAccountKey(inspectRow.accountNo);
+                      const prevPaidOp = (data.onlinePaymentRows || []).find(
+                        (op) =>
+                          op.rowIndex !== inspectRow.rowIndex &&
+                          !isMovedToChequeStatus(op.status) &&
+                          isOnlinePaymentRecordPaid(op) &&
+                          normalizeAccountKey(op.accountNo) === normAcct &&
+                          normalizeYearValue(op.year) === prevPeriod.year &&
+                          normalizeMonthName(op.month).toLowerCase() === prevPeriod.month.toLowerCase()
+                      );
+                      if (!prevPaidOp) return null;
+                      const prevAmt = prevPaidOp.actualAmountPaid || prevPaidOp.totalDue;
+                      return (
+                        <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-2.5 text-[11px] text-emerald-950 dark:border-emerald-800/70 dark:bg-emerald-950/30 dark:text-emerald-200">
+                          <div className="font-semibold">
+                            ✓ Prior Month Already Paid ({prevPeriod.month} {prevPeriod.year})
+                          </div>
+                          <p className="mt-0.5 text-[10.5px] opacity-90">
+                            {formatPesoDisplay(prevAmt)} was already paid online
+                            {prevPaidOp.paymentDate ? ` on ${formatDisplayDate(prevPaidOp.paymentDate)}` : ''}. If the PDF scan prints an unpaid arrear from {prevPeriod.month}, pay {inspectRow.month} current charges only.
+                          </p>
+                        </div>
+                      );
+                    })()}
 
                     <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/40">
                       <div className="text-[10px] font-bold uppercase tracking-wide text-slate-500">

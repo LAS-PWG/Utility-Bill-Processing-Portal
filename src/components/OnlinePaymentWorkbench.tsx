@@ -849,6 +849,34 @@ export function OnlinePaymentWorkbench({
       previewLines.push(`…and ${recordsToAdd.length - 5} more SOA record(s)`);
     }
 
+    // Warn if any selected account has an OLDER unpaid SOA still sitting in Without RFP (not yet queued)
+    const addingRowSet = new Set(recordsToAdd.map((r) => r.rowIndex));
+    const toYmNum = (y: string, m: string): number => {
+      const yr = Number(String(y || '').replace(/\D/g, ''));
+      const mIdx = [
+        'january', 'february', 'march', 'april', 'may', 'june',
+        'july', 'august', 'september', 'october', 'november', 'december',
+      ].indexOf(String(m || '').trim().toLowerCase());
+      return yr > 0 && mIdx >= 0 ? yr * 12 + mIdx : 0;
+    };
+    const unselectedOlderUnpaid: SoaRecord[] = [];
+    const seenOlderRow = new Set<number>();
+    for (const r of recordsToAdd) {
+      const rAcct = normalizeAccountKey(r.accountNo);
+      const rYm = toYmNum(r.year, r.month);
+      if (!rAcct || !rYm) continue;
+      for (const cand of snapshot?.soaWithoutRfp || []) {
+        if (addingRowSet.has(cand.rowIndex) || seenOlderRow.has(cand.rowIndex)) continue;
+        if (cand.isCancelled || !cand.requiresDisbursement) continue;
+        if (normalizeAccountKey(cand.accountNo) !== rAcct) continue;
+        const cYm = toYmNum(cand.year, cand.month);
+        if (cYm > 0 && cYm < rYm) {
+          seenOlderRow.add(cand.rowIndex);
+          unselectedOlderUnpaid.push(cand);
+        }
+      }
+    }
+
     onRequestConfirm({
       title:
         recordsToAdd.length === 1
@@ -868,6 +896,14 @@ export function OnlinePaymentWorkbench({
         ...(autoBeforeDueCount > 0
           ? [
               `Before-Due Auto-Applied: ${autoBeforeDueCount} bill${autoBeforeDueCount === 1 ? '' : 's'} (total discount/savings: ${formatPesoDisplay(totalAutoSavings)})`,
+            ]
+          : []),
+        ...(unselectedOlderUnpaid.length > 0
+          ? [
+              `⚠ Older Unpaid Month(s) Not Included (${unselectedOlderUnpaid.length}): ${unselectedOlderUnpaid
+                .slice(0, 3)
+                .map((u) => `${u.accountNo} (${u.month} ${u.year} · ${formatPesoDisplay(u.totalDue)})`)
+                .join(', ')}${unselectedOlderUnpaid.length > 3 ? '…' : ''} — queue them too so Online Desk consolidates the full amount!`,
             ]
           : []),
         ...previewLines,

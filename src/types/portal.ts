@@ -12,6 +12,7 @@ export enum ModuleKey {
   BillsIntakeEncode = 'bills_intake_encode',
   SoaDirectory = 'soa_directory',
   SoaDirectoryEdit = 'soa_directory_edit',
+  SoaAmountOverride = 'soa_amount_override',
   SoaContest = 'soa_contest',
   // 2. Online Pay
   PaymentBatching = 'payment_batching',

@@ -78,6 +78,16 @@ export const PORTAL_MODULES: PortalModuleDefinition[] = [
     availableNow: true,
   },
   {
+    key: ModuleKey.SoaAmountOverride,
+    label: 'SOA Amounts · Admin Total Override',
+    tabGroup: '1. Bill Intake & SOA',
+    stepBadge: 'Intake & SOA',
+    category: 'Oversight',
+    description:
+      'Unlock manual override of auto-calculated Total Due / Amount Before Due in Bills Intake, SOA List Edit, and RFP Paper Bill (default Administrator only).',
+    availableNow: true,
+  },
+  {
     key: ModuleKey.SoaContest,
     label: 'SOA Contested · Tag & Resolve',
     tabGroup: '1. Bill Intake & SOA',
@@ -579,7 +589,9 @@ export const ACCESS_LEVEL_BY_KEY: Record<AccessLevel, AccessLevelDefinition> = A
 
 export const INITIAL_ACCESS_LEVEL_DEFAULTS: AccessLevelDefaultsMap = {
   [AccessLevel.Administrator]: [...ALL_MODULE_KEYS],
-  [AccessLevel.SubAdministrator]: [...ALL_MODULE_KEYS],
+  [AccessLevel.SubAdministrator]: ALL_MODULE_KEYS.filter(
+    (k) => k !== ModuleKey.SoaAmountOverride
+  ),
   [AccessLevel.Supervisor]: [
     ModuleKey.BillsIntake,
     ModuleKey.BillsIntakeEncode,

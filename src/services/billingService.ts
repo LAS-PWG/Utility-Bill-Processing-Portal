@@ -722,18 +722,288 @@ export interface SoaMathCheckResult {
 export function computeSoaMathCheck(
   arrearInput: string | undefined,
   currentDueInput: string | undefined,
-  totalDueInput: string | undefined
+  totalDueInput: string | undefined,
+  amountBeforeDueInput?: string | undefined
 ): SoaMathCheckResult | null {
   const calc = computeEffectiveSoaTotal(arrearInput, currentDueInput);
   const total = parseMoneyNumber(totalDueInput);
   if (calc.expectedTotal === null || total === null) return null;
   const diff = Math.abs(calc.expectedTotal - total);
   if (diff <= 0.05) return null;
+  // Case 2 (Late Penalty / Surcharge): Amount Before Due matches Current (- Credit) and Total Due is higher (after-due penalty)
+  const beforeNum = parseMoneyNumber(amountBeforeDueInput);
+  if (
+    beforeNum !== null &&
+    beforeNum > 0.005 &&
+    Math.abs(beforeNum - calc.expectedTotal) <= 0.05 &&
+    total > beforeNum + 0.05
+  ) {
+    return null;
+  }
   return {
     expected: calc.expectedTotal,
     diff,
     positiveArrearExcluded: calc.positiveArrearExcluded,
     hasNegativeCredit: calc.hasNegativeCredit,
+  };
+}
+
+export interface BeforeAfterDueClassification {
+  mode: 'early_discount' | 'after_due_penalty' | 'standard';
+  diffAmount: number;
+  percentDiff: number | null;
+  label: string;
+}
+
+/**
+ * Classifies whether a bill's Before-Due vs Total-Due difference is:
+ *  - Case 1 ('early_discount'): Pay on/before due gets a discount (Amount Before Due < Current, Total Due = Current)
+ *  - Case 2 ('after_due_penalty'): Pay after due adds penalty/surcharge (Amount Before Due = Current, Total Due > Current)
+ */
+export function classifyBeforeAfterDueMode(params: {
+  currentDue?: string;
+  arrear?: string;
+  amountBeforeDue?: string;
+  totalDue?: string;
+}): BeforeAfterDueClassification {
+  const EPS = 0.05;
+  const calc = computeEffectiveSoaTotal(params.arrear, params.currentDue);
+  const beforeNum = parseMoneyNumber(params.amountBeforeDue);
+  const totalNum = parseMoneyNumber(params.totalDue);
+  if (
+    beforeNum === null ||
+    totalNum === null ||
+    beforeNum <= 0.005 ||
+    totalNum <= 0.005 ||
+    totalNum <= beforeNum + 0.005
+  ) {
+    return { mode: 'standard', diffAmount: 0, percentDiff: null, label: '' };
+  }
+  const diffAmount = Number((totalNum - beforeNum).toFixed(2));
+  const percentDiff =
+    beforeNum > 0.005 ? Number(((diffAmount / beforeNum) * 100).toFixed(2)) : null;
+
+  if (calc.expectedTotal !== null && Math.abs(calc.expectedTotal - totalNum) <= EPS && beforeNum < calc.expectedTotal - EPS) {
+    return {
+      mode: 'early_discount',
+      diffAmount,
+      percentDiff,
+      label: `Early-Pay Discount (-₱${diffAmount.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} on/before due)`,
+    };
+  }
+  if (calc.expectedTotal !== null && Math.abs(calc.expectedTotal - beforeNum) <= EPS && totalNum > beforeNum + EPS) {
+    return {
+      mode: 'after_due_penalty',
+      diffAmount,
+      percentDiff,
+      label: `After-Due Penalty / Surcharge (+₱${diffAmount.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${percentDiff !== null ? ` · +${percentDiff}%` : ''} after due)`,
+    };
+  }
+  return {
+    mode: 'after_due_penalty',
+    diffAmount,
+    percentDiff,
+    label: `Before/After Due Diff (₱${diffAmount.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`,
+  };
+}
+
+export interface PriorMonthStatusEntry {
+  year: string;
+  month: string;
+  state: 'paid_or_inflight' | 'unpaid_soa' | 'missing';
+  statusLabel: string;
+  amount: string;
+  dateLabel: string;
+  soaId?: string;
+}
+
+export interface PriorMonthArrearInspection {
+  priorMonths: PriorMonthStatusEntry[];
+  immediatePrev: PriorMonthStatusEntry | null;
+  recommendation: 'late_payment_cutoff' | 'prior_encoded_unpaid' | 'prior_missing' | 'none';
+  summary: string;
+}
+
+export function getPreviousBillingPeriod(yearStr: string, monthStr: string, stepsBack = 1): { year: string; month: string } | null {
+  const y = Number(normalizeYearValue(yearStr));
+  const normMonth = normalizeMonthName(monthStr);
+  const mIdx = SOA_MONTH_OPTIONS.findIndex((m) => m.toLowerCase() === normMonth.toLowerCase());
+  if (!Number.isFinite(y) || y < 2000 || mIdx < 0) return null;
+  const totalMonths = y * 12 + mIdx - stepsBack;
+  if (totalMonths < 0) return null;
+  const targetYear = Math.floor(totalMonths / 12);
+  const targetMonthIdx = ((totalMonths % 12) + 12) % 12;
+  return { year: String(targetYear), month: SOA_MONTH_OPTIONS[targetMonthIdx] };
+}
+
+/**
+ * Checks an account's prior 1-3 billing months across SOA, Online_Payment, RFP_Request,
+ * and Migrated_Bills_2026 to distinguish Late-Payment Cutoff vs Encoded Unpaid vs Missing Prior Month.
+ */
+export function inspectAccountPriorMonths(
+  snapshot: BillingWorkspaceSnapshot | null,
+  params: {
+    accountNo: string;
+    year: string;
+    month: string;
+  }
+): PriorMonthArrearInspection {
+  if (!snapshot || !params.accountNo.trim() || !params.year.trim() || !params.month.trim()) {
+    return { priorMonths: [], immediatePrev: null, recommendation: 'none', summary: '' };
+  }
+
+  const normAcct = normalizeAccountKey(params.accountNo);
+  const eqKeys = new Set<string>([normAcct]);
+  const linked = snapshot.accountEquivalenceMap?.get(normAcct);
+  if (linked) {
+    for (const k of linked) eqKeys.add(normalizeAccountKey(k));
+  }
+
+  const matchesAccount = (raw: string | undefined) => {
+    const k = normalizeAccountKey(raw || '');
+    return Boolean(k && eqKeys.has(k));
+  };
+
+  const priorMonths: PriorMonthStatusEntry[] = [];
+  for (let back = 1; back <= 3; back++) {
+    const period = getPreviousBillingPeriod(params.year, params.month, back);
+    if (!period) continue;
+    const pYear = period.year;
+    const pMonthLower = period.month.toLowerCase();
+
+    // 1. Check active SOA rows for this account + period (Bills)
+    const matchedSoa = (snapshot.soaAll || []).find(
+      (s) =>
+        !s.isCancelled &&
+        matchesAccount(s.accountNo) &&
+        normalizeYearValue(s.year) === pYear &&
+        normalizeMonthName(s.month).toLowerCase() === pMonthLower &&
+        !isNonBillConnectedSoaType(s.type)
+    );
+
+    if (matchedSoa) {
+      const matchedOp = (snapshot.onlinePaymentRows || []).find(
+        (op) =>
+          !isMovedToChequeStatus(op.status) &&
+          ((matchedSoa.soaId && op.soaId.trim().toLowerCase() === matchedSoa.soaId.trim().toLowerCase()) ||
+            (matchesAccount(op.accountNo) &&
+              normalizeYearValue(op.year) === pYear &&
+              normalizeMonthName(op.month).toLowerCase() === pMonthLower))
+      );
+      const isPaidOrInFlight =
+        matchedSoa.hasRfp ||
+        matchedSoa.lifecycleStatus === 'Paid' ||
+        matchedSoa.lifecycleStatus === 'Paid & Liquidated' ||
+        matchedSoa.lifecycleStatus === 'Cheque Released' ||
+        matchedSoa.lifecycleStatus === 'RFP Processing' ||
+        matchedSoa.lifecycleStatus === 'Paid Online (For Liquidation)' ||
+        matchedSoa.lifecycleStatus === 'Settled via Advance' ||
+        matchedSoa.lifecycleStatus === 'Zero Bill' ||
+        Boolean(matchedOp && isOnlinePaymentRecordPaid(matchedOp));
+
+      const dateLabel =
+        matchedOp?.paymentDate ||
+        matchedSoa.dueDate ||
+        matchedSoa.dateSubmitted ||
+        '';
+
+      priorMonths.push({
+        year: pYear,
+        month: period.month,
+        state: isPaidOrInFlight ? 'paid_or_inflight' : 'unpaid_soa',
+        statusLabel: matchedOp && isOnlinePaymentRecordPaid(matchedOp) && !matchedSoa.hasRfp
+          ? 'Paid Online'
+          : matchedSoa.lifecycleStatus,
+        amount: matchedOp?.actualAmountPaid || matchedSoa.totalDue || matchedSoa.currentDue || '',
+        dateLabel,
+        soaId: matchedSoa.soaId,
+      });
+      continue;
+    }
+
+    // 2. Check active RFP_Request directly (in case SOA was migrated/archived)
+    const matchedRfp = (snapshot.rfpAll || []).find(
+      (r) =>
+        !r.isCancelled &&
+        matchesAccount(r.accountNo) &&
+        normalizeYearValue(r.year) === pYear &&
+        normalizeMonthName(r.month).toLowerCase() === pMonthLower &&
+        !isNonBillConnectedSoaType(r.transactionType)
+    );
+    if (matchedRfp) {
+      priorMonths.push({
+        year: pYear,
+        month: period.month,
+        state: 'paid_or_inflight',
+        statusLabel: matchedRfp.cvNumber ? `CV ${matchedRfp.cvNumber}` : `RFP ${matchedRfp.rfpNo}`,
+        amount: matchedRfp.rfpAmount || '',
+        dateLabel: matchedRfp.paymentDate || matchedRfp.cvDate || matchedRfp.rfpDate || '',
+        soaId: matchedRfp.requestId,
+      });
+      continue;
+    }
+
+    // 3. Check Migrated_Bills_2026
+    const matchedMig = (snapshot.migratedAll || []).find(
+      (m) =>
+        !m.isCancelled &&
+        matchesAccount(m.accountNo) &&
+        normalizeYearValue(m.year) === pYear &&
+        normalizeMonthName(m.month).toLowerCase() === pMonthLower &&
+        !isNonBillConnectedSoaType(m.type)
+    );
+    if (matchedMig) {
+      const migPaidOrRfp = Boolean(matchedMig.rfpNo || matchedMig.cvNo || matchedMig.paymentDate);
+      priorMonths.push({
+        year: pYear,
+        month: period.month,
+        state: migPaidOrRfp ? 'paid_or_inflight' : 'unpaid_soa',
+        statusLabel: matchedMig.paymentDate
+          ? 'Paid (Migrated)'
+          : matchedMig.rfpNo
+          ? `RFP ${matchedMig.rfpNo} (Migrated)`
+          : 'Migrated (Unpaid)',
+        amount: matchedMig.rfpAmount || '',
+        dateLabel: matchedMig.paymentDate || matchedMig.cvDate || matchedMig.rfpDate || '',
+      });
+      continue;
+    }
+
+    priorMonths.push({
+      year: pYear,
+      month: period.month,
+      state: 'missing',
+      statusLabel: 'Not Encoded',
+      amount: '',
+      dateLabel: '',
+    });
+  }
+
+  const immediatePrev = priorMonths[0] || null;
+  if (!immediatePrev) {
+    return { priorMonths, immediatePrev: null, recommendation: 'none', summary: '' };
+  }
+  if (immediatePrev.state === 'paid_or_inflight') {
+    return {
+      priorMonths,
+      immediatePrev,
+      recommendation: 'late_payment_cutoff',
+      summary: `${immediatePrev.month} ${immediatePrev.year} (${formatPesoDisplay(immediatePrev.amount)}) is already ${immediatePrev.statusLabel}${immediatePrev.dateLabel ? ` (${immediatePrev.dateLabel})` : ''} — late-payment cutoff arrear on PDF. Safe to pay current month only.`,
+    };
+  }
+  if (immediatePrev.state === 'unpaid_soa') {
+    return {
+      priorMonths,
+      immediatePrev,
+      recommendation: 'prior_encoded_unpaid',
+      summary: `${immediatePrev.month} ${immediatePrev.year} (${formatPesoDisplay(immediatePrev.amount)}) is already encoded (${immediatePrev.statusLabel}). Queue both months to Online Payment so Online Desk consolidates the full total.`,
+    };
+  }
+  return {
+    priorMonths,
+    immediatePrev,
+    recommendation: 'prior_missing',
+    summary: `${immediatePrev.month} ${immediatePrev.year} is NOT encoded yet. Encode it on ${immediatePrev.month} ${immediatePrev.year} below so Online Payment pays the full combined total instead of underpaying.`,
   };
 }
 

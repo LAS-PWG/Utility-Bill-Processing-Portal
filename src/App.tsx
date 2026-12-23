@@ -773,6 +773,7 @@ export default function App() {
   const canApproveRequests = !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.ApprovalQueue);
   const canBypassApproval = !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.BypassApproval);
   const canForceUnlock = !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.ConcurrencyForceUnlock);
+  const canOverrideSoaTotal = !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.SoaAmountOverride);
   const canViewChangeLog = userHasModule(activeUser, defaultsMap, ModuleKey.AuditReports);
   const canRevertAudit = !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.AuditRevert);
   const canAccessChangeLog = canViewChangeLog || canRevertAudit;
@@ -896,6 +897,7 @@ export default function App() {
           dbConfig={dbConfig}
           canEdit={canEditSoa}
           canForceUnlock={canForceUnlock}
+          canOverrideTotal={canOverrideSoaTotal}
           onRequestConfirm={setConfirmDialog}
         />
       )}
@@ -906,6 +908,7 @@ export default function App() {
           dbConfig={dbConfig}
           canEdit={canEditSoaDirectory}
           canBypassApproval={canBypassApproval}
+          canOverrideTotal={canOverrideSoaTotal}
           canContest={canContestSoa}
           initialSearch={routeIntent?.route === 'soa_directory' ? routeIntent.search : undefined}
           onRequestConfirm={setConfirmDialog}
@@ -965,6 +968,7 @@ export default function App() {
           canCancelRfp={canCancelRfp}
           canBypassApproval={canBypassApproval}
           canForceUnlock={canForceUnlock}
+          canOverrideSoaTotal={canOverrideSoaTotal}
           canAccessOr={canAccessRfpOr}
           canEncodeOr={!isViewer && canAccessRfpOr}
           canViewReplenishment={canViewReplenishment || canTagReplenishment}

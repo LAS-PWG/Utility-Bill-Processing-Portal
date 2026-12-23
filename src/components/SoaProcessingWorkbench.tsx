@@ -29,6 +29,7 @@ import {
   autoSyncPrfOutboundFeedSilent,
   buildAccountHistoricalLedger,
   cancelSoaRecord,
+  classifyBeforeAfterDueMode,
   classifySoaBillingTreatment,
   computeAccountAdvanceSummary,
   computeBeforeAfterDueInfo,
@@ -41,6 +42,8 @@ import {
   generateManualSoaId,
   generateNextAdvanceRfpAndCvNumbers,
   getCachedBillingSnapshot,
+  getPreviousBillingPeriod,
+  inspectAccountPriorMonths,
   isAutoAdvanceBillingTreatment,
   isOnlinePayMethod,
   lookupRecommendedPayMethod,
@@ -81,6 +84,7 @@ interface SoaProcessingWorkbenchProps {
   dbConfig: DatabaseConfig;
   canEdit?: boolean;
   canForceUnlock?: boolean;
+  canOverrideTotal?: boolean;
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
 }
 
@@ -142,6 +146,10 @@ function buildEmptyManualForm(
 }
 
 function buildPrefillFormFromForProcess(item: ForProcessItem): SoaFormValues {
+  // Never prefill positive arrears into the current month's SOA.Arrear field —
+  // positive arrears belong on the prior month's own SOA (handled by the Prior-Month Arrear card).
+  const ocrArrearNum = parseMoneyNumber(item.prefillArrear) ?? 0;
+  const cleanArrear = ocrArrearNum < -0.005 ? item.prefillArrear : '';
   return {
     soaId: item.requestId || `SOA-${item.inferredYear}-${item.rowIndex}`,
     type: item.inferredType || 'Bills',
@@ -158,7 +166,7 @@ function buildPrefillFormFromForProcess(item: ForProcessItem): SoaFormValues {
     dueDate: item.prefillDueDate,
     gracePeriod: item.prefillGracePeriod,
     consumption: item.prefillConsumption,
-    arrear: item.prefillArrear,
+    arrear: cleanArrear,
     currentDue: item.prefillCurrentDue,
     amountBeforeDue: item.prefillAmountBeforeDue,
     totalDue: item.prefillTotalDue,
@@ -196,6 +204,7 @@ export function SoaProcessingWorkbench({
   dbConfig,
   canEdit = true,
   canForceUnlock = false,
+  canOverrideTotal = false,
   onRequestConfirm,
 }: SoaProcessingWorkbenchProps) {
   const [snapshot, setSnapshot] = useState<BillingWorkspaceSnapshot | null>(() =>
@@ -244,6 +253,15 @@ export function SoaProcessingWorkbench({
   });
   const [formError, setFormError] = useState<string | null>(null);
   const [rightLayout, setRightLayout] = useState<RightPaneLayout>('split');
+  const [priorMonthDrafts, setPriorMonthDrafts] = useState<
+    Array<{ id: string; month: string; year: string; amount: string }>
+  >([]);
+  const [showPriorMonthSection, setShowPriorMonthSection] = useState(false);
+  const [advanceCreditInput, setAdvanceCreditInput] = useState('');
+  const [earlyDiscountInput, setEarlyDiscountInput] = useState('');
+  const [pastDuePenaltyInput, setPastDuePenaltyInput] = useState('');
+  const [applyPastDuePenaltyNow, setApplyPastDuePenaltyNow] = useState(false);
+  const [adminOverrideUnlocked, setAdminOverrideUnlocked] = useState(false);
   const [softLocks, setSoftLocks] = useState<SoftLockRecord[]>([]);
   const [unlockingKey, setUnlockingKey] = useState<string | null>(null);
 
@@ -671,9 +689,89 @@ export function SoaProcessingWorkbench({
   // Positive arrears represent an unpaid prior billing month (encoded as its own SOA) and are EXCLUDED from Total Due.
   // Negative arrears (advance/overpayment credits) remain applied to reduce Total Due.
   const mathCheck = useMemo(
-    () => computeSoaMathCheck(form.arrear, form.currentDue, form.totalDue),
-    [form.arrear, form.currentDue, form.totalDue]
+    () => computeSoaMathCheck(form.arrear, form.currentDue, form.totalDue, form.amountBeforeDue),
+    [form.arrear, form.currentDue, form.totalDue, form.amountBeforeDue]
   );
+
+  const beforeAfterMode = useMemo(
+    () =>
+      classifyBeforeAfterDueMode({
+        currentDue: form.currentDue,
+        arrear: form.arrear,
+        amountBeforeDue: form.amountBeforeDue,
+        totalDue: form.totalDue,
+      }),
+    [form.currentDue, form.arrear, form.amountBeforeDue, form.totalDue]
+  );
+
+  const ocrDetectedPositiveArrear = useMemo(() => {
+    if (selection.mode !== 'for_process') return 0;
+    const n = parseMoneyNumber(selection.item.prefillArrear) ?? 0;
+    return n > 0.005 ? n : 0;
+  }, [selection]);
+
+  const priorMonthInspection = useMemo(
+    () =>
+      inspectAccountPriorMonths(snapshot, {
+        accountNo: form.accountNo,
+        year: form.year,
+        month: form.month,
+      }),
+    [snapshot, form.accountNo, form.year, form.month]
+  );
+
+  const selectionIdentityKey =
+    selection.mode === 'for_process'
+      ? `fp:${selection.item.rowIndex}:${selection.item.requestId}`
+      : selection.mode === 'encoded_soa'
+      ? `soa:${selection.record.rowIndex}:${selection.record.soaId}`
+      : selection.mode;
+
+  const isBillPastDueToday = useMemo(() => {
+    const due = (form.dueDate || '').trim();
+    if (!due) return false;
+    const today = new Date().toISOString().slice(0, 10);
+    return due < today;
+  }, [form.dueDate]);
+
+  useEffect(() => {
+    setPriorMonthDrafts([]);
+    setShowPriorMonthSection(false);
+    setApplyPastDuePenaltyNow(false);
+    setAdminOverrideUnlocked(false);
+    const arrearNum = parseMoneyNumber(form.arrear);
+    setAdvanceCreditInput(arrearNum !== null && arrearNum < -0.005 ? Math.abs(arrearNum).toFixed(2) : '');
+    const curNum = parseMoneyNumber(form.currentDue);
+    const befNum = parseMoneyNumber(form.amountBeforeDue);
+    const totNum = parseMoneyNumber(form.totalDue);
+    if (curNum !== null && befNum !== null && befNum > 0.005 && curNum > befNum + 0.005) {
+      setEarlyDiscountInput((curNum - befNum).toFixed(2));
+      setPastDuePenaltyInput('');
+    } else if (curNum !== null && befNum !== null && totNum !== null && Math.abs(befNum - curNum) <= 0.05 && totNum > befNum + 0.05) {
+      setEarlyDiscountInput('');
+      setPastDuePenaltyInput((totNum - befNum).toFixed(2));
+    } else {
+      setEarlyDiscountInput('');
+      setPastDuePenaltyInput('');
+    }
+  }, [selectionIdentityKey]);
+
+  const handleAddPriorMonthDraft = (prefillAmt?: string) => {
+    const stepsBack = priorMonthDrafts.length + 1;
+    const prev = getPreviousBillingPeriod(form.year, form.month, stepsBack);
+    const fallbackYear = form.year || String(new Date().getFullYear());
+    const fallbackMonth = prev?.month || SOA_MONTH_OPTIONS[0];
+    setPriorMonthDrafts((list) => [
+      ...list,
+      {
+        id: `pm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        month: fallbackMonth,
+        year: prev?.year || fallbackYear,
+        amount: prefillAmt ?? '',
+      },
+    ]);
+    setShowPriorMonthSection(true);
+  };
 
   // Live billing treatment classification (Standard, Advance Deposit, Partial/Full Advance, Overpayment Credit, Zero Bill)
   const liveTreatmentInfo = useMemo(
@@ -757,20 +855,23 @@ export function SoaProcessingWorkbench({
           }
         }
       }
-      // Parity with For_Process prefill: on manual paper bill entry, auto-sync Total Due
-      // (excluding positive arrears, applying negative credits) when Total Due hasn't been customized.
-      if (selection.mode === 'manual' && (key === 'currentDue' || key === 'arrear')) {
-        const prevCalc = computeEffectiveSoaTotal(prev.arrear, prev.currentDue);
-        const prevTotal = parseMoneyNumber(prev.totalDue);
-        const isAutoSynced =
-          !prev.totalDue.trim() ||
-          (prevCalc.expectedTotal !== null &&
-            prevTotal !== null &&
-            Math.abs(prevTotal - prevCalc.expectedTotal) <= 0.01);
-        if (isAutoSynced) {
-          const nextCalc = computeEffectiveSoaTotal(next.arrear, next.currentDue);
-          next.totalDue =
-            nextCalc.expectedTotal !== null ? nextCalc.expectedTotal.toFixed(2) : '';
+      // Auto-sync Total Due & Amount Before Due whenever Admin Override is NOT unlocked
+      if (!adminOverrideUnlocked && (key === 'currentDue' || key === 'arrear')) {
+        const nextCalc = computeEffectiveSoaTotal(next.arrear, next.currentDue);
+        const discNum = Math.abs(parseMoneyNumber(earlyDiscountInput) ?? 0);
+        const penNum = Math.abs(parseMoneyNumber(pastDuePenaltyInput) ?? 0);
+        if (nextCalc.expectedTotal !== null) {
+          if (penNum > 0.005 && !applyPastDuePenaltyNow) {
+            // Option A: Not past due yet -> store Before Due = Current (- Discount), Total Due = Current + Penalty
+            next.amountBeforeDue = Math.max(0, nextCalc.expectedTotal - discNum).toFixed(2);
+            next.totalDue = (nextCalc.expectedTotal + penNum).toFixed(2);
+          } else {
+            next.totalDue = nextCalc.expectedTotal.toFixed(2);
+            next.amountBeforeDue =
+              discNum > 0.005 ? Math.max(0, nextCalc.expectedTotal - discNum).toFixed(2) : '';
+          }
+        } else {
+          next.totalDue = '';
         }
       }
       return next;
@@ -859,6 +960,12 @@ export function SoaProcessingWorkbench({
       tone: liveDuplicateMatches.length > 0 ? 'danger' : 'primary',
       onConfirm: async () => {
         try {
+          const validPriorDrafts = priorMonthDrafts.filter(
+            (d) => d.month.trim() && d.year.trim() && (parseMoneyNumber(d.amount) ?? 0) > 0.005
+          );
+          const penaltyAmt = applyPastDuePenaltyNow
+            ? Math.abs(parseMoneyNumber(pastDuePenaltyInput) ?? 0)
+            : 0;
           const { rowIndex, autoAdvanced } = await appendSoaWithAutoAdvance(
             dbConfig,
             form,
@@ -868,6 +975,113 @@ export function SoaProcessingWorkbench({
             { allowDuplicateOverride: liveDuplicateMatches.length > 0 }
           );
           lastOwnSaveAtRef.current = Date.now();
+
+          const encodedPriorLabels: string[] = [];
+          let workingSnapshot = snapshot;
+          if (workingSnapshot) {
+            workingSnapshot = patchSnapshotAfterAppendSoa(
+              dbConfig,
+              workingSnapshot,
+              form,
+              rowIndex,
+              DEFAULT_OPERATIONAL_SPREADSHEET_ID
+            );
+            if (autoAdvanced) {
+              workingSnapshot = patchSnapshotAfterAutoAdvance(
+                dbConfig,
+                workingSnapshot,
+                [autoAdvanced],
+                DEFAULT_OPERATIONAL_SPREADSHEET_ID
+              );
+            }
+          }
+          if (validPriorDrafts.length > 0) {
+            const existingIds = new Set<string>(
+              (workingSnapshot?.soaAll || []).map((r) => r.soaId.trim().toLowerCase())
+            );
+            existingIds.add(form.soaId.trim().toLowerCase());
+            for (const draft of validPriorDrafts) {
+              const priorSoaId = generateManualSoaId(existingIds, draft.year, draft.month);
+              existingIds.add(priorSoaId.toLowerCase());
+              const amtStr = (parseMoneyNumber(draft.amount) ?? 0).toFixed(2);
+              const priorForm: SoaFormValues = {
+                ...form,
+                soaId: priorSoaId,
+                type: 'Bills',
+                year: draft.year.trim(),
+                month: draft.month.trim(),
+                from: '',
+                to: '',
+                consumption: '',
+                arrear: '',
+                currentDue: amtStr,
+                amountBeforeDue: '',
+                totalDue: amtStr,
+              };
+              const priorRes = await appendSoaWithAutoAdvance(
+                dbConfig,
+                priorForm,
+                workingSnapshot,
+                currentUser.username,
+                DEFAULT_OPERATIONAL_SPREADSHEET_ID
+              );
+              lastOwnSaveAtRef.current = Date.now();
+              encodedPriorLabels.push(`${draft.month} ${draft.year} (${formatPesoDisplay(amtStr)})`);
+              if (workingSnapshot) {
+                workingSnapshot = patchSnapshotAfterAppendSoa(
+                  dbConfig,
+                  workingSnapshot,
+                  priorForm,
+                  priorRes.rowIndex,
+                  DEFAULT_OPERATIONAL_SPREADSHEET_ID
+                );
+              }
+            }
+          }
+          // Auto-create separate 'Penalties' SOA line if Past-Due Penalty > 0
+          let penaltyLabel = '';
+          if (penaltyAmt > 0.005) {
+            const existingIdsForPen = new Set<string>(
+              (workingSnapshot?.soaAll || []).map((r) => r.soaId.trim().toLowerCase())
+            );
+            existingIdsForPen.add(form.soaId.trim().toLowerCase());
+            const penSoaId = generateManualSoaId(existingIdsForPen, form.year, form.month);
+            const penAmtStr = penaltyAmt.toFixed(2);
+            const penaltyTypeName =
+              (snapshot?.transactionTypes || []).find((t) => /^penalt/i.test(t.trim())) || 'Penalties';
+            const penaltyForm: SoaFormValues = {
+              ...form,
+              soaId: penSoaId,
+              type: penaltyTypeName,
+              consumption: '',
+              arrear: '',
+              currentDue: penAmtStr,
+              amountBeforeDue: '',
+              totalDue: penAmtStr,
+            };
+            const penRes = await appendSoaWithAutoAdvance(
+              dbConfig,
+              penaltyForm,
+              workingSnapshot,
+              currentUser.username,
+              DEFAULT_OPERATIONAL_SPREADSHEET_ID
+            );
+            lastOwnSaveAtRef.current = Date.now();
+            penaltyLabel = `${penaltyTypeName} (${formatPesoDisplay(penAmtStr)})`;
+            if (workingSnapshot) {
+              workingSnapshot = patchSnapshotAfterAppendSoa(
+                dbConfig,
+                workingSnapshot,
+                penaltyForm,
+                penRes.rowIndex,
+                DEFAULT_OPERATIONAL_SPREADSHEET_ID
+              );
+            }
+          }
+          setPriorMonthDrafts([]);
+          setShowPriorMonthSection(false);
+          setPastDuePenaltyInput('');
+
           if (isForProcess && selection.mode === 'for_process' && selection.item.requestId) {
             void releaseSoftLocks(dbConfig, {
               ownerUsername: currentUser.username,
@@ -875,29 +1089,20 @@ export function SoaProcessingWorkbench({
             });
           }
           syncVersionBaselineSilent();
+          const extraParts = [
+            ...(encodedPriorLabels.length > 0 ? [`prior month(s): ${encodedPriorLabels.join(', ')}`] : []),
+            ...(penaltyLabel ? [`separate ${penaltyLabel} SOA`] : []),
+          ];
+          const priorSuffix = extraParts.length > 0 ? ` + encoded ${extraParts.join(' & ')}` : '';
           setStatusNotice(
             autoAdvanced
-              ? `Encoded Advance SOA ${form.soaId} and auto-generated ${autoAdvanced.rfpNo} / ${autoAdvanced.cvNumber} (OR: ADVANCE, Date: ${autoAdvanced.dueDateIso}).`
+              ? `Encoded Advance SOA ${form.soaId} and auto-generated ${autoAdvanced.rfpNo} / ${autoAdvanced.cvNumber} (OR: ADVANCE, Date: ${autoAdvanced.dueDateIso})${priorSuffix}.`
               : isForProcess
-              ? `Transferred ${form.soaId} to SOA (encoded by ${currentUser.username}).`
-              : `Added manual SOA ${form.soaId} to the SOA tab.`
+              ? `Transferred ${form.soaId} to SOA (encoded by ${currentUser.username})${priorSuffix}.`
+              : `Added manual SOA ${form.soaId} to the SOA tab${priorSuffix}.`
           );
-          if (snapshot) {
-            let next = patchSnapshotAfterAppendSoa(
-              dbConfig,
-              snapshot,
-              form,
-              rowIndex,
-              DEFAULT_OPERATIONAL_SPREADSHEET_ID
-            );
-            if (autoAdvanced) {
-              next = patchSnapshotAfterAutoAdvance(
-                dbConfig,
-                next,
-                [autoAdvanced],
-                DEFAULT_OPERATIONAL_SPREADSHEET_ID
-              );
-            }
+          if (workingSnapshot) {
+            const next = workingSnapshot;
             setSnapshot(next);
             void autoSyncPrfOutboundFeedSilent(dbConfig, next, {
               username: currentUser.username,
@@ -2361,12 +2566,167 @@ export function SoaProcessingWorkbench({
                       <div>
                         <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-1.5">
                           <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                            Amounts (₱)
+                            Amounts for {form.month || 'Current Month'} {form.year || ''} (₱)
                           </h3>
-                          <span className="text-[11px] text-slate-400">
-                            Use negative Arrear (e.g. -2000) for advance credits
-                          </span>
+                          {selection.mode !== 'encoded_soa' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (priorMonthDrafts.length === 0) {
+                                  handleAddPriorMonthDraft(
+                                    ocrDetectedPositiveArrear > 0
+                                      ? ocrDetectedPositiveArrear.toFixed(2)
+                                      : ''
+                                  );
+                                } else {
+                                  setShowPriorMonthSection((v) => !v);
+                                }
+                              }}
+                              className="text-[11px] font-semibold text-amber-700 hover:text-amber-900 hover:underline"
+                            >
+                              + Bill has unpaid prior month(s)
+                            </button>
+                          )}
                         </div>
+
+                        {(ocrDetectedPositiveArrear > 0 || showPriorMonthSection || priorMonthDrafts.length > 0) &&
+                          selection.mode !== 'encoded_soa' && (
+                            <div
+                              className={`mb-3 rounded-lg border px-3 py-2.5 text-xs ${
+                                priorMonthInspection.recommendation === 'late_payment_cutoff' &&
+                                priorMonthDrafts.length === 0
+                                  ? 'border-emerald-200 bg-emerald-50/70 text-emerald-950'
+                                  : priorMonthInspection.recommendation === 'prior_encoded_unpaid' &&
+                                    priorMonthDrafts.length === 0
+                                  ? 'border-blue-200 bg-blue-50/70 text-blue-950'
+                                  : 'border-amber-300 bg-amber-50/80 text-amber-950'
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-start justify-between gap-2">
+                                <div className="min-w-0 flex-1">
+                                  <div className="font-semibold">
+                                    {ocrDetectedPositiveArrear > 0
+                                      ? `Bill PDF shows Prior Unpaid Arrear: ${formatPesoDisplay(ocrDetectedPositiveArrear)} (excluded from ${form.month || 'this month'})`
+                                      : 'Unpaid Prior Month(s) — Enter on the Month They Belong To'}
+                                  </div>
+                                  {priorMonthInspection.summary && (
+                                    <p className="mt-0.5 text-[11px] opacity-90">
+                                      {priorMonthInspection.summary}
+                                    </p>
+                                  )}
+                                  {priorMonthInspection.priorMonths.length > 0 && (
+                                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                                      {priorMonthInspection.priorMonths.map((pm) => (
+                                        <span
+                                          key={`${pm.year}-${pm.month}`}
+                                          className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10.5px] font-medium ${
+                                            pm.state === 'paid_or_inflight'
+                                              ? 'border-emerald-300 bg-white/80 text-emerald-800'
+                                              : pm.state === 'unpaid_soa'
+                                              ? 'border-blue-300 bg-white/80 text-blue-800'
+                                              : 'border-amber-300 bg-white/80 text-amber-900'
+                                          }`}
+                                        >
+                                          {pm.month.slice(0, 3)} {pm.year}: {pm.statusLabel}
+                                          {pm.amount ? ` (${formatPesoDisplay(pm.amount)})` : ''}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                                {priorMonthDrafts.length === 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleAddPriorMonthDraft(
+                                        ocrDetectedPositiveArrear > 0
+                                          ? ocrDetectedPositiveArrear.toFixed(2)
+                                          : ''
+                                      )
+                                    }
+                                    className="shrink-0 rounded-md bg-amber-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-800"
+                                  >
+                                    + Encode Missing Prior Month
+                                  </button>
+                                )}
+                              </div>
+
+                              {priorMonthDrafts.length > 0 && (
+                                <div className="mt-2.5 space-y-2 border-t border-amber-200/80 pt-2">
+                                  <div className="flex items-center justify-between text-[11px] font-semibold text-amber-900">
+                                    <span>Prior Month SOA(s) to Auto-Encode Alongside {form.month} {form.year}:</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleAddPriorMonthDraft('')}
+                                      className="text-amber-800 hover:underline"
+                                    >
+                                      + Split Another Month
+                                    </button>
+                                  </div>
+                                  {priorMonthDrafts.map((draft) => (
+                                    <div key={draft.id} className="grid grid-cols-12 items-center gap-2">
+                                      <select
+                                        value={draft.month}
+                                        onChange={(e) =>
+                                          setPriorMonthDrafts((list) =>
+                                            list.map((d) =>
+                                              d.id === draft.id ? { ...d, month: e.target.value } : d
+                                            )
+                                          )
+                                        }
+                                        className="col-span-5 rounded border border-amber-300 bg-white px-2 py-1 text-xs text-slate-900"
+                                      >
+                                        {SOA_MONTH_OPTIONS.map((m) => (
+                                          <option key={m} value={m}>
+                                            {m}
+                                          </option>
+                                        ))}
+                                      </select>
+                                      <input
+                                        type="text"
+                                        value={draft.year}
+                                        onChange={(e) =>
+                                          setPriorMonthDrafts((list) =>
+                                            list.map((d) =>
+                                              d.id === draft.id ? { ...d, year: e.target.value } : d
+                                            )
+                                          )
+                                        }
+                                        placeholder="YYYY"
+                                        className="col-span-2 rounded border border-amber-300 bg-white px-2 py-1 font-mono text-xs text-slate-900"
+                                      />
+                                      <input
+                                        type="text"
+                                        inputMode="decimal"
+                                        value={draft.amount}
+                                        onChange={(e) =>
+                                          setPriorMonthDrafts((list) =>
+                                            list.map((d) =>
+                                              d.id === draft.id ? { ...d, amount: e.target.value } : d
+                                            )
+                                          )
+                                        }
+                                        placeholder="Amount (₱)"
+                                        className="col-span-4 rounded border border-amber-300 bg-white px-2 py-1 text-right font-mono text-xs text-slate-900"
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setPriorMonthDrafts((list) =>
+                                            list.filter((d) => d.id !== draft.id)
+                                          )
+                                        }
+                                        className="col-span-1 text-center text-xs font-bold text-rose-600 hover:text-rose-800"
+                                        title="Remove prior month row"
+                                      >
+                                        ×
+                                      </button>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
 
                         {accountAdvanceSummary &&
                           accountAdvanceSummary.currentAdvanceBalance > 0 &&
@@ -2392,6 +2752,7 @@ export function SoaProcessingWorkbench({
                                   const credit = accountAdvanceSummary.currentAdvanceBalance;
                                   const current = parseMoneyNumber(form.currentDue) ?? 0;
                                   const netTotal = Number((current - credit).toFixed(2));
+                                  setAdvanceCreditInput(credit.toFixed(2));
                                   setForm((prev) => ({
                                     ...prev,
                                     arrear: (-credit).toFixed(2),
@@ -2401,54 +2762,20 @@ export function SoaProcessingWorkbench({
                                 }}
                                 className="rounded border border-blue-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap"
                               >
-                                Apply -{formatPesoDisplay(accountAdvanceSummary.currentAdvanceBalance)} as Arrear
+                                Apply {formatPesoDisplay(accountAdvanceSummary.currentAdvanceBalance)} Credit
                               </button>
                             </div>
                           )}
 
                         <div className="grid grid-cols-1 gap-x-4 gap-y-3.5 sm:grid-cols-2">
 
-                      {/* Arrear (Optional) */}
-                      <div>
-                        <label
-                          htmlFor="soa-arrear"
-                          className="block text-xs font-medium text-slate-700"
-                        >
-                          Arrear / Prior Credit (₱){' '}
-                          <span className="font-normal text-slate-400">(Optional)</span>
-                        </label>
-                        <input
-                          id="soa-arrear"
-                          type="text"
-                          inputMode="decimal"
-                          value={form.arrear}
-                          onChange={(e) => updateField('arrear', e.target.value)}
-                          placeholder="0.00 or -2000.00"
-                          className={`mt-1 w-full rounded-md border bg-white px-3 py-1.5 text-right font-mono text-xs text-slate-900 tabular-nums placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700 ${
-                            unreadableFieldSet.has('Arrear') && !form.arrear
-                              ? 'border-amber-400 bg-amber-50/40'
-                              : 'border-slate-300'
-                          }`}
-                        />
-                        {unreadableFieldSet.has('Arrear') && !form.arrear && (
-                          <p className="mt-0.5 text-[11px] text-amber-700">
-                            Left blank — AI read was UNREADABLE
-                          </p>
-                        )}
-                        {(parseMoneyNumber(form.arrear) ?? 0) > 0.005 && (
-                          <p className="mt-0.5 text-[11px] text-amber-700">
-                            Positive arrears excluded from Total Due — encode the prior unpaid month as its own SOA if missing.
-                          </p>
-                        )}
-                      </div>
-
-                      {/* Current Due */}
+                      {/* Current Month Charges */}
                       <div>
                         <label
                           htmlFor="soa-current"
                           className="block text-xs font-medium text-slate-700"
                         >
-                          Current Due (₱) <span className="text-red-600">*</span>
+                          Current Month Charges (₱) <span className="text-red-600">*</span>
                         </label>
                         <input
                           id="soa-current"
@@ -2470,43 +2797,223 @@ export function SoaProcessingWorkbench({
                         )}
                       </div>
 
-                      {/* Amount Before Due (Optional) */}
+                      {/* Less: Advance / Overpayment Credit (Math.abs safeguard: + or - input always subtracts) */}
                       <div>
                         <label
-                          htmlFor="soa-before-due"
+                          htmlFor="soa-arrear"
                           className="block text-xs font-medium text-slate-700"
                         >
-                          Amount Before Due (₱){' '}
+                          Less: Advance / Credit (₱){' '}
                           <span className="font-normal text-slate-400">(Optional)</span>
                         </label>
                         <input
-                          id="soa-before-due"
+                          id="soa-arrear"
                           type="text"
                           inputMode="decimal"
-                          value={form.amountBeforeDue}
-                          onChange={(e) => updateField('amountBeforeDue', e.target.value)}
-                          placeholder="Discounted / early payment amount"
+                          value={advanceCreditInput}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            setAdvanceCreditInput(raw);
+                            const n = parseMoneyNumber(raw);
+                            if (n !== null && Math.abs(n) > 0.005) {
+                              updateField('arrear', (-Math.abs(n)).toFixed(2));
+                            } else {
+                              updateField('arrear', '');
+                            }
+                          }}
+                          onBlur={() => {
+                            const n = parseMoneyNumber(advanceCreditInput);
+                            if (n !== null && Math.abs(n) > 0.005) {
+                              setAdvanceCreditInput(Math.abs(n).toFixed(2));
+                            } else {
+                              setAdvanceCreditInput('');
+                            }
+                          }}
+                          placeholder="0.00 (always subtracted)"
                           className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-right font-mono text-xs text-slate-900 tabular-nums placeholder:font-sans placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
                         />
+                        <p className="mt-0.5 text-[10.5px] text-slate-500">
+                          Enter credit amount to deduct (e.g. 2000).
+                        </p>
                       </div>
 
-                      {/* Total Due */}
+                      {/* On/Before Due Discount (Optional — auto-calculates Amount Before Due) */}
+                      <div>
+                        <label
+                          htmlFor="soa-early-discount"
+                          className="block text-xs font-medium text-slate-700"
+                        >
+                          On/Before Due Discount (₱){' '}
+                          <span className="font-normal text-slate-400">(Optional)</span>
+                        </label>
+                        <input
+                          id="soa-early-discount"
+                          type="text"
+                          inputMode="decimal"
+                          value={earlyDiscountInput}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            setEarlyDiscountInput(raw);
+                            const disc = Math.abs(parseMoneyNumber(raw) ?? 0);
+                            const base = computeEffectiveSoaTotal(form.arrear, form.currentDue).expectedTotal;
+                            if (disc > 0.005 && base !== null) {
+                              updateField('amountBeforeDue', Math.max(0, base - disc).toFixed(2));
+                            } else {
+                              updateField('amountBeforeDue', '');
+                            }
+                          }}
+                          onBlur={() => {
+                            const disc = Math.abs(parseMoneyNumber(earlyDiscountInput) ?? 0);
+                            setEarlyDiscountInput(disc > 0.005 ? disc.toFixed(2) : '');
+                          }}
+                          placeholder="0.00 (prompt-pay discount)"
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-right font-mono text-xs text-slate-900 tabular-nums placeholder:font-sans placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        />
+                        {form.amountBeforeDue && (parseMoneyNumber(form.amountBeforeDue) ?? 0) > 0.005 && (
+                          <p className="mt-0.5 text-[10.5px] font-semibold text-emerald-700">
+                            Pay on/before due: {formatPesoDisplay(form.amountBeforeDue)}
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Past-Due Penalty (Only creates separate Penalties SOA when paid after due / already past due) */}
+                      {selection.mode !== 'encoded_soa' ? (
+                        <div>
+                          <label
+                            htmlFor="soa-past-due-penalty"
+                            className="block text-xs font-medium text-slate-700"
+                          >
+                            Past-Due Penalty (₱){' '}
+                            <span className="font-normal text-slate-400">(After due only)</span>
+                          </label>
+                          <input
+                            id="soa-past-due-penalty"
+                            type="text"
+                            inputMode="decimal"
+                            value={pastDuePenaltyInput}
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              setPastDuePenaltyInput(raw);
+                              const p = Math.abs(parseMoneyNumber(raw) ?? 0);
+                              const nextApplyNow = p > 0.005 ? isBillPastDueToday : false;
+                              setApplyPastDuePenaltyNow(nextApplyNow);
+                              if (!adminOverrideUnlocked) {
+                                const base = computeEffectiveSoaTotal(form.arrear, form.currentDue).expectedTotal;
+                                const disc = Math.abs(parseMoneyNumber(earlyDiscountInput) ?? 0);
+                                if (base !== null) {
+                                  if (p > 0.005 && !nextApplyNow) {
+                                    setForm((prev) => ({
+                                      ...prev,
+                                      amountBeforeDue: Math.max(0, base - disc).toFixed(2),
+                                      totalDue: (base + p).toFixed(2),
+                                    }));
+                                  } else {
+                                    setForm((prev) => ({
+                                      ...prev,
+                                      amountBeforeDue: disc > 0.005 ? Math.max(0, base - disc).toFixed(2) : '',
+                                      totalDue: base.toFixed(2),
+                                    }));
+                                  }
+                                }
+                              }
+                            }}
+                            onBlur={() => {
+                              const p = Math.abs(parseMoneyNumber(pastDuePenaltyInput) ?? 0);
+                              setPastDuePenaltyInput(p > 0.005 ? p.toFixed(2) : '');
+                            }}
+                            placeholder="0.00 (only if paid after due)"
+                            className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-right font-mono text-xs text-slate-900 tabular-nums placeholder:font-sans placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                          />
+                          {Math.abs(parseMoneyNumber(pastDuePenaltyInput) ?? 0) > 0.005 && (
+                            <label className="mt-1 flex items-start gap-1.5 text-[10.5px] cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={applyPastDuePenaltyNow}
+                                onChange={(e) => {
+                                  const checked = e.target.checked;
+                                  setApplyPastDuePenaltyNow(checked);
+                                  if (!adminOverrideUnlocked) {
+                                    const p = Math.abs(parseMoneyNumber(pastDuePenaltyInput) ?? 0);
+                                    const base = computeEffectiveSoaTotal(form.arrear, form.currentDue).expectedTotal;
+                                    const disc = Math.abs(parseMoneyNumber(earlyDiscountInput) ?? 0);
+                                    if (base !== null) {
+                                      if (p > 0.005 && !checked) {
+                                        setForm((prev) => ({
+                                          ...prev,
+                                          amountBeforeDue: Math.max(0, base - disc).toFixed(2),
+                                          totalDue: (base + p).toFixed(2),
+                                        }));
+                                      } else {
+                                        setForm((prev) => ({
+                                          ...prev,
+                                          amountBeforeDue: disc > 0.005 ? Math.max(0, base - disc).toFixed(2) : '',
+                                          totalDue: base.toFixed(2),
+                                        }));
+                                      }
+                                    }
+                                  }
+                                }}
+                                className="mt-0.5 rounded border-amber-400"
+                              />
+                              <span
+                                className={
+                                  applyPastDuePenaltyNow
+                                    ? 'font-semibold text-amber-800'
+                                    : 'text-slate-600'
+                                }
+                              >
+                                {applyPastDuePenaltyNow
+                                  ? `Past due — creates separate “Penalties” SOA (${formatPesoDisplay(Math.abs(parseMoneyNumber(pastDuePenaltyInput) ?? 0))})`
+                                  : `Stored in Before/After Due (${formatPesoDisplay(form.amountBeforeDue || form.currentDue)} on time → ${formatPesoDisplay(form.totalDue)} late) · Check if already past due`}
+                              </span>
+                            </label>
+                          )}
+                        </div>
+                      ) : (
+                        <div />
+                      )}
+
+                      {/* Total Due (Auto-calculated by default; unlocked via Admin Override) */}
                       <div className="sm:col-span-2">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <label
                             htmlFor="soa-total"
-                            className="block text-xs font-medium text-slate-700"
+                            className="flex items-center gap-1.5 text-xs font-medium text-slate-700"
                           >
-                            Total Due (₱) <span className="text-red-600">*</span>
+                            <span>
+                              Total Due (₱) <span className="text-red-600">*</span>
+                            </span>
+                            {!adminOverrideUnlocked && (
+                              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                                Auto-calculated
+                              </span>
+                            )}
                           </label>
-                          <div className="flex items-center gap-3">
+                          <div className="flex items-center gap-2.5">
+                            {canOverrideTotal && (
+                              <button
+                                type="button"
+                                onClick={() => setAdminOverrideUnlocked((v) => !v)}
+                                className={`rounded border px-2 py-0.5 text-[10.5px] font-semibold transition ${
+                                  adminOverrideUnlocked
+                                    ? 'border-amber-400 bg-amber-100 text-amber-900'
+                                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                                }`}
+                              >
+                                {adminOverrideUnlocked ? 'Admin Override: ON' : 'Admin Override'}
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => {
+                                setAdvanceCreditInput('');
+                                setEarlyDiscountInput('');
+                                setPastDuePenaltyInput('');
                                 setForm((prev) => ({
                                   ...prev,
-                                  arrear: '0.00',
+                                  arrear: '',
                                   currentDue: '0.00',
+                                  amountBeforeDue: '',
                                   totalDue: '0.00',
                                 }));
                                 setFormError(null);
@@ -2515,38 +3022,25 @@ export function SoaProcessingWorkbench({
                             >
                               Set as ₱0 Bill
                             </button>
-                            <span className="text-slate-300" aria-hidden="true">·</span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const calc = computeEffectiveSoaTotal(form.arrear, form.currentDue);
-                                if (calc.expectedTotal !== null) {
-                                  updateField('totalDue', calc.expectedTotal.toFixed(2));
-                                } else {
-                                  updateField('totalDue', calc.effectiveArrear.toFixed(2));
-                                }
-                              }}
-                              className="text-[11px] font-medium text-blue-700 hover:underline"
-                            >
-                              {(parseMoneyNumber(form.arrear) ?? 0) > 0.005
-                                ? 'Auto-calc (Excl. +Arrear)'
-                                : (parseMoneyNumber(form.arrear) ?? 0) < -0.005
-                                ? 'Auto-calc (Current − Credit)'
-                                : 'Match Current Due'}
-                            </button>
                           </div>
                         </div>
                         <input
                           id="soa-total"
                           type="text"
                           inputMode="decimal"
+                          readOnly={!adminOverrideUnlocked}
                           value={form.totalDue}
-                          onChange={(e) => updateField('totalDue', e.target.value)}
+                          onChange={(e) => {
+                            if (!adminOverrideUnlocked) return;
+                            updateField('totalDue', e.target.value);
+                          }}
                           placeholder="0.00"
-                          className={`mt-1 w-full rounded-md border bg-white px-3 py-2 text-right font-mono text-sm font-semibold text-slate-900 tabular-nums placeholder:font-normal placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700 ${
-                            unreadableFieldSet.has('Total Due') && !form.totalDue
-                              ? 'border-amber-400 bg-amber-50/40'
-                              : 'border-slate-300'
+                          className={`mt-1 w-full rounded-md border px-3 py-2 text-right font-mono text-sm font-semibold tabular-nums placeholder:font-normal placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700 ${
+                            !adminOverrideUnlocked
+                              ? 'border-slate-200 bg-slate-50 text-slate-800 cursor-default'
+                              : unreadableFieldSet.has('Total Due') && !form.totalDue
+                              ? 'border-amber-400 bg-amber-50/40 text-slate-900'
+                              : 'border-amber-400 bg-white text-slate-900'
                           }`}
                         />
                         {unreadableFieldSet.has('Total Due') && !form.totalDue && (

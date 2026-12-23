@@ -39,6 +39,7 @@ import {
   classifySoaBillingTreatment,
   computeAccountAdvanceSummary,
   computeBeforeAfterDueInfo,
+  classifyBeforeAfterDueMode,
   computeEffectiveSoaTotal,
   computeSoaMathCheck,
   fetchBillingWorkspaceSnapshot,
@@ -89,6 +90,7 @@ interface SoaDirectoryViewProps {
   dbConfig: DatabaseConfig;
   canEdit: boolean;
   canBypassApproval?: boolean;
+  canOverrideTotal?: boolean;
   canContest?: boolean;
   initialSearch?: string;
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
@@ -203,6 +205,7 @@ export function SoaDirectoryView({
   dbConfig,
   canEdit,
   canBypassApproval = true,
+  canOverrideTotal = false,
   canContest = false,
   initialSearch,
   onRequestConfirm,
@@ -274,6 +277,7 @@ export function SoaDirectoryView({
   const [modalMode, setModalMode] = useState<ModalMode>('view');
   const [form, setForm] = useState<SoaFormValues | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [adminOverrideUnlocked, setAdminOverrideUnlocked] = useState(false);
   const [showDataIntegrity, setShowDataIntegrity] = useState(false);
   const [showOnlineBackfill, setShowOnlineBackfill] = useState(false);
 
@@ -695,7 +699,17 @@ export function SoaDirectoryView({
 
   const mathCheck = useMemo(() => {
     if (!form) return null;
-    return computeSoaMathCheck(form.arrear, form.currentDue, form.totalDue);
+    return computeSoaMathCheck(form.arrear, form.currentDue, form.totalDue, form.amountBeforeDue);
+  }, [form]);
+
+  const editBeforeAfterMode = useMemo(() => {
+    if (!form) return { mode: 'standard' as const, diffAmount: 0, percentDiff: null, label: '' };
+    return classifyBeforeAfterDueMode({
+      currentDue: form.currentDue,
+      arrear: form.arrear,
+      amountBeforeDue: form.amountBeforeDue,
+      totalDue: form.totalDue,
+    });
   }, [form]);
 
   const liveEditTreatmentInfo = useMemo(() => {
@@ -2495,29 +2509,8 @@ export function SoaDirectoryView({
                         )}
 
                       <div>
-                        <label htmlFor="dir-soa-arrear" className="block text-xs font-medium text-slate-700">
-                          Arrear / Prior Credit (₱){' '}
-                          <span className="font-normal text-slate-400">(Neg = credit)</span>
-                        </label>
-                        <input
-                          id="dir-soa-arrear"
-                          type="text"
-                          inputMode="decimal"
-                          value={form.arrear}
-                          onChange={(e) => updateField('arrear', e.target.value)}
-                          placeholder="0.00 or -2000.00"
-                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-right font-mono text-xs text-slate-900 tabular-nums placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
-                        />
-                        {(parseMoneyNumber(form.arrear) ?? 0) > 0.005 && (
-                          <p className="mt-0.5 text-[11px] text-amber-700">
-                            Positive arrears excluded from Total Due — encode the prior unpaid month as its own SOA if missing.
-                          </p>
-                        )}
-                      </div>
-
-                      <div>
                         <label htmlFor="dir-soa-current" className="block text-xs font-medium text-slate-700">
-                          Current Due (₱) <span className="text-red-600">*</span>
+                          Current Month Charges (₱) <span className="text-red-600">*</span>
                         </label>
                         <input
                           id="dir-soa-current"
@@ -2530,8 +2523,49 @@ export function SoaDirectoryView({
                       </div>
 
                       <div>
+                        <label htmlFor="dir-soa-arrear" className="block text-xs font-medium text-slate-700">
+                          Less: Advance / Credit (₱){' '}
+                          <span className="font-normal text-slate-400">(Positive amt)</span>
+                        </label>
+                        <input
+                          id="dir-soa-arrear"
+                          type="text"
+                          inputMode="decimal"
+                          value={(() => {
+                            const n = parseMoneyNumber(form.arrear);
+                            if (n !== null && n < -0.005) return Math.abs(n).toFixed(2);
+                            return '';
+                          })()}
+                          onChange={(e) => {
+                            const raw = e.target.value.trim();
+                            if (!raw) {
+                              updateField('arrear', '');
+                              return;
+                            }
+                            const cleaned = raw.replace(/^-+/, '');
+                            const n = parseMoneyNumber(cleaned);
+                            updateField('arrear', n !== null && n > 0 ? `-${cleaned}` : '');
+                          }}
+                          placeholder="0.00 (no minus sign needed)"
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-right font-mono text-xs text-slate-900 tabular-nums placeholder:font-sans placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                        />
+                        {(parseMoneyNumber(form.arrear) ?? 0) > 0.005 && (
+                          <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] text-amber-700">
+                            <span>Legacy +arrear ({formatPesoDisplay(form.arrear)}) excluded from Total.</span>
+                            <button
+                              type="button"
+                              onClick={() => updateField('arrear', '')}
+                              className="font-semibold underline hover:text-amber-900"
+                            >
+                              Clear
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      <div>
                         <label htmlFor="dir-soa-before-due" className="block text-xs font-medium text-slate-700">
-                          Amount Before Due (₱)
+                          Amount On/Before Due (₱)
                         </label>
                         <input
                           id="dir-soa-before-due"
@@ -2539,16 +2573,48 @@ export function SoaDirectoryView({
                           inputMode="decimal"
                           value={form.amountBeforeDue}
                           onChange={(e) => updateField('amountBeforeDue', e.target.value)}
-                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-right font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                          placeholder="Early discount / pre-penalty"
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-right font-mono text-xs text-slate-900 tabular-nums placeholder:font-sans placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
                         />
+                        {editBeforeAfterMode.mode !== 'standard' && (
+                          <div
+                            className={`mt-1 inline-flex rounded border px-1.5 py-0.5 text-[10.5px] font-semibold ${
+                              editBeforeAfterMode.mode === 'early_discount'
+                                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                : 'border-amber-200 bg-amber-50 text-amber-900'
+                            }`}
+                          >
+                            {editBeforeAfterMode.label}
+                          </div>
+                        )}
                       </div>
 
                       <div className="sm:col-span-2">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <label htmlFor="dir-soa-total" className="block text-xs font-medium text-slate-700">
-                            Total Due (₱) <span className="text-red-600">*</span>
+                          <label htmlFor="dir-soa-total" className="flex items-center gap-1.5 text-xs font-medium text-slate-700">
+                            <span>
+                              Total Due (₱) <span className="text-red-600">*</span>
+                            </span>
+                            {!adminOverrideUnlocked && (
+                              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                                Auto-calculated
+                              </span>
+                            )}
                           </label>
-                          <div className="flex items-center gap-3">
+                          <div className="flex items-center gap-2.5">
+                            {canOverrideTotal && (
+                              <button
+                                type="button"
+                                onClick={() => setAdminOverrideUnlocked((v) => !v)}
+                                className={`rounded border px-2 py-0.5 text-[10.5px] font-semibold transition ${
+                                  adminOverrideUnlocked
+                                    ? 'border-amber-400 bg-amber-100 text-amber-900'
+                                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                                }`}
+                              >
+                                {adminOverrideUnlocked ? 'Admin Override: ON' : 'Admin Override'}
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => {
@@ -2593,9 +2659,17 @@ export function SoaDirectoryView({
                           id="dir-soa-total"
                           type="text"
                           inputMode="decimal"
+                          readOnly={!adminOverrideUnlocked}
                           value={form.totalDue}
-                          onChange={(e) => updateField('totalDue', e.target.value)}
-                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-right font-mono text-sm font-semibold text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
+                          onChange={(e) => {
+                            if (!adminOverrideUnlocked) return;
+                            updateField('totalDue', e.target.value);
+                          }}
+                          className={`mt-1 w-full rounded-md border px-3 py-2 text-right font-mono text-sm font-semibold tabular-nums focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700 ${
+                            !adminOverrideUnlocked
+                              ? 'border-slate-200 bg-slate-50 text-slate-800 cursor-default'
+                              : 'border-amber-400 bg-white text-slate-900'
+                          }`}
                         />
                         {liveEditBeforeAfterInfo && liveEditBeforeAfterInfo.amountBeforeDue !== null && (
                           <div
