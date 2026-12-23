@@ -240,7 +240,7 @@ export function AccountLedgerPopupModal({
     <div
       role="dialog"
       aria-modal="true"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-3 sm:p-5"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-3 dark:bg-slate-950/75 sm:p-5"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -297,7 +297,7 @@ export function AccountLedgerPopupModal({
             <button
               type="button"
               onClick={onClose}
-              className="rounded p-1 text-slate-500 hover:bg-slate-200 hover:text-slate-800"
+              className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:hover:bg-slate-700"
               aria-label="Close ledger"
             >
               <X className="h-4 w-4" />
@@ -306,7 +306,7 @@ export function AccountLedgerPopupModal({
         </div>
 
         {/* Printable Ledger Body (Exact Printable Ledger Style) */}
-        <div className="flex-1 overflow-y-auto bg-white p-4 text-[11px] leading-tight text-neutral-950">
+        <div className="account-ledger-popup-sheet flex-1 overflow-y-auto bg-white p-4 text-[11px] leading-tight text-neutral-950">
           <div className="space-y-2">
             <div className="flex items-baseline justify-between px-0.5 text-xs">
               <div className="font-mono text-sm font-bold text-neutral-900">

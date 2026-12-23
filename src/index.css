@@ -471,18 +471,24 @@ html.dark {
   background-color: #f5f5f5;
 }
 
-/* On-screen Dark Mode theming for Reports Ledger & Print Preview views
+/* On-screen Dark Mode theming for Reports Ledger, Quick Ledger Popup & Print Preview views
    (Standard white paper mode is enforced strictly under @media print below) */
 html.dark .letter-print-page:not(.letter-print-page-clean),
-html.dark .report-print-sheet {
+html.dark .report-print-sheet,
+html.dark .account-ledger-popup-sheet {
   background-color: #0f172a;
   color: #f1f5f9;
   border-color: #475569;
   box-shadow: 0 6px 24px rgba(2, 6, 23, 0.35);
 }
 
+html.dark .account-ledger-popup-sheet {
+  box-shadow: none;
+}
+
 html.dark .letter-print-page:not(.letter-print-page-clean) .bg-white,
-html.dark .report-print-sheet .bg-white {
+html.dark .report-print-sheet .bg-white,
+html.dark .account-ledger-popup-sheet .bg-white {
   background-color: #0f172a;
 }
 
@@ -490,38 +496,60 @@ html.dark .letter-print-page:not(.letter-print-page-clean) .bg-neutral-50,
 html.dark .letter-print-page:not(.letter-print-page-clean) .bg-neutral-100,
 html.dark .report-print-sheet .bg-neutral-50,
 html.dark .report-print-sheet .bg-neutral-100,
-html.dark .report-print-sheet .report-row-alt {
+html.dark .report-print-sheet .report-row-alt,
+html.dark .account-ledger-popup-sheet .bg-neutral-50,
+html.dark .account-ledger-popup-sheet .bg-neutral-100 {
   background-color: #192438;
 }
 
+html.dark .letter-print-page:not(.letter-print-page-clean) .bg-neutral-200,
+html.dark .report-print-sheet .bg-neutral-200,
+html.dark .account-ledger-popup-sheet .bg-neutral-200 {
+  background-color: #1e293b;
+}
+
+html.dark .letter-print-page:not(.letter-print-page-clean) .bg-neutral-700,
+html.dark .report-print-sheet .bg-neutral-700,
+html.dark .account-ledger-popup-sheet .bg-neutral-700 {
+  background-color: #334155;
+}
+
 html.dark .letter-print-page:not(.letter-print-page-clean) .bg-neutral-800,
-html.dark .report-print-sheet .bg-neutral-800 {
+html.dark .report-print-sheet .bg-neutral-800,
+html.dark .account-ledger-popup-sheet .bg-neutral-800 {
   background-color: #1e293b;
 }
 
 html.dark .letter-print-page:not(.letter-print-page-clean) .bg-neutral-900,
-html.dark .report-print-sheet .bg-neutral-900 {
+html.dark .report-print-sheet .bg-neutral-900,
+html.dark .account-ledger-popup-sheet .bg-neutral-900 {
   background-color: #020617;
 }
 
 html.dark .letter-print-page:not(.letter-print-page-clean) .text-neutral-950,
 html.dark .letter-print-page:not(.letter-print-page-clean) .text-neutral-900,
 html.dark .report-print-sheet .text-neutral-950,
-html.dark .report-print-sheet .text-neutral-900 {
+html.dark .report-print-sheet .text-neutral-900,
+html.dark .account-ledger-popup-sheet .text-neutral-950,
+html.dark .account-ledger-popup-sheet .text-neutral-900 {
   color: #f8fafc;
 }
 
 html.dark .letter-print-page:not(.letter-print-page-clean) .text-neutral-800,
 html.dark .letter-print-page:not(.letter-print-page-clean) .text-neutral-700,
 html.dark .report-print-sheet .text-neutral-800,
-html.dark .report-print-sheet .text-neutral-700 {
+html.dark .report-print-sheet .text-neutral-700,
+html.dark .account-ledger-popup-sheet .text-neutral-800,
+html.dark .account-ledger-popup-sheet .text-neutral-700 {
   color: #cbd5e1;
 }
 
 html.dark .letter-print-page:not(.letter-print-page-clean) .text-neutral-600,
 html.dark .letter-print-page:not(.letter-print-page-clean) .text-neutral-500,
 html.dark .report-print-sheet .text-neutral-600,
-html.dark .report-print-sheet .text-neutral-500 {
+html.dark .report-print-sheet .text-neutral-500,
+html.dark .account-ledger-popup-sheet .text-neutral-600,
+html.dark .account-ledger-popup-sheet .text-neutral-500 {
   color: #94a3b8;
 }
 
@@ -529,17 +557,24 @@ html.dark .letter-print-page:not(.letter-print-page-clean) .border-neutral-200,
 html.dark .letter-print-page:not(.letter-print-page-clean) .border-neutral-300,
 html.dark .report-print-sheet .border-neutral-200,
 html.dark .report-print-sheet .border-neutral-300,
+html.dark .account-ledger-popup-sheet .border-neutral-200,
+html.dark .account-ledger-popup-sheet .border-neutral-300,
 html.dark .report-ledger-table tbody td {
   border-color: #334155;
 }
 
+html.dark .letter-print-page:not(.letter-print-page-clean) .border-neutral-400,
 html.dark .letter-print-page:not(.letter-print-page-clean) .border-neutral-700,
-html.dark .report-print-sheet .border-neutral-700 {
+html.dark .report-print-sheet .border-neutral-400,
+html.dark .report-print-sheet .border-neutral-700,
+html.dark .account-ledger-popup-sheet .border-neutral-400,
+html.dark .account-ledger-popup-sheet .border-neutral-700 {
   border-color: #475569;
 }
 
 html.dark .letter-print-page:not(.letter-print-page-clean) .border-neutral-800,
-html.dark .report-print-sheet .border-neutral-800 {
+html.dark .report-print-sheet .border-neutral-800,
+html.dark .account-ledger-popup-sheet .border-neutral-800 {
   border-color: #64748b;
 }
 
@@ -749,8 +784,10 @@ html.dark .report-print-sheet .bg-red-50\/40 {
   /* Enforce standard white corporate paper mode across ALL printed output regardless of UI theme */
   .rfp-print-root,
   .letter-print-page,
+  .account-ledger-popup-sheet,
   .letter-print-page .bg-white,
-  .report-print-sheet .bg-white {
+  .report-print-sheet .bg-white,
+  .account-ledger-popup-sheet .bg-white {
     background-color: #ffffff !important;
     color: #0a0a0a !important;
   }
@@ -759,36 +796,51 @@ html.dark .report-print-sheet .bg-red-50\/40 {
   .letter-print-page .bg-neutral-100,
   .report-print-sheet .bg-neutral-50,
   .report-print-sheet .bg-neutral-100,
-  .report-print-sheet .report-row-alt {
+  .report-print-sheet .report-row-alt,
+  .account-ledger-popup-sheet .bg-neutral-50,
+  .account-ledger-popup-sheet .bg-neutral-100 {
     background-color: #f5f5f5 !important;
   }
 
+  .letter-print-page .bg-neutral-200,
+  .report-print-sheet .bg-neutral-200,
+  .account-ledger-popup-sheet .bg-neutral-200 {
+    background-color: #e5e5e5 !important;
+  }
+
   .letter-print-page .bg-neutral-700,
-  .report-print-sheet .bg-neutral-700 {
+  .report-print-sheet .bg-neutral-700,
+  .account-ledger-popup-sheet .bg-neutral-700 {
     background-color: #404040 !important;
     color: #ffffff !important;
   }
 
   .letter-print-page .bg-neutral-800,
-  .report-print-sheet .bg-neutral-800 {
+  .report-print-sheet .bg-neutral-800,
+  .account-ledger-popup-sheet .bg-neutral-800 {
     background-color: #262626 !important;
     color: #ffffff !important;
   }
 
   .letter-print-page .bg-neutral-900,
-  .report-print-sheet .bg-neutral-900 {
+  .report-print-sheet .bg-neutral-900,
+  .account-ledger-popup-sheet .bg-neutral-900 {
     background-color: #171717 !important;
     color: #ffffff !important;
   }
 
   .letter-print-page .text-white,
   .report-print-sheet .text-white,
+  .account-ledger-popup-sheet .text-white,
   .letter-print-page .bg-neutral-700 *,
   .letter-print-page .bg-neutral-800 *,
   .letter-print-page .bg-neutral-900 *,
   .report-print-sheet .bg-neutral-700 *,
   .report-print-sheet .bg-neutral-800 *,
-  .report-print-sheet .bg-neutral-900 * {
+  .report-print-sheet .bg-neutral-900 *,
+  .account-ledger-popup-sheet .bg-neutral-700 *,
+  .account-ledger-popup-sheet .bg-neutral-800 *,
+  .account-ledger-popup-sheet .bg-neutral-900 * {
     color: #ffffff !important;
   }
 
@@ -799,31 +851,47 @@ html.dark .report-print-sheet .bg-red-50\/40 {
   .report-print-sheet .text-neutral-950,
   .report-print-sheet .text-neutral-900,
   .report-print-sheet .text-neutral-800,
-  .report-print-sheet .text-neutral-700 {
+  .report-print-sheet .text-neutral-700,
+  .account-ledger-popup-sheet .text-neutral-950,
+  .account-ledger-popup-sheet .text-neutral-900,
+  .account-ledger-popup-sheet .text-neutral-800,
+  .account-ledger-popup-sheet .text-neutral-700 {
     color: #0a0a0a !important;
   }
 
   .letter-print-page .text-neutral-600,
   .letter-print-page .text-neutral-500,
   .report-print-sheet .text-neutral-600,
-  .report-print-sheet .text-neutral-500 {
+  .report-print-sheet .text-neutral-500,
+  .account-ledger-popup-sheet .text-neutral-600,
+  .account-ledger-popup-sheet .text-neutral-500 {
     color: #525252 !important;
   }
 
   .letter-print-page .border-neutral-800,
-  .report-print-sheet .border-neutral-800 {
+  .report-print-sheet .border-neutral-800,
+  .account-ledger-popup-sheet .border-neutral-800 {
     border-color: #262626 !important;
   }
 
   .letter-print-page .border-neutral-700,
-  .report-print-sheet .border-neutral-700 {
+  .report-print-sheet .border-neutral-700,
+  .account-ledger-popup-sheet .border-neutral-700 {
     border-color: #404040 !important;
+  }
+
+  .letter-print-page .border-neutral-400,
+  .report-print-sheet .border-neutral-400,
+  .account-ledger-popup-sheet .border-neutral-400 {
+    border-color: #a3a3a3 !important;
   }
 
   .letter-print-page .border-neutral-300,
   .letter-print-page .border-neutral-200,
   .report-print-sheet .border-neutral-300,
   .report-print-sheet .border-neutral-200,
+  .account-ledger-popup-sheet .border-neutral-300,
+  .account-ledger-popup-sheet .border-neutral-200,
   .report-ledger-table tbody td {
     border-color: #d4d4d4 !important;
   }
