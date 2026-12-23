@@ -10,7 +10,6 @@ import {
   AccountUsageEntry,
   BillerRecord,
   BillingWorkspaceSnapshot,
-  ClearMigratedArchiveResult,
   CreateRfpLineInput,
   CreateRfpPayload,
   CvOrRecord,
@@ -24,10 +23,6 @@ import {
   EncodeOrEntryInput,
   ExternalOutboundSyncResult,
   ForProcessItem,
-  LegacyFeeAllocationMode,
-  LegacyMigrationCommitResult,
-  LegacyMigrationDryRunResult,
-  LegacySourceInspectionReport,
   MasterAccountRecord,
   MasterAccountSnapshotRow,
   MigratedBillRecord,
@@ -73,14 +68,50 @@ import {
 } from '../types/billing';
 import { buildAuditMeta } from './auditLogService';
 import { emitBillingSnapshotUpdate } from '../utils/snapshotBus';
-
-async function getAccessToken(): Promise<string> {
-  throw new Error('Google Sign-In OAuth mode is disabled. Use the Apps Script Bridge.');
-}
 import { DatabaseConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID } from './sheetsDatabase';
 import { parseSpecialRulesFromRawTab } from './specialRulesService';
 
-const SHEETS_API_BASE = 'https://sheets.googleapis.com/v4/spreadsheets';
+/**
+ * Canonical composite key for an RFP batch: (Developer + RFP No).
+ * RFP numbers may repeat across DIFFERENT developers, but never within the SAME developer.
+ */
+export function buildRfpCompositeKey(
+  developer: string | undefined,
+  rfpNo: string | undefined
+): string {
+  const dev = (developer || '').trim().toLowerCase();
+  const num = (rfpNo || '').trim().toLowerCase();
+  return `${dev}|${num}`;
+}
+
+export function isSameRfpIdentity(
+  a: { developer?: string; rfpNo?: string },
+  b: { developer?: string; rfpNo?: string }
+): boolean {
+  const numA = (a.rfpNo || '').trim().toLowerCase();
+  const numB = (b.rfpNo || '').trim().toLowerCase();
+  if (!numA || numA !== numB) return false;
+  const devA = (a.developer || '').trim().toLowerCase();
+  const devB = (b.developer || '').trim().toLowerCase();
+  if (!devA || !devB) return true;
+  return devA === devB;
+}
+
+function getCvOrForRfp(
+  cvOrByKey: Map<string, CvOrRecord[]>,
+  developer: string | undefined,
+  rfpNo: string | undefined
+): CvOrRecord[] {
+  const num = (rfpNo || '').trim().toLowerCase();
+  if (!num) return [];
+  const dev = (developer || '').trim().toLowerCase();
+  const exact = cvOrByKey.get(`${dev}|${num}`) || [];
+  if (!dev) return exact;
+  const legacyNoDev = cvOrByKey.get(`|${num}`) || [];
+  if (legacyNoDev.length === 0) return exact;
+  if (exact.length === 0) return legacyNoDev;
+  return [...exact, ...legacyNoDev];
+}
 
 interface RawSheetRow {
   rowIndex: number;
@@ -992,29 +1023,6 @@ async function appsScriptPost<T>(
   return parsed.data as T;
 }
 
-async function sheetsOAuthFetch<T>(url: string, init?: RequestInit): Promise<T> {
-  const token = getAccessToken();
-  if (!token) {
-    throw new Error('Google Sheets connection is required. Sign in with Google first.');
-  }
-
-  const response = await fetch(url, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-      ...(init?.headers || {}),
-    },
-  });
-
-  const text = await response.text();
-  if (!response.ok) {
-    throw new Error(`Google Sheets operational request failed (HTTP ${response.status}).`);
-  }
-
-  return text ? (JSON.parse(text) as T) : ({} as T);
-}
-
 /* ======================= HEADER MATCHING HELPERS ======================= */
 
 function normalizeHeader(h: string): string {
@@ -1120,23 +1128,6 @@ export function getCachedBillingSnapshot(
   return null;
 }
 
-type BillingSnapshotListener = (snapshot: BillingWorkspaceSnapshot) => void;
-const billingSnapshotListeners = new Set<BillingSnapshotListener>();
-
-export function subscribeBillingSnapshot(listener: BillingSnapshotListener): () => void {
-  billingSnapshotListeners.add(listener);
-  if (cachedSnapshotValue) {
-    try {
-      listener(cachedSnapshotValue);
-    } catch {
-      // ignore listener errors
-    }
-  }
-  return () => {
-    billingSnapshotListeners.delete(listener);
-  };
-}
-
 function storeBillingSnapshotCache(
   dbConfig: DatabaseConfig,
   spreadsheetId: string,
@@ -1145,13 +1136,6 @@ function storeBillingSnapshotCache(
   cachedSnapshotKey = buildSnapshotCacheKey(dbConfig, spreadsheetId);
   cachedSnapshotValue = snapshot;
   cachedSnapshotAt = Date.now();
-  for (const listener of billingSnapshotListeners) {
-    try {
-      listener(snapshot);
-    } catch {
-      // ignore listener errors
-    }
-  }
   emitBillingSnapshotUpdate(snapshot);
   return snapshot;
 }
@@ -1180,16 +1164,6 @@ function sortByPayeeThenDeveloper(
     compareTextAscHelper(a.developer, b.developer) ||
     compareTextAscHelper(a.accountNo, b.accountNo)
   );
-}
-
-function indexToColumnLetter(index: number): string {
-  let n = index;
-  let letter = '';
-  while (n >= 0) {
-    letter = String.fromCharCode((n % 26) + 65) + letter;
-    n = Math.floor(n / 26) - 1;
-  }
-  return letter || 'A';
 }
 
 const CORE_LIVE_TABS = [
@@ -1704,7 +1678,7 @@ function buildBillingSnapshotFromTabs(
       cvOrAll.push(rec);
 
       if (rfpNo) {
-        const key = rfpNo.trim().toLowerCase();
+        const key = buildRfpCompositeKey(developer, rfpNo);
         const list = cvOrByRfpNo.get(key) || [];
         list.push(rec);
         cvOrByRfpNo.set(key, list);
@@ -1863,10 +1837,12 @@ function buildBillingSnapshotFromTabs(
     }
   }
 
-  // Group RFP rows by RFP No (or row key if RFP No is blank)
+  // Group RFP rows by (Developer + RFP No) so different developers may reuse the same RFP No without colliding
   const rfpGroupMap = new Map<string, RfpRecord[]>();
   for (const rfp of rfpAll) {
-    const gKey = rfp.rfpNo ? rfp.rfpNo.trim().toLowerCase() : `row-${rfp.rowIndex}`;
+    const gKey = rfp.rfpNo
+      ? buildRfpCompositeKey(rfp.developer, rfp.rfpNo)
+      : `row-${rfp.rowIndex}`;
     const list = rfpGroupMap.get(gKey) || [];
     list.push(rfp);
     rfpGroupMap.set(gKey, list);
@@ -1887,7 +1863,7 @@ function buildBillingSnapshotFromTabs(
     const paymentDate = rows.find((r) => r.paymentDate)?.paymentDate || '';
     const expectedEbanking = rows.find((r) => r.expectedEbanking)?.expectedEbanking || '';
     const cancelReason = rows.find((r) => r.rfpCancel)?.rfpCancel || '';
-    const orReceipts = first.rfpNo ? cvOrByRfpNo.get(first.rfpNo.trim().toLowerCase()) || [] : [];
+    const orReceipts = first.rfpNo ? getCvOrForRfp(cvOrByRfpNo, developer, first.rfpNo) : [];
 
     const uniqueBillers = Array.from(new Set(rows.map((r) => r.biller).filter(Boolean)));
     const billerSummary =
@@ -2728,7 +2704,7 @@ function buildBillingSnapshotFromTabs(
         lifecycleStatus = 'Contested';
       } else if (matchedRfpRec) {
         const matchedRfpOrs = matchedRfpRec.rfpNo
-          ? cvOrByRfpNo.get(matchedRfpRec.rfpNo.trim().toLowerCase()) || []
+          ? getCvOrForRfp(cvOrByRfpNo, matchedRfpRec.developer, matchedRfpRec.rfpNo)
           : [];
         const rfpStatusLow = matchedRfpRec.rfpStatus.toLowerCase();
         if (matchedRfpRec.isOnlineLiquidation) {
@@ -3593,13 +3569,6 @@ function buildSoaRecordPayload(
   );
 }
 
-function buildRowValuesFromHeaders(
-  headers: string[],
-  record: Record<string, string | number>
-): Array<string | number> {
-  return headers.map((header) => record[header] ?? '');
-}
-
 export async function appendSoaRecord(
   dbConfig: DatabaseConfig,
   form: SoaFormValues,
@@ -3607,47 +3576,34 @@ export async function appendSoaRecord(
   liveHeaders?: string[],
   options?: { allowDuplicateOverride?: boolean }
 ): Promise<{ rowIndex: number }> {
+  if (dbConfig.mode !== 'apps_script' || !dbConfig.appsScriptUrl) {
+    throw new Error('Encoding an SOA requires Apps Script Bridge mode.');
+  }
   const effectiveHeaders =
     liveHeaders && liveHeaders.length > 0 ? liveHeaders : Array.from(SOA_SHEET_HEADERS);
   const record = buildSoaRecordPayload(form, effectiveHeaders);
 
-  if (dbConfig.mode === 'apps_script' && dbConfig.appsScriptUrl) {
-    const res = await appsScriptPost<{ rowIndex: number }>(dbConfig.appsScriptUrl, {
-      action: 'opsAppendRow',
-      spreadsheetId,
-      sheetName: OPERATIONAL_BILLING_TABS.SOA,
-      record,
-      headers: effectiveHeaders,
-      concurrencyGuard: {
-        type: 'soa_unique',
-        soaId: form.soaId.trim(),
-        accountNo: form.accountNo.trim(),
-        year: form.year.trim(),
-        month: form.month.trim(),
-        transactionType: form.type.trim() || 'Bills',
-        allowDuplicateOverride: Boolean(options?.allowDuplicateOverride),
-      },
-      auditMeta: buildAuditMeta({
-        recordKey: form.soaId.trim() || form.accountNo.trim(),
-        summary: `Encoded SOA ${form.soaId.trim() || form.accountNo.trim()} (${form.month} ${form.year} · ${form.payee || form.accountNo})`,
-      }),
-    });
-    return { rowIndex: res.rowIndex };
-  }
-
-  const rowValues = buildRowValuesFromHeaders(effectiveHeaders, record);
-  const endCol = indexToColumnLetter(effectiveHeaders.length - 1);
-  const res = await sheetsOAuthFetch<{ updates?: { updatedRange?: string } }>(
-    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(
-      `'${OPERATIONAL_BILLING_TABS.SOA}'!A:${endCol}`
-    )}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
-    {
-      method: 'POST',
-      body: JSON.stringify({ values: [rowValues] }),
-    }
-  );
-  const rangeMatch = /![A-Z]+(\d+)/i.exec(res.updates?.updatedRange || '');
-  return { rowIndex: rangeMatch ? Number(rangeMatch[1]) : 2 };
+  const res = await appsScriptPost<{ rowIndex: number }>(dbConfig.appsScriptUrl, {
+    action: 'opsAppendRow',
+    spreadsheetId,
+    sheetName: OPERATIONAL_BILLING_TABS.SOA,
+    record,
+    headers: effectiveHeaders,
+    concurrencyGuard: {
+      type: 'soa_unique',
+      soaId: form.soaId.trim(),
+      accountNo: form.accountNo.trim(),
+      year: form.year.trim(),
+      month: form.month.trim(),
+      transactionType: form.type.trim() || 'Bills',
+      allowDuplicateOverride: Boolean(options?.allowDuplicateOverride),
+    },
+    auditMeta: buildAuditMeta({
+      recordKey: form.soaId.trim() || form.accountNo.trim(),
+      summary: `Encoded SOA ${form.soaId.trim() || form.accountNo.trim()} (${form.month} ${form.year} · ${form.payee || form.accountNo})`,
+    }),
+  });
+  return { rowIndex: res.rowIndex };
 }
 
 export async function updateSoaRecord(
@@ -3829,37 +3785,22 @@ export async function cancelSoaRecord(
   dbConfig: DatabaseConfig,
   rowIndex: number,
   spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID,
-  liveHeaders?: string[]
+  _liveHeaders?: string[]
 ): Promise<void> {
-  if (dbConfig.mode === 'apps_script' && dbConfig.appsScriptUrl) {
-    await appsScriptPost(dbConfig.appsScriptUrl, {
-      action: 'opsUpdateRow',
-      spreadsheetId,
-      sheetName: OPERATIONAL_BILLING_TABS.SOA,
-      rowIndex,
-      record: { Type: SOA_CANCELLED_TYPE },
-      auditMeta: buildAuditMeta({
-        actionType: 'CANCEL',
-        summary: `Cancelled SOA Row #${rowIndex}`,
-      }),
-    });
-    return;
+  if (dbConfig.mode !== 'apps_script' || !dbConfig.appsScriptUrl) {
+    throw new Error('Cancelling an SOA requires Apps Script Bridge mode.');
   }
-
-  const headers =
-    liveHeaders && liveHeaders.length > 0 ? liveHeaders : Array.from(SOA_SHEET_HEADERS);
-  const typeIdx = buildHeaderIndex(headers).get('type') ?? buildHeaderIndex(headers).get('transactiontype') ?? 1;
-  const colLetter = indexToColumnLetter(typeIdx);
-
-  await sheetsOAuthFetch(
-    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(
-      `'${OPERATIONAL_BILLING_TABS.SOA}'!${colLetter}${rowIndex}`
-    )}?valueInputOption=RAW`,
-    {
-      method: 'PUT',
-      body: JSON.stringify({ values: [[SOA_CANCELLED_TYPE]] }),
-    }
-  );
+  await appsScriptPost(dbConfig.appsScriptUrl, {
+    action: 'opsUpdateRow',
+    spreadsheetId,
+    sheetName: OPERATIONAL_BILLING_TABS.SOA,
+    rowIndex,
+    record: { Type: SOA_CANCELLED_TYPE },
+    auditMeta: buildAuditMeta({
+      actionType: 'CANCEL',
+      summary: `Cancelled SOA Row #${rowIndex}`,
+    }),
+  });
 }
 
 export interface AutoAdvanceProcessedItem {
@@ -4465,7 +4406,7 @@ export function patchSnapshotAfterAutoAdvance(
   const cvOrAll = [...snapshot.cvOrAll, ...items.map((it) => it.cvOrRecord)];
 
   const newGroups: RfpBatchGroup[] = items.map((it) => ({
-    groupKey: it.rfpNo.trim().toLowerCase(),
+    groupKey: buildRfpCompositeKey(it.rfpRecord.developer, it.rfpNo),
     rfpNo: it.rfpNo,
     rfpDate: it.dueDateIso,
     developer: it.rfpRecord.developer,
@@ -4728,28 +4669,7 @@ export async function appendOnlinePaymentRecords(
     };
   }
 
-  const rowsMatrix: Array<Array<string | number>> = payloads.map((rec) =>
-    buildRowValuesFromHeaders(effectiveHeaders, rec)
-  );
-  if (options?.needsHeaderRow) {
-    rowsMatrix.unshift(effectiveHeaders);
-  }
-  const endCol = indexToColumnLetter(effectiveHeaders.length - 1);
-  const res = await sheetsOAuthFetch<{ updates?: { updatedRange?: string } }>(
-    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(
-      `'${OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT}'!A:${endCol}`
-    )}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
-    {
-      method: 'POST',
-      body: JSON.stringify({ values: rowsMatrix }),
-    }
-  );
-  const rangeMatch = /![A-Z]+(\d+)/i.exec(res.updates?.updatedRange || '');
-  const baseRow = rangeMatch ? Number(rangeMatch[1]) : 2;
-  return {
-    createdCount: payloads.length,
-    startRowIndex: options?.needsHeaderRow ? baseRow + 1 : baseRow,
-  };
+  throw new Error('Queueing to Online_Payment requires Apps Script Bridge mode.');
 }
 
 export function buildOnlinePaymentPatchRecord(
@@ -4834,40 +4754,25 @@ export async function updateOnlinePaymentRecord(
     throw new Error('No matching editable headers were found in Online_Payment.');
   }
 
-  if (dbConfig.mode === 'apps_script' && dbConfig.appsScriptUrl) {
-    await appsScriptPost(dbConfig.appsScriptUrl, {
-      action: 'opsUpdateRow',
-      spreadsheetId,
-      sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
-      rowIndex: existingRow.rowIndex,
-      record: patchRecord,
-      ...(existingRow.soaId
-        ? { expectedKeyColumn: 'SOA ID', expectedKeyValue: existingRow.soaId }
-        : {}),
-      auditMeta: buildAuditMeta({
-        moduleSource: 'Online Payment',
-        recordKey: existingRow.soaId || existingRow.accountNo,
-        summary: `Updated Online_Payment ${existingRow.soaId || existingRow.accountNo}${updates.status ? ` â†’ ${updates.status}` : ''}`,
-      }),
-    });
-    return;
+  if (dbConfig.mode !== 'apps_script' || !dbConfig.appsScriptUrl) {
+    throw new Error('Updating Online_Payment requires Apps Script Bridge mode.');
   }
 
-  const rowValues = effectiveHeaders.map((header) =>
-    Object.prototype.hasOwnProperty.call(patchRecord, header)
-      ? patchRecord[header]
-      : existingRow.cells[header] ?? ''
-  );
-  const endCol = indexToColumnLetter(effectiveHeaders.length - 1);
-  await sheetsOAuthFetch(
-    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(
-      `'${OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT}'!A${existingRow.rowIndex}:${endCol}${existingRow.rowIndex}`
-    )}?valueInputOption=USER_ENTERED`,
-    {
-      method: 'PUT',
-      body: JSON.stringify({ values: [rowValues] }),
-    }
-  );
+  await appsScriptPost(dbConfig.appsScriptUrl, {
+    action: 'opsUpdateRow',
+    spreadsheetId,
+    sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
+    rowIndex: existingRow.rowIndex,
+    record: patchRecord,
+    ...(existingRow.soaId
+      ? { expectedKeyColumn: 'SOA ID', expectedKeyValue: existingRow.soaId }
+      : {}),
+    auditMeta: buildAuditMeta({
+      moduleSource: 'Online Payment',
+      recordKey: existingRow.soaId || existingRow.accountNo,
+      summary: `Updated Online_Payment ${existingRow.soaId || existingRow.accountNo}${updates.status ? ` → ${updates.status}` : ''}`,
+    }),
+  });
 }
 
 /* ======================= INSTANT POST-WRITE SNAPSHOT PATCHERS ======================= */
@@ -5354,28 +5259,6 @@ export function normalizeRfpNumberFormat(raw: string): string {
   return trimmed;
 }
 
-export function generateNextRfpNumber(snapshot: BillingWorkspaceSnapshot | null): string {
-  const now = new Date();
-  const yr = String(now.getFullYear());
-  const mo = String(now.getMonth() + 1).padStart(2, '0');
-  const prefix = `${yr}-${mo}-`;
-  let maxSeq = 0;
-  let foundCurrentMonth = false;
-  const rx = new RegExp(`^${yr}-${mo}-(\\d+)$`, 'i');
-  for (const r of snapshot?.rfpAll || []) {
-    const m = rx.exec((r.rfpNo || '').trim());
-    if (m) {
-      foundCurrentMonth = true;
-      maxSeq = Math.max(maxSeq, Number(m[1]));
-    }
-  }
-  if (foundCurrentMonth) {
-    return `${prefix}${String(maxSeq + 1).padStart(7, '0')}`;
-  }
-  // Pre-fill the first two parts (YYYY-MM-) so the user can enter or customize the 7-digit number
-  return prefix;
-}
-
 export const PRF_SCHEDULE_SPREADSHEET_ID =
   '1M321Iz_6KMhUMzGKlWAu8fvIPeH3um3i3oH61SbA1bI';
 
@@ -5840,9 +5723,12 @@ export async function createRfpBatch(
             }),
           });
         }
+        const batchDeveloper =
+          payload.lines.find((l) => l.developer && l.developer.trim())?.developer.trim() || '';
         const rfpGuard = {
           type: 'rfp_unique',
           rfpNo: payload.rfpNo.trim(),
+          developer: batchDeveloper,
           allowExistingRfpNo: false,
           soaIds: payload.lines.map((l) => l.soaId).filter(Boolean),
           onlineSoaIds: opEntriesToUpdate.map((e) => e.row.soaId).filter(Boolean),
@@ -5871,6 +5757,8 @@ export async function createRfpBatch(
     }
 
     if (!executedAtomically) {
+      const batchDeveloper =
+        payload.lines.find((l) => l.developer && l.developer.trim())?.developer.trim() || '';
       const res = await appsScriptPost<{ createdCount: number; startRowIndex?: number }>(
         dbConfig.appsScriptUrl,
         {
@@ -5882,6 +5770,7 @@ export async function createRfpBatch(
           concurrencyGuard: {
             type: 'rfp_unique',
             rfpNo: payload.rfpNo.trim(),
+            developer: batchDeveloper,
             allowExistingRfpNo: false,
             soaIds: payload.lines.map((l) => l.soaId).filter(Boolean),
             onlineSoaIds: opEntriesToUpdate.map((e) => e.row.soaId).filter(Boolean),
@@ -5950,45 +5839,7 @@ export async function createRfpBatch(
       }
     }
   } else {
-    const rowsMatrix = records.map((rec) => buildRowValuesFromHeaders(rfpHeaders, rec));
-    const endCol = indexToColumnLetter(rfpHeaders.length - 1);
-    const res = await sheetsOAuthFetch<{ updates?: { updatedRange?: string } }>(
-      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(
-        `'${OPERATIONAL_BILLING_TABS.RFP_REQUEST}'!A:${endCol}`
-      )}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
-      {
-        method: 'POST',
-        body: JSON.stringify({ values: rowsMatrix }),
-      }
-    );
-    const rangeMatch = /![A-Z]+(\d+)/i.exec(res.updates?.updatedRange || '');
-    startRowIndex = rangeMatch ? Number(rangeMatch[1]) : 2;
-
-    if (newFeeSoaRecords.length > 0) {
-      const soaMatrix = newFeeSoaRecords.map((rec) => buildRowValuesFromHeaders(soaHeaders, rec));
-      const soaEndCol = indexToColumnLetter(soaHeaders.length - 1);
-      await sheetsOAuthFetch(
-        `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(
-          `'${OPERATIONAL_BILLING_TABS.SOA}'!A:${soaEndCol}`
-        )}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
-        {
-          method: 'POST',
-          body: JSON.stringify({ values: soaMatrix }),
-        }
-      );
-    }
-
-    if (opEntriesToUpdate.length > 0) {
-      for (const e of opEntriesToUpdate) {
-        await updateOnlinePaymentRecord(
-          dbConfig,
-          e.row,
-          e.override,
-          opHeadersWithNative,
-          spreadsheetId
-        );
-      }
-    }
+    throw new Error('Creating an RFP requires Apps Script Bridge mode.');
   }
 
   if (isOnlineLiq && opRowsToUpdate.length > 0) {
@@ -6700,10 +6551,15 @@ export async function cancelAndTransferRfpBatch(
     throw new Error('Assign at least one line to a new RFP before transferring.');
   }
 
-  // Validate target RFP numbers (non-empty, unique across targets, not colliding with active RFPs or source RFP)
+  // Validate target RFP numbers (non-empty, unique across targets, not colliding with active RFPs of the SAME developer or source RFP)
+  const sourceDevNorm = (sourceGroup.developer || '').trim().toLowerCase();
   const activeRfpNoSet = new Set(
     (snapshot.rfpGroups || [])
-      .filter((g) => !g.isCancelled)
+      .filter(
+        (g) =>
+          !g.isCancelled &&
+          (!sourceDevNorm || (g.developer || '').trim().toLowerCase() === sourceDevNorm)
+      )
       .map((g) => g.rfpNo.trim().toLowerCase())
   );
   const seenTargets = new Set<string>();
@@ -6720,7 +6576,9 @@ export async function cancelAndTransferRfpBatch(
       throw new Error(`Duplicate replacement RFP number detected: ${cleanNo}.`);
     }
     if (activeRfpNoSet.has(low)) {
-      throw new Error(`RFP number ${cleanNo} already exists as an active RFP.`);
+      throw new Error(
+        `RFP number ${cleanNo} already exists as an active RFP for ${sourceGroup.developer || 'this developer'}.`
+      );
     }
     seenTargets.add(low);
   }
@@ -7139,7 +6997,7 @@ function getOrBuildLedgerSnapshotIndex(snapshot: BillingWorkspaceSnapshot): Ledg
   const rfpAccountCountByRfpNo = new Map<string, number>();
   for (const rfp of snapshot.rfpAll || []) {
     if (!rfp.isCancelled && rfp.rfpNo) {
-      const rk = rfp.rfpNo.trim().toLowerCase();
+      const rk = buildRfpCompositeKey(rfp.developer, rfp.rfpNo);
       rfpAccountCountByRfpNo.set(rk, (rfpAccountCountByRfpNo.get(rk) || 0) + 1);
     }
     const k = normalizeAccountKey(rfp.accountNo);
@@ -7162,7 +7020,7 @@ function getOrBuildLedgerSnapshotIndex(snapshot: BillingWorkspaceSnapshot): Ledg
   const cvOrByRfp = new Map<string, CvOrRecord[]>();
   for (const rec of snapshot.cvOrAll || []) {
     if (!rec.rfpNo) continue;
-    const k = rec.rfpNo.trim().toLowerCase();
+    const k = buildRfpCompositeKey(rec.developer, rec.rfpNo);
     const list = cvOrByRfp.get(k);
     if (list) list.push(rec);
     else cvOrByRfp.set(k, [rec]);
@@ -7343,9 +7201,9 @@ export function buildAccountHistoricalLedger(
     const mo = monthIndexFromName(rfp.month);
     const matchedSoa = rfp.requestId ? soaById.get(rfp.requestId.trim().toLowerCase()) : undefined;
     const matchedOp = rfp.requestId ? onlineBySoaId.get(rfp.requestId.trim().toLowerCase()) : undefined;
-    const rfpNoKey = rfp.rfpNo ? rfp.rfpNo.trim().toLowerCase() : '';
-    const allRfpOrs = rfpNoKey ? cvOrByRfp.get(rfpNoKey) || [] : [];
-    const rfpRowCount = rfpNoKey ? rfpAccountCountByRfpNo.get(rfpNoKey) || 1 : 1;
+    const rfpCompositeKey = rfp.rfpNo ? buildRfpCompositeKey(rfp.developer, rfp.rfpNo) : '';
+    const allRfpOrs = rfp.rfpNo ? getCvOrForRfp(cvOrByRfp, rfp.developer, rfp.rfpNo) : [];
+    const rfpRowCount = rfpCompositeKey ? rfpAccountCountByRfpNo.get(rfpCompositeKey) || 1 : 1;
     // Strictly show only receipts belonging to this account (or its linked AccntID numbers).
     const ors = allRfpOrs.filter((o) => {
       if (o.accountNo) {
@@ -7622,116 +7480,8 @@ export function resolveDocumentPreviewUrl(rawLink: string | undefined): Resolved
   return { kind: 'external_web', originalUrl: url, embedUrl: url };
 }
 
-/* =================== LEGACY MIGRATION & ISOLATED WIPE APIs =================== */
-
 export const LEGACY_MIGRATION_SOURCE_SPREADSHEET_ID =
   '1gXmyP3pctlwR75ry9-x3bTwpGqRNZDQ5TK_pAtenYsc';
-
-/**
- * Stage 1 (Read-Only): Inspects the legacy 2026 source spreadsheet (1gXmy...Ysc)
- * via Code.gs v2.6.3 â€” visible vs. hidden columns, filler columns, RFP_Request & CV_OR stats.
- */
-export async function inspectLegacyMigrationSource(
-  dbConfig: DatabaseConfig
-): Promise<LegacySourceInspectionReport> {
-  if (!dbConfig.appsScriptUrl) {
-    throw new Error('Legacy source inspection requires the deployed Apps Script URL.');
-  }
-  return appsScriptPost<LegacySourceInspectionReport>(
-    dbConfig.appsScriptUrl,
-    {
-      action: 'opsInspectLegacySource',
-      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
-    },
-    180000
-  );
-}
-
-/**
- * Stage 2 (Dry-Run Staging Only): Extracts RFP_Request + flattened CV_OR into temporary
- * staging sheets (_Stage_Migrated_Bills & _Migration_Audit_Review). Zero writes to live tabs.
- */
-export async function runLegacyMigrationDryRun(
-  dbConfig: DatabaseConfig,
-  feeAllocationMode: LegacyFeeAllocationMode
-): Promise<LegacyMigrationDryRunResult> {
-  if (!dbConfig.appsScriptUrl) {
-    throw new Error('Legacy migration dry-run requires the deployed Apps Script URL.');
-  }
-  return appsScriptPost<LegacyMigrationDryRunResult>(
-    dbConfig.appsScriptUrl,
-    {
-      action: 'opsRunLegacyMigrationDryRun',
-      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
-      feeAllocationMode,
-    },
-    180000
-  );
-}
-
-/**
- * Stage 4 (Atomic Commit with Auto-Rollback): Promotes verified _Stage_Migrated_Bills
- * into Migrated_Bills_2026. Automatically rolls back partial writes on error.
- */
-export async function commitLegacyMigration(
-  dbConfig: DatabaseConfig,
-  actor?: { username?: string; role?: string }
-): Promise<LegacyMigrationCommitResult> {
-  if (!dbConfig.appsScriptUrl) {
-    throw new Error('Legacy migration commit requires the deployed Apps Script URL.');
-  }
-  const res = await appsScriptPost<LegacyMigrationCommitResult>(
-    dbConfig.appsScriptUrl,
-    {
-      action: 'opsCommitLegacyMigration',
-      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
-      auditMeta: {
-        actorUsername: actor?.username || 'admin',
-        actorRole: actor?.role || 'administrator',
-        moduleSource: 'legacy_migration',
-      },
-    },
-    120000
-  );
-  invalidateBillingSnapshotCache();
-  return res;
-}
-
-
-/**
- * SAFEGUARD (Isolated Emergency Wipe): Clears ALL rows strictly in Migrated_Bills_2026
- * (+ optional temporary staging tabs) without deleting the tab or touching live data.
- */
-export async function clearMigratedArchiveSafe(
-  dbConfig: DatabaseConfig,
-  options: {
-    confirmPhrase: string;
-    includeStaging: boolean;
-    actor?: { username?: string; role?: string };
-  }
-): Promise<ClearMigratedArchiveResult> {
-  if (!dbConfig.appsScriptUrl) {
-    throw new Error('Emergency wipe requires the deployed Apps Script URL.');
-  }
-  const res = await appsScriptPost<ClearMigratedArchiveResult>(
-    dbConfig.appsScriptUrl,
-    {
-      action: 'opsClearMigratedArchive',
-      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
-      confirmPhrase: options.confirmPhrase,
-      includeStaging: options.includeStaging,
-      auditMeta: {
-        actorUsername: options.actor?.username || 'admin',
-        actorRole: options.actor?.role || 'administrator',
-        moduleSource: 'legacy_migration_safeguard',
-      },
-    },
-    60000
-  );
-  invalidateBillingSnapshotCache();
-  return res;
-}
-
 
 /* ============= TRANSITORY CUTOVER & FORMULA-SAFE TEST DATA WIPE APIs ============= */
 
@@ -8971,6 +8721,7 @@ export async function addSoasToExistingRfp(
     concurrencyGuard: {
       type: 'rfp_unique',
       rfpNo: group.rfpNo,
+      developer: group.developer,
       allowExistingRfpNo: true,
       soaIds: lines.map((l) => l.soaId).filter(Boolean),
       onlineSoaIds: opUpdates.map((u) => u.expectedKeyValue).filter(Boolean),

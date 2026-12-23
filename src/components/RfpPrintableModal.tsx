@@ -30,6 +30,7 @@ import {
 } from '../types/billing';
 import {
   buildAccountHistoricalLedger,
+  buildRfpCompositeKey,
   fetchDriveFileBase64,
   normalizeAccountKey,
   parseMoneyNumber,
@@ -805,7 +806,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
         if (!hasValidDraftRfpNo) {
           setRfpRequiredPrompt(
             draftRfpControl.isDuplicateRfpNo
-              ? `RFP ${draftRfpControl.rfpNo} already exists in active RFP_Request. Enter a unique official RFP Number before saving and printing the RFP Slip.`
+              ? `RFP ${draftRfpControl.rfpNo} already exists in active RFP_Request for ${group.developer || 'this developer'}. Enter a unique official RFP Number for this developer before saving and printing the RFP Slip.`
               : 'Enter the actual RFP Number (YYYY-MM-NNNNNNN) from your RFP system below before printing the RFP Slip or full packet. You can already print Summary, Ledgers, and Bill Scans now.'
           );
           focusDraftRfpSeqInput();
@@ -1451,12 +1452,12 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
     return resolveEbankingLookup(snapshot.ebankingLookups, selectedEbankingAccountName);
   }, [rfpPrintType, snapshot.ebankingLookups, selectedEbankingAccountName]);
 
-  // Pre-index CV_OR once across all accounts in this RFP for O(1) ledger lookup
+  // Pre-index CV_OR once across all accounts in this RFP by (Developer + RFP No) for O(1) ledger lookup
   const cvOrByRfpMap = useMemo(() => {
     const map = new Map<string, CvOrRecord[]>();
     for (const rec of snapshot.cvOrAll || []) {
       if (!rec.rfpNo) continue;
-      const k = rec.rfpNo.trim().toLowerCase();
+      const k = buildRfpCompositeKey(rec.developer, rec.rfpNo);
       const list = map.get(k) || [];
       list.push(rec);
       map.set(k, list);
@@ -2082,7 +2083,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                 {draftRfpControl.isDuplicateRfpNo ? (
                   <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-700">
                     <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                    {draftRfpControl.rfpNo} already exists in active RFPs
+                    {draftRfpControl.rfpNo} already exists for {group.developer || 'this developer'}
                   </span>
                 ) : hasValidDraftRfpNo ? (
                   <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">

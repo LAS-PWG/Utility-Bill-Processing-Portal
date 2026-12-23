@@ -24,6 +24,7 @@ export interface ConcurrencyGuardSpec {
   transactionType?: string;
   allowDuplicateOverride?: boolean;
   rfpNo?: string;
+  developer?: string;
   allowExistingRfpNo?: boolean;
   soaIds?: string[];
   onlineSoaIds?: string[];
@@ -89,15 +90,84 @@ async function callConcurrencyBridge<T = unknown>(
   }
 }
 
-export async function fetchSoftLocks(dbConfig: DatabaseConfig): Promise<SoftLockRecord[]> {
+export interface OperationalDataVersions {
+  soa: number;
+  onlinePayment: number;
+  rfp: number;
+  updatedAt: number;
+}
+
+export interface SoftLocksPollResult {
+  locks: SoftLockRecord[];
+  dataVersions: OperationalDataVersions | null;
+}
+
+function normalizeDataVersions(raw: unknown): OperationalDataVersions | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (
+    typeof obj.soa === 'undefined' &&
+    typeof obj.onlinePayment === 'undefined' &&
+    typeof obj.rfp === 'undefined' &&
+    typeof obj.updatedAt === 'undefined'
+  ) {
+    return null;
+  }
+  return {
+    soa: Number(obj.soa || 0),
+    onlinePayment: Number(obj.onlinePayment || 0),
+    rfp: Number(obj.rfp || 0),
+    updatedAt: Number(obj.updatedAt || 0),
+  };
+}
+
+/**
+ * Returns true if any watched operational counter advanced since `prev`,
+ * or if `prev` is null and `next.updatedAt` is newer than the current snapshot timestamp.
+ */
+export function hasDataVersionAdvanced(
+  prev: OperationalDataVersions | null,
+  next: OperationalDataVersions | null,
+  watchedFields: Array<'soa' | 'onlinePayment' | 'rfp'>,
+  snapshotLoadedAtMs?: number
+): boolean {
+  if (!next) return false;
+  if (!prev) {
+    // First poll after mount: only trigger if server had a write strictly newer than our cached snapshot
+    if (snapshotLoadedAtMs && next.updatedAt > snapshotLoadedAtMs + 1500) {
+      return watchedFields.some((f) => next[f] > 0);
+    }
+    return false;
+  }
+  return watchedFields.some(
+    (f) =>
+      next[f] > prev[f] ||
+      (next.updatedAt > prev.updatedAt && next[f] > 0 && next[f] !== prev[f])
+  );
+}
+
+export async function fetchSoftLocksWithVersions(
+  dbConfig: DatabaseConfig
+): Promise<SoftLocksPollResult> {
   try {
-    const data = await callConcurrencyBridge<{ locks: SoftLockRecord[] }>(dbConfig, {
+    const data = await callConcurrencyBridge<{
+      locks?: SoftLockRecord[];
+      dataVersions?: OperationalDataVersions;
+    }>(dbConfig, {
       action: 'opsLockList',
     });
-    return Array.isArray(data?.locks) ? data.locks : [];
+    return {
+      locks: Array.isArray(data?.locks) ? data.locks : [],
+      dataVersions: normalizeDataVersions(data?.dataVersions),
+    };
   } catch {
-    return [];
+    return { locks: [], dataVersions: null };
   }
+}
+
+export async function fetchSoftLocks(dbConfig: DatabaseConfig): Promise<SoftLockRecord[]> {
+  const res = await fetchSoftLocksWithVersions(dbConfig);
+  return res.locks;
 }
 
 export async function acquireSoftLocks(

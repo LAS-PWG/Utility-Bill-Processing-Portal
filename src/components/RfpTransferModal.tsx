@@ -43,6 +43,7 @@ import { ApprovalDiffItem } from '../types/approval';
 
 export interface RfpTransferCompletedResult {
   sourceRfpNo: string;
+  developer: string;
   createdRfpNos: string[];
   createdRowCount: number;
   returnedSoaCount: number;
@@ -213,13 +214,18 @@ export const RfpTransferModal: React.FC<RfpTransferModalProps> = ({
 
   const activeRfpNoSet = useMemo(() => {
     const set = new Set<string>();
+    const devNorm = (group.developer || group.rows[0]?.developer || '').trim().toLowerCase();
     for (const g of snapshot.rfpGroups || []) {
-      if (!g.isCancelled && g.rfpNo) {
+      if (
+        !g.isCancelled &&
+        g.rfpNo &&
+        (!devNorm || (g.developer || '').trim().toLowerCase() === devNorm)
+      ) {
         set.add(g.rfpNo.trim().toLowerCase());
       }
     }
     return set;
-  }, [snapshot.rfpGroups]);
+  }, [snapshot.rfpGroups, group.developer, group.rows]);
 
   const payTypeOptions = useMemo(() => {
     const set = new Set<string>(['Cheque', 'E-Banking', 'Cheque-URGENT']);
@@ -378,7 +384,7 @@ export const RfpTransferModal: React.FC<RfpTransferModalProps> = ({
       } else if (isSameAsSource) {
         statusError = 'Must differ from the cancelled RFP number';
       } else if (isDuplicateActive) {
-        statusError = `RFP ${composed.rfpNo} already exists as an active RFP`;
+        statusError = `RFP ${composed.rfpNo} already exists as an active RFP for ${group.developer || 'this developer'}`;
       } else if (isDuplicateTarget) {
         statusError = `Duplicate RFP number ${composed.rfpNo} in this split`;
       } else if (hasInvalidAmount) {
@@ -680,6 +686,8 @@ export const RfpTransferModal: React.FC<RfpTransferModalProps> = ({
               payload: {
                 type: 'RFP_TRANSFER',
                 rfpNo: group.rfpNo,
+                developer: group.developer,
+                groupKey: group.groupKey,
                 cancelReason: cancelReason.trim(),
                 targets: payloadTargets,
               },
@@ -702,6 +710,7 @@ export const RfpTransferModal: React.FC<RfpTransferModalProps> = ({
           );
           await onTransferred({
             sourceRfpNo: group.rfpNo,
+            developer: group.developer,
             ...res,
           });
         } catch (err) {

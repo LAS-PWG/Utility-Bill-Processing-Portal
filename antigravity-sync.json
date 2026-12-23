@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.27.0",
-  "syncedFrom": "Antigravity",
+  "version": "1.27.3",
+  "syncedFrom": "AI Studio",
   "lastUpdated": "2026-12-22",
-  "status": "parallel_user_concurrency_and_desk_safeguards_v1_27_0",
+  "status": "composite_developer_rfp_no_uniqueness_v1_27_3",
   "branding": {
     "favicon": "public/favicon.svg",
     "pwaIcons": [
@@ -501,7 +501,10 @@
     "unifiedSmartDateInputsWithAutoFormatShorthandAndCalendarPicker": true,
     "phase2aLeanSchemaToolsAndFormulaFreeJoins": true,
     "phase2aOneOffUnregisteredAccountSoaSupport": true,
-    "phase2bSplitInternalAndExternalOutboundStatusFeed": true
+    "phase2bSplitInternalAndExternalOutboundStatusFeed": true,
+    "parallelUserConcurrencyGuardsAndSoftLocks": true,
+    "parallelUserDataVersionAutoRefreshQueues": true,
+    "compositeDeveloperPlusRfpNoUniqueness": true
   },
   "accessLevels": [
     "administrator",
@@ -711,33 +714,27 @@
     }
   ],
   "pendingUserActions": [
+    "Republish scripts/google-apps-script/Code.gs (v2.17.3) as a new Apps Script Web App version to activate v2.17.0 Parallel-User Concurrency Protection, v2.17.1 dead-code cleanup, v2.17.2 ScriptCache dataVersions auto-refresh stamps, and v2.17.3 composite (Developer + RFP No) uniqueness enforcement.",
     "When Ready for Submission Formula Cutover (Phase 2B): Point the Submission System IMPORTRANGE/XLOOKUP formula to 1yUbh3CxvA85JiAm9SCWOoENciRpxkWK04rzVfKrpNUA!Request_Status_Feed!A:N (copyable in Admin Console -> Lean Schema & Outbound), verify live status reads, and toggle Internal Outbound (P2B-INT) OFF.",
-    "Post-Cutover Reminder (Phase 2C Later): Once all old 2026 bills are closed in POWER WATER BILLS, seal Archive_2026, detach Migrated_Bills_2026 from daily reads, delete retired Internal PRF_Outbound_Feed, and remove the 4 monitored temporary tools."
+    "Post-Cutover Reminder (Phase 2C Later): Once all old 2026 bills are closed in POWER WATER BILLS, seal Archive_2026, detach Migrated_Bills_2026 from daily reads, delete retired Internal PRF_Outbound_Feed, and remove the tracked temporary tools."
   ],
   "plannedRoadmap": [
     {
       "priority": 1,
-      "name": "Parallel-User Concurrency Protection — SOA Intake & RFP Creation",
-      "timing": "Top Priority — Next Implementation",
-      "details": "Layer 1: Server-side uniqueness guards inside Code.gs ScriptLock blocking duplicate active SOA appends (same SOA ID or Account+Year+Month+Type unless explicitly overridden), duplicate active RFP No, already-RFP'd SOA IDs in RFP_Request, and already-RFP-Created Online_Payment rows. Layer 2: Lightweight CacheService live soft-locks (zero sheet writes, 10-15 min TTL) showing 'In use by [User]' badges in For_Process and Create RFP and warning/blocking overlapping Print View sessions before duplicate external RFP numbers can be generated."
+      "name": "Phase 2C — Post-2026 Cutover Cleanup & Internal Outbound Retirement",
+      "timing": "Pending Implementation (Phase 2A Executed Live & Phase 2B Running in Parallel)",
+      "details": "Once Submission System formulas are repointed to 1yUbh3CxvA85JiAm9SCWOoENciRpxkWK04rzVfKrpNUA!Request_Status_Feed and 2026 cutover closes, seal Archive_2026, detach Migrated_Bills_2026 from daily reads, retire Internal PRF_Outbound_Feed, and remove the tracked temporary tools."
     },
     {
       "priority": 2,
-      "name": "Phase 2C — Post-2026 Cutover Cleanup & Internal Outbound Retirement",
-      "timing": "Pending Implementation (Phase 2A Executed Live & Phase 2B Running in Parallel on Code.gs v2.16.1)",
-      "details": "Tracked in PHASE_2_LEAN_SCHEMA_PLAN.md. Once Submission System formulas are repointed to 1yUbh3CxvA85JiAm9SCWOoENciRpxkWK04rzVfKrpNUA!Request_Status_Feed and 2026 cutover closes, seal Archive_2026, detach Migrated_Bills_2026 from daily reads, retire Internal PRF_Outbound_Feed, and remove the 4 monitored temporary tools."
-    },
-    {
-      "priority": 3,
       "name": "Phase 3+ — Meter Reading Validation & Tariff Computation",
       "timing": "Normal Priority",
       "details": "Validate current vs. previous meter readings, flag abnormal consumption spikes, and cross-check tariff rates against LUT_Accnts!Modifier."
     }
   ],
   "nextMilestones": [
-    "1. [Top Priority] Parallel-User Concurrency Protection (SOA Intake & RFP Creation): Layer 1 Code.gs ScriptLock uniqueness guards + Layer 2 CacheService live soft-locks",
-    "2. Phase 2B Formula Switch (When Ready): Repoint Submission System formula to External Outbound (1yUbh3...NUA!Request_Status_Feed) and toggle off Internal Outbound",
-    "3. Phase 2C (Pending Post-2026 Cutover): Seal Archive_2026, detach Migrated_Bills_2026 & remove 4 monitored temporary tools",
-    "4. Phase 3+ Modules: Meter Reading Validation & Tariff Computation"
+    "1. Phase 2B Formula Switch (When Ready): Repoint Submission System formula to External Outbound (1yUbh3...NUA!Request_Status_Feed) and toggle off Internal Outbound",
+    "2. Phase 2C (Pending Post-2026 Cutover): Seal Archive_2026, detach Migrated_Bills_2026 & remove tracked temporary tools",
+    "3. Phase 3+ Modules: Meter Reading Validation & Tariff Computation"
   ]
 }

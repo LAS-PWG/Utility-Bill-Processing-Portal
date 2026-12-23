@@ -8,6 +8,7 @@ import {
   RfpRecord,
 } from '../types/billing';
 import {
+  buildRfpCompositeKey,
   isMovedToChequeStatus,
   isOnlinePaymentRecordPaid,
   normalizeAccountKey,
@@ -229,7 +230,7 @@ export function OnlineReportPanel({
         rfpByPeriodAcct.set(pk, r);
       }
       if (r.rfpNo) {
-        const rapKey = `${r.rfpNo.trim().toLowerCase()}|${pk}`;
+        const rapKey = `${buildRfpCompositeKey(r.developer, r.rfpNo)}|${pk}`;
         const list = rfpsByRfpAcctPeriod.get(rapKey) || [];
         list.push(r);
         rfpsByRfpAcctPeriod.set(rapKey, list);
@@ -339,7 +340,7 @@ export function OnlineReportPanel({
         )
           .trim()
           .toLowerCase()}`;
-        const rapKey = `${rfp.rfpNo.trim().toLowerCase()}|${rfpPk}`;
+        const rapKey = `${buildRfpCompositeKey(rfp.developer, rfp.rfpNo)}|${rfpPk}`;
         const siblings = rfpsByRfpAcctPeriod.get(rapKey) || [];
         for (const sib of siblings) {
           if (sib.rowIndex === rfp.rowIndex) continue;

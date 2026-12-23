@@ -102,11 +102,13 @@ export function RfpEditModal({
     return map;
   }, [snapshot.masterAccounts]);
 
-  // Removed SOAs History for this RFP (rows stamped `{rfpNo}-REMOVED` or referencing this RFP)
+  // Removed SOAs History for this RFP (rows stamped `{rfpNo}-REMOVED` or referencing this RFP for the same Developer)
   const removedHistoryRows = useMemo<RfpRecord[]>(() => {
     const rfpClean = group.rfpNo.trim().toLowerCase();
+    const devClean = (group.developer || group.rows[0]?.developer || '').trim().toLowerCase();
     const removedTag = `${rfpClean}-removed`;
     return (snapshot.rfpAll || []).filter((r) => {
+      if (devClean && (r.developer || '').trim().toLowerCase() !== devClean) return false;
       const rNo = (r.rfpNo || '').trim().toLowerCase();
       const rCancel = (r.rfpCancel || '').toLowerCase();
       return (
@@ -114,7 +116,7 @@ export function RfpEditModal({
         (r.isCancelled && rCancel.includes(`removed from ${rfpClean}`))
       );
     });
-  }, [snapshot.rfpAll, group.rfpNo]);
+  }, [snapshot.rfpAll, group.rfpNo, group.developer, group.rows]);
 
   // Eligible SOAs / Online Payments to add (strictly same Developer & same Payee!)
   const existingSoaIdSet = useMemo(() => {
@@ -297,6 +299,8 @@ export function RfpEditModal({
               payload: {
                 type: 'RFP_EDIT_DATA',
                 rfpNo: group.rfpNo,
+                developer: group.developer,
+                groupKey: group.groupKey,
                 rfpDate,
                 payType,
                 expectedEbanking,
@@ -385,6 +389,8 @@ export function RfpEditModal({
               payload: {
                 type: 'RFP_ADD_SOA',
                 rfpNo: group.rfpNo,
+                developer: group.developer,
+                groupKey: group.groupKey,
                 lines: picked.map((p) => p.line),
               },
               requestedBy: currentUser.username,
@@ -471,6 +477,8 @@ export function RfpEditModal({
               payload: {
                 type: 'RFP_REMOVE_SOA',
                 rfpNo: group.rfpNo,
+                developer: group.developer,
+                groupKey: group.groupKey,
                 targetRowIndex: row.rowIndex,
                 targetSoaId: row.requestId,
                 targetAccountNo: row.accountNo,

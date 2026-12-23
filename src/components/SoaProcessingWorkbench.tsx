@@ -62,13 +62,16 @@ import {
   AccountLedgerPopupTarget,
 } from './AccountLedgerPopupModal';
 import {
+  OperationalDataVersions,
   SoftLockRecord,
   acquireSoftLocks,
   buildForProcessLockKey,
   fetchSoftLocks,
+  fetchSoftLocksWithVersions,
   forceReleaseSoftLocks,
   formatConcurrencyConflictMessage,
   getForeignLock,
+  hasDataVersionAdvanced,
   isConcurrencyConflictError,
   releaseSoftLocks,
 } from '../services/concurrencyService';
@@ -252,24 +255,149 @@ export function SoaProcessingWorkbench({
     return map;
   }, [softLocks]);
 
-  // Poll active soft-locks every 30s (paused when tab is hidden)
+  const snapshotRef = useRef<BillingWorkspaceSnapshot | null>(snapshot);
+  snapshotRef.current = snapshot;
+  const selectionRef = useRef<SelectionState>(selection);
+  selectionRef.current = selection;
+  const lastSeenRevRef = useRef<OperationalDataVersions | null>(null);
+  const bgRefreshInFlightRef = useRef(false);
+  const lastOwnSaveAtRef = useRef(0);
+
+  const syncVersionBaselineSilent = useCallback(() => {
+    fetchSoftLocksWithVersions(dbConfig)
+      .then((res) => {
+        setSoftLocks(res.locks);
+        if (res.dataVersions) {
+          lastSeenRevRef.current = res.dataVersions;
+        }
+      })
+      .catch(() => {});
+  }, [dbConfig]);
+
+  const silentRefreshWorkspace = useCallback(async () => {
+    if (bgRefreshInFlightRef.current) return;
+    bgRefreshInFlightRef.current = true;
+    try {
+      const prevSnap = snapshotRef.current;
+      const prevForProcessCount = prevSnap?.forProcessQueue.length ?? 0;
+      const prevEncodedCount = prevSnap?.soaWithoutRfp.length ?? 0;
+      const next = await fetchBillingWorkspaceSnapshot(
+        dbConfig,
+        DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+        { forceRefresh: true }
+      );
+      setSnapshot(next);
+
+      const prevSel = selectionRef.current;
+      let handledNotice = false;
+      if (prevSel.mode === 'for_process') {
+        const updated = next.forProcessAll.find(
+          (i) => i.rowIndex === prevSel.item.rowIndex && i.requestId === prevSel.item.requestId
+        );
+        if (!updated || updated.alreadyEncodedSoaId) {
+          const itemLabel = prevSel.item.accountNo || prevSel.item.requestId || 'Selected bill';
+          if (next.forProcessQueue.length > 0) {
+            const first = next.forProcessQueue[0];
+            setSelection({ mode: 'for_process', item: first, isDuplicatePane: false });
+            setForm(buildPrefillFormFromForProcess(first));
+          } else if (next.soaWithoutRfp.length > 0) {
+            const firstSoa = next.soaWithoutRfp[0];
+            setSelection({ mode: 'encoded_soa', record: firstSoa });
+            setForm(buildFormFromSoaRecord(firstSoa));
+          } else {
+            setSelection({ mode: 'none' });
+          }
+          setStatusNotice(
+            `Queue auto-refreshed — ${itemLabel} was just encoded by another user.`
+          );
+          handledNotice = true;
+        } else {
+          // Keep user's in-progress form edits intact while refreshing item metadata
+          setSelection({
+            mode: 'for_process',
+            item: updated,
+            isDuplicatePane: updated.duplicateMatches.length > 0,
+          });
+        }
+      } else if (prevSel.mode === 'encoded_soa') {
+        const updated = next.soaAll.find((r) => r.rowIndex === prevSel.record.rowIndex);
+        if (!updated) {
+          if (next.forProcessQueue.length > 0) {
+            const first = next.forProcessQueue[0];
+            setSelection({ mode: 'for_process', item: first, isDuplicatePane: false });
+            setForm(buildPrefillFormFromForProcess(first));
+          } else if (next.soaWithoutRfp.length > 0) {
+            const firstSoa = next.soaWithoutRfp[0];
+            setSelection({ mode: 'encoded_soa', record: firstSoa });
+            setForm(buildFormFromSoaRecord(firstSoa));
+          } else {
+            setSelection({ mode: 'none' });
+          }
+        }
+      }
+
+      if (
+        !handledNotice &&
+        Date.now() - lastOwnSaveAtRef.current > 4000 &&
+        (next.forProcessQueue.length !== prevForProcessCount ||
+          next.soaWithoutRfp.length !== prevEncodedCount)
+      ) {
+        setStatusNotice(
+          `SOA Intake queue auto-refreshed — ${next.forProcessQueue.length} pending For Process bill(s).`
+        );
+      }
+    } catch {
+      // Silent background refresh should never disrupt active work
+    } finally {
+      bgRefreshInFlightRef.current = false;
+    }
+  }, [dbConfig]);
+
+  // Poll active soft-locks + lightweight data versions every 30s and on tab return (zero sheet reads unless changed)
   useEffect(() => {
     let active = true;
     const poll = () => {
       if (typeof document !== 'undefined' && document.hidden) return;
-      fetchSoftLocks(dbConfig)
-        .then((list) => {
-          if (active) setSoftLocks(list);
+      fetchSoftLocksWithVersions(dbConfig)
+        .then((res) => {
+          if (!active) return;
+          setSoftLocks(res.locks);
+          const snapLoadedMs = snapshotRef.current?.loadedAt
+            ? Date.parse(snapshotRef.current.loadedAt)
+            : undefined;
+          const changed = hasDataVersionAdvanced(
+            lastSeenRevRef.current,
+            res.dataVersions,
+            ['soa', 'rfp'],
+            Number.isFinite(snapLoadedMs) ? snapLoadedMs : undefined
+          );
+          if (res.dataVersions) {
+            lastSeenRevRef.current = res.dataVersions;
+          }
+          if (changed && Date.now() - lastOwnSaveAtRef.current > 4000) {
+            void silentRefreshWorkspace();
+          }
         })
         .catch(() => {});
     };
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        poll();
+      }
+    };
     poll();
     const timer = window.setInterval(poll, 30000);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
     return () => {
       active = false;
       window.clearInterval(timer);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
     };
-  }, [dbConfig]);
+  }, [dbConfig, silentRefreshWorkspace]);
 
   // Acquire & heartbeat soft-lock for the currently selected For_Process item
   const activeForProcessReqId =
@@ -349,6 +477,10 @@ export function SoaProcessingWorkbench({
           { forceRefresh }
         );
         setSnapshot(next);
+        if (forceRefresh) {
+          lastOwnSaveAtRef.current = Date.now();
+          syncVersionBaselineSilent();
+        }
 
         if (!preserveSelection) {
           if (next.forProcessQueue.length > 0) {
@@ -735,12 +867,14 @@ export function SoaProcessingWorkbench({
             DEFAULT_OPERATIONAL_SPREADSHEET_ID,
             { allowDuplicateOverride: liveDuplicateMatches.length > 0 }
           );
+          lastOwnSaveAtRef.current = Date.now();
           if (isForProcess && selection.mode === 'for_process' && selection.item.requestId) {
             void releaseSoftLocks(dbConfig, {
               ownerUsername: currentUser.username,
               keys: [buildForProcessLockKey(selection.item.requestId)],
             });
           }
+          syncVersionBaselineSilent();
           setStatusNotice(
             autoAdvanced
               ? `Encoded Advance SOA ${form.soaId} and auto-generated ${autoAdvanced.rfpNo} / ${autoAdvanced.cvNumber} (OR: ADVANCE, Date: ${autoAdvanced.dueDateIso}).`
@@ -846,6 +980,8 @@ export function SoaProcessingWorkbench({
           DEFAULT_OPERATIONAL_SPREADSHEET_ID,
           snapshot?.soaHeaders
         );
+        lastOwnSaveAtRef.current = Date.now();
+        syncVersionBaselineSilent();
         if (snapshot) {
           let next = patchSnapshotAfterUpdateSoa(
             dbConfig,
@@ -915,6 +1051,8 @@ export function SoaProcessingWorkbench({
           DEFAULT_OPERATIONAL_SPREADSHEET_ID,
           snapshot?.soaHeaders
         );
+        lastOwnSaveAtRef.current = Date.now();
+        syncVersionBaselineSilent();
         setStatusNotice(`Marked SOA ${record.soaId} as Cancelled.`);
         if (snapshot) {
           const next = patchSnapshotAfterCancelSoa(

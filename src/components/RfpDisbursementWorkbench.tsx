@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRightLeft,
@@ -116,13 +116,16 @@ import { ToastBanner } from './ToastBanner';
 import { submitApprovalRequest } from '../services/approvalService';
 import { ApprovalDiffItem } from '../types/approval';
 import {
+  OperationalDataVersions,
   SoftLockRecord,
   acquireSoftLocks,
   buildRfpSoaLockKey,
   fetchSoftLocks,
+  fetchSoftLocksWithVersions,
   forceReleaseSoftLocks,
   formatConcurrencyConflictMessage,
   getForeignLock,
+  hasDataVersionAdvanced,
   isConcurrencyConflictError,
   releaseSoftLocks,
 } from '../services/concurrencyService';
@@ -322,6 +325,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   const [transferInitialReason, setTransferInitialReason] = useState<string>('');
   const [recentTransferredRfps, setRecentTransferredRfps] = useState<{
     sourceRfpNo: string;
+    developer?: string;
     rfpNos: string[];
   } | null>(null);
   const [showDataIntegrity, setShowDataIntegrity] = useState(false);
@@ -477,24 +481,141 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     return map;
   }, [softLocks]);
 
-  // Poll active cross-user soft-locks every 30s (paused when tab is hidden)
+  const snapshotRef = useRef<BillingWorkspaceSnapshot | null>(snapshot);
+  snapshotRef.current = snapshot;
+  const createSourceRef = useRef<CreateSource>(createSource);
+  createSourceRef.current = createSource;
+  const selectedLinesRef = useRef<CreateRfpLineInput[]>(selectedLines);
+  selectedLinesRef.current = selectedLines;
+  const lastSeenRevRef = useRef<OperationalDataVersions | null>(null);
+  const bgRefreshInFlightRef = useRef(false);
+  const lastOwnSaveAtRef = useRef(0);
+
+  const syncVersionBaselineSilent = useCallback(() => {
+    fetchSoftLocksWithVersions(dbConfig)
+      .then((res) => {
+        setSoftLocks(res.locks);
+        if (res.dataVersions) {
+          lastSeenRevRef.current = res.dataVersions;
+        }
+      })
+      .catch(() => {});
+  }, [dbConfig]);
+
+  const silentRefreshWorkspace = useCallback(async () => {
+    if (bgRefreshInFlightRef.current) return;
+    bgRefreshInFlightRef.current = true;
+    try {
+      const prevSnap = snapshotRef.current;
+      const prevSoaReadyCount = prevSnap?.soaWithoutRfp.length ?? 0;
+      const prevOnlineCount = prevSnap?.onlinePaymentRows.length ?? 0;
+      const prevRfpGroupCount = prevSnap?.rfpGroups.length ?? 0;
+
+      const fresh = await fetchBillingWorkspaceSnapshot(dbConfig, undefined, {
+        forceRefresh: true,
+      });
+      setSnapshot(fresh);
+      onSnapshotUpdated?.(fresh);
+
+      const activeRfpSoaIds = new Set(
+        (fresh.rfpGroups || [])
+          .filter((g) => !g.isCancelled)
+          .flatMap((g) => g.rows.map((r) => (r.requestId || '').trim().toLowerCase()))
+          .filter(Boolean)
+      );
+      const closedOnlineRowIndices = new Set(
+        (fresh.onlinePaymentRows || [])
+          .filter(
+            (op) =>
+              /rfp\s*created/i.test(op.status || '') || isMovedToChequeStatus(op.status)
+          )
+          .map((op) => op.rowIndex)
+      );
+
+      const isLineConsumed = (line: CreateRfpLineInput): boolean => {
+        const normSoaId = (line.soaId || '').trim().toLowerCase();
+        const takenByRfp = Boolean(normSoaId && activeRfpSoaIds.has(normSoaId));
+        const closedOnline = Boolean(
+          createSourceRef.current === 'online_liquidation' &&
+            line.onlinePaymentRowIndex &&
+            closedOnlineRowIndices.has(line.onlinePaymentRowIndex)
+        );
+        return takenByRfp || closedOnline;
+      };
+
+      const removedLabels = selectedLinesRef.current
+        .filter(isLineConsumed)
+        .map((line) => line.accountNo || line.soaId || 'item');
+
+      if (removedLabels.length > 0) {
+        setSelectedLines((prev) => prev.filter((line) => !isLineConsumed(line)));
+        const preview = removedLabels.slice(0, 3).join(', ');
+        const more = removedLabels.length > 3 ? ` +${removedLabels.length - 3} more` : '';
+        setStatusNotice(
+          `Queue auto-refreshed — removed ${removedLabels.length} selected line(s) (${preview}${more}) already added to an RFP by another user.`
+        );
+      } else if (
+        Date.now() - lastOwnSaveAtRef.current > 4000 &&
+        (fresh.soaWithoutRfp.length !== prevSoaReadyCount ||
+          fresh.onlinePaymentRows.length !== prevOnlineCount ||
+          fresh.rfpGroups.length !== prevRfpGroupCount)
+      ) {
+        setStatusNotice(
+          `RFP queue auto-refreshed with latest SOA / RFP updates (${fresh.soaWithoutRfp.length} SOA ready).`
+        );
+      }
+    } catch {
+      // Silent background refresh should never disrupt active work
+    } finally {
+      bgRefreshInFlightRef.current = false;
+    }
+  }, [dbConfig, onSnapshotUpdated]);
+
+  // Poll active cross-user soft-locks + lightweight data versions every 30s and on tab return
   useEffect(() => {
     let active = true;
     const poll = () => {
       if (typeof document !== 'undefined' && document.hidden) return;
-      fetchSoftLocks(dbConfig)
-        .then((list) => {
-          if (active) setSoftLocks(list);
+      fetchSoftLocksWithVersions(dbConfig)
+        .then((res) => {
+          if (!active) return;
+          setSoftLocks(res.locks);
+          const snapLoadedMs = snapshotRef.current?.loadedAt
+            ? Date.parse(snapshotRef.current.loadedAt)
+            : undefined;
+          const changed = hasDataVersionAdvanced(
+            lastSeenRevRef.current,
+            res.dataVersions,
+            ['soa', 'onlinePayment', 'rfp'],
+            Number.isFinite(snapLoadedMs) ? snapLoadedMs : undefined
+          );
+          if (res.dataVersions) {
+            lastSeenRevRef.current = res.dataVersions;
+          }
+          if (changed && Date.now() - lastOwnSaveAtRef.current > 4000) {
+            void silentRefreshWorkspace();
+          }
         })
         .catch(() => {});
     };
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        poll();
+      }
+    };
     poll();
     const timer = window.setInterval(poll, 30000);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
     return () => {
       active = false;
       window.clearInterval(timer);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
     };
-  }, [dbConfig]);
+  }, [dbConfig, silentRefreshWorkspace]);
 
   // Acquire & heartbeat soft-locks for currently selected Create RFP lines (mode='printing' when Print View is open)
   const selectedSoaLockSig = useMemo(
@@ -689,6 +810,10 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         const fresh = await fetchBillingWorkspaceSnapshot(dbConfig, undefined, { forceRefresh });
         setSnapshot(fresh);
         onSnapshotUpdated?.(fresh);
+        if (forceRefresh) {
+          lastOwnSaveAtRef.current = Date.now();
+          syncVersionBaselineSilent();
+        }
         return fresh;
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Unable to load operational billing data.');
@@ -697,7 +822,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         setLoading(false);
       }
     },
-    [dbConfig, onSnapshotUpdated]
+    [dbConfig, onSnapshotUpdated, syncVersionBaselineSilent]
   );
 
   useEffect(() => {
@@ -2052,10 +2177,15 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   );
 
   const isDuplicateActiveRfpNo = useMemo(() => {
-    if (!isRfpNoFormatValid) return false;
+    if (!isRfpNoFormatValid || selectedLines.length === 0) return false;
     const norm = rfpNo.trim().toLowerCase();
-    return activeRfpGroups.some((g) => g.rfpNo.trim().toLowerCase() === norm);
-  }, [isRfpNoFormatValid, rfpNo, activeRfpGroups]);
+    const devNorm = lockedDeveloper.trim().toLowerCase();
+    return activeRfpGroups.some(
+      (g) =>
+        g.rfpNo.trim().toLowerCase() === norm &&
+        (g.developer || '').trim().toLowerCase() === devNorm
+    );
+  }, [isRfpNoFormatValid, selectedLines.length, rfpNo, lockedDeveloper, activeRfpGroups]);
 
   const missingOnlineReceiptLine = useMemo(() => {
     if (createSource !== 'online_liquidation') return undefined;
@@ -2589,7 +2719,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     }
     if (isDuplicateActiveRfpNo) {
       setError(
-        `RFP Number ${rfpNo} already exists in active RFP_Request. Enter the unique saved RFP Number from your RFP generator.`
+        `RFP Number ${rfpNo} already exists in active RFP_Request for ${lockedDeveloper || 'this developer'}. RFP numbers may repeat across different developers, but never within the same developer.`
       );
       return;
     }
@@ -2732,8 +2862,9 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
             snapshot,
             currentUser.username
           );
+          const createdDevNorm = (linesToWrite[0]?.developer || '').trim().toLowerCase();
           if (Object.keys(perEntryFormatMap).length > 0) {
-            saveEntryFormatsForRfp(createdRfpNo, perEntryFormatMap);
+            saveEntryFormatsForRfp(`${createdDevNorm}|${createdRfpNo}`, perEntryFormatMap);
           }
           setSelectedLines([]);
           setRfpSeq('');
@@ -2744,11 +2875,13 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
             scope: 'rfp_soa',
           }).then(setSoftLocks);
 
+          lastOwnSaveAtRef.current = Date.now();
           const fresh = await fetchBillingWorkspaceSnapshot(dbConfig, undefined, {
             forceRefresh: true,
           });
           setSnapshot(fresh);
           onSnapshotUpdated?.(fresh);
+          syncVersionBaselineSilent();
           const outboundSyncPromise = autoSyncPrfOutboundFeedSilent(dbConfig, fresh, {
             username: currentUser.username,
             role: currentUser.accessLevel,
@@ -2763,7 +2896,10 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           setActiveTab('releasing');
 
           const newlyCreatedGroup = fresh.rfpGroups.find(
-            (g) => g.rfpNo.trim().toLowerCase() === createdRfpNo.toLowerCase()
+            (g) =>
+              !g.isCancelled &&
+              g.rfpNo.trim().toLowerCase() === createdRfpNo.toLowerCase() &&
+              (!createdDevNorm || (g.developer || '').trim().toLowerCase() === createdDevNorm)
           );
           if (newlyCreatedGroup) {
             setPrintableIsDraft(false);
@@ -3003,11 +3139,15 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     setRfpDateFrom('');
     setRfpDateTo('');
 
+    const transferredDevNorm = (res.developer || '').trim().toLowerCase();
     if (res.createdRfpNos.length === 1) {
       setRecentTransferredRfps(null);
       const targetNo = res.createdRfpNos[0].trim().toLowerCase();
       const createdGroup = fresh.rfpGroups.find(
-        (g) => !g.isCancelled && g.rfpNo.trim().toLowerCase() === targetNo
+        (g) =>
+          !g.isCancelled &&
+          g.rfpNo.trim().toLowerCase() === targetNo &&
+          (!transferredDevNorm || (g.developer || '').trim().toLowerCase() === transferredDevNorm)
       );
       if (createdGroup) {
         setPrintableIsDraft(false);
@@ -3026,6 +3166,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
       // More than 1 RFP created: direct user to the RFP list with quick-print buttons for every new RFP
       setRecentTransferredRfps({
         sourceRfpNo: res.sourceRfpNo,
+        developer: res.developer,
         rfpNos: res.createdRfpNos,
       });
       setStatusNotice(
@@ -3093,6 +3234,8 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
               payload: {
                 type: 'RFP_CANCEL',
                 rfpNo: targetGroup.rfpNo,
+                developer: targetGroup.developer,
+                groupKey: targetGroup.groupKey,
                 cancelReason: reasonText,
               },
               requestedBy: currentUser.username,
@@ -4121,7 +4264,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                   </label>
                   {isDuplicateActiveRfpNo ? (
                     <span className="font-mono text-[10.5px] font-semibold text-rose-700">
-                      Duplicate: {rfpNo}
+                      Duplicate ({lockedDeveloper || 'Same Dev'}): {rfpNo}
                     </span>
                   ) : isRfpNoFormatValid ? (
                     <span className="font-mono text-[10.5px] font-semibold text-emerald-700">
@@ -4851,8 +4994,12 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                 </p>
                 <div className="flex flex-wrap items-center gap-1.5 pt-1">
                   {recentTransferredRfps.rfpNos.map((no) => {
+                    const recDevNorm = (recentTransferredRfps.developer || '').trim().toLowerCase();
                     const matchedGroup = (snapshot?.rfpGroups || []).find(
-                      (g) => !g.isCancelled && g.rfpNo.trim().toLowerCase() === no.trim().toLowerCase()
+                      (g) =>
+                        !g.isCancelled &&
+                        g.rfpNo.trim().toLowerCase() === no.trim().toLowerCase() &&
+                        (!recDevNorm || (g.developer || '').trim().toLowerCase() === recDevNorm)
                     );
                     return (
                       <button
@@ -4918,9 +5065,13 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                     filteredRfpGroups.map((group) => {
                       const isExpanded = Boolean(expandedGroupKeys[group.groupKey]);
                       const isNewlyTransferred = Boolean(
-                        recentTransferredRfps?.rfpNos.some(
-                          (no) => no.trim().toLowerCase() === group.rfpNo.trim().toLowerCase()
-                        )
+                        recentTransferredRfps &&
+                          (!recentTransferredRfps.developer ||
+                            (group.developer || '').trim().toLowerCase() ===
+                              recentTransferredRfps.developer.trim().toLowerCase()) &&
+                          recentTransferredRfps.rfpNos.some(
+                            (no) => no.trim().toLowerCase() === group.rfpNo.trim().toLowerCase()
+                          )
                       );
                       return (
                         <React.Fragment key={group.groupKey}>
@@ -7668,12 +7819,14 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           initialEntryFormatIds={
             printableIsDraft
               ? draftEntryFormatIds
-              : rfpEntryFormatMap[livePrintableGroup.rfpNo.trim().toLowerCase()]
+              : rfpEntryFormatMap[livePrintableGroup.groupKey.toLowerCase()] ||
+                rfpEntryFormatMap[livePrintableGroup.rfpNo.trim().toLowerCase()]
           }
           fallbackTemplateId={
             printableIsDraft
               ? undefined
-              : legacyRfpFormatMap[livePrintableGroup.rfpNo.trim().toLowerCase()]
+              : legacyRfpFormatMap[livePrintableGroup.groupKey.toLowerCase()] ||
+                legacyRfpFormatMap[livePrintableGroup.rfpNo.trim().toLowerCase()]
           }
           onEntryFormatChange={(entryFormatKey, tplId) => {
             if (printableIsDraft) {
@@ -7685,7 +7838,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                 )
               );
             } else if (livePrintableGroup.rfpNo.trim()) {
-              saveEntryFormatsForRfp(livePrintableGroup.rfpNo, { [entryFormatKey]: tplId });
+              saveEntryFormatsForRfp(livePrintableGroup.groupKey, { [entryFormatKey]: tplId });
             }
           }}
           onClose={() => {

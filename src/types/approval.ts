@@ -46,6 +46,8 @@ export interface SoaEditApprovalPayload {
 export interface RfpEditDataApprovalPayload {
   type: 'RFP_EDIT_DATA';
   rfpNo: string;
+  developer?: string;
+  groupKey?: string;
   rfpDate: string;
   payType: string;
   expectedEbanking: string;
@@ -56,12 +58,16 @@ export interface RfpEditDataApprovalPayload {
 export interface RfpAddSoaApprovalPayload {
   type: 'RFP_ADD_SOA';
   rfpNo: string;
+  developer?: string;
+  groupKey?: string;
   lines: CreateRfpLineInput[];
 }
 
 export interface RfpRemoveSoaApprovalPayload {
   type: 'RFP_REMOVE_SOA';
   rfpNo: string;
+  developer?: string;
+  groupKey?: string;
   targetRowIndex: number;
   targetSoaId: string;
   targetAccountNo: string;
@@ -71,12 +77,16 @@ export interface RfpRemoveSoaApprovalPayload {
 export interface RfpCancelApprovalPayload {
   type: 'RFP_CANCEL';
   rfpNo: string;
+  developer?: string;
+  groupKey?: string;
   cancelReason: string;
 }
 
 export interface RfpTransferApprovalPayload {
   type: 'RFP_TRANSFER';
   rfpNo: string;
+  developer?: string;
+  groupKey?: string;
   cancelReason: string;
   targets: TransferRfpTargetInput[];
 }

@@ -53,6 +53,48 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
 
 ---
 
+## v1.27.3 — 2026-12-22 *(`Code.gs v2.17.3` — Composite `(Developer + RFP No)` Uniqueness)*
+
+### Changed — Per-Developer RFP Number Uniqueness Across Backend Guards, Grouping, Print, Reports & Approvals (`Code.gs v2.17.3`, `billingService.ts`, `concurrencyService.ts`, `approvalService.ts`, `RfpDisbursementWorkbench.tsx`, `RfpTransferModal.tsx`, `RfpEditModal.tsx`, `RfpPrintableModal.tsx`, `ReportsView.tsx`, `OnlineReportPanel.tsx`, `onlinePaymentBackfillService.ts`)
+- **Rule Update:** RFP numbers may now repeat across **different Developers**, while remaining strictly unique within the **same Developer** (`Developer + RFP No` composite identity).
+- **Server-Side Layer 1 Concurrency Guard (`Code.gs v2.17.3`):** Updated `runConcurrencyGuards_()` (`rfp_unique`) to index active `RFP_Request` rows by `Developer + RFP No` and reject duplicates strictly within the same Developer (passing `developer` in `ConcurrencyGuardSpec` from `createRfpBatch` & `addSoasToExistingRfp`).
+- **Batch Grouping, `CV_OR` Joins & Services (`billingService.ts`, `approvalService.ts`, `onlinePaymentBackfillService.ts`):** Added `buildRfpCompositeKey(developer, rfpNo)` / `isSameRfpIdentity()`; updated `rfpGroupMap`, `cvOrByRfpNo` (with developer-less legacy fallback), `rfpAccountCountByRfpNo`, `patchSnapshotAfterAutoAdvance`, `cancelAndTransferRfpBatch`, and all 5 RFP approval actions (`RFP_EDIT_DATA`, `RFP_ADD_SOA`, `RFP_REMOVE_SOA`, `RFP_CANCEL`, `RFP_TRANSFER`) to resolve batches strictly by `(Developer + RFP No)`.
+- **UI & Print / Reports (`RfpDisbursementWorkbench.tsx`, `RfpTransferModal.tsx`, `RfpEditModal.tsx`, `RfpPrintableModal.tsx`, `ReportsView.tsx`, `OnlineReportPanel.tsx`):** Scoped duplicate RFP checks, inline duplicate badges/messages, post-create & post-transfer Print Window lookups, saved per-entry print format maps, `-REMOVED` SOA history, `CV_OR` ledger pre-indexes, and Online Report sibling fee matching to `(Developer + RFP No)`.
+
+---
+
+## v1.27.2 — 2026-12-22 *(`Code.gs v2.17.2` — Automatic Background Queue Refresh for Parallel Users)*
+
+### Added — Zero-Sheet-Read Data Version Polling & Silent Background Queue Sync (`Code.gs v2.17.2`, `concurrencyService.ts`, `SoaProcessingWorkbench.tsx`, `RfpDisbursementWorkbench.tsx`)
+- **Server-Side `ScriptCache` Data Revision Stamps (`Code.gs v2.17.2`):** Added `readOperationalDataVersions_()` and `bumpOperationalDataVersion_()` keyed in `ScriptCache` (`ubpp_data_rev_v1`, 6-hour TTL) tracking lightweight integer counters (`soa`, `onlinePayment`, `rfp`, `updatedAt`). Automatically bumped inside `invalidateCachedTabPayload_()` on every write to `SOA`, `Online_Payment`, `RFP_Request`, or `CV_OR` (including Online Desk `deskMarkPaidOnline` and `auditRevertLog`), and piggybacked onto `opsLockList`, `opsLockAcquire`, `opsLockRelease`, and `opsLockForceRelease` with **zero Google Sheets reads when nothing changed**.
+- **Client Version Polling (`concurrencyService.ts`):** Added `OperationalDataVersions`, `fetchSoftLocksWithVersions()`, and `hasDataVersionAdvanced()` (backward-compatible with older `Code.gs` versions).
+- **SOA Intake Auto-Refresh (`SoaProcessingWorkbench.tsx`):** Existing 30-second soft-lock poll (plus immediate re-check on browser tab return via `visibilitychange`) silently refreshes the workspace snapshot whenever another user writes to `SOA` or `RFP_Request`. Preserves active form input in `manual` mode or on an unencoded `For_Process` bill; if the open `For_Process` item was just encoded by another user, cleanly advances to the next pending item and shows a non-blocking toast notice.
+- **Create RFP Auto-Refresh (`RfpDisbursementWorkbench.tsx`):** Polls `soa`, `onlinePayment`, and `rfp` revisions every 30s and on tab return; silently updates **From SOA**, **From Online Payment**, and active RFP lists without spinner flicker. Preserves all still-valid `selectedLines` in progress while automatically removing any selected line just added to an RFP by another user (with a clear toast naming the removed account(s)).
+
+---
+
+## v1.27.1 — 2026-12-22 *(`Code.gs v2.17.1` — Dead Code & Documentation Declutter)*
+
+### Cleaned Up — Orphaned Dead Code, Legacy OAuth Scraps & Documentation Sync (`Code.gs v2.17.1`, `billingService.ts`, `sheetsDatabase.ts`, `types/billing.ts`, `README.md`, `scripts/google-apps-script/README.md`)
+- **Removed ~1,130 Lines of Orphaned Legacy 2026 Migration Code:** Deleted dead `opsInspectLegacySource`, `opsRunLegacyMigrationDryRun`, `opsCommitLegacyMigration`, `opsClearMigratedArchive` handlers and standalone runners in `Code.gs` (replaced by `HistoricalArchiveMigrationPanel` in `v1.18.0`; kept shared low-level helpers), removed unused client wrappers (`inspectLegacyMigrationSource`, `runLegacyMigrationDryRun`, `commitLegacyMigration`, `clearMigratedArchiveSafe`) in `billingService.ts`, and removed 6 unused `LegacyMigration*` / `ClearMigratedArchiveResult` types in `types/billing.ts` (preserving `LegacyFeeAllocationMode`). Fixed `doGet` status version string in `Code.gs` (`2.16.1` → `2.17.1` with `supportsConcurrencyGuards` & `supportsSoftLocks`).
+- **Removed Unreachable Google Sheets OAuth Fallback Code (`billingService.ts`):** Deleted dead `sheetsOAuthFetch()`, `getAccessToken()`, `SHEETS_API_BASE`, `indexToColumnLetter()`, `buildRowValuesFromHeaders()`, and 5 unreachable `google_oauth` fallback write branches left over after `apps_script` became the sole mode in `v1.13.0`.
+- **Removed Uncalled Service Exports:** Deleted unused `generateNextRfpNumber` and `subscribeBillingSnapshot` from `billingService.ts`, plus unused `inspectOperationalSpreadsheetViaAppsScript`, `inspectOperationalSpreadsheet`, and `OperationalSpreadsheetAnalysis` interfaces from `sheetsDatabase.ts`.
+- **Refreshed Documentation & Sync Manifests:** Rewrote outdated `README.md` and `scripts/google-apps-script/README.md` for `v1.27.1` / `Code.gs v2.17.1` (7 workbooks), added the missing `v1.27.0` changelog section below, and synced `ANTIGRAVITY_SYNC.md` and `antigravity-sync.json`.
+
+---
+
+## v1.27.0 — 2026-12-22 *(`Code.gs v2.17.0` — Parallel-User Concurrency Protection & Online Desk Tab 3 Safeguards)*
+
+### Added — 2-Layer Parallel-User Concurrency Protection (`concurrencyService.ts`, `Code.gs v2.17.0`, `SoaProcessingWorkbench.tsx`, `RfpDisbursementWorkbench.tsx`, `billingService.ts`, `modules.ts`, `portal.ts`)
+- **Layer 1 (Server-Side `ScriptLock` Hard Uniqueness Guards):** `runConcurrencyGuards_()` runs atomically inside `ScriptLock` before writes on `opsAppendRow`, `opsBatchAppendRows`, and `opsMultiWrite` — rejecting duplicate active `SOA` rows (`SOA ID` / `Account No + Year + Month + Type` unless explicitly overridden), duplicate `Online_Payment` queues, duplicate active `RFP No`, already-RFP'd `Request ID`s, and already-`RFP Created` `Online_Payment` rows with structured `CONFLICT:` errors that auto-refresh the conflicting user's workspace.
+- **Layer 2 (Zero-Sheet-Write `CacheService` Live Soft-Locks):** Added 4 endpoints (`opsLockList`, `opsLockAcquire`, `opsLockRelease`, `opsLockForceRelease`) with 12-min TTL claims in `ScriptCache` (`ubpp_soft_locks_v1`), showing live **`In use by [User]`** / **`Printing · [User]`** badges across **Bills Intake (`For_Process`)** and **Create RFP** (including Pre-RFP Print View).
+- **New RBAC Mod (`48` Total):** Added **`Concurrency · Force Unlock` (`concurrency_force_unlock`)**, enabled by default for Administrator, Sub-Administrator, and Supervisor (audited to `Audit_Change_Log`).
+
+### Improved — Online Payment Desk Tab 3 Safeguards (`OnlinePaymentDeskApp.tsx`, `OnlineDeskMobileView.tsx`, `OnlineReplenishmentPanel.tsx`, `onlineDeskService.ts`)
+- Added `by <SyncSource>` attribution on replenished records, confirmation-guarded **`Untag / Revert to Pending`**, visible-only **Select All**, and a **`No GL Status`** warning.
+
+---
+
 ## v1.26.1 — 2026-12-21 *(Frontend Only — `Code.gs v2.16.1` Unchanged)*
 
 ### Added & Unified — 100% Bill Intake Arrears & Advances Parity + Safe SOA Backfill (`billingService.ts`, `SoaProcessingWorkbench.tsx`, `SoaDirectoryView.tsx`, `RfpDisbursementWorkbench.tsx`, `dataIntegrityService.ts`, `DataIntegrityModal.tsx`)

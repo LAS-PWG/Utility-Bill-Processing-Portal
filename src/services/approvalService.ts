@@ -14,8 +14,31 @@ import {
   updateRfpMetadata,
   updateSoaRecord,
 } from './billingService';
+import { RfpBatchGroup } from '../types/billing';
 import { DEFAULT_OPERATIONAL_SPREADSHEET_ID, DatabaseConfig } from './sheetsDatabase';
 import { emitBillingSnapshotUpdate } from '../utils/snapshotBus';
+
+function findActiveRfpGroupForApproval(
+  rfpGroups: RfpBatchGroup[],
+  payload: { rfpNo: string; developer?: string; groupKey?: string }
+): RfpBatchGroup | undefined {
+  const active = rfpGroups.filter((g) => !g.isCancelled);
+  if (payload.groupKey) {
+    const byKey = active.find((g) => g.groupKey === payload.groupKey);
+    if (byKey) return byKey;
+  }
+  const targetNo = (payload.rfpNo || '').trim().toLowerCase();
+  const targetDev = (payload.developer || '').trim().toLowerCase();
+  if (targetDev) {
+    const byDevAndNo = active.find(
+      (g) =>
+        g.rfpNo.trim().toLowerCase() === targetNo &&
+        (g.developer || '').trim().toLowerCase() === targetDev
+    );
+    if (byDevAndNo) return byDevAndNo;
+  }
+  return active.find((g) => g.rfpNo.trim().toLowerCase() === targetNo);
+}
 
 type ApprovalListener = (pendingCount: number) => void;
 const approvalListeners = new Set<ApprovalListener>();
@@ -234,9 +257,7 @@ export async function approveAndExecuteRequest(
     }
 
     case 'RFP_EDIT_DATA': {
-      const liveGroup = snapshot.rfpGroups.find(
-        (g) => !g.isCancelled && g.rfpNo.trim().toLowerCase() === payload.rfpNo.trim().toLowerCase()
-      );
+      const liveGroup = findActiveRfpGroupForApproval(snapshot.rfpGroups, payload);
       if (!liveGroup) {
         throw new Error(`Active RFP "${payload.rfpNo}" could not be found (it may have been cancelled).`);
       }
@@ -265,14 +286,12 @@ export async function approveAndExecuteRequest(
         snapshot,
         approverUsername
       );
-      notice = `Approved & updated RFP ${liveGroup.rfpNo} details.`;
+      notice = `Approved & updated RFP ${liveGroup.rfpNo} (${liveGroup.developer}) details.`;
       break;
     }
 
     case 'RFP_ADD_SOA': {
-      const liveGroup = snapshot.rfpGroups.find(
-        (g) => !g.isCancelled && g.rfpNo.trim().toLowerCase() === payload.rfpNo.trim().toLowerCase()
-      );
+      const liveGroup = findActiveRfpGroupForApproval(snapshot.rfpGroups, payload);
       if (!liveGroup) {
         throw new Error(`Active RFP "${payload.rfpNo}" could not be found (it may have been cancelled).`);
       }
@@ -283,14 +302,12 @@ export async function approveAndExecuteRequest(
         snapshot,
         approverUsername
       );
-      notice = `Approved & added ${res.addedCount} SOA(s) to RFP ${liveGroup.rfpNo}.`;
+      notice = `Approved & added ${res.addedCount} SOA(s) to RFP ${liveGroup.rfpNo} (${liveGroup.developer}).`;
       break;
     }
 
     case 'RFP_REMOVE_SOA': {
-      const liveGroup = snapshot.rfpGroups.find(
-        (g) => !g.isCancelled && g.rfpNo.trim().toLowerCase() === payload.rfpNo.trim().toLowerCase()
-      );
+      const liveGroup = findActiveRfpGroupForApproval(snapshot.rfpGroups, payload);
       if (!liveGroup) {
         throw new Error(`Active RFP "${payload.rfpNo}" could not be found (it may have been cancelled).`);
       }
@@ -313,14 +330,12 @@ export async function approveAndExecuteRequest(
         snapshot,
         approverUsername
       );
-      notice = `Approved & removed ${targetRow.requestId || targetRow.accountNo} from RFP ${liveGroup.rfpNo}.`;
+      notice = `Approved & removed ${targetRow.requestId || targetRow.accountNo} from RFP ${liveGroup.rfpNo} (${liveGroup.developer}).`;
       break;
     }
 
     case 'RFP_CANCEL': {
-      const liveGroup = snapshot.rfpGroups.find(
-        (g) => !g.isCancelled && g.rfpNo.trim().toLowerCase() === payload.rfpNo.trim().toLowerCase()
-      );
+      const liveGroup = findActiveRfpGroupForApproval(snapshot.rfpGroups, payload);
       if (!liveGroup) {
         throw new Error(`Active RFP "${payload.rfpNo}" could not be found (it may already be cancelled).`);
       }
@@ -328,14 +343,12 @@ export async function approveAndExecuteRequest(
         ? `${payload.cancelReason} [${auditTag}]`
         : auditTag;
       await cancelRfpBatch(dbConfig, liveGroup, snapshot, approverUsername, combinedReason);
-      notice = `Approved & cancelled RFP ${liveGroup.rfpNo}.`;
+      notice = `Approved & cancelled RFP ${liveGroup.rfpNo} (${liveGroup.developer}).`;
       break;
     }
 
     case 'RFP_TRANSFER': {
-      const liveGroup = snapshot.rfpGroups.find(
-        (g) => !g.isCancelled && g.rfpNo.trim().toLowerCase() === payload.rfpNo.trim().toLowerCase()
-      );
+      const liveGroup = findActiveRfpGroupForApproval(snapshot.rfpGroups, payload);
       if (!liveGroup) {
         throw new Error(`Active RFP "${payload.rfpNo}" could not be found (it may already be cancelled).`);
       }
@@ -350,7 +363,7 @@ export async function approveAndExecuteRequest(
         approverUsername,
         combinedReason
       );
-      notice = `Approved & transferred RFP ${liveGroup.rfpNo} → ${res.createdRfpNos.join(', ')}.`;
+      notice = `Approved & transferred RFP ${liveGroup.rfpNo} (${liveGroup.developer}) → ${res.createdRfpNos.join(', ')}.`;
       break;
     }
 

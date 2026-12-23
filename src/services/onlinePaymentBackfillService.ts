@@ -19,6 +19,7 @@ import {
 } from '../types/billing';
 import {
   buildOnlinePaymentPatchRecord,
+  buildRfpCompositeKey,
   isMigratedSoaId,
   isMovedToChequeStatus,
   mergeOnlinePaymentHeadersWithNative,
@@ -119,7 +120,7 @@ export function scanOnlinePaymentRfpBackfillCandidates(
   const rfpRowsByNo = new Map<string, RfpRecord[]>();
 
   for (const r of activeRfps) {
-    const rfpNoKey = r.rfpNo.trim().toLowerCase();
+    const rfpNoKey = buildRfpCompositeKey(r.developer, r.rfpNo);
     const batchList = rfpRowsByNo.get(rfpNoKey) || [];
     batchList.push(r);
     rfpRowsByNo.set(rfpNoKey, batchList);
@@ -144,8 +145,8 @@ export function scanOnlinePaymentRfpBackfillCandidates(
 
   const cvOrByRfpNo = new Map<string, CvOrRecord[]>();
   for (const cv of snapshot.cvOrAll || []) {
-    const key = (cv.rfpNo || '').trim().toLowerCase();
-    if (!key) continue;
+    if (!(cv.rfpNo || '').trim()) continue;
+    const key = buildRfpCompositeKey(cv.developer, cv.rfpNo);
     const list = cvOrByRfpNo.get(key) || [];
     list.push(cv);
     cvOrByRfpNo.set(key, list);
@@ -190,13 +191,18 @@ export function scanOnlinePaymentRfpBackfillCandidates(
     if (!matchedRfp) continue;
     totalOnlineRowsWithActiveRfp++;
 
-    const rfpNoKey = matchedRfp.rfpNo.trim().toLowerCase();
+    const rfpNoKey = buildRfpCompositeKey(matchedRfp.developer, matchedRfp.rfpNo);
     const siblingRfpRows = rfpRowsByNo.get(rfpNoKey) || [matchedRfp];
     const nonFeeSiblingCount = siblingRfpRows.filter((r) => !isFeeTxType(r.transactionType)).length;
     const opAcctNorm = normalizeAccountKey(op.accountNo);
 
-    // 2. Match CV_OR receipts for this RFP & account
-    const allCvOrs = cvOrByRfpNo.get(rfpNoKey) || [];
+    // 2. Match CV_OR receipts for this (Developer + RFP No) & account (with developer-less legacy fallback)
+    const exactDevCvOrs = cvOrByRfpNo.get(rfpNoKey) || [];
+    const legacyNoDevCvOrs = matchedRfp.developer?.trim()
+      ? cvOrByRfpNo.get(buildRfpCompositeKey('', matchedRfp.rfpNo)) || []
+      : [];
+    const allCvOrs =
+      legacyNoDevCvOrs.length > 0 ? [...exactDevCvOrs, ...legacyNoDevCvOrs] : exactDevCvOrs;
     const exactAcctCvOrs = opAcctNorm
       ? allCvOrs.filter(
           (cv) => cv.accountNo && normalizeAccountKey(cv.accountNo) === opAcctNorm

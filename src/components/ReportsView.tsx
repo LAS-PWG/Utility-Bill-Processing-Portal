@@ -22,6 +22,7 @@ import { ArchiveManifestEntry, ArchivedBillRecord } from '../types/archive';
 import { PortalUser } from '../types/portal';
 import {
   buildAccountHistoricalLedger,
+  buildRfpCompositeKey,
   computeAccountAdvanceSummary,
   extractBaseAccountNo,
   fetchBillingWorkspaceSnapshot,
@@ -392,13 +393,13 @@ export function ReportsView({
     void loadData(false);
   }, [loadData]);
 
-  // Pre-index CV_OR records by RFP No once per snapshot for O(1) ledger builds
+  // Pre-index CV_OR records by (Developer + RFP No) once per snapshot for O(1) ledger builds
   const preindexedCvOrByRfp = useMemo(() => {
     const map = new Map<string, CvOrRecord[]>();
     if (!snapshot) return map;
     for (const rec of snapshot.cvOrAll || []) {
       if (!rec.rfpNo) continue;
-      const key = rec.rfpNo.trim().toLowerCase();
+      const key = buildRfpCompositeKey(rec.developer, rec.rfpNo);
       const list = map.get(key) || [];
       list.push(rec);
       map.set(key, list);

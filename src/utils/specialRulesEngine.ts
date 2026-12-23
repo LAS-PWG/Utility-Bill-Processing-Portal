@@ -51,7 +51,7 @@ export const BUILT_IN_SYSTEM_RULES: BuiltInSystemRule[] = [
     category: 'RFP & Print',
     moduleLabel: 'RFP & CV · Print Window',
     summary:
-      'Official RFP numbers follow YYYY-MM-NNNNNNN. Opening Draft Print View locks the session until the official RFP number is saved or explicitly discarded with attestation.',
+      'Official RFP numbers follow YYYY-MM-NNNNNNN and are unique per (Developer + RFP No) — numbers may repeat across different Developers, but never within the same Developer. Opening Draft Print View locks the session until the official RFP number is saved or explicitly discarded with attestation.',
     enforcement: 'Enforced with localStorage recovery lock',
   },
   {
