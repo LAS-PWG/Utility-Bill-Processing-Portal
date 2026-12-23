@@ -10,6 +10,7 @@ import {
   isAdvancePaymentType,
 } from '../types/billing';
 import {
+  inspectAccountPriorMonths,
   isMovedToChequeStatus,
   isOnlinePaymentRecordPaid,
   normalizeAccountKey,
@@ -31,7 +32,17 @@ export type IntegrityCategory =
 
 export type SoaArrearAdvanceBackfillKind =
   | 'positive_arrear_in_total'
+  | 'legacy_combined_rfp'
+  | 'leftover_positive_arrear'
   | 'missing_negative_arrear';
+
+export interface SoaArrearAdvanceFieldUpdate {
+  field: 'Total Due' | 'Arrear';
+  aliases: string[];
+  value: string;
+  fromDisplay: string;
+  toDisplay: string;
+}
 
 export interface SoaArrearAdvanceBackfillItem {
   id: string;
@@ -46,12 +57,13 @@ export interface SoaArrearAdvanceBackfillItem {
   currentArrear: string;
   currentDue: string;
   currentTotalDue: string;
-  proposedField: 'Total Due' | 'Arrear';
-  proposedFieldAliases: string[];
-  proposedValue: string;
+  proposedUpdates: SoaArrearAdvanceFieldUpdate[];
   reason: string;
   isLinkedToDisbursement: boolean;
   disbursementNote: string;
+  priorMonthNote?: string;
+  priorMonthState?: 'paid_or_inflight' | 'unpaid_soa' | 'missing';
+  isInformational?: boolean;
   safeByDefault: boolean;
 }
 
@@ -174,20 +186,22 @@ export function runDataIntegrityScan(snapshot: BillingWorkspaceSnapshot): DataIn
     if (s.soaId) soaById.set(s.soaId.trim().toLowerCase(), s);
   }
 
-  // 0. SOA Arrears & Advances Backfill Scan
-  //    (A) Positive arrears accidentally added into Total Due -> restore Total Due = Current Due
-  //    (B) Implicit partial/full advance (Total Due < Current Due) with blank/zero Arrear -> backfill negative Arrear credit
+  // 0. SOA Arrears & Advances Backfill Scan (aligned with v1.28.0+ Arrears, Credit & Discount/Penalty rules)
+  //    (A1) Positive arrear summed into Total Due -> restore Total Due = Current Due AND clear positive Arrear
+  //    (A2) Legacy combined disbursement (linked RFP/Online already paid the combined Total Due) -> informational (excluded from actionable badge; optional manual Clear Arrear Only)
+  //    (A3) Leftover positive Arrear on SOA where Total Due does not include it -> clear positive Arrear (positive arrears belong on prior month's own SOA)
+  //    (B) Implicit partial/full advance (Total Due < Current Due, not explained by Amount Before Due discount) with blank/zero Arrear -> backfill negative Arrear credit
   const activeOnlineBySoaId = new Map<string, OnlinePaymentRecord>();
   for (const op of snapshot.onlinePaymentRows || []) {
     if (isMovedToChequeStatus(op.status)) continue;
     const key = (op.soaId || '').trim().toLowerCase();
     if (key) activeOnlineBySoaId.set(key, op);
   }
-  const activeRfpNoBySoaId = new Map<string, string>();
+  const activeRfpBySoaId = new Map<string, RfpRecord>();
   for (const r of snapshot.rfpAll || []) {
     if (r.isCancelled) continue;
     const key = (r.requestId || '').trim().toLowerCase();
-    if (key && r.rfpNo) activeRfpNoBySoaId.set(key, r.rfpNo.trim());
+    if (key && r.rfpNo) activeRfpBySoaId.set(key, r);
   }
 
   for (const s of snapshot.soaAll || []) {
@@ -201,20 +215,88 @@ export function runDataIntegrityScan(snapshot: BillingWorkspaceSnapshot): DataIn
     if (currentNum === null || totalNum === null) continue;
 
     const soaKey = (s.soaId || '').trim().toLowerCase();
-    const linkedRfpNo = soaKey ? activeRfpNoBySoaId.get(soaKey) || '' : '';
+    const linkedRfp = soaKey ? activeRfpBySoaId.get(soaKey) : undefined;
+    const linkedRfpNo = linkedRfp?.rfpNo?.trim() || '';
+    const linkedRfpAmount = linkedRfp ? parseMoneyNumber(linkedRfp.rfpAmount) : null;
     const linkedOp = soaKey ? activeOnlineBySoaId.get(soaKey) : undefined;
     const isPaidOnline = linkedOp ? isOnlinePaymentRecordPaid(linkedOp) : false;
+    const linkedOpPaidAmount =
+      linkedOp && isPaidOnline
+        ? parseMoneyNumber(linkedOp.actualAmountPaid) ?? parseMoneyNumber(linkedOp.totalDue)
+        : null;
     const isLinkedToDisbursement = Boolean(s.hasRfp || linkedRfpNo || isPaidOnline);
     const disbursementNote = linkedRfpNo
-      ? `Linked to RFP ${linkedRfpNo}`
+      ? `Linked to RFP ${linkedRfpNo}${
+          linkedRfpAmount !== null ? ` (₱${linkedRfpAmount.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})` : ''
+        }`
       : isPaidOnline
-      ? `Paid Online (${linkedOp?.status || 'Paid'})`
+      ? `Paid Online (${linkedOp?.status || 'Paid'}${
+          linkedOpPaidAmount !== null ? ` · ₱${linkedOpPaidAmount.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : ''
+        })`
       : linkedOp
       ? `In Online Queue (${linkedOp.status || 'Pending'})`
       : 'Unlinked SOA';
 
-    // Case A: Positive Arrear was summed into Total Due (Total Due ≈ Current Due + Arrear)
+    // Helper to inspect the immediate prior month's SOA/payment status (for positive-arrear rows)
+    const getPriorMonthMeta = () => {
+      const inspection = inspectAccountPriorMonths(snapshot, {
+        accountNo: s.accountNo,
+        year: s.year,
+        month: s.month,
+      });
+      const prev = inspection.immediatePrev;
+      if (!prev) return { priorMonthNote: undefined, priorMonthState: undefined };
+      const label = `${prev.month} ${prev.year}: ${prev.statusLabel}${prev.amount ? ` (${prev.amount})` : ''}`;
+      return { priorMonthNote: label, priorMonthState: prev.state };
+    };
+
+    // Case A1 & A2: Positive Arrear was summed into Total Due (Total Due ≈ Current Due + Arrear)
     if (arrearNum > 0.005 && currentNum >= 0 && Math.abs(totalNum - (currentNum + arrearNum)) <= 0.05) {
+      const { priorMonthNote, priorMonthState } = getPriorMonthMeta();
+      const disbursedMatchesCombined =
+        (linkedRfpAmount !== null && Math.abs(linkedRfpAmount - totalNum) <= 0.05) ||
+        (linkedOpPaidAmount !== null && Math.abs(linkedOpPaidAmount - totalNum) <= 0.05);
+      const disbursedMatchesCurrent =
+        (linkedRfpAmount !== null && Math.abs(linkedRfpAmount - currentNum) <= 0.05) ||
+        (linkedOpPaidAmount !== null && Math.abs(linkedOpPaidAmount - currentNum) <= 0.05);
+
+      if (isLinkedToDisbursement && disbursedMatchesCombined) {
+        // Case A2: Legacy combined RFP/Online payment actually disbursed the combined Total Due.
+        // Do NOT alter Total Due (would break RFP parity); mark informational and offer Clear Arrear Only if desired.
+        soaArrearAdvanceBackfills.push({
+          id: `soa-arrear-legacy-${s.rowIndex}`,
+          kind: 'legacy_combined_rfp',
+          rowIndex: s.rowIndex,
+          soaId: s.soaId || `Row #${s.rowIndex}`,
+          accountNo: s.accountNo,
+          payee: s.payee || '—',
+          developer: s.developer || '—',
+          period: `${s.month} ${s.year}`.trim(),
+          txType: s.type || 'Bills',
+          currentArrear: arrearNum.toFixed(2),
+          currentDue: currentNum.toFixed(2),
+          currentTotalDue: totalNum.toFixed(2),
+          proposedUpdates: [
+            {
+              field: 'Arrear',
+              aliases: ['Arrear', 'Arrears'],
+              value: '',
+              fromDisplay: arrearNum.toFixed(2),
+              toDisplay: '0.00 (blank)',
+            },
+          ],
+          reason: `Legacy combined disbursement: linked RFP/Online payment already matches ₱${totalNum.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}. Total Due is preserved for RFP parity; you may optionally clear the positive Arrear field only.`,
+          isLinkedToDisbursement,
+          disbursementNote,
+          priorMonthNote,
+          priorMonthState,
+          isInformational: true,
+          safeByDefault: false,
+        });
+        continue;
+      }
+
+      // Case A1: Positive Arrear in Total Due -> restore Total Due = Current Due AND clear positive Arrear
       soaArrearAdvanceBackfills.push({
         id: `soa-arrear-pos-${s.rowIndex}`,
         kind: 'positive_arrear_in_total',
@@ -228,13 +310,66 @@ export function runDataIntegrityScan(snapshot: BillingWorkspaceSnapshot): DataIn
         currentArrear: arrearNum.toFixed(2),
         currentDue: currentNum.toFixed(2),
         currentTotalDue: totalNum.toFixed(2),
-        proposedField: 'Total Due',
-        proposedFieldAliases: ['Total Due', 'Total Amount'],
-        proposedValue: currentNum.toFixed(2),
-        reason: `Positive Arrear (${arrearNum.toFixed(2)}) was added into Total Due. Per intake policy, positive arrears belong to a prior-month SOA and are excluded from Total Due.`,
+        proposedUpdates: [
+          {
+            field: 'Total Due',
+            aliases: ['Total Due', 'Total Amount'],
+            value: currentNum.toFixed(2),
+            fromDisplay: totalNum.toFixed(2),
+            toDisplay: currentNum.toFixed(2),
+          },
+          {
+            field: 'Arrear',
+            aliases: ['Arrear', 'Arrears'],
+            value: '',
+            fromDisplay: arrearNum.toFixed(2),
+            toDisplay: '0.00 (blank)',
+          },
+        ],
+        reason: disbursedMatchesCurrent
+          ? `Positive Arrear (${arrearNum.toFixed(2)}) was added into SOA Total Due, while the linked RFP/Online payment already used Current Due (${currentNum.toFixed(2)}). Restoring Total Due and clearing positive Arrear brings SOA into full v1.28 parity.`
+          : `Positive Arrear (${arrearNum.toFixed(2)}) was added into Total Due. Per the new arrears rule, positive arrears belong on the prior month's own SOA — clears Arrear and restores Total Due to Current Due.`,
         isLinkedToDisbursement,
         disbursementNote,
-        safeByDefault: !isLinkedToDisbursement,
+        priorMonthNote,
+        priorMonthState,
+        safeByDefault: !isLinkedToDisbursement || disbursedMatchesCurrent,
+      });
+      continue;
+    }
+
+    // Case A3: Leftover Positive Arrear on SOA where Total Due does NOT include it
+    // (e.g., Total Due already equals Current Due, but positive Arrear is still sitting in SOA.Arrear)
+    if (arrearNum > 0.005) {
+      const { priorMonthNote, priorMonthState } = getPriorMonthMeta();
+      soaArrearAdvanceBackfills.push({
+        id: `soa-arrear-leftover-${s.rowIndex}`,
+        kind: 'leftover_positive_arrear',
+        rowIndex: s.rowIndex,
+        soaId: s.soaId || `Row #${s.rowIndex}`,
+        accountNo: s.accountNo,
+        payee: s.payee || '—',
+        developer: s.developer || '—',
+        period: `${s.month} ${s.year}`.trim(),
+        txType: s.type || 'Bills',
+        currentArrear: arrearNum.toFixed(2),
+        currentDue: currentNum.toFixed(2),
+        currentTotalDue: totalNum.toFixed(2),
+        proposedUpdates: [
+          {
+            field: 'Arrear',
+            aliases: ['Arrear', 'Arrears'],
+            value: '',
+            fromDisplay: arrearNum.toFixed(2),
+            toDisplay: '0.00 (blank)',
+          },
+        ],
+        reason: `Leftover positive Arrear (${arrearNum.toFixed(2)}) is still stored in SOA.Arrear even though Total Due (${totalNum.toFixed(2)}) already excludes it. Per the new arrears rule, SOA.Arrear is only for negative advance credits — clears Arrear without changing Total Due.`,
+        isLinkedToDisbursement,
+        disbursementNote,
+        priorMonthNote,
+        priorMonthState,
+        safeByDefault: true,
       });
       continue;
     }
@@ -262,9 +397,15 @@ export function runDataIntegrityScan(snapshot: BillingWorkspaceSnapshot): DataIn
         currentArrear: s.arrear?.trim() || '0.00',
         currentDue: currentNum.toFixed(2),
         currentTotalDue: totalNum.toFixed(2),
-        proposedField: 'Arrear',
-        proposedFieldAliases: ['Arrear', 'Arrears'],
-        proposedValue: creditArrear.toFixed(2),
+        proposedUpdates: [
+          {
+            field: 'Arrear',
+            aliases: ['Arrear', 'Arrears'],
+            value: creditArrear.toFixed(2),
+            fromDisplay: s.arrear?.trim() || '0.00',
+            toDisplay: creditArrear.toFixed(2),
+          },
+        ],
         reason: `Total Due (${totalNum.toFixed(2)}) is lower than Current Due (${currentNum.toFixed(2)}) with blank/0 Arrear. Backfills negative credit Arrear (${creditArrear.toFixed(2)}) without changing Total Due.`,
         isLinkedToDisbursement,
         disbursementNote,
@@ -696,8 +837,12 @@ export function runDataIntegrityScan(snapshot: BillingWorkspaceSnapshot): DataIn
     unregisteredOneOffAccounts.push(item);
   }
 
+  const actionableArrearBackfillsCount = soaArrearAdvanceBackfills.filter(
+    (it) => !it.isInformational
+  ).length;
+
   const totalActionableIssues =
-    soaArrearAdvanceBackfills.length +
+    actionableArrearBackfillsCount +
     rfpBatchDisparities.length +
     soaOnlineMismatches.length +
     soaRfpMismatches.length +
@@ -860,20 +1005,24 @@ export async function backfillSoaArrearsAndAdvances(
 
   const updates: Array<Record<string, unknown>> = [];
   for (const it of items) {
-    const colName = findLiveHeaderName(headers, it.proposedFieldAliases);
-    if (!colName) {
-      throw new Error(`Column "${it.proposedField}" not found in SOA headers.`);
+    const record: Record<string, string> = {};
+    const changeSummaries: string[] = [];
+    for (const u of it.proposedUpdates) {
+      const colName = findLiveHeaderName(headers, u.aliases);
+      if (!colName) {
+        throw new Error(`Column "${u.field}" not found in SOA headers.`);
+      }
+      record[colName] = u.value;
+      changeSummaries.push(`${u.field}: ${u.fromDisplay} → ${u.toDisplay}`);
     }
+    if (Object.keys(record).length === 0) continue;
     updates.push({
       rowIndex: it.rowIndex,
-      record: { [colName]: it.proposedValue },
+      record,
       recordKey: it.soaId,
       expectedKeyColumn: it.soaId && !it.soaId.startsWith('Row #') ? 'SOA ID' : '',
       expectedKeyValue: it.soaId && !it.soaId.startsWith('Row #') ? it.soaId : '',
-      summary:
-        it.kind === 'positive_arrear_in_total'
-          ? `Backfilled SOA ${it.soaId}: excluded positive arrear (${it.currentArrear}) from Total Due (${it.currentTotalDue} → ${it.proposedValue})`
-          : `Backfilled SOA ${it.soaId}: recorded negative advance credit Arrear (${it.currentArrear} → ${it.proposedValue})`,
+      summary: `Backfilled SOA ${it.soaId} (${changeSummaries.join(', ')})`,
     });
   }
 

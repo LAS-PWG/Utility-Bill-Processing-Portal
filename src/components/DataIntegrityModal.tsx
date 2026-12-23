@@ -254,26 +254,32 @@ export function DataIntegrityModal({
   const handleBackfillArrearAdvance = (itemsToApply: SoaArrearAdvanceBackfillItem[]) => {
     if (itemsToApply.length === 0) return;
     const posCount = itemsToApply.filter((i) => i.kind === 'positive_arrear_in_total').length;
+    const leftoverCount = itemsToApply.filter(
+      (i) => i.kind === 'leftover_positive_arrear' || i.kind === 'legacy_combined_rfp'
+    ).length;
     const negCount = itemsToApply.filter((i) => i.kind === 'missing_negative_arrear').length;
     const linkedPosCount = itemsToApply.filter(
-      (i) => i.kind === 'positive_arrear_in_total' && i.isLinkedToDisbursement
+      (i) => i.kind === 'positive_arrear_in_total' && i.isLinkedToDisbursement && !i.safeByDefault
     ).length;
 
     onRequestConfirm({
       title: `Backfill ${itemsToApply.length} SOA Row${itemsToApply.length === 1 ? '' : 's'} (Arrears & Advances)`,
       description:
-        'Updates the selected SOA rows in Utility Bill V2027 to match unified intake parity (logged to Audit_Change_Log).',
+        'Updates the selected SOA rows in Utility Bill V2027 to match the new Arrears & Advances rules (logged to Audit_Change_Log).',
       details: [
         `Selected SOA Rows: ${itemsToApply.length}`,
         ...(posCount > 0
-          ? [`Positive Arrear Total Due Fixes (Total Due → Current Due): ${posCount}`]
+          ? [`Positive Arrear Total Due Fixes (Total Due → Current Due & Clear Arrear): ${posCount}`]
+          : []),
+        ...(leftoverCount > 0
+          ? [`Clear Leftover Positive Arrear Only (Total Due unchanged): ${leftoverCount}`]
           : []),
         ...(negCount > 0
           ? [`Missing Negative Advance Credit Arrear Backfills (Additive): ${negCount}`]
           : []),
         ...(linkedPosCount > 0
           ? [
-              `WARNING: ${linkedPosCount} selected Total Due fix(es) already have a linked RFP or Online Payment — confirm actual paid amount matches before proceeding.`,
+              `WARNING: ${linkedPosCount} selected Total Due fix(es) have a linked RFP or Online Payment whose amount differs — confirm actual paid amount matches before proceeding.`,
             ]
           : []),
       ],
@@ -309,15 +315,24 @@ export function DataIntegrityModal({
   const handleExportCsv = () => {
     const rows: Array<Array<string | number>> = [];
     for (const it of report.soaArrearAdvanceBackfills) {
-      rows.push([
+      const kindLabel =
         it.kind === 'positive_arrear_in_total'
           ? 'SOA Positive Arrear in Total Due'
-          : 'SOA Missing Negative Advance Arrear',
+          : it.kind === 'legacy_combined_rfp'
+          ? 'SOA Legacy Combined RFP (Info)'
+          : it.kind === 'leftover_positive_arrear'
+          ? 'SOA Leftover Positive Arrear'
+          : 'SOA Missing Negative Advance Arrear';
+      const proposedSummary = it.proposedUpdates
+        .map((u) => `${u.field}: ${u.fromDisplay} -> ${u.toDisplay}`)
+        .join('; ');
+      rows.push([
+        kindLabel,
         'SOA',
         it.rowIndex,
         it.soaId,
         it.accountNo,
-        `${it.proposedField}: ${it.kind === 'positive_arrear_in_total' ? it.currentTotalDue : it.currentArrear} -> ${it.proposedValue} (${it.disbursementNote})`,
+        `${proposedSummary} (${it.disbursementNote}${it.priorMonthNote ? ` · ${it.priorMonthNote}` : ''})`,
       ]);
     }
     for (const it of report.rfpBatchDisparities) {
@@ -542,11 +557,26 @@ export function DataIntegrityModal({
                     <span className="font-semibold">
                       {report.soaArrearAdvanceBackfills.filter((i) => i.kind === 'positive_arrear_in_total').length}
                     </span>{' '}
-                    positive-arrear Total Due fix(es) ·{' '}
+                    +Arrear Total Due fix(es) ·{' '}
+                    <span className="font-semibold">
+                      {report.soaArrearAdvanceBackfills.filter((i) => i.kind === 'leftover_positive_arrear').length}
+                    </span>{' '}
+                    leftover positive Arrear(s) ·{' '}
                     <span className="font-semibold">
                       {report.soaArrearAdvanceBackfills.filter((i) => i.kind === 'missing_negative_arrear').length}
                     </span>{' '}
-                    missing negative-credit Arrear backfill(s). Safe rows are pre-selected; already-RFP’d Total Due rows require manual check.
+                    missing negative credit(s)
+                    {report.soaArrearAdvanceBackfills.some((i) => i.kind === 'legacy_combined_rfp') && (
+                      <>
+                        {' '}
+                        ·{' '}
+                        <span className="font-semibold">
+                          {report.soaArrearAdvanceBackfills.filter((i) => i.kind === 'legacy_combined_rfp').length}
+                        </span>{' '}
+                        legacy combined RFP (info)
+                      </>
+                    )}
+                    . Safe rows are pre-selected.
                   </div>
                   {canRepair && (
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -596,12 +626,30 @@ export function DataIntegrityModal({
                   {filteredArrearBackfills.map((it) => {
                     const checked = selectedArrearIds.has(it.id);
                     const isPos = it.kind === 'positive_arrear_in_total';
+                    const isLegacy = it.kind === 'legacy_combined_rfp';
+                    const isLeftover = it.kind === 'leftover_positive_arrear';
+                    const badgeClass = isPos
+                      ? 'bg-red-100 text-red-800'
+                      : isLegacy
+                      ? 'bg-slate-200 text-slate-700'
+                      : isLeftover
+                      ? 'bg-amber-100 text-amber-900'
+                      : 'bg-blue-100 text-blue-800';
+                    const badgeLabel = isPos
+                      ? '+Arrear in Total Due'
+                      : isLegacy
+                      ? 'Legacy Combined RFP (Info)'
+                      : isLeftover
+                      ? 'Leftover Positive Arrear'
+                      : 'Missing Advance Credit Arrear';
                     return (
                       <div
                         key={it.id}
                         className={`flex flex-wrap items-start justify-between gap-3 rounded-lg border p-3 text-xs ${
                           checked
                             ? 'border-blue-200 bg-blue-50/30'
+                            : isLegacy
+                            ? 'border-slate-200 bg-slate-50/60'
                             : 'border-slate-200 bg-white'
                         }`}
                       >
@@ -637,24 +685,33 @@ export function DataIntegrityModal({
                               <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
                                 Row #{it.rowIndex}
                               </span>
-                              <span
-                                className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                                  isPos
-                                    ? 'bg-red-100 text-red-800'
-                                    : 'bg-blue-100 text-blue-800'
-                                }`}
-                              >
-                                {isPos ? '+Arrear in Total Due' : 'Missing Advance Credit Arrear'}
+                              <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${badgeClass}`}>
+                                {badgeLabel}
                               </span>
                               <span
                                 className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                                  isPos && it.isLinkedToDisbursement
+                                  isPos && it.isLinkedToDisbursement && !it.safeByDefault
                                     ? 'bg-amber-100 text-amber-900'
+                                    : isLegacy
+                                    ? 'bg-slate-200 text-slate-800'
                                     : 'bg-emerald-50 text-emerald-800'
                                 }`}
                               >
                                 {it.disbursementNote}
                               </span>
+                              {it.priorMonthNote && (
+                                <span
+                                  className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                    it.priorMonthState === 'paid_or_inflight'
+                                      ? 'bg-emerald-50 text-emerald-800'
+                                      : it.priorMonthState === 'unpaid_soa'
+                                      ? 'bg-blue-50 text-blue-800'
+                                      : 'bg-amber-50 text-amber-900'
+                                  }`}
+                                >
+                                  {it.priorMonthNote}
+                                </span>
+                              )}
                             </div>
                             <div className="flex flex-wrap items-center gap-2 text-[11px]">
                               <span className="rounded border border-slate-200 bg-white px-2 py-0.5 font-mono tabular-nums">
@@ -662,13 +719,18 @@ export function DataIntegrityModal({
                                 {formatPesoDisplay(it.currentDue)} · Total:{' '}
                                 {formatPesoDisplay(it.currentTotalDue)}
                               </span>
-                              <span className="rounded border border-emerald-200 bg-emerald-50/70 px-2 py-0.5 font-mono font-semibold text-emerald-900 tabular-nums">
-                                Fix {it.proposedField}:{' '}
-                                <span className="text-red-700 line-through">
-                                  {formatPesoDisplay(isPos ? it.currentTotalDue : it.currentArrear)}
-                                </span>{' '}
-                                → {formatPesoDisplay(it.proposedValue)}
-                              </span>
+                              {it.proposedUpdates.map((u) => (
+                                <span
+                                  key={`${it.id}-${u.field}`}
+                                  className="rounded border border-emerald-200 bg-emerald-50/70 px-2 py-0.5 font-mono font-semibold text-emerald-900 tabular-nums"
+                                >
+                                  {u.value === '' ? `Clear ${u.field}: ` : `Fix ${u.field}: `}
+                                  <span className="text-red-700 line-through">
+                                    {formatPesoDisplay(u.fromDisplay)}
+                                  </span>{' '}
+                                  → {u.value === '' ? 'blank' : formatPesoDisplay(u.toDisplay)}
+                                </span>
+                              ))}
                             </div>
                             <p className="text-[11px] text-slate-600">{it.reason}</p>
                           </div>
@@ -682,7 +744,7 @@ export function DataIntegrityModal({
                             className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-50 disabled:opacity-50 whitespace-nowrap shrink-0"
                           >
                             <Wrench className="h-3 w-3" />
-                            Fix Row
+                            {isLegacy || isLeftover ? 'Clear Arrear' : 'Fix Row'}
                           </button>
                         )}
                       </div>

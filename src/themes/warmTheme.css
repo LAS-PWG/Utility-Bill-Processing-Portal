@@ -483,7 +483,42 @@ html.theme-warm.dark .account-ledger-popup-sheet {
 }
 
 html.theme-warm.dark .account-ledger-popup-sheet {
+  background-color: #1d1a17;
+  color: #f5f2ec;
   box-shadow: none;
+}
+
+html.theme-warm.dark .account-ledger-popup-sheet .dark\:bg-slate-900 {
+  background-color: #1d1a17;
+}
+
+html.theme-warm.dark .account-ledger-popup-sheet .dark\:bg-slate-800 {
+  background-color: #352f29;
+}
+
+html.theme-warm.dark .account-ledger-popup-sheet .dark\:bg-slate-700 {
+  background-color: #3f3831;
+}
+
+html.theme-warm.dark .account-ledger-popup-sheet .dark\:text-slate-100 {
+  color: #f5f2ec;
+}
+
+html.theme-warm.dark .account-ledger-popup-sheet .dark\:text-slate-200,
+html.theme-warm.dark .account-ledger-popup-sheet .dark\:text-slate-300 {
+  color: #d6cfc5;
+}
+
+html.theme-warm.dark .account-ledger-popup-sheet .dark\:text-slate-400 {
+  color: #a8a29e;
+}
+
+html.theme-warm.dark .account-ledger-popup-sheet .dark\:border-slate-700 {
+  border-color: #413a33;
+}
+
+html.theme-warm.dark .account-ledger-popup-sheet .dark\:border-slate-600 {
+  border-color: #574f47;
 }
 
 html.theme-warm.dark .letter-print-page:not(.letter-print-page-clean) .bg-white,

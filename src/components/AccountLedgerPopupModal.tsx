@@ -306,13 +306,13 @@ export function AccountLedgerPopupModal({
         </div>
 
         {/* Printable Ledger Body (Exact Printable Ledger Style) */}
-        <div className="account-ledger-popup-sheet flex-1 overflow-y-auto bg-white p-4 text-[11px] leading-tight text-neutral-950">
+        <div className="account-ledger-popup-sheet flex-1 overflow-y-auto bg-white p-4 text-[11px] leading-tight text-neutral-950 dark:bg-slate-900 dark:text-slate-100">
           <div className="space-y-2">
             <div className="flex items-baseline justify-between px-0.5 text-xs">
-              <div className="font-mono text-sm font-bold text-neutral-900">
+              <div className="font-mono text-sm font-bold text-neutral-900 dark:text-slate-100">
                 {target.accountNo}
               </div>
-              <div className="font-semibold text-neutral-800">
+              <div className="font-semibold text-neutral-800 dark:text-slate-200">
                 Last Submission{' '}
                 <span className="ml-2 font-mono font-bold">
                   {ledgerData.lastSubmission ? formatDisplayDate(ledgerData.lastSubmission) : '—'}
@@ -320,37 +320,37 @@ export function AccountLedgerPopupModal({
               </div>
             </div>
 
-            <table className="w-full border-collapse border border-neutral-800 text-center text-[11px]">
+            <table className="w-full border-collapse border border-neutral-800 text-center text-[11px] dark:border-slate-600">
               <tbody>
-                <tr className="bg-neutral-800 font-semibold text-white">
-                  <td colSpan={2} className="w-[50%] border border-neutral-700 px-2 py-1">
+                <tr className="bg-neutral-800 font-semibold text-white dark:bg-slate-800">
+                  <td colSpan={2} className="w-[50%] border border-neutral-700 px-2 py-1 dark:border-slate-600">
                     Account Name
                   </td>
-                  <td colSpan={2} className="w-[50%] border border-neutral-700 px-2 py-1">
+                  <td colSpan={2} className="w-[50%] border border-neutral-700 px-2 py-1 dark:border-slate-600">
                     Provider
                   </td>
                 </tr>
-                <tr className="bg-white font-semibold text-neutral-900">
-                  <td colSpan={2} className="border border-neutral-800 px-2 py-1">
+                <tr className="bg-white font-semibold text-neutral-900 dark:bg-slate-900 dark:text-slate-100">
+                  <td colSpan={2} className="border border-neutral-800 px-2 py-1 dark:border-slate-600">
                     {resolveDeveloperDisplay(ledgerData.developer)}
                   </td>
-                  <td colSpan={2} className="border border-neutral-800 px-2 py-1">
+                  <td colSpan={2} className="border border-neutral-800 px-2 py-1 dark:border-slate-600">
                     {ledgerData.biller || '—'}
                   </td>
                 </tr>
-                <tr className="bg-neutral-800 font-semibold text-white">
-                  <td className="w-[15%] border border-neutral-700 px-2 py-1">Category</td>
-                  <td className="w-[25%] border border-neutral-700 px-2 py-1">SME Type</td>
-                  <td className="w-[15%] border border-neutral-700 px-2 py-1">Service Rate</td>
-                  <td className="w-[45%] border border-neutral-700 px-2 py-1">Used for</td>
+                <tr className="bg-neutral-800 font-semibold text-white dark:bg-slate-800">
+                  <td className="w-[15%] border border-neutral-700 px-2 py-1 dark:border-slate-600">Category</td>
+                  <td className="w-[25%] border border-neutral-700 px-2 py-1 dark:border-slate-600">SME Type</td>
+                  <td className="w-[15%] border border-neutral-700 px-2 py-1 dark:border-slate-600">Service Rate</td>
+                  <td className="w-[45%] border border-neutral-700 px-2 py-1 dark:border-slate-600">Used for</td>
                 </tr>
-                <tr className="bg-white font-medium text-neutral-900">
-                  <td className="border border-neutral-800 px-2 py-1 uppercase">
+                <tr className="bg-white font-medium text-neutral-900 dark:bg-slate-900 dark:text-slate-100">
+                  <td className="border border-neutral-800 px-2 py-1 uppercase dark:border-slate-600">
                     {ledgerData.category}
                   </td>
-                  <td className="border border-neutral-800 px-2 py-1">{ledgerData.smeType}</td>
-                  <td className="border border-neutral-800 px-2 py-1">{ledgerData.serviceRate}</td>
-                  <td className="border border-neutral-800 px-2 py-1">{ledgerData.usedFor}</td>
+                  <td className="border border-neutral-800 px-2 py-1 dark:border-slate-600">{ledgerData.smeType}</td>
+                  <td className="border border-neutral-800 px-2 py-1 dark:border-slate-600">{ledgerData.serviceRate}</td>
+                  <td className="border border-neutral-800 px-2 py-1 dark:border-slate-600">{ledgerData.usedFor}</td>
                 </tr>
               </tbody>
             </table>
@@ -358,7 +358,7 @@ export function AccountLedgerPopupModal({
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-[11px]">
                 <thead>
-                  <tr className="bg-neutral-800 font-semibold text-white">
+                  <tr className="bg-neutral-800 font-semibold text-white dark:bg-slate-800">
                     <th className="px-2 py-1 text-left">Month</th>
                     <th className="px-1.5 py-1 text-center">Year</th>
                     <th className="px-1.5 py-1 text-center">From</th>
@@ -371,7 +371,7 @@ export function AccountLedgerPopupModal({
                     <th className="px-2 py-1 text-center">Status</th>
                   </tr>
                 </thead>
-                <tbody>
+                <tbody className="text-neutral-950 dark:text-slate-100">
                   {ledgerData.twelveMonths.map((row) => {
                     const e = row.entry;
                     const isTarget =
@@ -383,19 +383,19 @@ export function AccountLedgerPopupModal({
                     return (
                       <tr
                         key={row.rowKey}
-                        className={`border-b border-neutral-200 ${
-                          isTarget ? 'bg-blue-50/70 font-semibold' : ''
+                        className={`border-b border-neutral-200 dark:border-slate-700 ${
+                          isTarget ? 'bg-blue-50/70 font-semibold dark:bg-blue-950/40' : ''
                         }`}
                       >
-                        <td className="whitespace-nowrap px-2 py-1 text-left font-medium text-neutral-900">
+                        <td className="whitespace-nowrap px-2 py-1 text-left font-medium text-neutral-900 dark:text-slate-100">
                           {row.monthName}
                           {e?.billingTreatment === 'advance_deposit' && (
-                            <span className="ml-1 text-[9.5px] font-semibold text-neutral-600">
+                            <span className="ml-1 text-[9.5px] font-semibold text-neutral-600 dark:text-slate-400">
                               (Adv)
                             </span>
                           )}
                         </td>
-                        <td className="px-1.5 py-1 text-center tabular-nums text-neutral-800">
+                        <td className="px-1.5 py-1 text-center tabular-nums text-neutral-800 dark:text-slate-300">
                           {row.year}
                         </td>
                         <td className="whitespace-nowrap px-1.5 py-1 text-center tabular-nums">
@@ -430,8 +430,8 @@ export function AccountLedgerPopupModal({
             </div>
 
             {includeNonBill && ledgerData.nonBillEntries.length > 0 && (
-              <div className="mt-2 border border-neutral-400">
-                <div className="flex items-center justify-between border-b border-neutral-400 bg-neutral-200 px-2 py-1 text-[10px] font-bold uppercase tracking-wide text-neutral-900">
+              <div className="mt-2 border border-neutral-400 dark:border-slate-600">
+                <div className="flex items-center justify-between border-b border-neutral-400 bg-neutral-200 px-2 py-1 text-[10px] font-bold uppercase tracking-wide text-neutral-900 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100">
                   <span>Non-Bill SOA Entries (Fees, Surcharges &amp; Other Charges)</span>
                   <span className="font-semibold tabular-nums">
                     {ledgerData.nonBillEntries.length}{' '}
@@ -440,7 +440,7 @@ export function AccountLedgerPopupModal({
                 </div>
                 <table className="w-full border-collapse text-[10.5px]">
                   <thead>
-                    <tr className="bg-neutral-700 font-semibold text-white">
+                    <tr className="bg-neutral-700 font-semibold text-white dark:bg-slate-700">
                       <th className="px-2 py-1 text-left">Month</th>
                       <th className="px-1.5 py-1 text-center">Year</th>
                       <th className="px-2 py-1 text-left">Type</th>
@@ -451,9 +451,9 @@ export function AccountLedgerPopupModal({
                       <th className="px-2 py-1 text-center">Status</th>
                     </tr>
                   </thead>
-                  <tbody>
+                  <tbody className="text-neutral-950 dark:text-slate-100">
                     {ledgerData.nonBillEntries.map((nb, idx) => (
-                      <tr key={`nb-${nb.id}-${idx}`} className="border-b border-neutral-200">
+                      <tr key={`nb-${nb.id}-${idx}`} className="border-b border-neutral-200 dark:border-slate-700">
                         <td className="whitespace-nowrap px-2 py-1 font-medium">
                           {nb.month || '—'}
                         </td>
@@ -480,7 +480,7 @@ export function AccountLedgerPopupModal({
                         </td>
                       </tr>
                     ))}
-                    <tr className="bg-neutral-100 font-bold text-neutral-900">
+                    <tr className="bg-neutral-100 font-bold text-neutral-900 dark:bg-slate-800/80 dark:text-slate-100">
                       <td colSpan={5} className="px-2 py-1 text-right uppercase">
                         Non-Bill SOA Subtotal
                       </td>

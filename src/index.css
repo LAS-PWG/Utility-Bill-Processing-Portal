@@ -483,6 +483,8 @@ html.dark .account-ledger-popup-sheet {
 }
 
 html.dark .account-ledger-popup-sheet {
+  background-color: #0f172a;
+  color: #f1f5f9;
   box-shadow: none;
 }
 
