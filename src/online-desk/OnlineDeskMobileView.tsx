@@ -118,6 +118,8 @@ export interface OnlineDeskMobileViewProps {
   // Tab 3 data & handlers
   liqStatusFilter: 'pending' | 'replenished' | 'all';
   onLiqStatusFilterChange: (val: 'pending' | 'replenished' | 'all') => void;
+  liqSortMode?: 'expected_asc' | 'date_received_desc';
+  onLiqSortModeChange?: (val: 'expected_asc' | 'date_received_desc') => void;
   liqGlStatusFilter: string;
   onLiqGlStatusFilterChange: (val: string) => void;
   liqGlStatusOptions: string[];
@@ -222,6 +224,8 @@ export function OnlineDeskMobileView({
   daysBetweenIso,
   liqStatusFilter,
   onLiqStatusFilterChange,
+  liqSortMode = 'expected_asc',
+  onLiqSortModeChange,
   liqGlStatusFilter,
   onLiqGlStatusFilterChange,
   liqGlStatusOptions,
@@ -1245,21 +1249,36 @@ export function OnlineDeskMobileView({
               </div>
 
               {!isAccountingView && (
-                <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-200/70 p-1 dark:bg-slate-800">
-                  {(['pending', 'replenished', 'all'] as const).map((st) => (
-                    <button
-                      key={st}
-                      type="button"
-                      onClick={() => onLiqStatusFilterChange(st)}
-                      className={`min-h-[32px] rounded-lg text-[11.5px] font-semibold capitalize transition-colors ${
-                        liqStatusFilter === st
-                          ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
-                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-400'
-                      }`}
+                <div className="space-y-1.5">
+                  <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-200/70 p-1 dark:bg-slate-800">
+                    {(['pending', 'replenished', 'all'] as const).map((st) => (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => onLiqStatusFilterChange(st)}
+                        className={`min-h-[32px] rounded-lg text-[11.5px] font-semibold capitalize transition-colors ${
+                          liqStatusFilter === st
+                            ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
+                            : 'text-slate-600 hover:text-slate-900 dark:text-slate-400'
+                        }`}
+                      >
+                        {st}
+                      </button>
+                    ))}
+                  </div>
+                  {liqStatusFilter !== 'pending' && onLiqSortModeChange && (
+                    <select
+                      value={liqSortMode}
+                      onChange={(e) =>
+                        onLiqSortModeChange(e.target.value as 'expected_asc' | 'date_received_desc')
+                      }
+                      aria-label="Sort replenished items"
+                      className="h-8 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-[11.5px] font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
                     >
-                      {st}
-                    </button>
-                  ))}
+                      <option value="date_received_desc">Sort: Date Received (Latest First)</option>
+                      <option value="expected_asc">Sort: Expected Date</option>
+                    </select>
+                  )}
                 </div>
               )}
 

@@ -288,6 +288,18 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
 
   // Tab 3: Liquidation & GL_Tracker (incl. multi-select batch tag & multi-expand)
   const [liqStatusFilter, setLiqStatusFilter] = useState<'pending' | 'replenished' | 'all'>('pending');
+  const [liqSortMode, setLiqSortMode] = useState<'expected_asc' | 'date_received_desc'>('expected_asc');
+  const handleLiqStatusFilterChange = useCallback(
+    (next: 'pending' | 'replenished' | 'all') => {
+      setLiqStatusFilter(next);
+      if (next === 'replenished') {
+        setLiqSortMode('date_received_desc');
+      } else if (next === 'pending') {
+        setLiqSortMode('expected_asc');
+      }
+    },
+    []
+  );
   const [liqGlStatusFilter, setLiqGlStatusFilter] = useState<string>('ALL');
   const [liqGroupExpected, setLiqGroupExpected] = useState<boolean>(true);
   const [expandedLiqExpectedKeys, setExpandedLiqExpectedKeys] = useState<Set<string>>(new Set());
@@ -926,6 +938,20 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
         glList.some((gl) => gl.glStatus.toLowerCase().includes(q))
       );
     }).sort((a, b) => {
+      if (liqSortMode === 'date_received_desc') {
+        const repA = replenishmentByKey.get(normalizeGlRfpKey(a.groupKey));
+        const repB = replenishmentByKey.get(normalizeGlRfpKey(b.groupKey));
+        const da = parseSheetDateToIso(repA?.dateReplenished || '') || '';
+        const db = parseSheetDateToIso(repB?.dateReplenished || '') || '';
+        if (da !== db) {
+          if (!da) return 1;
+          if (!db) return -1;
+          return db.localeCompare(da); // latest Date Received first
+        }
+        const devCmp = (a.developer || '').localeCompare(b.developer || '');
+        if (devCmp !== 0) return devCmp;
+        return (b.rfpNo || '').localeCompare(a.rfpNo || '');
+      }
       const ea = (a.expectedEbanking || '').trim() || '9999-99-99';
       const eb = (b.expectedEbanking || '').trim() || '9999-99-99';
       if (ea !== eb) return ea.localeCompare(eb);
@@ -933,34 +959,50 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
       if (devCmp !== 0) return devCmp;
       return (a.rfpNo || '').localeCompare(b.rfpNo || '');
     });
-  }, [data, replenishmentByKey, getGlTimelineForGroup, rfpSourceFundMap, isAccountingView, liqStatusFilter, liqGlStatusFilter, devFilter, sourceFundFilter, search]);
+  }, [data, replenishmentByKey, getGlTimelineForGroup, rfpSourceFundMap, isAccountingView, liqStatusFilter, liqSortMode, liqGlStatusFilter, devFilter, sourceFundFilter, search]);
 
   const liqExpectedDateGroups = useMemo(() => {
+    const isByReceived = liqSortMode === 'date_received_desc';
     const map = new Map<string, RfpBatchGroup[]>();
     for (const g of filteredRfpGroups) {
-      const expKey = (g.expectedEbanking || '').trim() || 'NO_EXPECTED';
-      const list = map.get(expKey) || [];
+      let groupKey = 'NO_DATE';
+      if (isByReceived) {
+        const rep = replenishmentByKey.get(normalizeGlRfpKey(g.groupKey));
+        groupKey = parseSheetDateToIso(rep?.dateReplenished || '') || 'NO_DATE';
+      } else {
+        groupKey = (g.expectedEbanking || '').trim() || 'NO_DATE';
+      }
+      const list = map.get(groupKey) || [];
       list.push(g);
-      map.set(expKey, list);
+      map.set(groupKey, list);
     }
     return Array.from(map.entries())
-      .sort(([a], [b]) =>
-        (a === 'NO_EXPECTED' ? '9999-99-99' : a).localeCompare(
-          b === 'NO_EXPECTED' ? '9999-99-99' : b
-        )
-      )
-      .map(([expKey, rows]) => ({
-        key: `liq|${expKey}`,
-        expectedDate: expKey === 'NO_EXPECTED' ? '' : expKey,
-        label:
-          expKey === 'NO_EXPECTED'
-            ? 'No Expected Date'
-            : `Expected: ${formatDisplayDate(expKey)}`,
+      .sort(([a], [b]) => {
+        if (isByReceived) {
+          if (a === 'NO_DATE' && b === 'NO_DATE') return 0;
+          if (a === 'NO_DATE') return 1;
+          if (b === 'NO_DATE') return -1;
+          return b.localeCompare(a); // latest Date Received first
+        }
+        return (a === 'NO_DATE' ? '9999-99-99' : a).localeCompare(
+          b === 'NO_DATE' ? '9999-99-99' : b
+        );
+      })
+      .map(([dateKey, rows]) => ({
+        key: `liq|${isByReceived ? 'rec' : 'exp'}|${dateKey}`,
+        expectedDate: dateKey === 'NO_DATE' ? '' : dateKey,
+        label: isByReceived
+          ? dateKey === 'NO_DATE'
+            ? 'No Date Received'
+            : `Received: ${formatDisplayDate(dateKey)}`
+          : dateKey === 'NO_DATE'
+          ? 'No Expected Date'
+          : `Expected: ${formatDisplayDate(dateKey)}`,
         rows,
         count: rows.length,
         total: rows.reduce((s, r) => s + r.totalAmount, 0),
       }));
-  }, [filteredRfpGroups]);
+  }, [filteredRfpGroups, liqSortMode, replenishmentByKey]);
 
   // Always start collapsed whenever workspace data reloads or grouping toggles
   useEffect(() => {
@@ -2271,7 +2313,9 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
             resolveRowSourceFund={resolveRowSourceFund}
             daysBetweenIso={daysBetweenIso}
             liqStatusFilter={liqStatusFilter}
-            onLiqStatusFilterChange={setLiqStatusFilter}
+            onLiqStatusFilterChange={handleLiqStatusFilterChange}
+            liqSortMode={liqSortMode}
+            onLiqSortModeChange={setLiqSortMode}
             liqGlStatusFilter={liqGlStatusFilter}
             onLiqGlStatusFilterChange={setLiqGlStatusFilter}
             liqGlStatusOptions={liqGlStatusOptions}
@@ -2639,22 +2683,37 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                   ))}
                 </select>
                 {!isAccountingView && (
-                  <div className="inline-flex rounded-md border border-slate-200 bg-slate-50 p-0.5 text-[11px] dark:border-slate-700 dark:bg-slate-800">
-                    {(['pending', 'replenished', 'all'] as const).map((st) => (
-                      <button
-                        key={st}
-                        type="button"
-                        onClick={() => setLiqStatusFilter(st)}
-                        className={`rounded px-2.5 py-1 font-semibold capitalize ${
-                          liqStatusFilter === st
-                            ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
-                            : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
-                        }`}
+                  <>
+                    <div className="inline-flex rounded-md border border-slate-200 bg-slate-50 p-0.5 text-[11px] dark:border-slate-700 dark:bg-slate-800">
+                      {(['pending', 'replenished', 'all'] as const).map((st) => (
+                        <button
+                          key={st}
+                          type="button"
+                          onClick={() => handleLiqStatusFilterChange(st)}
+                          className={`rounded px-2.5 py-1 font-semibold capitalize ${
+                            liqStatusFilter === st
+                              ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
+                              : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                          }`}
+                        >
+                          {st}
+                        </button>
+                      ))}
+                    </div>
+                    {liqStatusFilter !== 'pending' && (
+                      <select
+                        value={liqSortMode}
+                        onChange={(e) =>
+                          setLiqSortMode(e.target.value as 'expected_asc' | 'date_received_desc')
+                        }
+                        aria-label="Sort replenished items"
+                        className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                       >
-                        {st}
-                      </button>
-                    ))}
-                  </div>
+                        <option value="date_received_desc">Sort: Date Received (Latest)</option>
+                        <option value="expected_asc">Sort: Expected Date</option>
+                      </select>
+                    )}
+                  </>
                 )}
               </>
             )}
