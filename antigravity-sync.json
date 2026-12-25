@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.27.4",
+  "version": "1.28.2",
   "syncedFrom": "AI Studio",
-  "lastUpdated": "2026-12-22",
-  "status": "temporary_pending_advance_rfp_migration_tool_v1_27_4",
+  "lastUpdated": "2026-12-25",
+  "status": "cv_encoding_tab_stops_v1_28_2",
   "branding": {
     "favicon": "public/favicon.svg",
     "pwaIcons": [

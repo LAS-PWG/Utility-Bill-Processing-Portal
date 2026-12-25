@@ -3,8 +3,8 @@
 > **Purpose:** Keep this file synced to GitHub so **Antigravity** can immediately read the current architecture, spreadsheet boundaries, verified operational schemas, authentication rules, completed milestones, and pending handoff tasks from Google AI Studio without re-discovering context.
 
 - **Project Name:** Utility Bills Processing Portal
-- **Current Version:** `v1.27.4` *(`Code.gs v2.17.3` — zero Apps Script changes)* — Temporary **Pending CV/OR Advance RFP Check & Migration** tool (`Advance RFPs` button in RFP & CV Disbursement scanning pending CV/OR RFPs for `ADV`/`advance` and atomically moving selected rows into Advance Payment Processing with `-ADV` RFP/CV, `Pay Type = ADVANCE`, `Paid`, and `CV_OR = ADVANCE`); builds on `v1.27.3` composite `(Developer + RFP No)` uniqueness, `v1.27.2` zero-sheet-read auto-refresh queues, `v1.27.1` dead-code declutter, `v1.27.0` Parallel-User Concurrency Protection (`48` RBAC mods), and Phase 2A/2B live lean schema & split outbound; Phase 2C pending
-- **Last Updated (AI Studio):** `2026-12-22`
+- **Current Version:** `v1.28.2` *(`Code.gs v2.17.3` — zero Apps Script changes)* — CV Encoding 4-stop keyboard Tab navigation (`CV Number` → `CV Date` → `Date Received` → `Record CV`) with auto-focus, `selectOnFocus` date overwrite, and Tab-shorthand commit; builds on `v1.28.1` HART Report (`50` RBAC mods), Bill Intake 2×2 monetary grid & prior-month arrears, opt-in Experimental UI v2, and `v1.27.4` temporary Advance RFPs tool; Phase 2C pending
+- **Last Updated (AI Studio):** `2026-12-25`
 - **Frontend Stack:** React 19 + TypeScript + Vite 8 + Tailwind CSS v4 (Apps Script Bridge · User-List-Only Login)
 - **GitHub Sync & Hosting Status:** Live on GitHub Pages (`https://las-pwg.github.io/Utility-Bill-Processing-Portal/`)
 - **Standing Engineering Rules (Always Follow):**

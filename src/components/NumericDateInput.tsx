@@ -22,6 +22,12 @@ interface NumericDateInputProps {
   hidePicker?: boolean;
   /** Hide the inline clear (X) icon (default: false) */
   hideClear?: boolean;
+  /** Optional explicit tabIndex for the text input (e.g. -1 to skip in Tab order) */
+  tabIndex?: number;
+  /** Optional ref forwarded to the underlying text input */
+  inputRef?: React.Ref<HTMLInputElement>;
+  /** Automatically select all text when focused (speeds up Tab-driven date entry) */
+  selectOnFocus?: boolean;
 }
 
 const WRAPPER_TOKEN_RE =
@@ -118,12 +124,24 @@ export const NumericDateInput: React.FC<NumericDateInputProps> = ({
   title,
   hidePicker = false,
   hideClear = false,
+  tabIndex,
+  inputRef,
+  selectOnFocus = false,
 }) => {
   const [draft, setDraft] = useState<string>(() => formatDateInputMmDdYyyy(value));
   const [focused, setFocused] = useState(false);
   const [invalid, setInvalid] = useState(false);
   const textInputRef = useRef<HTMLInputElement>(null);
   const pickerRef = useRef<HTMLInputElement>(null);
+
+  const assignInputRef = (node: HTMLInputElement | null) => {
+    textInputRef.current = node;
+    if (typeof inputRef === 'function') {
+      inputRef(node);
+    } else if (inputRef && 'current' in inputRef) {
+      (inputRef as React.MutableRefObject<HTMLInputElement | null>).current = node;
+    }
+  };
 
   useEffect(() => {
     if (!focused) {
@@ -223,6 +241,12 @@ export const NumericDateInput: React.FC<NumericDateInputProps> = ({
       return;
     }
 
+    // Tab -> commit shorthand immediately before focus moves to the next tab stop
+    if (e.key === 'Tab' && draft.trim()) {
+      commitDraft(draft);
+      return;
+    }
+
     // Escape -> restore previous valid value if currently invalid
     if (e.key === 'Escape' && invalid) {
       e.preventDefault();
@@ -300,13 +324,19 @@ export const NumericDateInput: React.FC<NumericDateInputProps> = ({
   return (
     <div className={`relative ${wrapperClasses}`}>
       <input
-        ref={textInputRef}
+        ref={assignInputRef}
         id={id}
         type="text"
         inputMode="numeric"
         autoComplete="off"
+        tabIndex={tabIndex}
         value={draft}
-        onFocus={() => setFocused(true)}
+        onFocus={(e) => {
+          setFocused(true);
+          if (selectOnFocus) {
+            e.currentTarget.select();
+          }
+        }}
         onChange={handleChange}
         onKeyDown={handleKeyDown}
         onBlur={handleBlur}

@@ -56,6 +56,14 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
 
 ---
 
+## v1.28.2 — 2026-12-25 *(Zero `Code.gs` Changes — CV Encoding Keyboard Tab Stops)*
+
+### Improved — Fast 4-Stop Keyboard Tab Order in CV Encoding (`RfpDisbursementWorkbench.tsx`, `NumericDateInput.tsx`)
+- **Dedicated Tab Flow:** Opening **CV Receiving** now auto-focuses **`CV Number`** and cycles **`Tab` / `Shift+Tab`** strictly across the 4 primary stops: **`CV Number` → `CV Date` → `Date Received` → `Record CV`** (skipping the close `×` button, optional `Cheque No` / `Cheque Date`, and `Cancel`, which remain clickable with the mouse; `Esc` closes the modal).
+- **Instant Date Overwrite & Shorthand Commit (`NumericDateInput.tsx`):** Added `selectOnFocus`, `tabIndex`, `inputRef`, and immediate shorthand date commit on `Tab` so typing a date shorthand (e.g., `1225` or `T`) and pressing `Tab` jumps straight to **`Record CV`** with a clear keyboard focus ring.
+
+---
+
 ## v1.27.4 — 2026-12-22 *(Zero `Code.gs` Changes — Temporary Pending CV/OR Advance RFP Check & Migration Tool)*
 
 ### Added — Temporary Pending CV / OR Advance RFP Check & Move to Advance Payment Processing (`advanceRfpMigrationService.ts`, `PendingAdvanceRfpModal.tsx`, `RfpDisbursementWorkbench.tsx`)
