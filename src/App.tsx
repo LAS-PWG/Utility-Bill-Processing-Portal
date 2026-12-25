@@ -101,6 +101,11 @@ const TransitoryCutoverWorkbench = lazy(() =>
     default: m.TransitoryCutoverWorkbench,
   }))
 );
+const ExperimentalPortalShell = lazy(() =>
+  import('./experimental/ExperimentalPortalShell').then((m) => ({
+    default: m.ExperimentalPortalShell,
+  }))
+);
 
 function RouteLoadingFallback() {
   return (
@@ -113,6 +118,7 @@ function RouteLoadingFallback() {
 
 const PORTAL_SESSION_STORAGE_KEY = 'ubpp_portal_session_v1';
 const PORTAL_ROUTE_STORAGE_KEY = 'ubpp_portal_route_v1';
+const PORTAL_EXP_UI_STORAGE_KEY = 'ubpp_experimental_ui_v2';
 
 interface PersistedPortalSession {
   rowIndex: number;
@@ -341,6 +347,24 @@ export default function App() {
 
   const toggleTheme = useCallback(() => {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  }, []);
+
+  const [isExperimentalUi, setIsExperimentalUi] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return window.localStorage.getItem(PORTAL_EXP_UI_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  const toggleExperimentalUi = useCallback((next: boolean) => {
+    setIsExperimentalUi(next);
+    try {
+      window.localStorage.setItem(PORTAL_EXP_UI_STORAGE_KEY, next ? '1' : '0');
+    } catch {
+      // ignore
+    }
   }, []);
 
   // Switchable visual theme preset ('warm' | 'classic', persisted in localStorage)
@@ -840,6 +864,127 @@ export default function App() {
       ? 'welcome'
       : activeRoute;
 
+  if (isExperimentalUi) {
+    return (
+      <>
+        <Suspense fallback={<RouteLoadingFallback />}>
+          <ExperimentalPortalShell
+            currentUser={activeUser}
+            dbConfig={dbConfig}
+            permissions={{
+              isViewer,
+              canAccessSoa,
+              canEditSoa,
+              canAccessSoaDirectory,
+              canEditSoaDirectory,
+              canContestSoa,
+              canAccessOnlinePayment,
+              canQueueOnlinePay,
+              canSyncOnlinePrf,
+              canAccessOnlineDesk,
+              canViewDeskToPay,
+              canTagDeskToPay,
+              canViewDeskForRfp,
+              canViewDeskLiquidation,
+              canTagDeskLiquidation,
+              canViewDeskBorrowed,
+              canTagDeskBorrowed,
+              deskRoleScope,
+              deskReadOnly,
+              canAccessCreateRfp: canViewCreateRfp || canCreateRfp,
+              canCreateRfp,
+              canAccessCvReleases:
+                canViewCvReleases ||
+                canRecordCv ||
+                canCancelRfp ||
+                canEditRfpData ||
+                canAddRfpSoa ||
+                canRemoveRfpSoa ||
+                canAccessRfpOr ||
+                canViewReplenishment ||
+                canTagReplenishment ||
+                canViewCancelledRfps,
+              canRecordCv,
+              canEditRfpData,
+              canAddRfpSoa,
+              canRemoveRfpSoa,
+              canCancelRfp,
+              canAccessRfpOr,
+              canViewReplenishment: canViewReplenishment || canTagReplenishment,
+              canTagReplenishment,
+              canViewCancelledRfps,
+              canAccessReports,
+              canViewAccountLedgerReport,
+              canViewCvReport,
+              canViewOnlineReport,
+              canViewHistoricalArchive,
+              canBypassApproval,
+              canForceUnlock,
+              canOverrideSoaTotal,
+              canAccessAdmin,
+            }}
+            theme={theme}
+            onToggleTheme={toggleTheme}
+            queueBadges={queueBadges}
+            autoResumeRfpLockToken={autoResumeRfpLockToken}
+            onRequestConfirm={setConfirmDialog}
+            onSnapshotLoaded={handleOverviewSnapshotLoaded}
+            adminSlot={
+              canAccessAdmin ? (
+                <AdminDashboard
+                  currentUser={activeUser}
+                  users={users}
+                  defaultsMap={defaultsMap}
+                  dbConfig={dbConfig}
+                  inspection={inspection}
+                  isLoading={isLoadingData}
+                  googleConnected={googleConnected}
+                  googleAccountEmail={null}
+                  isConnectingGoogle={isConnecting}
+                  canAdminUsers={canAdminUsers}
+                  canAdminRoles={canAdminRoles}
+                  canViewSpecialRules={canViewSpecialRules}
+                  canManageSpecialRules={canManageSpecialRules}
+                  onConnectGoogleReadOnly={handleConnectGoogleReadOnly}
+                  onRefresh={() => loadDirectoryData(dbConfig)}
+                  onNavigate={(r) => {
+                    toggleExperimentalUi(false);
+                    setActiveRoute(r);
+                  }}
+                  onRequestConfirm={setConfirmDialog}
+                  onCreateUser={handleCreateUser}
+                  onUpdateUser={handleUpdateUser}
+                  onDeleteUser={handleDeleteUser}
+                  onSaveDefaults={handleSaveDefaults}
+                  onInitializeSheets={handleInitializeSheets}
+                />
+              ) : undefined
+            }
+            onExitExperimental={() => toggleExperimentalUi(false)}
+            onSignOut={handlePortalSignOut}
+          />
+        </Suspense>
+
+        <PendingRfpLockoutModal
+          record={lockoutModalState ? pendingRfpLock : null}
+          reason={lockoutModalState?.reason}
+          blockedTargetLabel={lockoutModalState?.blockedTargetLabel}
+          onResumeAndEnterRfp={() => {
+            setLockoutModalState(null);
+            setAutoResumeRfpLockToken((t) => t + 1);
+          }}
+          onConfirmDiscardAndUnlock={() => {
+            clearPendingRfpLock(activeUser.username);
+            setPendingRfpLock(null);
+            setLockoutModalState(null);
+          }}
+        />
+
+        <ConfirmModal dialog={confirmDialog} onClose={() => setConfirmDialog(null)} />
+      </>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <TopBar
@@ -874,6 +1019,7 @@ export default function App() {
         visualTheme={visualTheme}
         onToggleVisualTheme={toggleVisualTheme}
         onNavigate={handleNavigateGuarded}
+        onEnterExperimental={() => toggleExperimentalUi(true)}
         onSignOut={handlePortalSignOut}
       />
 

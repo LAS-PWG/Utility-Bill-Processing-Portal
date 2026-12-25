@@ -16,6 +16,7 @@ import {
   Moon,
   Palette,
   ShieldCheck,
+  Sparkles,
   Sun,
   Table2,
   X,
@@ -65,6 +66,7 @@ interface TopBarProps {
   visualTheme: VisualThemeId;
   onToggleVisualTheme: () => void;
   onNavigate: (route: PortalRoute) => void;
+  onEnterExperimental?: () => void;
   onSignOut: () => void;
 }
 
@@ -116,6 +118,7 @@ export function TopBar({
   visualTheme,
   onToggleVisualTheme,
   onNavigate,
+  onEnterExperimental,
   onSignOut,
 }: TopBarProps) {
   const [openMenu, setOpenMenu] = useState<'desk' | 'reports' | 'tools' | 'appearance' | 'account' | 'mobile' | null>(null);
@@ -710,6 +713,34 @@ export function TopBar({
                   </div>
                 </div>
 
+                {onEnterExperimental && (
+                  <div>
+                    <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                      View Type
+                    </p>
+                    <div className="grid grid-cols-2 gap-1 rounded-md border border-slate-200 bg-slate-50 p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setOpenMenu(null)}
+                        className="inline-flex items-center justify-center gap-1.5 rounded bg-white px-2 py-1.5 text-xs font-medium text-slate-950 shadow-xs ring-1 ring-slate-200 transition-colors"
+                      >
+                        Original
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOpenMenu(null);
+                          onEnterExperimental();
+                        }}
+                        className="inline-flex items-center justify-center gap-1 rounded px-2 py-1.5 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-50"
+                      >
+                        <Sparkles className="h-3 w-3 shrink-0" />
+                        Experimental
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <p className="border-t border-slate-100 pt-2 text-[10.5px] leading-snug text-slate-500 flex items-center gap-1.5">
                   <Palette className="h-3 w-3 shrink-0 text-blue-700" />
                   <span>Printouts always use standard white paper mode.</span>
@@ -773,6 +804,21 @@ export function TopBar({
                     <Home className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                     <span>Home Overview</span>
                   </button>
+
+                  {onEnterExperimental && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpenMenu(null);
+                        onEnterExperimental();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-50/70"
+                    >
+                      <Sparkles className="h-3.5 w-3.5 shrink-0 text-blue-600" />
+                      <span>Switch to Experimental View</span>
+                    </button>
+                  )}
 
                   <button
                     type="button"

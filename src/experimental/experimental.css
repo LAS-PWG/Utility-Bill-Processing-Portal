@@ -1,0 +1,228 @@
+/* ==========================================================================
+   UTILITY BILLS PROCESSING PORTAL — EXPERIMENTAL UI/UX MODERNIZATION v2
+   - 100% isolated under .exp-v2-root (never alters Original View or Admin Console)
+   - Complete intentional Light Mode & Dark Mode design tokens (WCAG 2.2 AA)
+   - Neutralizes Warm Studio overrides inside .exp-v2-root for consistent v2 identity
+   ========================================================================== */
+
+.exp-v2-root {
+  --exp-canvas: #f4f6f9;
+  --exp-surface: #ffffff;
+  --exp-surface-subtle: #f8fafc;
+  --exp-surface-hover: #f1f5f9;
+  --exp-sidebar: #ffffff;
+  --exp-border: #e2e8f0;
+  --exp-border-strong: #cbd5e1;
+  --exp-text-primary: #0f172a;
+  --exp-text-secondary: #475569;
+  --exp-text-muted: #64748b;
+  --exp-accent: #1d4ed8;
+  --exp-accent-hover: #1e40af;
+  --exp-accent-soft: #eff6ff;
+  --exp-accent-border: #bfdbfe;
+  --exp-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05), 0 1px 1px rgba(15, 23, 42, 0.03);
+  --exp-shadow-elevated: 0 8px 24px -6px rgba(15, 23, 42, 0.1);
+
+  background-color: var(--exp-canvas);
+  color: var(--exp-text-primary);
+  font-family: var(--font-sans);
+}
+
+/* ==================== DARK MODE DESIGN TOKENS ==================== */
+html.dark .exp-v2-root,
+html.theme-warm.dark .exp-v2-root {
+  --exp-canvas: #0b1120;
+  --exp-surface: #111827;
+  --exp-surface-subtle: #162033;
+  --exp-surface-hover: #1e293b;
+  --exp-sidebar: #0f172a;
+  --exp-border: #243247;
+  --exp-border-strong: #334155;
+  --exp-text-primary: #f1f5f9;
+  --exp-text-secondary: #cbd5e1;
+  --exp-text-muted: #94a3b8;
+  --exp-accent: #3b82f6;
+  --exp-accent-hover: #2563eb;
+  --exp-accent-soft: rgba(37, 99, 235, 0.18);
+  --exp-accent-border: rgba(59, 130, 246, 0.4);
+  --exp-shadow-card: 0 1px 3px rgba(2, 6, 23, 0.38);
+  --exp-shadow-elevated: 0 12px 28px -6px rgba(2, 6, 23, 0.55);
+
+  background-color: var(--exp-canvas);
+  color: var(--exp-text-primary);
+}
+
+/* Ensure Warm Light doesn't tint Experimental v2 Light Mode */
+html.theme-warm:not(.dark) .exp-v2-root {
+  background-color: var(--exp-canvas);
+  color: var(--exp-text-primary);
+}
+
+html.theme-warm:not(.dark) .exp-v2-root .bg-blue-700,
+html.theme-warm:not(.dark) .exp-v2-root .bg-blue-600 {
+  background-color: #1d4ed8;
+}
+
+html.theme-warm:not(.dark) .exp-v2-root .hover\:bg-blue-800:hover,
+html.theme-warm:not(.dark) .exp-v2-root .hover\:bg-blue-700:hover {
+  background-color: #1e40af;
+}
+
+html.theme-warm:not(.dark) .exp-v2-root .bg-blue-50,
+html.theme-warm:not(.dark) .exp-v2-root .bg-blue-50\/70 {
+  background-color: #eff6ff;
+}
+
+html.theme-warm:not(.dark) .exp-v2-root .text-blue-700,
+html.theme-warm:not(.dark) .exp-v2-root .text-blue-800 {
+  color: #1d4ed8;
+}
+
+html.theme-warm:not(.dark) .exp-v2-root .border-blue-200,
+html.theme-warm:not(.dark) .exp-v2-root .border-blue-300 {
+  border-color: #bfdbfe;
+}
+
+html.theme-warm.dark .exp-v2-root .bg-white {
+  background-color: #111827;
+}
+
+html.theme-warm.dark .exp-v2-root .bg-slate-50 {
+  background-color: #0b1120;
+}
+
+html.theme-warm.dark .exp-v2-root .bg-slate-100 {
+  background-color: #1e293b;
+}
+
+html.theme-warm.dark .exp-v2-root .border-slate-200 {
+  border-color: #243247;
+}
+
+html.theme-warm.dark .exp-v2-root .border-slate-300 {
+  border-color: #334155;
+}
+
+html.theme-warm.dark .exp-v2-root .text-slate-900,
+html.theme-warm.dark .exp-v2-root .text-slate-950 {
+  color: #f1f5f9;
+}
+
+html.theme-warm.dark .exp-v2-root .text-slate-700 {
+  color: #cbd5e1;
+}
+
+html.theme-warm.dark .exp-v2-root .text-slate-600,
+html.theme-warm.dark .exp-v2-root .text-slate-500 {
+  color: #94a3b8;
+}
+
+html.theme-warm.dark .exp-v2-root .bg-blue-700,
+html.theme-warm.dark .exp-v2-root .bg-blue-600 {
+  background-color: #2563eb;
+}
+
+html.theme-warm.dark .exp-v2-root .text-blue-700 {
+  color: #60a5fa;
+}
+
+/* ==================== EXPERIMENTAL PRIMITIVES ==================== */
+.exp-card {
+  background-color: var(--exp-surface);
+  border: 1px solid var(--exp-border);
+  border-radius: 0.75rem;
+  box-shadow: var(--exp-shadow-card);
+}
+
+.exp-card-subtle {
+  background-color: var(--exp-surface-subtle);
+  border: 1px solid var(--exp-border);
+  border-radius: 0.625rem;
+}
+
+.exp-sidebar {
+  background-color: var(--exp-sidebar);
+  border-right: 1px solid var(--exp-border);
+}
+
+.exp-topbar {
+  background-color: var(--exp-surface);
+  border-bottom: 1px solid var(--exp-border);
+}
+
+.exp-nav-item {
+  background-color: transparent;
+  color: var(--exp-text-secondary);
+  border-radius: 0.5rem;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.exp-nav-item:hover {
+  background-color: var(--exp-surface-hover);
+  color: var(--exp-text-primary);
+}
+
+.exp-nav-item-active {
+  background-color: var(--exp-accent-soft);
+  color: var(--exp-accent);
+  font-weight: 600;
+  box-shadow: inset 3px 0 0 0 var(--exp-accent);
+}
+
+html.dark .exp-v2-root .exp-sidebar .exp-nav-item,
+html.theme-warm.dark .exp-v2-root .exp-sidebar .exp-nav-item {
+  background-color: transparent;
+  color: #cbd5e1;
+}
+
+html.dark .exp-v2-root .exp-sidebar .exp-nav-item:hover,
+html.theme-warm.dark .exp-v2-root .exp-sidebar .exp-nav-item:hover {
+  background-color: #1e293b;
+  color: #f8fafc;
+}
+
+html.dark .exp-v2-root .exp-sidebar .exp-nav-item-active,
+html.theme-warm.dark .exp-v2-root .exp-sidebar .exp-nav-item-active {
+  background-color: rgba(37, 99, 235, 0.22);
+  color: #93c5fd;
+  box-shadow: inset 3px 0 0 0 #3b82f6;
+}
+
+html.dark .exp-v2-root .exp-sidebar .exp-return-btn,
+html.theme-warm.dark .exp-v2-root .exp-sidebar .exp-return-btn {
+  background-color: #1e293b;
+  border-color: #334155;
+  color: #f1f5f9;
+}
+
+html.dark .exp-v2-root .exp-sidebar .exp-return-btn:hover,
+html.theme-warm.dark .exp-v2-root .exp-sidebar .exp-return-btn:hover {
+  background-color: #334155;
+}
+
+/* Harmonize embedded reused workbenches inside the Experimental shell */
+.exp-workbench-host > div,
+.exp-workbench-host > main,
+.exp-workbench-host > section {
+  max-width: 100% !important;
+  padding-top: 0.75rem !important;
+}
+
+.exp-workbench-host table th {
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+/* Print safety: hide experimental chrome during print */
+@media print {
+  .exp-sidebar,
+  .exp-topbar,
+  .exp-workbench-banner {
+    display: none !important;
+  }
+
+  .exp-v2-root {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+}

@@ -168,6 +168,7 @@ interface RfpDisbursementWorkbenchProps {
   canTagReplenishment?: boolean;
   canViewCancelled?: boolean;
   canContest?: boolean;
+  experimentalMode?: 'create_rfp' | 'rfp_directory';
 }
 
 type WorkbenchTab = 'create' | 'releasing' | 'or_register' | 'replenishment' | 'cancelled_history' | 'contested';
@@ -318,6 +319,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   canTagReplenishment = true,
   canViewCancelled = true,
   canContest = false,
+  experimentalMode,
 }) => {
   const [snapshot, setSnapshot] = useState<BillingWorkspaceSnapshot | null>(
     () => initialSnapshot || getCachedBillingSnapshot(dbConfig)
@@ -3421,23 +3423,71 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
       <ToastBanner message={statusNotice} onDismiss={() => setStatusNotice(null)} />
 
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div
+        className={
+          experimentalMode
+            ? 'exp-card flex flex-wrap items-center justify-between gap-3 px-4 py-3'
+            : 'flex flex-wrap items-center justify-between gap-3'
+        }
+      >
         <div>
-          <div className="flex items-center gap-2">
-            <Landmark className="w-5 h-5 text-blue-700" />
-            <h1 className="text-xl font-bold tracking-tight text-slate-900">
-              RFP, CV &amp; OR Disbursement
-            </h1>
-          </div>
-          <p className="text-xs text-slate-600 mt-0.5">
-            Create single or multi-account RFPs from SOA or Online Payments, release CV/Cheques, encode multiple ORs in{' '}
-            <span className="font-mono">CV_OR</span>, and print half-letter ledgers &amp; summaries.
-          </p>
+          {experimentalMode ? (
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-blue-200/80 bg-blue-50 text-blue-700 dark:border-blue-800/60 dark:bg-blue-950/50 dark:text-blue-400">
+                <Landmark className="h-4 w-4" />
+              </div>
+              <h1 className="font-display text-base font-bold tracking-tight text-slate-900 dark:text-slate-100 sm:text-lg">
+                {experimentalMode === 'create_rfp' ? 'Create RFP' : 'RFP Directory'}
+              </h1>
+            </div>
+          ) : (
+            <>
+              <div className="flex items-center gap-2">
+                <Landmark className="w-5 h-5 text-blue-700" />
+                <h1 className="text-xl font-bold tracking-tight text-slate-900">
+                  RFP, CV &amp; OR Disbursement
+                </h1>
+              </div>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Create single or multi-account RFPs from SOA or Online Payments, release CV/Cheques, encode multiple ORs in{' '}
+                <span className="font-mono">CV_OR</span>, and print half-letter ledgers &amp; summaries.
+              </p>
+            </>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {experimentalMode === 'create_rfp' ? (
+            <div className="inline-flex items-center rounded-md border border-slate-200 bg-white p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setActiveTab('create')}
+                className={`px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
+                  activeTab === 'create'
+                    ? 'bg-blue-700 text-white'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                Create RFP
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSwitchWorkbenchTab('contested')}
+                className={`inline-flex items-center gap-1 px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
+                  activeTab === 'contested'
+                    ? 'bg-rose-700 text-white'
+                    : pendingPrintedDraft
+                      ? 'text-slate-400 cursor-not-allowed'
+                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                {pendingPrintedDraft ? <Lock className="w-3 h-3" /> : <ShieldAlert className="w-3 h-3" />}
+                Contested ({contestedSoas.length})
+              </button>
+            </div>
+          ) : (
           <div className="inline-flex items-center rounded-md border border-slate-200 bg-white p-0.5 text-xs">
-            {canViewCreate && (
+            {canViewCreate && experimentalMode !== 'rfp_directory' && (
               <button
                 type="button"
                 onClick={() => setActiveTab('create')}
@@ -3529,6 +3579,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
               Contested ({contestedSoas.length})
             </button>
           </div>
+          )}
 
           <button
             type="button"

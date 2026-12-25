@@ -87,6 +87,7 @@ interface SoaProcessingWorkbenchProps {
   canForceUnlock?: boolean;
   canOverrideTotal?: boolean;
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
+  experimentalMode?: boolean;
 }
 
 type SelectionState =
@@ -207,6 +208,7 @@ export function SoaProcessingWorkbench({
   canForceUnlock = false,
   canOverrideTotal = false,
   onRequestConfirm,
+  experimentalMode = false,
 }: SoaProcessingWorkbenchProps) {
   const [snapshot, setSnapshot] = useState<BillingWorkspaceSnapshot | null>(() =>
     getCachedBillingSnapshot(dbConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID)
@@ -1411,28 +1413,45 @@ export function SoaProcessingWorkbench({
   return (
     <main className="mx-auto flex max-w-[1680px] flex-col px-4 py-4 lg:h-[calc(100vh-4rem)] lg:px-6">
       {/* Compact Workbench Header Toolbar */}
-      <header className="flex flex-col justify-between gap-3 border-b border-slate-200 pb-3.5 md:flex-row md:items-center shrink-0">
+      <header
+        className={
+          experimentalMode
+            ? 'exp-card flex flex-wrap items-center justify-between gap-3 px-4 py-3 shrink-0'
+            : 'flex flex-col justify-between gap-3 border-b border-slate-200 pb-3.5 md:flex-row md:items-center shrink-0'
+        }
+      >
         <div className="min-w-0">
-          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-            <h1 className="font-display text-lg font-semibold tracking-tight text-slate-900">
-              SOA Processing
-            </h1>
-            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">
-              <span>{snapshot ? snapshot.forProcessQueue.length : '—'} For Process</span>
-              <span aria-hidden="true">·</span>
-              <span
-                className={
-                  (snapshot?.forProcessDuplicates.length || 0) > 0
-                    ? 'font-medium text-amber-700'
-                    : undefined
-                }
-              >
-                {snapshot ? snapshot.forProcessDuplicates.length : '—'} Duplicates
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>{snapshot ? activeEncodedCount : '—'} Encoded (No RFP)</span>
+          {experimentalMode ? (
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-blue-200/80 bg-blue-50 text-blue-700 dark:border-blue-800/60 dark:bg-blue-950/50 dark:text-blue-400">
+                <FilePlus2 className="h-4 w-4" />
+              </div>
+              <h1 className="font-display text-base font-bold tracking-tight text-slate-900 dark:text-slate-100 sm:text-lg">
+                Bill Intake
+              </h1>
             </div>
-          </div>
+          ) : (
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+              <h1 className="font-display text-lg font-semibold tracking-tight text-slate-900">
+                SOA Processing
+              </h1>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">
+                <span>{snapshot ? snapshot.forProcessQueue.length : '—'} For Process</span>
+                <span aria-hidden="true">·</span>
+                <span
+                  className={
+                    (snapshot?.forProcessDuplicates.length || 0) > 0
+                      ? 'font-medium text-amber-700'
+                      : undefined
+                  }
+                >
+                  {snapshot ? snapshot.forProcessDuplicates.length : '—'} Duplicates
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>{snapshot ? activeEncodedCount : '—'} Encoded (No RFP)</span>
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
@@ -1450,9 +1469,13 @@ export function SoaProcessingWorkbench({
             <button
               type="button"
               onClick={handleStartManualSoa}
-              className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0"
+              className={
+                experimentalMode
+                  ? 'inline-flex items-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-blue-800 whitespace-nowrap shrink-0 sm:text-[13px] dark:bg-blue-600 dark:hover:bg-blue-500'
+                  : 'inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0'
+              }
             >
-              <FilePlus2 className="h-3.5 w-3.5" />
+              <FilePlus2 className={experimentalMode ? 'h-4 w-4' : 'h-3.5 w-3.5'} />
               Encode Paper Bill
             </button>
           )}
@@ -1572,9 +1595,10 @@ export function SoaProcessingWorkbench({
               </button>
             </div>
 
-            <div className="mt-2 flex items-center justify-between gap-2 px-0.5 text-[11px] text-slate-400">
-              <span>Sorted by Biller · Developer</span>
-              {activeQueueTab === 'encoded' && (
+            {(!experimentalMode || activeQueueTab === 'encoded') && (
+              <div className="mt-2 flex items-center justify-between gap-2 px-0.5 text-[11px] text-slate-400">
+                {!experimentalMode ? <span>Sorted by Biller · Developer</span> : <span />}
+                {activeQueueTab === 'encoded' && (
                 <label className="inline-flex cursor-pointer items-center gap-1 text-[11px] text-slate-600 select-none">
                   <input
                     type="checkbox"
@@ -1585,7 +1609,8 @@ export function SoaProcessingWorkbench({
                   Show cancelled
                 </label>
               )}
-            </div>
+              </div>
+            )}
           </div>
 
           {/* Active Tab Full-Height Queue List */}

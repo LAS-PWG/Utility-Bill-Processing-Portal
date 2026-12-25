@@ -11,6 +11,7 @@ import {
   Download,
   ExternalLink,
   Eye,
+  FolderKanban,
   Pencil,
   RefreshCw,
   RotateCcw,
@@ -95,6 +96,7 @@ interface SoaDirectoryViewProps {
   canContest?: boolean;
   initialSearch?: string;
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
+  experimentalMode?: boolean;
 }
 
 type StatusFilter =
@@ -210,10 +212,13 @@ export function SoaDirectoryView({
   canContest = false,
   initialSearch,
   onRequestConfirm,
+  experimentalMode = false,
 }: SoaDirectoryViewProps) {
   const [snapshot, setSnapshot] = useState<BillingWorkspaceSnapshot | null>(() =>
     getCachedBillingSnapshot(dbConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID)
   );
+  const [expPage, setExpPage] = useState(1);
+  const [expPageSize, setExpPageSize] = useState(25);
   const [isLoading, setIsLoading] = useState(() =>
     !getCachedBillingSnapshot(dbConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID)
   );
@@ -1208,44 +1213,61 @@ export function SoaDirectoryView({
   return (
     <main className="mx-auto flex max-w-[1600px] flex-col px-4 py-4 lg:h-[calc(100vh-4rem)] lg:px-6">
       {/* Compact Header Toolbar */}
-      <header className="flex flex-col justify-between gap-3 border-b border-slate-200 pb-3.5 md:flex-row md:items-center shrink-0">
+      <header
+        className={
+          experimentalMode
+            ? 'exp-card flex flex-wrap items-center justify-between gap-3 px-4 py-3 shrink-0'
+            : 'flex flex-col justify-between gap-3 border-b border-slate-200 pb-3.5 md:flex-row md:items-center shrink-0'
+        }
+      >
         <div className="min-w-0">
-          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-            <h1 className="font-display text-lg font-semibold tracking-tight text-slate-900">
-              SOA Directory
-            </h1>
-            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">
-              <span>{snapshot ? summaryCounts.total : '—'} Total SOAs</span>
-              <span aria-hidden="true">·</span>
-              <span>{snapshot ? summaryCounts.noRfp : '—'} No RFP</span>
-              <span aria-hidden="true">·</span>
-              <span className="text-emerald-700">
-                {snapshot ? summaryCounts.inOnlinePayment : '—'} In Online Payment
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>{snapshot ? summaryCounts.withRfp : '—'} With RFP</span>
-              {summaryCounts.autoClosed > 0 && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="text-blue-700">{summaryCounts.autoClosed} Adv./Zero Closed</span>
-                </>
-              )}
-              {summaryCounts.cancelled > 0 && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="text-red-700">{summaryCounts.cancelled} Cancelled</span>
-                </>
-              )}
-              {snapshot && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono font-semibold text-slate-900">
-                    Active Sum {formatPesoDisplay(filteredTotalAmount.toFixed(2))}
-                  </span>
-                </>
-              )}
+          {experimentalMode ? (
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-blue-200/80 bg-blue-50 text-blue-700 dark:border-blue-800/60 dark:bg-blue-950/50 dark:text-blue-400">
+                <FolderKanban className="h-4 w-4" />
+              </div>
+              <h1 className="font-display text-base font-bold tracking-tight text-slate-900 dark:text-slate-100 sm:text-lg">
+                SOA Directory
+              </h1>
             </div>
-          </div>
+          ) : (
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+              <h1 className="font-display text-lg font-semibold tracking-tight text-slate-900">
+                SOA Directory
+              </h1>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">
+                <span>{snapshot ? summaryCounts.total : '—'} Total SOAs</span>
+                <span aria-hidden="true">·</span>
+                <span>{snapshot ? summaryCounts.noRfp : '—'} No RFP</span>
+                <span aria-hidden="true">·</span>
+                <span className="text-emerald-700">
+                  {snapshot ? summaryCounts.inOnlinePayment : '—'} In Online Payment
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>{snapshot ? summaryCounts.withRfp : '—'} With RFP</span>
+                {summaryCounts.autoClosed > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-blue-700">{summaryCounts.autoClosed} Adv./Zero Closed</span>
+                  </>
+                )}
+                {summaryCounts.cancelled > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-red-700">{summaryCounts.cancelled} Cancelled</span>
+                  </>
+                )}
+                {snapshot && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono font-semibold text-slate-900">
+                      Active Sum {formatPesoDisplay(filteredTotalAmount.toFixed(2))}
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1342,9 +1364,9 @@ export function SoaDirectoryView({
         aria-label="Search and filter SOA records"
         className="mt-3.5 rounded-lg border border-slate-200 bg-white px-4 py-3 shrink-0"
       >
-        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <div className={experimentalMode ? 'flex flex-col gap-2.5' : 'flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between'}>
           {/* Search Input */}
-          <div className="relative flex-1 lg:max-w-md">
+          <div className={experimentalMode ? 'relative w-full' : 'relative flex-1 lg:max-w-md'}>
             <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
@@ -1639,7 +1661,15 @@ export function SoaDirectoryView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 bg-white">
-                {filteredRecords.map((record) => {
+                {(experimentalMode
+                  ? filteredRecords.slice(
+                      (Math.min(expPage, Math.max(1, Math.ceil(filteredRecords.length / expPageSize))) - 1) *
+                        expPageSize,
+                      Math.min(expPage, Math.max(1, Math.ceil(filteredRecords.length / expPageSize))) *
+                        expPageSize
+                    )
+                  : filteredRecords
+                ).map((record) => {
                   const urgency =
                     record.isCancelled || isAutoClosedSoaStatus(record.lifecycleStatus)
                       ? null
@@ -1857,6 +1887,60 @@ export function SoaDirectoryView({
             </table>
           )}
         </div>
+        {experimentalMode && filteredRecords.length > 0 && (() => {
+          const totalPages = Math.max(1, Math.ceil(filteredRecords.length / expPageSize));
+          const safePage = Math.min(expPage, totalPages);
+          const startIdx = (safePage - 1) * expPageSize + 1;
+          const endIdx = Math.min(filteredRecords.length, safePage * expPageSize);
+          return (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-4 py-2 text-xs text-slate-600 shrink-0 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
+              <div className="tabular-nums">
+                Showing <span className="font-semibold text-slate-900 dark:text-slate-100">{startIdx}–{endIdx}</span> of{' '}
+                <span className="font-semibold text-slate-900 dark:text-slate-100">{filteredRecords.length}</span> records
+              </div>
+              <div className="flex items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 text-[11px]">
+                  <span>Rows</span>
+                  <select
+                    value={expPageSize}
+                    onChange={(e) => {
+                      setExpPageSize(Number(e.target.value));
+                      setExpPage(1);
+                    }}
+                    className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-xs text-slate-800 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100"
+                  >
+                    <option value={25}>25</option>
+                    <option value={50}>50</option>
+                    <option value={100}>100</option>
+                  </select>
+                </label>
+                <div className="inline-flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={safePage <= 1}
+                    onClick={() => setExpPage(safePage - 1)}
+                    className="inline-flex items-center gap-0.5 rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                    Prev
+                  </button>
+                  <span className="px-2 font-mono text-[11px] font-semibold tabular-nums">
+                    {safePage} / {totalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={safePage >= totalPages}
+                    onClick={() => setExpPage(safePage + 1)}
+                    className="inline-flex items-center gap-0.5 rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200"
+                  >
+                    Next
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
       </section>
 
       {/* VIEW / EDIT SOA MODAL (z-40 so ConfirmModal z-50 stacks cleanly above) */}

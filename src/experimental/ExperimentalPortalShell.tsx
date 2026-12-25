@@ -1,0 +1,824 @@
+import { FormEvent, ReactNode, Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import {
+  ArrowLeft,
+  BarChart3,
+  ChevronLeft,
+  ChevronRight,
+  CreditCard,
+  FilePlus2,
+  FileSpreadsheet,
+  FolderKanban,
+  Landmark,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  Moon,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  Sun,
+  Wallet,
+  X,
+} from 'lucide-react';
+import { ACCESS_LEVEL_BY_KEY } from '../config/modules';
+import { OnlineDeskTab } from '../services/onlineDeskService';
+import { DatabaseConfig } from '../services/sheetsDatabase';
+import { BillingWorkspaceSnapshot } from '../types/billing';
+import { ConfirmDialogState, PortalUser } from '../types/portal';
+import { PortalLogo } from '../components/PortalLogo';
+import { ExpOperationsOverview } from './ExpOperationsOverview';
+import { ExpWorkbenchFrame } from './ExpWorkbenchFrame';
+import { ExpPermissions, ExpReportTab, ExpRoute, ExpRouteIntent } from './types';
+import './experimental.css';
+
+// Reuse existing production workbenches (zero duplicated business logic or backend mutations)
+const SoaProcessingWorkbench = lazy(() =>
+  import('../components/SoaProcessingWorkbench').then((m) => ({
+    default: m.SoaProcessingWorkbench,
+  }))
+);
+const SoaDirectoryView = lazy(() =>
+  import('../components/SoaDirectoryView').then((m) => ({
+    default: m.SoaDirectoryView,
+  }))
+);
+const OnlinePaymentWorkbench = lazy(() =>
+  import('../components/OnlinePaymentWorkbench').then((m) => ({
+    default: m.OnlinePaymentWorkbench,
+  }))
+);
+const OnlinePaymentDeskApp = lazy(() =>
+  import('../online-desk/OnlinePaymentDeskApp').then((m) => ({
+    default: m.OnlinePaymentDeskApp,
+  }))
+);
+const RfpDisbursementWorkbench = lazy(() =>
+  import('../components/RfpDisbursementWorkbench').then((m) => ({
+    default: m.RfpDisbursementWorkbench,
+  }))
+);
+const ReportsView = lazy(() =>
+  import('../components/ReportsView').then((m) => ({
+    default: m.ReportsView,
+  }))
+);
+
+interface ExperimentalPortalShellProps {
+  currentUser: PortalUser;
+  dbConfig: DatabaseConfig;
+  permissions: ExpPermissions;
+  theme: 'light' | 'dark';
+  onToggleTheme: () => void;
+  queueBadges?: {
+    billIntake?: number;
+    onlinePay?: number;
+    rfpCv?: number;
+  };
+  autoResumeRfpLockToken: number;
+  onRequestConfirm: (dialog: ConfirmDialogState) => void;
+  onSnapshotLoaded?: (snapshot: BillingWorkspaceSnapshot) => void;
+  adminSlot?: ReactNode;
+  onExitExperimental: () => void;
+  onSignOut: () => void;
+}
+
+const EXP_SIDEBAR_STORAGE_KEY = 'ubpp_exp_sidebar_collapsed_v1';
+const EXP_ROUTE_STORAGE_KEY = 'ubpp_exp_route_v1';
+
+function getUserInitials(user: PortalUser): string {
+  const src = (user.fullName || user.username || '?').trim();
+  const parts = src.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+  return src.slice(0, 2).toUpperCase();
+}
+
+function ExpModuleFallback() {
+  return (
+    <div
+      className="exp-card flex items-center justify-center px-6 py-20 text-sm text-slate-500 dark:text-slate-400"
+      role="status"
+    >
+      <span className="mr-3 inline-block h-4 w-4 animate-spin rounded-full border-2 border-slate-300 border-t-blue-600 dark:border-slate-600 dark:border-t-blue-400" />
+      Loading workbench…
+    </div>
+  );
+}
+
+export function ExperimentalPortalShell({
+  currentUser,
+  dbConfig,
+  permissions,
+  theme,
+  onToggleTheme,
+  queueBadges,
+  autoResumeRfpLockToken,
+  onRequestConfirm,
+  onSnapshotLoaded,
+  adminSlot,
+  onExitExperimental,
+  onSignOut,
+}: ExperimentalPortalShellProps) {
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(EXP_SIDEBAR_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const [activeRoute, setActiveRoute] = useState<ExpRoute>(() => {
+    try {
+      const saved = window.localStorage.getItem(EXP_ROUTE_STORAGE_KEY) as ExpRoute | null;
+      if (
+        saved &&
+        [
+          'overview',
+          'bill_intake',
+          'create_rfp',
+          'soa_directory',
+          'online_pay',
+          'online_desk',
+          'cv_releases',
+          'reports',
+          'admin',
+        ].includes(saved)
+      ) {
+        return saved;
+      }
+    } catch {
+      // ignore
+    }
+    return 'overview';
+  });
+
+  const [routeIntent, setRouteIntent] = useState<ExpRouteIntent | null>(null);
+  const [activeDeskTab, setActiveDeskTab] = useState<OnlineDeskTab>('to_pay');
+  const [activeReportTab, setActiveReportTab] = useState<ExpReportTab>(() => {
+    if (permissions.canViewAccountLedgerReport) return 'account_ledger';
+    if (permissions.canViewCvReport) return 'cv_report';
+    if (permissions.canViewOnlineReport) return 'online_report';
+    return 'historical_archive';
+  });
+  const [globalSearch, setGlobalSearch] = useState('');
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(EXP_SIDEBAR_STORAGE_KEY, sidebarCollapsed ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  }, [sidebarCollapsed]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(EXP_ROUTE_STORAGE_KEY, activeRoute);
+    } catch {
+      // ignore
+    }
+  }, [activeRoute]);
+
+  const navItems = useMemo(
+    () =>
+      [
+        {
+          route: 'overview' as ExpRoute,
+          label: 'Operations Overview',
+          icon: LayoutDashboard,
+          visible: true,
+          badge: undefined,
+          group: 'core',
+        },
+        {
+          route: 'bill_intake' as ExpRoute,
+          label: 'Bill Intake',
+          icon: FilePlus2,
+          visible: permissions.canAccessSoa,
+          badge: queueBadges?.billIntake,
+          group: 'intake',
+        },
+        {
+          route: 'create_rfp' as ExpRoute,
+          label: 'Create RFP',
+          icon: FileSpreadsheet,
+          visible: permissions.canAccessCreateRfp,
+          badge: undefined,
+          group: 'intake',
+        },
+        {
+          route: 'online_pay' as ExpRoute,
+          label: 'Online Pay',
+          icon: CreditCard,
+          visible: permissions.canAccessOnlinePayment,
+          badge: queueBadges?.onlinePay,
+          group: 'online',
+        },
+        {
+          route: 'online_desk' as ExpRoute,
+          label: 'Online Payment Desk',
+          icon: Wallet,
+          visible: permissions.canAccessOnlineDesk,
+          badge: undefined,
+          group: 'online',
+        },
+        {
+          route: 'soa_directory' as ExpRoute,
+          label: 'SOA Directory',
+          icon: FolderKanban,
+          visible: permissions.canAccessSoaDirectory,
+          badge: undefined,
+          group: 'directory',
+        },
+        {
+          route: 'cv_releases' as ExpRoute,
+          label: 'RFP Directory',
+          icon: Landmark,
+          visible: permissions.canAccessCvReleases,
+          badge: queueBadges?.rfpCv,
+          group: 'directory',
+        },
+        {
+          route: 'reports' as ExpRoute,
+          label: 'Reports',
+          icon: BarChart3,
+          visible: permissions.canAccessReports,
+          badge: undefined,
+          group: 'reports',
+        },
+      ].filter((item) => item.visible),
+    [permissions, queueBadges]
+  );
+
+  const resolvedRoute: ExpRoute =
+    activeRoute === 'admin' && permissions.canAccessAdmin
+      ? 'admin'
+      : navItems.some((n) => n.route === activeRoute)
+      ? activeRoute
+      : 'overview';
+
+  const handleNavigate = (intent: ExpRouteIntent) => {
+    setRouteIntent(intent);
+    if (intent.deskTab) setActiveDeskTab(intent.deskTab);
+    if (intent.reportTab) setActiveReportTab(intent.reportTab);
+    setActiveRoute(intent.route);
+    setMobileMenuOpen(false);
+  };
+
+  const handleGlobalSearchSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    const q = globalSearch.trim();
+    if (!q) return;
+    if (permissions.canAccessSoaDirectory) {
+      handleNavigate({ route: 'soa_directory', search: q });
+    } else if (permissions.canAccessCvReleases) {
+      handleNavigate({ route: 'cv_releases', search: q, rfpTab: 'releasing' });
+    }
+  };
+
+  const roleLabel = ACCESS_LEVEL_BY_KEY[currentUser.accessLevel]?.label || currentUser.accessLevel;
+
+  const renderSidebarBody = (isMobile = false) => {
+    const collapsed = !isMobile && sidebarCollapsed;
+    return (
+      <div className="flex h-full flex-col">
+        {/* Authentic Portal Logo & Branding */}
+        <div
+          className={`flex items-center border-b border-slate-200 px-3.5 py-3.5 dark:border-slate-800 ${
+            collapsed ? 'justify-center' : 'justify-between gap-2'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => handleNavigate({ route: 'overview' })}
+            className="flex min-w-0 items-center gap-2.5 text-left"
+            title="Utility Bills Processing Portal"
+          >
+            <PortalLogo className="h-9 w-9 shrink-0" />
+            {!collapsed && (
+              <div className="min-w-0">
+                <div className="truncate text-xs font-bold leading-tight text-slate-900 dark:text-slate-100">
+                  Utility Bills
+                </div>
+                <div className="truncate text-[11px] font-medium leading-tight text-slate-500 dark:text-slate-400">
+                  Processing Portal
+                </div>
+              </div>
+            )}
+          </button>
+
+          {!isMobile && !collapsed && (
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed(true)}
+              title="Collapse sidebar"
+              aria-label="Collapse sidebar"
+              className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+          )}
+          {isMobile && (
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(false)}
+              aria-label="Close navigation menu"
+              className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
+        </div>
+
+        {/* Experimental Badge */}
+        {!collapsed && (
+          <div className="px-3.5 pt-3">
+            <div className="flex items-center justify-between rounded-lg border border-blue-200/80 bg-blue-50/70 px-2.5 py-1.5 text-[11px] font-semibold text-blue-800 dark:border-blue-800/60 dark:bg-blue-950/40 dark:text-blue-300">
+              <span className="inline-flex items-center gap-1.5">
+                <Sparkles className="h-3.5 w-3.5" />
+                Experimental UI v2
+              </span>
+              <span className="font-mono text-[10px] opacity-80">8 Views</span>
+            </div>
+          </div>
+        )}
+
+        {/* Primary Operational Navigation with Group Separators */}
+        <nav aria-label="Operational navigation" className="flex-1 space-y-1 overflow-y-auto px-2.5 py-3">
+          {navItems.map((item, idx) => {
+            const Icon = item.icon;
+            const active = resolvedRoute === item.route;
+            const prevGroup = idx > 0 ? navItems[idx - 1].group : item.group;
+            const showSeparator =
+              idx > 0 &&
+              prevGroup !== item.group &&
+              !(prevGroup === 'core' && item.group === 'intake');
+            return (
+              <div key={item.route}>
+                {showSeparator && (
+                  <div
+                    role="separator"
+                    className="my-2 border-t border-slate-200 dark:border-slate-800"
+                  />
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleNavigate({ route: item.route })}
+                  title={collapsed ? item.label : undefined}
+                  aria-current={active ? 'page' : undefined}
+                  className={`exp-nav-item flex w-full items-center gap-2.5 px-2.5 py-2 text-xs font-medium ${
+                    active ? 'exp-nav-item-active' : ''
+                  } ${collapsed ? 'justify-center' : 'justify-between'}`}
+                >
+                  <span className="flex min-w-0 items-center gap-2.5">
+                    <Icon className="h-4 w-4 shrink-0" />
+                    {!collapsed && <span className="truncate">{item.label}</span>}
+                  </span>
+                  {!collapsed && typeof item.badge === 'number' && item.badge > 0 && (
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
+                        active
+                          ? 'bg-blue-700 text-white dark:bg-blue-500'
+                          : 'bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                      }`}
+                    >
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              </div>
+            );
+          })}
+          {permissions.canAccessAdmin && (
+            <div className="mt-3 border-t border-slate-200 pt-3 dark:border-slate-800">
+              {!collapsed && (
+                <div className="mb-1 px-2.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                  Administration
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => handleNavigate({ route: 'admin' })}
+                title={collapsed ? 'Admin Console' : undefined}
+                aria-current={resolvedRoute === 'admin' ? 'page' : undefined}
+                className={`exp-nav-item flex w-full items-center gap-2.5 px-2.5 py-2 text-xs font-medium ${
+                  resolvedRoute === 'admin' ? 'exp-nav-item-active' : ''
+                } ${collapsed ? 'justify-center' : ''}`}
+              >
+                <ShieldCheck className="h-4 w-4 shrink-0" />
+                {!collapsed && <span className="truncate">Admin Console</span>}
+              </button>
+            </div>
+          )}
+        </nav>
+
+        {/* Sidebar Footer: Theme Switcher + Return to Original View */}
+        <div className="space-y-1.5 border-t border-slate-200 p-2.5 dark:border-slate-800">
+          {!isMobile && collapsed && (
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed(false)}
+              title="Expand sidebar"
+              aria-label="Expand sidebar"
+              className="exp-nav-item flex w-full items-center justify-center p-2"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onToggleTheme}
+            title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            className={`exp-nav-item flex w-full items-center gap-2.5 px-2.5 py-2 text-xs font-medium ${
+              collapsed ? 'justify-center' : ''
+            }`}
+          >
+            {theme === 'dark' ? (
+              <Sun className="h-4 w-4 shrink-0 text-amber-400" />
+            ) : (
+              <Moon className="h-4 w-4 shrink-0 text-slate-600" />
+            )}
+            {!collapsed && <span>{theme === 'dark' ? 'Light Mode' : 'Dark Mode'}</span>}
+          </button>
+
+          <button
+            type="button"
+            onClick={onExitExperimental}
+            title="Return to Original View"
+            className={`exp-return-btn flex w-full items-center gap-2.5 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 ${
+              collapsed ? 'justify-center' : ''
+            }`}
+          >
+            <ArrowLeft className="h-4 w-4 shrink-0" />
+            {!collapsed && <span className="truncate">Return to Original View</span>}
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="exp-v2-root flex min-h-screen w-full">
+      {/* Desktop Collapsible Sidebar */}
+      <aside
+        className={`exp-sidebar hidden shrink-0 transition-[width] duration-150 md:sticky md:top-0 md:flex md:h-screen md:flex-col ${
+          sidebarCollapsed ? 'md:w-[72px]' : 'md:w-[248px]'
+        }`}
+      >
+        {renderSidebarBody(false)}
+      </aside>
+
+      {/* Mobile Drawer Overlay */}
+      {mobileMenuOpen && (
+        <div
+          className="fixed inset-0 z-50 flex md:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Navigation menu"
+        >
+          <div
+            className="fixed inset-0 bg-slate-950/60"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+          <aside className="exp-sidebar relative z-10 flex h-full w-64 max-w-[82vw] flex-col shadow-2xl">
+            {renderSidebarBody(true)}
+          </aside>
+        </div>
+      )}
+
+      {/* Main Column */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Top Utility Bar */}
+        <header className="exp-topbar sticky top-0 z-30 flex h-14 items-center justify-between gap-3 px-4 sm:px-5">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="Open navigation menu"
+              className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 md:hidden"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
+
+            <div className="flex items-center gap-2 md:hidden">
+              <PortalLogo className="h-7 w-7 shrink-0" />
+              <span className="truncate text-xs font-bold text-slate-900 dark:text-slate-100">
+                Utility Bills Portal
+              </span>
+            </div>
+
+            {/* Global Quick Search (Desktop) */}
+            <form
+              onSubmit={handleGlobalSearchSubmit}
+              className="relative hidden w-full max-w-md md:block"
+            >
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={globalSearch}
+                onChange={(e) => setGlobalSearch(e.target.value)}
+                placeholder="Search account, SOA ID, or RFP number… (Enter)"
+                className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pl-9 pr-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:focus:border-blue-500"
+              />
+              {globalSearch && (
+                <button
+                  type="button"
+                  onClick={() => setGlobalSearch('')}
+                  aria-label="Clear global search"
+                  title="Clear search"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-slate-700 dark:hover:text-slate-200"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </form>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={onExitExperimental}
+              className="hidden items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 sm:inline-flex"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              Original View
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+              aria-label={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+            >
+              {theme === 'dark' ? (
+                <Sun className="h-4 w-4 text-amber-400" />
+              ) : (
+                <Moon className="h-4 w-4" />
+              )}
+            </button>
+
+            <div className="hidden items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 dark:border-slate-700 dark:bg-slate-800/80 sm:flex">
+              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-blue-700 text-[10px] font-bold text-white dark:bg-blue-600">
+                {getUserInitials(currentUser)}
+              </span>
+              <div className="leading-tight">
+                <div className="max-w-[130px] truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  {currentUser.fullName || currentUser.username}
+                </div>
+                <div className="text-[10px] text-slate-500 dark:text-slate-400">{roleLabel}</div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={onSignOut}
+              title="Sign out"
+              aria-label="Sign out"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-red-900/60 dark:hover:bg-red-950/40 dark:hover:text-red-400"
+            >
+              <LogOut className="h-4 w-4" />
+            </button>
+          </div>
+        </header>
+
+        {/* Main Workspace Canvas */}
+        <main className="mx-auto w-full max-w-[1600px] flex-1 p-4 sm:p-5">
+          <Suspense fallback={<ExpModuleFallback />}>
+            {/* 1. Operations Overview */}
+            {resolvedRoute === 'overview' && (
+              <ExpOperationsOverview
+                user={currentUser}
+                dbConfig={dbConfig}
+                permissions={permissions}
+                onNavigate={handleNavigate}
+                onSnapshotLoaded={onSnapshotLoaded}
+              />
+            )}
+
+            {/* 2. Bill Intake */}
+            {resolvedRoute === 'bill_intake' && permissions.canAccessSoa && (
+              <div className="exp-workbench-host min-w-0">
+                <SoaProcessingWorkbench
+                  currentUser={currentUser}
+                  dbConfig={dbConfig}
+                  canEdit={permissions.canEditSoa}
+                  canForceUnlock={permissions.canForceUnlock}
+                  canOverrideTotal={permissions.canOverrideSoaTotal}
+                  onRequestConfirm={onRequestConfirm}
+                  experimentalMode
+                />
+              </div>
+            )}
+
+            {/* 3. SOA Directory */}
+            {resolvedRoute === 'soa_directory' && permissions.canAccessSoaDirectory && (
+              <div className="exp-workbench-host min-w-0">
+                <SoaDirectoryView
+                  currentUser={currentUser}
+                  dbConfig={dbConfig}
+                  canEdit={permissions.canEditSoaDirectory}
+                  canBypassApproval={permissions.canBypassApproval}
+                  canOverrideTotal={permissions.canOverrideSoaTotal}
+                  canContest={permissions.canContestSoa}
+                  initialSearch={
+                    routeIntent?.route === 'soa_directory' ? routeIntent.search : undefined
+                  }
+                  onRequestConfirm={onRequestConfirm}
+                  experimentalMode
+                />
+              </div>
+            )}
+
+            {/* 4. Online Pay */}
+            {resolvedRoute === 'online_pay' && permissions.canAccessOnlinePayment && (
+              <div className="exp-workbench-host min-w-0">
+                <OnlinePaymentWorkbench
+                  currentUser={currentUser}
+                  dbConfig={dbConfig}
+                  canQueue={permissions.canQueueOnlinePay}
+                  canSyncPrf={permissions.canSyncOnlinePrf}
+                  canContest={permissions.canContestSoa}
+                  initialSearch={
+                    routeIntent?.route === 'online_pay' ? routeIntent.search : undefined
+                  }
+                  onRequestConfirm={onRequestConfirm}
+                  experimentalMode
+                />
+              </div>
+            )}
+
+            {/* 5. Online Payment Desk */}
+            {resolvedRoute === 'online_desk' && permissions.canAccessOnlineDesk && (
+              <div className="exp-workbench-host min-w-0">
+                <OnlinePaymentDeskApp
+                  portalMode={{
+                    currentUserName: currentUser.fullName || currentUser.username,
+                    actorUsername: currentUser.username,
+                    appsScriptUrl: dbConfig.appsScriptUrl,
+                    roleScope: permissions.deskRoleScope,
+                    activeTabOverride: activeDeskTab,
+                    onTabChange: setActiveDeskTab,
+                    readOnly: permissions.deskReadOnly,
+                    experimentalMode: true,
+                    permissions: {
+                      canViewToPay: permissions.canViewDeskToPay,
+                      canTagToPay: permissions.canTagDeskToPay,
+                      canViewForRfp: permissions.canViewDeskForRfp,
+                      canViewLiquidation: permissions.canViewDeskLiquidation,
+                      canTagLiquidation: permissions.canTagDeskLiquidation,
+                      canViewBorrowed: permissions.canViewDeskBorrowed,
+                      canTagBorrowed: permissions.canTagDeskBorrowed,
+                    },
+                  }}
+                />
+              </div>
+            )}
+
+            {/* 6. Create RFP */}
+            {resolvedRoute === 'create_rfp' && permissions.canAccessCreateRfp && (
+              <div className="exp-workbench-host min-w-0">
+                <RfpDisbursementWorkbench
+                  key="exp-create-rfp"
+                  currentUser={currentUser}
+                  dbConfig={dbConfig}
+                  onRequestConfirm={onRequestConfirm}
+                  initialTab="create"
+                  initialSearch={
+                    routeIntent?.route === 'create_rfp' ? routeIntent.search : undefined
+                  }
+                  autoResumeLockToken={autoResumeRfpLockToken}
+                  canViewCreate={permissions.canAccessCreateRfp}
+                  canCreateRfp={permissions.canCreateRfp}
+                  canEditRfpData={permissions.canEditRfpData}
+                  canAddRfpSoa={permissions.canAddRfpSoa}
+                  canRemoveRfpSoa={permissions.canRemoveRfpSoa}
+                  canViewCv={permissions.canAccessCvReleases}
+                  canRecordCv={permissions.canRecordCv}
+                  canCancelRfp={permissions.canCancelRfp}
+                  canBypassApproval={permissions.canBypassApproval}
+                  canForceUnlock={permissions.canForceUnlock}
+                  canOverrideSoaTotal={permissions.canOverrideSoaTotal}
+                  canAccessOr={permissions.canAccessRfpOr}
+                  canEncodeOr={!permissions.isViewer && permissions.canAccessRfpOr}
+                  canViewReplenishment={permissions.canViewReplenishment}
+                  canTagReplenishment={permissions.canTagReplenishment}
+                  canViewCancelled={permissions.canViewCancelledRfps}
+                  canContest={permissions.canContestSoa}
+                  experimentalMode="create_rfp"
+                />
+              </div>
+            )}
+
+            {/* 7. RFP Directory (formerly CV & Releases) */}
+            {resolvedRoute === 'cv_releases' && permissions.canAccessCvReleases && (
+              <div className="exp-workbench-host min-w-0">
+                <RfpDisbursementWorkbench
+                  key={`exp-rfp-directory-${routeIntent?.rfpTab || 'releasing'}`}
+                  currentUser={currentUser}
+                  dbConfig={dbConfig}
+                  onRequestConfirm={onRequestConfirm}
+                  initialTab={
+                    routeIntent?.route === 'cv_releases' &&
+                    routeIntent.rfpTab &&
+                    routeIntent.rfpTab !== 'create'
+                      ? routeIntent.rfpTab
+                      : 'releasing'
+                  }
+                  initialSearch={
+                    routeIntent?.route === 'cv_releases' ? routeIntent.search : undefined
+                  }
+                  autoResumeLockToken={autoResumeRfpLockToken}
+                  canViewCreate={false}
+                  canCreateRfp={false}
+                  canEditRfpData={permissions.canEditRfpData}
+                  canAddRfpSoa={permissions.canAddRfpSoa}
+                  canRemoveRfpSoa={permissions.canRemoveRfpSoa}
+                  canViewCv={permissions.canAccessCvReleases}
+                  canRecordCv={permissions.canRecordCv}
+                  canCancelRfp={permissions.canCancelRfp}
+                  canBypassApproval={permissions.canBypassApproval}
+                  canForceUnlock={permissions.canForceUnlock}
+                  canOverrideSoaTotal={permissions.canOverrideSoaTotal}
+                  canAccessOr={permissions.canAccessRfpOr}
+                  canEncodeOr={!permissions.isViewer && permissions.canAccessRfpOr}
+                  canViewReplenishment={permissions.canViewReplenishment}
+                  canTagReplenishment={permissions.canTagReplenishment}
+                  canViewCancelled={permissions.canViewCancelledRfps}
+                  canContest={permissions.canContestSoa}
+                  experimentalMode="rfp_directory"
+                />
+              </div>
+            )}
+
+            {/* 8. Reports */}
+            {resolvedRoute === 'reports' && permissions.canAccessReports && (
+              <ExpWorkbenchFrame
+                title="Reports"
+                description="Generate printable Account Ledgers, Streetlight CV Matrices, Online Payment Reconciliations, and Historical Archives."
+                icon={<BarChart3 className="h-4.5 w-4.5" />}
+                toolbar={
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {[
+                      {
+                        key: 'account_ledger' as ExpReportTab,
+                        label: 'Account Ledger',
+                        allowed: permissions.canViewAccountLedgerReport,
+                      },
+                      {
+                        key: 'cv_report' as ExpReportTab,
+                        label: 'CV Report (Streetlights)',
+                        allowed: permissions.canViewCvReport,
+                      },
+                      {
+                        key: 'online_report' as ExpReportTab,
+                        label: 'Online Payment Report',
+                        allowed: permissions.canViewOnlineReport,
+                      },
+                      {
+                        key: 'historical_archive' as ExpReportTab,
+                        label: 'Historical Archive',
+                        allowed: permissions.canViewHistoricalArchive,
+                      },
+                    ]
+                      .filter((r) => r.allowed)
+                      .map((r) => (
+                        <button
+                          key={r.key}
+                          type="button"
+                          onClick={() => setActiveReportTab(r.key)}
+                          className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                            activeReportTab === r.key
+                              ? 'bg-blue-700 text-white dark:bg-blue-600'
+                              : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+                          }`}
+                        >
+                          {r.label}
+                        </button>
+                      ))}
+                  </div>
+                }
+              >
+                <ReportsView
+                  currentUser={currentUser}
+                  dbConfig={dbConfig}
+                  initialReport={activeReportTab}
+                  onReportChange={setActiveReportTab}
+                  canViewAccountLedger={permissions.canViewAccountLedgerReport}
+                  canViewCvReport={permissions.canViewCvReport}
+                  canViewOnlineReport={permissions.canViewOnlineReport}
+                  canViewHistoricalArchive={permissions.canViewHistoricalArchive}
+                />
+              </ExpWorkbenchFrame>
+            )}
+
+            {/* Admin Console (Administration section) */}
+            {resolvedRoute === 'admin' && permissions.canAccessAdmin && adminSlot && (
+              <div className="exp-workbench-host min-w-0">{adminSlot}</div>
+            )}
+          </Suspense>
+        </main>
+      </div>
+    </div>
+  );
+}

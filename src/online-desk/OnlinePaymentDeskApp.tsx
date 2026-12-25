@@ -21,6 +21,7 @@ import {
   Smartphone,
   Sun,
   Undo2,
+  Wallet,
   X,
 } from 'lucide-react';
 import {
@@ -100,6 +101,7 @@ export interface OnlinePaymentDeskPortalMode {
   activeTabOverride?: DeskTab;
   onTabChange?: (tab: DeskTab) => void;
   readOnly?: boolean;
+  experimentalMode?: boolean;
   permissions?: {
     canViewToPay: boolean;
     canTagToPay: boolean;
@@ -197,6 +199,7 @@ interface FlexibleGroup<T> {
 
 export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps = {}) {
   const isEmbedded = Boolean(portalMode);
+  const isExperimental = Boolean(portalMode?.experimentalMode);
   const isReadOnly = Boolean(portalMode?.readOnly);
 
   const [token] = useState<string>(() => {
@@ -2023,20 +2026,27 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
           >
             <div className="flex items-center gap-2.5">
               {!isEmbedded && <PortalLogo className="h-8 w-8" />}
+              {isExperimental && (
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-blue-200/80 bg-blue-50 text-blue-700 dark:border-blue-800/60 dark:bg-blue-950/50 dark:text-blue-400">
+                  <Wallet className="h-4 w-4" />
+                </div>
+              )}
               <div>
                 <h1 className="text-sm font-bold tracking-tight text-slate-900 dark:text-white sm:text-base">
                   Online Payment Desk
                 </h1>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {isEmbedded
-                    ? 'Integrated Main Portal View · Online Payments, Awaiting RFP & Fund Liquidation / GL Tracker'
-                    : 'Utility Bills · Simplified PIC Workbench'}
-                </p>
+                {!isExperimental && (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {isEmbedded
+                      ? 'Integrated Main Portal View · Online Payments, Awaiting RFP & Fund Liquidation / GL Tracker'
+                      : 'Utility Bills · Simplified PIC Workbench'}
+                  </p>
+                )}
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              {data && (
+              {data && !isExperimental && (
                 <div className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
                   <span>{isEmbedded ? 'User' : 'PIC'}: {data.pic.picName}</span>
                   <span className="text-[10px] font-normal opacity-75">

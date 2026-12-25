@@ -11,6 +11,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  CreditCard,
   Download,
   ExternalLink,
   Eye,
@@ -89,6 +90,7 @@ interface OnlinePaymentWorkbenchProps {
   canContest?: boolean;
   initialSearch?: string;
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
+  experimentalMode?: boolean;
 }
 
 const FILTER_ONLINE = '__ONLINE__';
@@ -192,7 +194,10 @@ export function OnlinePaymentWorkbench({
   canContest = false,
   initialSearch,
   onRequestConfirm,
+  experimentalMode = false,
 }: OnlinePaymentWorkbenchProps) {
+  const [expPage, setExpPage] = useState(1);
+  const [expPageSize, setExpPageSize] = useState(25);
   const [snapshot, setSnapshot] = useState<BillingWorkspaceSnapshot | null>(() =>
     getCachedBillingSnapshot(dbConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID)
   );
@@ -1317,27 +1322,44 @@ export function OnlinePaymentWorkbench({
   return (
     <main className="mx-auto flex max-w-[1680px] flex-col px-4 py-4 lg:h-[calc(100vh-4rem)] lg:px-6">
       {/* Compact Header Toolbar */}
-      <header className="flex flex-col justify-between gap-3 border-b border-slate-200 pb-3.5 md:flex-row md:items-center shrink-0">
+      <header
+        className={
+          experimentalMode
+            ? 'exp-card flex flex-wrap items-center justify-between gap-3 px-4 py-3 shrink-0'
+            : 'flex flex-col justify-between gap-3 border-b border-slate-200 pb-3.5 md:flex-row md:items-center shrink-0'
+        }
+      >
         <div className="min-w-0">
-          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-            <h1 className="font-display text-lg font-semibold tracking-tight text-slate-900">
-              Online Payment
-            </h1>
-            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">
-              <span>{snapshot ? unRfpActiveSoas.length : '—'} Un-RFP&apos;d SOAs</span>
-              <span aria-hidden="true">·</span>
-              <span className="font-medium text-emerald-700">
-                {snapshot ? pendingOnlineCount : '—'} Ready Online
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>
-                {snapshot ? snapshot.onlinePaymentRows.length : '—'} In Online_Payment
-              </span>
+          {experimentalMode ? (
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-blue-200/80 bg-blue-50 text-blue-700 dark:border-blue-800/60 dark:bg-blue-950/50 dark:text-blue-400">
+                <CreditCard className="h-4 w-4" />
+              </div>
+              <h1 className="font-display text-base font-bold tracking-tight text-slate-900 dark:text-slate-100 sm:text-lg">
+                Online Pay
+              </h1>
             </div>
-          </div>
+          ) : (
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+              <h1 className="font-display text-lg font-semibold tracking-tight text-slate-900">
+                Online Payment
+              </h1>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">
+                <span>{snapshot ? unRfpActiveSoas.length : '—'} Un-RFP&apos;d SOAs</span>
+                <span aria-hidden="true">·</span>
+                <span className="font-medium text-emerald-700">
+                  {snapshot ? pendingOnlineCount : '—'} Ready Online
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  {snapshot ? snapshot.onlinePaymentRows.length : '—'} In Online_Payment
+                </span>
+              </div>
+            </div>
+          )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex rounded-md border border-slate-200 bg-slate-50 p-0.5 text-xs">
             <button
               type="button"
@@ -1363,6 +1385,39 @@ export function OnlinePaymentWorkbench({
               Contested ({contestedSoas.length})
             </button>
           </div>
+          {experimentalMode && canSyncPrf && (
+            <>
+              <button
+                type="button"
+                onClick={() => void handleFetchPrfInbound()}
+                disabled={isLoadingPrfInbound}
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-40 whitespace-nowrap shrink-0"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${isLoadingPrfInbound ? 'animate-spin' : ''}`} />
+                {prfInbound ? `PRF Sync (${prfInbound.counts.paidOnlineCount})` : 'Sync PRF'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSyncOutboundFeed()}
+                disabled={isSyncingPrfOutbound}
+                className="inline-flex items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:opacity-40 whitespace-nowrap shrink-0"
+              >
+                <ArrowRightLeft className={`h-3.5 w-3.5 ${isSyncingPrfOutbound || outboundSyncStatus.state === 'syncing' ? 'animate-spin' : ''}`} />
+                Sync Outbound
+              </button>
+            </>
+          )}
+          {experimentalMode && (
+            <button
+              type="button"
+              onClick={handleExportOnlineCsv}
+              disabled={sortedOnlineRows.length === 0}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-40 whitespace-nowrap shrink-0"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Export CSV
+            </button>
+          )}
           <button
             type="button"
             onClick={() => void loadWorkspace(true)}
@@ -1620,15 +1675,19 @@ export function OnlinePaymentWorkbench({
             </div>
 
             <div className="mt-1.5 flex items-center justify-between gap-2">
-              <p className="truncate text-[11px] text-slate-400">
-                {leftSortMode === 'default'
-                  ? 'Sorted by Pay Type · Payee · Developer'
-                  : leftSortMode === 'date_added_desc'
-                  ? 'Sorted by Date Added (Newest first)'
-                  : leftSortMode === 'date_added_asc'
-                  ? 'Sorted by Date Added (Oldest first)'
-                  : 'Sorted by Due Date (Earliest first)'}
-              </p>
+              {!experimentalMode ? (
+                <p className="truncate text-[11px] text-slate-400">
+                  {leftSortMode === 'default'
+                    ? 'Sorted by Pay Type · Payee · Developer'
+                    : leftSortMode === 'date_added_desc'
+                    ? 'Sorted by Date Added (Newest first)'
+                    : leftSortMode === 'date_added_asc'
+                    ? 'Sorted by Date Added (Oldest first)'
+                    : 'Sorted by Due Date (Earliest first)'}
+                </p>
+              ) : (
+                <span />
+              )}
               <select
                 aria-label="Sort un-RFP'd SOAs"
                 value={leftSortMode}
@@ -1899,7 +1958,8 @@ export function OnlinePaymentWorkbench({
           className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-slate-200 bg-white"
         >
           <div className="flex flex-col gap-2.5 border-b border-slate-200 bg-slate-50 px-5 py-3 shrink-0">
-            {/* Row 1: Title & Primary Sync/Export Actions */}
+            {/* Row 1: Title & Primary Sync/Export Actions (simplified in Experimental Mode) */}
+            {!experimentalMode ? (
             <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
               <div className="flex items-start gap-2.5 min-w-[200px]">
                 {isLeftPaneCollapsed && (
@@ -1993,9 +2053,21 @@ export function OnlinePaymentWorkbench({
                 </button>
               </div>
             </div>
+            ) : isLeftPaneCollapsed ? (
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsLeftPaneCollapsed(false)}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-100 whitespace-nowrap shrink-0"
+                >
+                  <PanelLeftOpen className="h-3.5 w-3.5 text-blue-700" />
+                  Show Un-RFP&apos;d SOAs ({visibleLeftSoas.length})
+                </button>
+              </div>
+            ) : null}
 
             {/* Row 2: Quick Filters (Left) + Temp Sort & Search (Right) */}
-            <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-slate-200/70 pt-2">
+            <div className={`flex flex-wrap items-center justify-between gap-2.5 ${!experimentalMode ? 'border-t border-slate-200/70 pt-2' : ''}`}>
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
@@ -2239,7 +2311,15 @@ export function OnlinePaymentWorkbench({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 bg-white">
-                  {sortedOnlineRows.map((row, idx) => {
+                  {(experimentalMode
+                    ? sortedOnlineRows.slice(
+                        (Math.min(expPage, Math.max(1, Math.ceil(sortedOnlineRows.length / expPageSize))) - 1) *
+                          expPageSize,
+                        Math.min(expPage, Math.max(1, Math.ceil(sortedOnlineRows.length / expPageSize))) *
+                          expPageSize
+                      )
+                    : sortedOnlineRows
+                  ).map((row, idx) => {
                     const origSoa = findOriginalSoaForOnlineRow(row);
                     const isTotalOverridden = Boolean(
                       origSoa && moneyDiffers(row.totalDue, origSoa.totalDue)
@@ -2447,6 +2527,60 @@ export function OnlinePaymentWorkbench({
               </table>
             )}
           </div>
+          {experimentalMode && sortedOnlineRows.length > 0 && (() => {
+            const totalPages = Math.max(1, Math.ceil(sortedOnlineRows.length / expPageSize));
+            const safePage = Math.min(expPage, totalPages);
+            const startIdx = (safePage - 1) * expPageSize + 1;
+            const endIdx = Math.min(sortedOnlineRows.length, safePage * expPageSize);
+            return (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-4 py-2 text-xs text-slate-600 shrink-0 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
+                <div className="tabular-nums">
+                  Showing <span className="font-semibold text-slate-900 dark:text-slate-100">{startIdx}–{endIdx}</span> of{' '}
+                  <span className="font-semibold text-slate-900 dark:text-slate-100">{sortedOnlineRows.length}</span> rows
+                </div>
+                <div className="flex items-center gap-2">
+                  <label className="inline-flex items-center gap-1.5 text-[11px]">
+                    <span>Rows</span>
+                    <select
+                      value={expPageSize}
+                      onChange={(e) => {
+                        setExpPageSize(Number(e.target.value));
+                        setExpPage(1);
+                      }}
+                      className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-xs text-slate-800 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100"
+                    >
+                      <option value={25}>25</option>
+                      <option value={50}>50</option>
+                      <option value={100}>100</option>
+                    </select>
+                  </label>
+                  <div className="inline-flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={safePage <= 1}
+                      onClick={() => setExpPage(safePage - 1)}
+                      className="inline-flex items-center gap-0.5 rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                      Prev
+                    </button>
+                    <span className="px-2 font-mono text-[11px] font-semibold tabular-nums">
+                      {safePage} / {totalPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={safePage >= totalPages}
+                      onClick={() => setExpPage(safePage + 1)}
+                      className="inline-flex items-center gap-0.5 rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200"
+                    >
+                      Next
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
         </section>
       </div>
       )}
