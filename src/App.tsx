@@ -288,7 +288,7 @@ export default function App() {
   );
   const [reportFocusAccountNo, setReportFocusAccountNo] = useState<string>('');
   const [activeReportTab, setActiveReportTab] = useState<
-    'account_ledger' | 'cv_report' | 'online_report' | 'historical_archive'
+    'account_ledger' | 'cv_report' | 'hart_report' | 'online_report' | 'historical_archive'
   >('account_ledger');
   const [activeDeskTab, setActiveDeskTab] = useState<
     'to_pay' | 'for_rfp' | 'liquidation_gl' | 'borrowed'
@@ -449,7 +449,7 @@ export default function App() {
   );
 
   const handleSelectReportGuarded = useCallback(
-    (tab: 'account_ledger' | 'cv_report' | 'online_report' | 'historical_archive') => {
+    (tab: 'account_ledger' | 'cv_report' | 'hart_report' | 'online_report' | 'historical_archive') => {
       if (pendingRfpLock) {
         setLockoutModalState({
           reason: 'navigation',
@@ -775,6 +775,7 @@ export default function App() {
   // 4. Reports & Directories
   const canViewAccountLedgerReport = userHasModule(activeUser, defaultsMap, ModuleKey.Reports);
   const canViewCvReport = userHasModule(activeUser, defaultsMap, ModuleKey.CvReport);
+  const canViewHartReport = userHasModule(activeUser, defaultsMap, ModuleKey.HartReport);
   const canViewOnlineReport = userHasModule(activeUser, defaultsMap, ModuleKey.OnlineReport);
   const canViewHistoricalArchive = userHasModule(
     activeUser,
@@ -782,7 +783,11 @@ export default function App() {
     ModuleKey.HistoricalArchive
   );
   const canAccessReports =
-    canViewAccountLedgerReport || canViewCvReport || canViewOnlineReport || canViewHistoricalArchive;
+    canViewAccountLedgerReport ||
+    canViewCvReport ||
+    canViewHartReport ||
+    canViewOnlineReport ||
+    canViewHistoricalArchive;
   const canViewAccountsDir = userHasModule(activeUser, defaultsMap, ModuleKey.AccountLedger);
   const canEditAccounts =
     !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.AccountsManage);
@@ -916,6 +921,7 @@ export default function App() {
               canAccessReports,
               canViewAccountLedgerReport,
               canViewCvReport,
+              canViewHartReport,
               canViewOnlineReport,
               canViewHistoricalArchive,
               canBypassApproval,
@@ -1005,6 +1011,7 @@ export default function App() {
         canAccessReports={canAccessReports}
         canViewAccountLedger={canViewAccountLedgerReport}
         canViewCvReport={canViewCvReport}
+        canViewHartReport={canViewHartReport}
         canViewOnlineReport={canViewOnlineReport}
         canViewHistoricalArchive={canViewHistoricalArchive}
         activeReportTab={activeReportTab}
@@ -1141,6 +1148,7 @@ export default function App() {
           onReportChange={setActiveReportTab}
           canViewAccountLedger={canViewAccountLedgerReport}
           canViewCvReport={canViewCvReport}
+          canViewHartReport={canViewHartReport}
           canViewOnlineReport={canViewOnlineReport}
           canViewHistoricalArchive={canViewHistoricalArchive}
         />

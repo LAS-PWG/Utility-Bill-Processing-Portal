@@ -14,6 +14,7 @@ export type ExpRoute =
 export type ExpReportTab =
   | 'account_ledger'
   | 'cv_report'
+  | 'hart_report'
   | 'online_report'
   | 'historical_archive';
 
@@ -60,6 +61,7 @@ export interface ExpPermissions {
   canAccessReports: boolean;
   canViewAccountLedgerReport: boolean;
   canViewCvReport: boolean;
+  canViewHartReport: boolean;
   canViewOnlineReport: boolean;
   canViewHistoricalArchive: boolean;
   canBypassApproval: boolean;

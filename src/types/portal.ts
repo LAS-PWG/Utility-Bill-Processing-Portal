@@ -43,6 +43,7 @@ export enum ModuleKey {
   // 4. Reports & Directories
   Reports = 'reports',
   CvReport = 'cv_report',
+  HartReport = 'hart_report',
   OnlineReport = 'online_report',
   HistoricalArchive = 'historical_archive',
   AccountLedger = 'account_ledger',

@@ -47,10 +47,18 @@ interface TopBarProps {
   canAccessReports: boolean;
   canViewAccountLedger?: boolean;
   canViewCvReport?: boolean;
+  canViewHartReport?: boolean;
   canViewOnlineReport?: boolean;
   canViewHistoricalArchive?: boolean;
-  activeReportTab?: 'account_ledger' | 'cv_report' | 'online_report' | 'historical_archive';
-  onSelectReport?: (tab: 'account_ledger' | 'cv_report' | 'online_report' | 'historical_archive') => void;
+  activeReportTab?:
+    | 'account_ledger'
+    | 'cv_report'
+    | 'hart_report'
+    | 'online_report'
+    | 'historical_archive';
+  onSelectReport?: (
+    tab: 'account_ledger' | 'cv_report' | 'hart_report' | 'online_report' | 'historical_archive'
+  ) => void;
   canAccessAccounts: boolean;
   canAccessApprovals?: boolean;
   canAccessChangeLog: boolean;
@@ -104,6 +112,7 @@ export function TopBar({
   canAccessReports,
   canViewAccountLedger = true,
   canViewCvReport = true,
+  canViewHartReport = true,
   canViewOnlineReport = true,
   canViewHistoricalArchive = true,
   activeReportTab = 'account_ledger',
@@ -179,7 +188,7 @@ export function TopBar({
   const primaryItems = allPrimaryItems.filter((item) => item.visible);
 
   const allReportItems: Array<{
-    tab: 'account_ledger' | 'cv_report' | 'online_report' | 'historical_archive';
+    tab: 'account_ledger' | 'cv_report' | 'hart_report' | 'online_report' | 'historical_archive';
     label: string;
     description: string;
     icon: typeof FileSpreadsheet;
@@ -198,6 +207,13 @@ export function TopBar({
       description: 'Streetlight multi-month CV matrix & CSV',
       icon: Table2,
       visible: canViewCvReport,
+    },
+    {
+      tab: 'hart_report',
+      label: 'HART Report',
+      description: 'All-accounts HART multi-month matrix & CSV',
+      icon: Table2,
+      visible: canViewHartReport,
     },
     {
       tab: 'online_report',
@@ -273,7 +289,9 @@ export function TopBar({
     }
   };
 
-  const handleSelectReportItem = (tab: 'account_ledger' | 'cv_report' | 'online_report' | 'historical_archive') => {
+  const handleSelectReportItem = (
+    tab: 'account_ledger' | 'cv_report' | 'hart_report' | 'online_report' | 'historical_archive'
+  ) => {
     setOpenMenu(null);
     if (onSelectReport) {
       onSelectReport(tab);
@@ -325,22 +343,23 @@ export function TopBar({
 
   return (
     <header ref={headerRef} className="sticky top-0 z-30 border-b border-slate-200 bg-white">
-      <div className="mx-auto flex h-16 max-w-[1680px] items-center justify-between gap-6 px-4 sm:px-6 lg:px-8">
+      <div className="mx-auto flex h-16 max-w-[1680px] items-center justify-between gap-3 px-4 sm:px-5 xl:gap-4">
         {/* Zone 1: Enlarged brand lockup (clicks home) */}
         <button
           type="button"
           onClick={() => handleSelectRoute('welcome')}
           title="Home / Overview"
-          className="inline-flex items-center gap-3 font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-700 sm:text-lg"
+          className="inline-flex items-center gap-2.5 font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-700"
         >
-          <PortalLogo className="h-9 w-9 sm:h-10 sm:w-10 shrink-0" />
-          <span>Utility Bills Processing</span>
+          <PortalLogo className="h-9 w-9 shrink-0" />
+          <span className="hidden 2xl:inline">Utility Bills Processing</span>
+          <span className="2xl:hidden">Utility Bills</span>
         </button>
 
         {/* Zone 2: Clean single-line pipeline links + consolidated Tools menu */}
         <nav
           aria-label="Primary navigation"
-          className="hidden md:flex items-center gap-5 lg:gap-7"
+          className="hidden md:flex items-center gap-3.5 xl:gap-5"
         >
           {primaryItems.map((item) => {
             const isActive = activeRoute === item.route;

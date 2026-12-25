@@ -39,10 +39,16 @@ import {
 import { DatabaseConfig } from '../services/sheetsDatabase';
 import { formatDisplayDate } from '../utils/billingUi';
 import { CvReportPanel } from './CvReportPanel';
+import { HartReportPanel } from './HartReportPanel';
 import { HistoricalArchiveView } from './HistoricalArchiveView';
 import { OnlineReportPanel } from './OnlineReportPanel';
 
-export type ReportTabKey = 'account_ledger' | 'cv_report' | 'online_report' | 'historical_archive';
+export type ReportTabKey =
+  | 'account_ledger'
+  | 'cv_report'
+  | 'hart_report'
+  | 'online_report'
+  | 'historical_archive';
 
 interface ReportsViewProps {
   currentUser: PortalUser;
@@ -52,6 +58,7 @@ interface ReportsViewProps {
   onReportChange?: (tab: ReportTabKey) => void;
   canViewAccountLedger?: boolean;
   canViewCvReport?: boolean;
+  canViewHartReport?: boolean;
   canViewOnlineReport?: boolean;
   canViewHistoricalArchive?: boolean;
 }
@@ -234,6 +241,7 @@ export function ReportsView({
   onReportChange,
   canViewAccountLedger = true,
   canViewCvReport = true,
+  canViewHartReport = true,
   canViewOnlineReport = true,
   canViewHistoricalArchive = true,
 }: ReportsViewProps) {
@@ -242,10 +250,12 @@ export function ReportsView({
       return 'historical_archive';
     }
     if (initialReport === 'online_report' && canViewOnlineReport) return 'online_report';
+    if (initialReport === 'hart_report' && canViewHartReport) return 'hart_report';
     if (initialReport === 'cv_report' && canViewCvReport) return 'cv_report';
     if (initialReport === 'account_ledger' && canViewAccountLedger) return 'account_ledger';
     if (canViewAccountLedger) return 'account_ledger';
     if (canViewCvReport) return 'cv_report';
+    if (canViewHartReport) return 'hart_report';
     if (canViewOnlineReport) return 'online_report';
     return 'historical_archive';
   });
@@ -255,12 +265,21 @@ export function ReportsView({
       setActiveReport('historical_archive');
     } else if (initialReport === 'online_report' && canViewOnlineReport) {
       setActiveReport('online_report');
+    } else if (initialReport === 'hart_report' && canViewHartReport) {
+      setActiveReport('hart_report');
     } else if (initialReport === 'cv_report' && canViewCvReport) {
       setActiveReport('cv_report');
     } else if (initialReport === 'account_ledger' && canViewAccountLedger) {
       setActiveReport('account_ledger');
     }
-  }, [initialReport, canViewAccountLedger, canViewCvReport, canViewOnlineReport, canViewHistoricalArchive]);
+  }, [
+    initialReport,
+    canViewAccountLedger,
+    canViewCvReport,
+    canViewHartReport,
+    canViewOnlineReport,
+    canViewHistoricalArchive,
+  ]);
 
   const handleSelectReportTab = (tab: ReportTabKey) => {
     setActiveReport(tab);
@@ -272,15 +291,19 @@ export function ReportsView({
       ? 'historical_archive'
       : activeReport === 'online_report' && canViewOnlineReport
         ? 'online_report'
-        : activeReport === 'cv_report' && canViewCvReport
-          ? 'cv_report'
-          : canViewAccountLedger
-            ? 'account_ledger'
-            : canViewCvReport
-              ? 'cv_report'
-              : canViewOnlineReport
-                ? 'online_report'
-                : 'historical_archive';
+        : activeReport === 'hart_report' && canViewHartReport
+          ? 'hart_report'
+          : activeReport === 'cv_report' && canViewCvReport
+            ? 'cv_report'
+            : canViewAccountLedger
+              ? 'account_ledger'
+              : canViewCvReport
+                ? 'cv_report'
+                : canViewHartReport
+                  ? 'hart_report'
+                  : canViewOnlineReport
+                    ? 'online_report'
+                    : 'historical_archive';
   const [snapshot, setSnapshot] = useState<BillingWorkspaceSnapshot | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -1047,6 +1070,8 @@ export function ReportsView({
                 ? 'Historical Archive'
                 : resolvedReport === 'online_report'
                 ? 'Online Payment Report'
+                : resolvedReport === 'hart_report'
+                ? 'HART Report'
                 : resolvedReport === 'cv_report'
                 ? 'CV Report'
                 : 'Account Historical Ledger'}
@@ -1065,6 +1090,8 @@ export function ReportsView({
               ? 'Historical Archive'
               : resolvedReport === 'online_report'
               ? 'Online Payment Report'
+              : resolvedReport === 'hart_report'
+              ? 'HART Report'
               : resolvedReport === 'cv_report'
               ? 'CV Report'
               : 'Account Historical Ledger'}
@@ -1145,6 +1172,8 @@ export function ReportsView({
           loading={isLoading}
           onRefresh={() => void loadData(true)}
         />
+      ) : resolvedReport === 'hart_report' ? (
+        <HartReportPanel snapshot={snapshot} dbConfig={dbConfig} isLoading={isLoading} />
       ) : resolvedReport === 'cv_report' ? (
         <CvReportPanel snapshot={snapshot} dbConfig={dbConfig} isLoading={isLoading} />
       ) : (

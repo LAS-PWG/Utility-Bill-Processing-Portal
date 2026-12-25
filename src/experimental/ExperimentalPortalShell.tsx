@@ -164,6 +164,7 @@ export function ExperimentalPortalShell({
   const [activeReportTab, setActiveReportTab] = useState<ExpReportTab>(() => {
     if (permissions.canViewAccountLedgerReport) return 'account_ledger';
     if (permissions.canViewCvReport) return 'cv_report';
+    if (permissions.canViewHartReport) return 'hart_report';
     if (permissions.canViewOnlineReport) return 'online_report';
     return 'historical_archive';
   });
@@ -281,6 +282,13 @@ export function ExperimentalPortalShell({
           allowed: permissions.canViewCvReport,
         },
         {
+          key: 'hart_report' as ExpReportTab,
+          label: 'HART Report',
+          description: 'All-accounts HART matrix with 13 master & 9 monthly columns',
+          icon: FileSpreadsheet,
+          allowed: permissions.canViewHartReport,
+        },
+        {
           key: 'online_report' as ExpReportTab,
           label: 'Online Payment Report',
           description: '3-stage reconciliation: Original SOA, Actual Paid & In RFP',
@@ -298,6 +306,7 @@ export function ExperimentalPortalShell({
     [
       permissions.canViewAccountLedgerReport,
       permissions.canViewCvReport,
+      permissions.canViewHartReport,
       permissions.canViewOnlineReport,
       permissions.canViewHistoricalArchive,
     ]
@@ -328,12 +337,8 @@ export function ExperimentalPortalShell({
     const collapsed = !isMobile && sidebarCollapsed && !sidebarHovered;
     return (
       <div className="flex h-full flex-col">
-        {/* Authentic Portal Logo & Branding */}
-        <div
-          className={`flex items-center border-b border-slate-200 px-3.5 py-3.5 dark:border-slate-800 ${
-            collapsed ? 'justify-center' : 'justify-between gap-2'
-          }`}
-        >
+        {/* Authentic Portal Logo & Branding (icon stays anchored at fixed left offset) */}
+        <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3.5 dark:border-slate-800">
           <button
             type="button"
             onClick={() => handleNavigate({ route: 'overview' })}
@@ -341,16 +346,18 @@ export function ExperimentalPortalShell({
             title="Utility Bills Processing Portal"
           >
             <PortalLogo className="h-9 w-9 shrink-0" />
-            {!collapsed && (
-              <div className="min-w-0">
-                <div className="truncate text-xs font-bold leading-tight text-slate-900 dark:text-slate-100">
-                  Utility Bills
-                </div>
-                <div className="truncate text-[11px] font-medium leading-tight text-slate-500 dark:text-slate-400">
-                  Processing Portal
-                </div>
+            <div
+              className={`min-w-0 overflow-hidden whitespace-nowrap transition-opacity duration-150 ${
+                collapsed ? 'w-0 opacity-0' : 'opacity-100'
+              }`}
+            >
+              <div className="truncate text-xs font-bold leading-tight text-slate-900 dark:text-slate-100">
+                Utility Bills
               </div>
-            )}
+              <div className="truncate text-[11px] font-medium leading-tight text-slate-500 dark:text-slate-400">
+                Processing Portal
+              </div>
+            </div>
           </button>
 
           {!isMobile && !collapsed && (
@@ -367,7 +374,7 @@ export function ExperimentalPortalShell({
               }}
               title={sidebarCollapsed ? 'Pin sidebar open' : 'Collapse sidebar (hover to expand)'}
               aria-label={sidebarCollapsed ? 'Pin sidebar open' : 'Collapse sidebar'}
-              className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+              className="shrink-0 rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
             >
               {sidebarCollapsed ? (
                 <ChevronRight className="h-4 w-4 text-blue-600 dark:text-blue-400" />
@@ -381,25 +388,29 @@ export function ExperimentalPortalShell({
               type="button"
               onClick={() => setMobileMenuOpen(false)}
               aria-label="Close navigation menu"
-              className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+              className="shrink-0 rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
             >
               <X className="h-4 w-4" />
             </button>
           )}
         </div>
 
-        {/* Experimental Badge */}
-        {!collapsed && (
-          <div className="px-3.5 pt-3">
-            <div className="flex items-center justify-between rounded-lg border border-blue-200/80 bg-blue-50/70 px-2.5 py-1.5 text-[11px] font-semibold text-blue-800 dark:border-blue-800/60 dark:bg-blue-950/40 dark:text-blue-300">
-              <span className="inline-flex items-center gap-1.5">
-                <Sparkles className="h-3.5 w-3.5" />
+        {/* Experimental Badge (fixed height so nav items never shift vertically) */}
+        <div className="px-3.5 pt-3">
+          <div
+            className={`flex h-7 items-center overflow-hidden whitespace-nowrap rounded-lg border border-blue-200/80 bg-blue-50/70 px-2.5 text-[11px] font-semibold text-blue-800 transition-opacity duration-150 dark:border-blue-800/60 dark:bg-blue-950/40 dark:text-blue-300 ${
+              collapsed ? 'justify-center px-0' : 'justify-between'
+            }`}
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <Sparkles className="h-3.5 w-3.5 shrink-0" />
+              <span className={collapsed ? 'w-0 overflow-hidden opacity-0' : 'opacity-100 transition-opacity duration-150'}>
                 Experimental UI v2
               </span>
-              <span className="font-mono text-[10px] opacity-80">8 Views</span>
-            </div>
+            </span>
+            {!collapsed && <span className="font-mono text-[10px] opacity-80">8 Views</span>}
           </div>
-        )}
+        </div>
 
         {/* Primary Operational Navigation with Group Separators */}
         <nav aria-label="Operational navigation" className="flex-1 space-y-1 overflow-visible px-2.5 py-3">
@@ -448,13 +459,19 @@ export function ExperimentalPortalShell({
                       aria-current={active ? 'page' : undefined}
                       aria-haspopup="menu"
                       aria-expanded={!isMobile && reportsSubmenuOpen}
-                      className={`exp-nav-item flex w-full items-center gap-2.5 px-2.5 py-2 text-xs font-medium ${
+                      className={`exp-nav-item flex w-full items-center justify-between gap-2 px-3 py-2 text-xs font-medium ${
                         active ? 'exp-nav-item-active' : ''
-                      } ${collapsed ? 'justify-center' : 'justify-between'}`}
+                      }`}
                     >
                       <span className="flex min-w-0 items-center gap-2.5">
                         <Icon className="h-4 w-4 shrink-0" />
-                        {!collapsed && <span className="truncate">{item.label}</span>}
+                        <span
+                          className={`truncate whitespace-nowrap transition-opacity duration-150 ${
+                            collapsed ? 'w-0 overflow-hidden opacity-0' : 'opacity-100'
+                          }`}
+                        >
+                          {item.label}
+                        </span>
                       </span>
                       {!collapsed && (
                         <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-70" />
@@ -513,13 +530,19 @@ export function ExperimentalPortalShell({
                     onClick={() => handleNavigate({ route: item.route })}
                     title={collapsed ? item.label : undefined}
                     aria-current={active ? 'page' : undefined}
-                    className={`exp-nav-item flex w-full items-center gap-2.5 px-2.5 py-2 text-xs font-medium ${
+                    className={`exp-nav-item flex w-full items-center justify-between gap-2 px-3 py-2 text-xs font-medium ${
                       active ? 'exp-nav-item-active' : ''
-                    } ${collapsed ? 'justify-center' : 'justify-between'}`}
+                    }`}
                   >
                     <span className="flex min-w-0 items-center gap-2.5">
                       <Icon className="h-4 w-4 shrink-0" />
-                      {!collapsed && <span className="truncate">{item.label}</span>}
+                      <span
+                        className={`truncate whitespace-nowrap transition-opacity duration-150 ${
+                          collapsed ? 'w-0 overflow-hidden opacity-0' : 'opacity-100'
+                        }`}
+                      >
+                        {item.label}
+                      </span>
                     </span>
                     {!collapsed && typeof item.badge === 'number' && item.badge > 0 && (
                       <span
@@ -539,67 +562,71 @@ export function ExperimentalPortalShell({
           })}
           {permissions.canAccessAdmin && (
             <div className="mt-3 border-t border-slate-200 pt-3 dark:border-slate-800">
-              {!collapsed && (
-                <div className="mb-1 px-2.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-                  Administration
-                </div>
-              )}
+              <div
+                className={`mb-1 h-4 overflow-hidden whitespace-nowrap px-3 text-[10px] font-semibold uppercase tracking-wider text-slate-400 transition-opacity duration-150 dark:text-slate-500 ${
+                  collapsed ? 'opacity-0' : 'opacity-100'
+                }`}
+              >
+                Administration
+              </div>
               <button
                 type="button"
                 onClick={() => handleNavigate({ route: 'admin' })}
                 title={collapsed ? 'Admin Console' : undefined}
                 aria-current={resolvedRoute === 'admin' ? 'page' : undefined}
-                className={`exp-nav-item flex w-full items-center gap-2.5 px-2.5 py-2 text-xs font-medium ${
+                className={`exp-nav-item flex w-full items-center gap-2.5 px-3 py-2 text-xs font-medium ${
                   resolvedRoute === 'admin' ? 'exp-nav-item-active' : ''
-                } ${collapsed ? 'justify-center' : ''}`}
+                }`}
               >
                 <ShieldCheck className="h-4 w-4 shrink-0" />
-                {!collapsed && <span className="truncate">Admin Console</span>}
+                <span
+                  className={`truncate whitespace-nowrap transition-opacity duration-150 ${
+                    collapsed ? 'w-0 overflow-hidden opacity-0' : 'opacity-100'
+                  }`}
+                >
+                  Admin Console
+                </span>
               </button>
             </div>
           )}
         </nav>
 
-        {/* Sidebar Footer: Theme Switcher + Return to Original View */}
+        {/* Sidebar Footer: Theme Switcher + Return to Original View (fixed left icon anchor) */}
         <div className="space-y-1.5 border-t border-slate-200 p-2.5 dark:border-slate-800">
-          {!isMobile && collapsed && (
-            <button
-              type="button"
-              onClick={() => setSidebarCollapsed(false)}
-              title="Expand sidebar"
-              aria-label="Expand sidebar"
-              className="exp-nav-item flex w-full items-center justify-center p-2"
-            >
-              <ChevronRight className="h-4 w-4" />
-            </button>
-          )}
-
           <button
             type="button"
             onClick={onToggleTheme}
             title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-            className={`exp-nav-item flex w-full items-center gap-2.5 px-2.5 py-2 text-xs font-medium ${
-              collapsed ? 'justify-center' : ''
-            }`}
+            className="exp-nav-item flex w-full items-center gap-2.5 px-3 py-2 text-xs font-medium"
           >
             {theme === 'dark' ? (
               <Sun className="h-4 w-4 shrink-0 text-amber-400" />
             ) : (
               <Moon className="h-4 w-4 shrink-0 text-slate-600" />
             )}
-            {!collapsed && <span>{theme === 'dark' ? 'Light Mode' : 'Dark Mode'}</span>}
+            <span
+              className={`truncate whitespace-nowrap transition-opacity duration-150 ${
+                collapsed ? 'w-0 overflow-hidden opacity-0' : 'opacity-100'
+              }`}
+            >
+              {theme === 'dark' ? 'Light Mode' : 'Dark Mode'}
+            </span>
           </button>
 
           <button
             type="button"
             onClick={onExitExperimental}
             title="Return to Original View"
-            className={`exp-return-btn flex w-full items-center gap-2.5 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 ${
-              collapsed ? 'justify-center' : ''
-            }`}
+            className="exp-return-btn flex w-full items-center gap-2.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
           >
             <ArrowLeft className="h-4 w-4 shrink-0" />
-            {!collapsed && <span className="truncate">Return to Original View</span>}
+            <span
+              className={`truncate whitespace-nowrap transition-opacity duration-150 ${
+                collapsed ? 'w-0 overflow-hidden opacity-0' : 'opacity-100'
+              }`}
+            >
+              Return to Original View
+            </span>
           </button>
         </div>
       </div>
@@ -956,6 +983,7 @@ export function ExperimentalPortalShell({
                       onReportChange={setActiveReportTab}
                       canViewAccountLedger={permissions.canViewAccountLedgerReport}
                       canViewCvReport={permissions.canViewCvReport}
+                      canViewHartReport={permissions.canViewHartReport}
                       canViewOnlineReport={permissions.canViewOnlineReport}
                       canViewHistoricalArchive={permissions.canViewHistoricalArchive}
                     />
