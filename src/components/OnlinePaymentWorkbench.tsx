@@ -1822,8 +1822,8 @@ export function OnlinePaymentWorkbench({
                         </span>
                       </div>
 
-                      <div className="mt-1 flex items-center justify-between gap-2 text-[11px]">
-                        <div className="flex items-center gap-1.5 min-w-0">
+                      <div className="mt-1 space-y-1.5 text-[11px]">
+                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0">
                           <span
                             className={
                               isOnline
@@ -1877,7 +1877,7 @@ export function OnlinePaymentWorkbench({
                           })()}
                         </div>
 
-                        <div className="flex items-center gap-1.5 shrink-0">
+                        <div className="flex flex-wrap items-center justify-end gap-1.5">
                           <button
                             type="button"
                             onClick={(e) => {

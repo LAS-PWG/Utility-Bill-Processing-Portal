@@ -1,7 +1,10 @@
 import { FormEvent, ReactNode, Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import {
+  Archive,
   ArrowLeft,
   BarChart3,
+  BookOpen,
+  Check,
   ChevronLeft,
   ChevronRight,
   CreditCard,
@@ -15,8 +18,10 @@ import {
   Moon,
   Search,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Sun,
+  Table2,
   Wallet,
   X,
 } from 'lucide-react';
@@ -27,7 +32,6 @@ import { BillingWorkspaceSnapshot } from '../types/billing';
 import { ConfirmDialogState, PortalUser } from '../types/portal';
 import { PortalLogo } from '../components/PortalLogo';
 import { ExpOperationsOverview } from './ExpOperationsOverview';
-import { ExpWorkbenchFrame } from './ExpWorkbenchFrame';
 import { ExpPermissions, ExpReportTab, ExpRoute, ExpRouteIntent } from './types';
 import './experimental.css';
 
@@ -125,7 +129,10 @@ export function ExperimentalPortalShell({
       return false;
     }
   });
+  const [sidebarHovered, setSidebarHovered] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [reportsSubmenuOpen, setReportsSubmenuOpen] = useState(false);
+  const [reportDrawerOpen, setReportDrawerOpen] = useState(false);
 
   const [activeRoute, setActiveRoute] = useState<ExpRoute>(() => {
     try {
@@ -256,6 +263,46 @@ export function ExperimentalPortalShell({
       ? activeRoute
       : 'overview';
 
+  const reportOptions = useMemo(
+    () =>
+      [
+        {
+          key: 'account_ledger' as ExpReportTab,
+          label: 'Account Ledger',
+          description: '12-month corporate account ledger with print & CSV export',
+          icon: BookOpen,
+          allowed: permissions.canViewAccountLedgerReport,
+        },
+        {
+          key: 'cv_report' as ExpReportTab,
+          label: 'CV Report (Streetlights)',
+          description: 'Multi-month streetlight matrix with pinned account columns',
+          icon: Table2,
+          allowed: permissions.canViewCvReport,
+        },
+        {
+          key: 'online_report' as ExpReportTab,
+          label: 'Online Payment Report',
+          description: '3-stage reconciliation: Original SOA, Actual Paid & In RFP',
+          icon: CreditCard,
+          allowed: permissions.canViewOnlineReport,
+        },
+        {
+          key: 'historical_archive' as ExpReportTab,
+          label: 'Historical Archive',
+          description: 'On-demand lookup across multi-year archived records',
+          icon: Archive,
+          allowed: permissions.canViewHistoricalArchive,
+        },
+      ].filter((r) => r.allowed),
+    [
+      permissions.canViewAccountLedgerReport,
+      permissions.canViewCvReport,
+      permissions.canViewOnlineReport,
+      permissions.canViewHistoricalArchive,
+    ]
+  );
+
   const handleNavigate = (intent: ExpRouteIntent) => {
     setRouteIntent(intent);
     if (intent.deskTab) setActiveDeskTab(intent.deskTab);
@@ -278,7 +325,7 @@ export function ExperimentalPortalShell({
   const roleLabel = ACCESS_LEVEL_BY_KEY[currentUser.accessLevel]?.label || currentUser.accessLevel;
 
   const renderSidebarBody = (isMobile = false) => {
-    const collapsed = !isMobile && sidebarCollapsed;
+    const collapsed = !isMobile && sidebarCollapsed && !sidebarHovered;
     return (
       <div className="flex h-full flex-col">
         {/* Authentic Portal Logo & Branding */}
@@ -309,12 +356,24 @@ export function ExperimentalPortalShell({
           {!isMobile && !collapsed && (
             <button
               type="button"
-              onClick={() => setSidebarCollapsed(true)}
-              title="Collapse sidebar"
-              aria-label="Collapse sidebar"
+              onClick={() => {
+                if (sidebarCollapsed) {
+                  setSidebarCollapsed(false);
+                  setSidebarHovered(false);
+                } else {
+                  setSidebarCollapsed(true);
+                  setSidebarHovered(false);
+                }
+              }}
+              title={sidebarCollapsed ? 'Pin sidebar open' : 'Collapse sidebar (hover to expand)'}
+              aria-label={sidebarCollapsed ? 'Pin sidebar open' : 'Collapse sidebar'}
               className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
             >
-              <ChevronLeft className="h-4 w-4" />
+              {sidebarCollapsed ? (
+                <ChevronRight className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+              ) : (
+                <ChevronLeft className="h-4 w-4" />
+              )}
             </button>
           )}
           {isMobile && (
@@ -343,7 +402,7 @@ export function ExperimentalPortalShell({
         )}
 
         {/* Primary Operational Navigation with Group Separators */}
-        <nav aria-label="Operational navigation" className="flex-1 space-y-1 overflow-y-auto px-2.5 py-3">
+        <nav aria-label="Operational navigation" className="flex-1 space-y-1 overflow-visible px-2.5 py-3">
           {navItems.map((item, idx) => {
             const Icon = item.icon;
             const active = resolvedRoute === item.route;
@@ -352,6 +411,7 @@ export function ExperimentalPortalShell({
               idx > 0 &&
               prevGroup !== item.group &&
               !(prevGroup === 'core' && item.group === 'intake');
+            const isReportsItem = item.route === 'reports';
             return (
               <div key={item.route}>
                 {showSeparator && (
@@ -360,31 +420,120 @@ export function ExperimentalPortalShell({
                     className="my-2 border-t border-slate-200 dark:border-slate-800"
                   />
                 )}
-                <button
-                  type="button"
-                  onClick={() => handleNavigate({ route: item.route })}
-                  title={collapsed ? item.label : undefined}
-                  aria-current={active ? 'page' : undefined}
-                  className={`exp-nav-item flex w-full items-center gap-2.5 px-2.5 py-2 text-xs font-medium ${
-                    active ? 'exp-nav-item-active' : ''
-                  } ${collapsed ? 'justify-center' : 'justify-between'}`}
-                >
-                  <span className="flex min-w-0 items-center gap-2.5">
-                    <Icon className="h-4 w-4 shrink-0" />
-                    {!collapsed && <span className="truncate">{item.label}</span>}
-                  </span>
-                  {!collapsed && typeof item.badge === 'number' && item.badge > 0 && (
-                    <span
-                      className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
-                        active
-                          ? 'bg-blue-700 text-white dark:bg-blue-500'
-                          : 'bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                      }`}
+                {isReportsItem ? (
+                  <div
+                    className="relative"
+                    onMouseEnter={() => {
+                      if (!isMobile) setReportsSubmenuOpen(true);
+                    }}
+                    onMouseLeave={() => {
+                      if (!isMobile) setReportsSubmenuOpen(false);
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isMobile) {
+                          setMobileMenuOpen(false);
+                          handleNavigate({ route: 'reports', reportTab: activeReportTab });
+                          setReportDrawerOpen(true);
+                        } else {
+                          setReportsSubmenuOpen((prev) => !prev);
+                          if (resolvedRoute !== 'reports') {
+                            handleNavigate({ route: 'reports', reportTab: activeReportTab });
+                          }
+                        }
+                      }}
+                      title={collapsed ? item.label : undefined}
+                      aria-current={active ? 'page' : undefined}
+                      aria-haspopup="menu"
+                      aria-expanded={!isMobile && reportsSubmenuOpen}
+                      className={`exp-nav-item flex w-full items-center gap-2.5 px-2.5 py-2 text-xs font-medium ${
+                        active ? 'exp-nav-item-active' : ''
+                      } ${collapsed ? 'justify-center' : 'justify-between'}`}
                     >
-                      {item.badge}
+                      <span className="flex min-w-0 items-center gap-2.5">
+                        <Icon className="h-4 w-4 shrink-0" />
+                        {!collapsed && <span className="truncate">{item.label}</span>}
+                      </span>
+                      {!collapsed && (
+                        <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                      )}
+                    </button>
+
+                    {/* Floating Right Slide-Out Flyout (zero vertical UI shift) */}
+                    {!isMobile && reportsSubmenuOpen && (
+                      <div
+                        role="menu"
+                        aria-label="Select report"
+                        className="absolute left-full top-0 z-50 pl-1.5"
+                      >
+                        <div className="w-60 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+                          <div className="px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                            Select Report
+                          </div>
+                          <div className="space-y-0.5">
+                            {reportOptions.map((opt) => {
+                              const OptIcon = opt.icon;
+                              const isOptActive = active && activeReportTab === opt.key;
+                              return (
+                                <button
+                                  key={opt.key}
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setReportsSubmenuOpen(false);
+                                    setSidebarHovered(false);
+                                    handleNavigate({ route: 'reports', reportTab: opt.key });
+                                  }}
+                                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors ${
+                                    isOptActive
+                                      ? 'bg-blue-50 text-blue-700 font-semibold dark:bg-blue-950/60 dark:text-blue-300'
+                                      : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:hover:text-white'
+                                  }`}
+                                >
+                                  <span className="flex min-w-0 items-center gap-2">
+                                    <OptIcon className="h-3.5 w-3.5 shrink-0" />
+                                    <span className="truncate">{opt.label}</span>
+                                  </span>
+                                  {isOptActive && (
+                                    <Check className="h-3.5 w-3.5 shrink-0 text-blue-700 dark:text-blue-400" />
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => handleNavigate({ route: item.route })}
+                    title={collapsed ? item.label : undefined}
+                    aria-current={active ? 'page' : undefined}
+                    className={`exp-nav-item flex w-full items-center gap-2.5 px-2.5 py-2 text-xs font-medium ${
+                      active ? 'exp-nav-item-active' : ''
+                    } ${collapsed ? 'justify-center' : 'justify-between'}`}
+                  >
+                    <span className="flex min-w-0 items-center gap-2.5">
+                      <Icon className="h-4 w-4 shrink-0" />
+                      {!collapsed && <span className="truncate">{item.label}</span>}
                     </span>
-                  )}
-                </button>
+                    {!collapsed && typeof item.badge === 'number' && item.badge > 0 && (
+                      <span
+                        className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
+                          active
+                            ? 'bg-blue-700 text-white dark:bg-blue-500'
+                            : 'bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                )}
               </div>
             );
           })}
@@ -459,14 +608,30 @@ export function ExperimentalPortalShell({
 
   return (
     <div className="exp-v2-root flex min-h-screen w-full">
-      {/* Desktop Collapsible Sidebar */}
-      <aside
-        className={`exp-sidebar hidden shrink-0 transition-[width] duration-150 md:sticky md:top-0 md:flex md:h-screen md:flex-col ${
+      {/* Desktop Collapsible Sidebar (expands as overlay on hover when collapsed) */}
+      <div
+        className={`relative z-40 hidden shrink-0 transition-[width] duration-150 md:block ${
           sidebarCollapsed ? 'md:w-[72px]' : 'md:w-[248px]'
         }`}
+        onMouseEnter={() => {
+          if (sidebarCollapsed) setSidebarHovered(true);
+        }}
+        onMouseLeave={() => {
+          if (sidebarCollapsed) setSidebarHovered(false);
+        }}
       >
-        {renderSidebarBody(false)}
-      </aside>
+        <aside
+          className={`exp-sidebar sticky top-0 z-40 flex h-screen flex-col transition-[width,box-shadow] duration-150 ${
+            sidebarCollapsed && sidebarHovered
+              ? 'fixed left-0 top-0 z-50 w-[248px] shadow-2xl'
+              : sidebarCollapsed
+              ? 'w-[72px]'
+              : 'w-[248px]'
+          }`}
+        >
+          {renderSidebarBody(false)}
+        </aside>
+      </div>
 
       {/* Mobile Drawer Overlay */}
       {mobileMenuOpen && (
@@ -751,66 +916,131 @@ export function ExperimentalPortalShell({
               </div>
             )}
 
-            {/* 8. Reports */}
-            {resolvedRoute === 'reports' && permissions.canAccessReports && (
-              <ExpWorkbenchFrame
-                title="Reports"
-                description="Generate printable Account Ledgers, Streetlight CV Matrices, Online Payment Reconciliations, and Historical Archives."
-                icon={<BarChart3 className="h-4.5 w-4.5" />}
-                toolbar={
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {[
-                      {
-                        key: 'account_ledger' as ExpReportTab,
-                        label: 'Account Ledger',
-                        allowed: permissions.canViewAccountLedgerReport,
-                      },
-                      {
-                        key: 'cv_report' as ExpReportTab,
-                        label: 'CV Report (Streetlights)',
-                        allowed: permissions.canViewCvReport,
-                      },
-                      {
-                        key: 'online_report' as ExpReportTab,
-                        label: 'Online Payment Report',
-                        allowed: permissions.canViewOnlineReport,
-                      },
-                      {
-                        key: 'historical_archive' as ExpReportTab,
-                        label: 'Historical Archive',
-                        allowed: permissions.canViewHistoricalArchive,
-                      },
-                    ]
-                      .filter((r) => r.allowed)
-                      .map((r) => (
-                        <button
-                          key={r.key}
-                          type="button"
-                          onClick={() => setActiveReportTab(r.key)}
-                          className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
-                            activeReportTab === r.key
-                              ? 'bg-blue-700 text-white dark:bg-blue-600'
-                              : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
-                          }`}
-                        >
-                          {r.label}
-                        </button>
-                      ))}
+            {/* 8. Reports (with slide-out report selector) */}
+            {resolvedRoute === 'reports' && permissions.canAccessReports && (() => {
+              const activeReportMeta =
+                reportOptions.find((r) => r.key === activeReportTab) || reportOptions[0];
+
+              return (
+                <div className="space-y-4">
+                  <div className="exp-card flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                    <div className="flex items-center gap-2.5">
+                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-blue-200/80 bg-blue-50 text-blue-700 dark:border-blue-800/60 dark:bg-blue-950/50 dark:text-blue-400">
+                        <BarChart3 className="h-4 w-4" />
+                      </div>
+                      <h1 className="font-display text-base font-bold tracking-tight text-slate-900 dark:text-slate-100 sm:text-lg">
+                        Reports
+                      </h1>
+                      {activeReportMeta && (
+                        <span className="rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 text-xs font-semibold text-blue-700 dark:border-blue-800/60 dark:bg-blue-950/50 dark:text-blue-300">
+                          {activeReportMeta.label}
+                        </span>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setReportDrawerOpen(true)}
+                      className="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500"
+                    >
+                      <SlidersHorizontal className="h-3.5 w-3.5" />
+                      Select Report
+                    </button>
                   </div>
-                }
-              >
-                <ReportsView
-                  currentUser={currentUser}
-                  dbConfig={dbConfig}
-                  initialReport={activeReportTab}
-                  onReportChange={setActiveReportTab}
-                  canViewAccountLedger={permissions.canViewAccountLedgerReport}
-                  canViewCvReport={permissions.canViewCvReport}
-                  canViewOnlineReport={permissions.canViewOnlineReport}
-                  canViewHistoricalArchive={permissions.canViewHistoricalArchive}
-                />
-              </ExpWorkbenchFrame>
-            )}
+
+                  <div className="exp-workbench-host min-w-0">
+                    <ReportsView
+                      currentUser={currentUser}
+                      dbConfig={dbConfig}
+                      initialReport={activeReportTab}
+                      onReportChange={setActiveReportTab}
+                      canViewAccountLedger={permissions.canViewAccountLedgerReport}
+                      canViewCvReport={permissions.canViewCvReport}
+                      canViewOnlineReport={permissions.canViewOnlineReport}
+                      canViewHistoricalArchive={permissions.canViewHistoricalArchive}
+                    />
+                  </div>
+
+                  {/* Slide-out Report Selector Drawer */}
+                  {reportDrawerOpen && (
+                    <div
+                      className="fixed inset-0 z-50 flex justify-end"
+                      role="dialog"
+                      aria-modal="true"
+                      aria-label="Select report"
+                    >
+                      <div
+                        className="fixed inset-0 bg-slate-950/55"
+                        onClick={() => setReportDrawerOpen(false)}
+                      />
+                      <aside className="relative z-10 flex h-full w-80 max-w-[88vw] flex-col border-l border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+                        <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3.5 dark:border-slate-800">
+                          <div className="flex items-center gap-2">
+                            <BarChart3 className="h-4 w-4 text-blue-700 dark:text-blue-400" />
+                            <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                              Select Report
+                            </h2>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setReportDrawerOpen(false)}
+                            aria-label="Close report selector"
+                            className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                          >
+                            <X className="h-4 w-4" />
+                          </button>
+                        </div>
+
+                        <div className="flex-1 space-y-2 overflow-y-auto p-3">
+                          {reportOptions.map((opt) => {
+                            const Icon = opt.icon;
+                            const isSelected = activeReportTab === opt.key;
+                            return (
+                              <button
+                                key={opt.key}
+                                type="button"
+                                onClick={() => {
+                                  setActiveReportTab(opt.key);
+                                  setReportDrawerOpen(false);
+                                }}
+                                className={`flex w-full items-start gap-3 rounded-xl border p-3 text-left transition-colors ${
+                                  isSelected
+                                    ? 'border-blue-300 bg-blue-50/70 dark:border-blue-700/70 dark:bg-blue-950/40'
+                                    : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-slate-700 dark:hover:bg-slate-800/70'
+                                }`}
+                              >
+                                <div
+                                  className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
+                                    isSelected
+                                      ? 'bg-blue-700 text-white dark:bg-blue-600'
+                                      : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                                  }`}
+                                >
+                                  <Icon className="h-4 w-4" />
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                                      {opt.label}
+                                    </span>
+                                    {isSelected && (
+                                      <Check className="h-4 w-4 shrink-0 text-blue-700 dark:text-blue-400" />
+                                    )}
+                                  </div>
+                                  <p className="mt-0.5 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+                                    {opt.description}
+                                  </p>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </aside>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Admin Console (Administration section) */}
             {resolvedRoute === 'admin' && permissions.canAccessAdmin && adminSlot && (
