@@ -2,15 +2,19 @@ import { FormEvent, ReactNode, Suspense, lazy, useEffect, useMemo, useState } fr
 import {
   Archive,
   ArrowLeft,
+  ArrowRightLeft,
   BarChart3,
   BookOpen,
+  Building2,
   Check,
+  CheckSquare,
   ChevronLeft,
   ChevronRight,
   CreditCard,
   FilePlus2,
   FileSpreadsheet,
   FolderKanban,
+  History,
   Landmark,
   LayoutDashboard,
   LogOut,
@@ -77,10 +81,15 @@ interface ExperimentalPortalShellProps {
     billIntake?: number;
     onlinePay?: number;
     rfpCv?: number;
+    approvals?: number;
   };
   autoResumeRfpLockToken: number;
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
   onSnapshotLoaded?: (snapshot: BillingWorkspaceSnapshot) => void;
+  approvalsSlot?: ReactNode;
+  accountsSlot?: ReactNode;
+  cutoverSlot?: ReactNode;
+  activityLogSlot?: ReactNode;
   adminSlot?: ReactNode;
   onExitExperimental: () => void;
   onSignOut: () => void;
@@ -118,6 +127,10 @@ export function ExperimentalPortalShell({
   autoResumeRfpLockToken,
   onRequestConfirm,
   onSnapshotLoaded,
+  approvalsSlot,
+  accountsSlot,
+  cutoverSlot,
+  activityLogSlot,
   adminSlot,
   onExitExperimental,
   onSignOut,
@@ -148,6 +161,10 @@ export function ExperimentalPortalShell({
           'online_desk',
           'cv_releases',
           'reports',
+          'approvals',
+          'accounts',
+          'legacy_cutover',
+          'change_log',
           'admin',
         ].includes(saved)
       ) {
@@ -257,10 +274,51 @@ export function ExperimentalPortalShell({
     [permissions, queueBadges]
   );
 
+  const adminNavItems = useMemo(
+    () =>
+      [
+        {
+          route: 'approvals' as ExpRoute,
+          label: 'Approvals',
+          icon: CheckSquare,
+          visible: permissions.canAccessApprovals,
+          badge: queueBadges?.approvals,
+        },
+        {
+          route: 'accounts' as ExpRoute,
+          label: 'Accounts & Billers',
+          icon: Building2,
+          visible: permissions.canAccessAccounts,
+          badge: undefined,
+        },
+        {
+          route: 'legacy_cutover' as ExpRoute,
+          label: '2026 Cutover',
+          icon: ArrowRightLeft,
+          visible: permissions.canAccessLegacyCutover,
+          badge: undefined,
+        },
+        {
+          route: 'change_log' as ExpRoute,
+          label: 'Activity Log',
+          icon: History,
+          visible: permissions.canAccessChangeLog,
+          badge: undefined,
+        },
+        {
+          route: 'admin' as ExpRoute,
+          label: 'Admin Console',
+          icon: ShieldCheck,
+          visible: permissions.canAccessAdmin,
+          badge: undefined,
+        },
+      ].filter((item) => item.visible),
+    [permissions, queueBadges?.approvals]
+  );
+
   const resolvedRoute: ExpRoute =
-    activeRoute === 'admin' && permissions.canAccessAdmin
-      ? 'admin'
-      : navItems.some((n) => n.route === activeRoute)
+    navItems.some((n) => n.route === activeRoute) ||
+    adminNavItems.some((n) => n.route === activeRoute)
       ? activeRoute
       : 'overview';
 
@@ -560,7 +618,7 @@ export function ExperimentalPortalShell({
               </div>
             );
           })}
-          {permissions.canAccessAdmin && (
+          {adminNavItems.length > 0 && (
             <div className="mt-3 border-t border-slate-200 pt-3 dark:border-slate-800">
               <div
                 className={`mb-1 h-4 overflow-hidden whitespace-nowrap px-3 text-[10px] font-semibold uppercase tracking-wider text-slate-400 transition-opacity duration-150 dark:text-slate-500 ${
@@ -569,24 +627,46 @@ export function ExperimentalPortalShell({
               >
                 Administration
               </div>
-              <button
-                type="button"
-                onClick={() => handleNavigate({ route: 'admin' })}
-                title={collapsed ? 'Admin Console' : undefined}
-                aria-current={resolvedRoute === 'admin' ? 'page' : undefined}
-                className={`exp-nav-item flex w-full items-center gap-2.5 px-3 py-2 text-xs font-medium ${
-                  resolvedRoute === 'admin' ? 'exp-nav-item-active' : ''
-                }`}
-              >
-                <ShieldCheck className="h-4 w-4 shrink-0" />
-                <span
-                  className={`truncate whitespace-nowrap transition-opacity duration-150 ${
-                    collapsed ? 'w-0 overflow-hidden opacity-0' : 'opacity-100'
-                  }`}
-                >
-                  Admin Console
-                </span>
-              </button>
+              <div className="space-y-0.5">
+                {adminNavItems.map((item) => {
+                  const Icon = item.icon;
+                  const active = resolvedRoute === item.route;
+                  return (
+                    <button
+                      key={item.route}
+                      type="button"
+                      onClick={() => handleNavigate({ route: item.route })}
+                      title={collapsed ? item.label : undefined}
+                      aria-current={active ? 'page' : undefined}
+                      className={`exp-nav-item flex w-full items-center justify-between gap-2 px-3 py-2 text-xs font-medium ${
+                        active ? 'exp-nav-item-active' : ''
+                      }`}
+                    >
+                      <span className="flex min-w-0 items-center gap-2.5">
+                        <Icon className="h-4 w-4 shrink-0" />
+                        <span
+                          className={`truncate whitespace-nowrap transition-opacity duration-150 ${
+                            collapsed ? 'w-0 overflow-hidden opacity-0' : 'opacity-100'
+                          }`}
+                        >
+                          {item.label}
+                        </span>
+                      </span>
+                      {!collapsed && typeof item.badge === 'number' && item.badge > 0 && (
+                        <span
+                          className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
+                            active
+                              ? 'bg-blue-700 text-white dark:bg-blue-500'
+                              : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                          }`}
+                        >
+                          {item.badge}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           )}
         </nav>
@@ -1070,7 +1150,23 @@ export function ExperimentalPortalShell({
               );
             })()}
 
-            {/* Admin Console (Administration section) */}
+            {/* Administration & Tools Views */}
+            {resolvedRoute === 'approvals' && permissions.canAccessApprovals && approvalsSlot && (
+              <div className="exp-workbench-host min-w-0">{approvalsSlot}</div>
+            )}
+
+            {resolvedRoute === 'accounts' && permissions.canAccessAccounts && accountsSlot && (
+              <div className="exp-workbench-host min-w-0">{accountsSlot}</div>
+            )}
+
+            {resolvedRoute === 'legacy_cutover' &&
+              permissions.canAccessLegacyCutover &&
+              cutoverSlot && <div className="exp-workbench-host min-w-0">{cutoverSlot}</div>}
+
+            {resolvedRoute === 'change_log' &&
+              permissions.canAccessChangeLog &&
+              activityLogSlot && <div className="exp-workbench-host min-w-0">{activityLogSlot}</div>}
+
             {resolvedRoute === 'admin' && permissions.canAccessAdmin && adminSlot && (
               <div className="exp-workbench-host min-w-0">{adminSlot}</div>
             )}

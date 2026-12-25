@@ -927,6 +927,10 @@ export default function App() {
               canBypassApproval,
               canForceUnlock,
               canOverrideSoaTotal,
+              canAccessApprovals,
+              canAccessAccounts,
+              canAccessLegacyCutover,
+              canAccessChangeLog,
               canAccessAdmin,
             }}
             theme={theme}
@@ -935,6 +939,60 @@ export default function App() {
             autoResumeRfpLockToken={autoResumeRfpLockToken}
             onRequestConfirm={setConfirmDialog}
             onSnapshotLoaded={handleOverviewSnapshotLoaded}
+            approvalsSlot={
+              canAccessApprovals ? (
+                <ApprovalsView
+                  dbConfig={dbConfig}
+                  currentUser={activeUser}
+                  canApprove={canApproveRequests}
+                  onRequestConfirm={setConfirmDialog}
+                />
+              ) : undefined
+            }
+            accountsSlot={
+              canAccessAccounts ? (
+                <AccountsBillersView
+                  currentUser={activeUser}
+                  dbConfig={dbConfig}
+                  canEdit={canEditAccounts}
+                  canViewAccounts={canViewAccountsDir || canEditAccounts}
+                  canViewBillers={canViewBillersDir || canEditBillers}
+                  canEditBillers={canEditBillers}
+                  canOpenAdminMigration={activeUser.accessLevel === AccessLevel.Administrator}
+                  onOpenAccountLedger={(accountNo) => {
+                    setReportFocusAccountNo(accountNo);
+                    setActiveReportTab('account_ledger');
+                    toggleExperimentalUi(false);
+                    setActiveRoute('reports');
+                  }}
+                  onOpenAdminMigration={() => {
+                    toggleExperimentalUi(false);
+                    setActiveRoute('admin');
+                  }}
+                  onRequestConfirm={setConfirmDialog}
+                />
+              ) : undefined
+            }
+            cutoverSlot={
+              canAccessLegacyCutover ? (
+                <TransitoryCutoverWorkbench
+                  currentUser={activeUser}
+                  dbConfig={dbConfig}
+                  onRequestConfirm={setConfirmDialog}
+                />
+              ) : undefined
+            }
+            activityLogSlot={
+              canAccessChangeLog ? (
+                <ChangeLogView
+                  currentUser={activeUser}
+                  dbConfig={dbConfig}
+                  canRevertOverride={canRevertAudit}
+                  onRequestConfirm={setConfirmDialog}
+                  onDataReverted={() => void loadDirectoryData(dbConfig)}
+                />
+              ) : undefined
+            }
             adminSlot={
               canAccessAdmin ? (
                 <AdminDashboard

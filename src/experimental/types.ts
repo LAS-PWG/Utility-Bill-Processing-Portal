@@ -9,6 +9,10 @@ export type ExpRoute =
   | 'online_desk'
   | 'cv_releases'
   | 'reports'
+  | 'approvals'
+  | 'accounts'
+  | 'legacy_cutover'
+  | 'change_log'
   | 'admin';
 
 export type ExpReportTab =
@@ -67,5 +71,9 @@ export interface ExpPermissions {
   canBypassApproval: boolean;
   canForceUnlock: boolean;
   canOverrideSoaTotal: boolean;
+  canAccessApprovals: boolean;
+  canAccessAccounts: boolean;
+  canAccessLegacyCutover: boolean;
+  canAccessChangeLog: boolean;
   canAccessAdmin: boolean;
 }
