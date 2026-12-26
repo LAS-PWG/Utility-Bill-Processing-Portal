@@ -28,25 +28,26 @@
   font-family: var(--font-sans);
 }
 
-/* ==================== DARK MODE DESIGN TOKENS ==================== */
+/* ==================== HIGH-READABILITY, LOW-GLARE DARK MODE TOKENS ==================== */
 html.dark .exp-v2-root,
 html.theme-warm.dark .exp-v2-root {
-  --exp-canvas: #0b1120;
-  --exp-surface: #111827;
-  --exp-surface-subtle: #162033;
-  --exp-surface-hover: #1e293b;
-  --exp-sidebar: #0f172a;
-  --exp-border: #243247;
-  --exp-border-strong: #334155;
-  --exp-text-primary: #f1f5f9;
-  --exp-text-secondary: #cbd5e1;
-  --exp-text-muted: #94a3b8;
-  --exp-accent: #3b82f6;
-  --exp-accent-hover: #2563eb;
-  --exp-accent-soft: rgba(37, 99, 235, 0.18);
-  --exp-accent-border: rgba(59, 130, 246, 0.4);
-  --exp-shadow-card: 0 1px 3px rgba(2, 6, 23, 0.38);
-  --exp-shadow-elevated: 0 12px 28px -6px rgba(2, 6, 23, 0.55);
+  --exp-canvas: var(--dm-bg-app, #14171C);
+  --exp-surface: var(--dm-bg-card, #222932);
+  --exp-surface-subtle: var(--dm-bg-panel, #1A2028);
+  --exp-surface-hover: var(--dm-bg-row-hover, #2A3441);
+  --exp-sidebar: var(--dm-bg-sidebar, #191E25);
+  --exp-header: var(--dm-bg-header, #1C222A);
+  --exp-border: var(--dm-border, #3D4958);
+  --exp-border-strong: var(--dm-border-strong, #4B5868);
+  --exp-text-primary: var(--dm-text-primary, #F0F2F5);
+  --exp-text-secondary: var(--dm-text-secondary, #C0C8D2);
+  --exp-text-muted: var(--dm-text-muted, #9AA6B5);
+  --exp-accent: var(--dm-accent-blue, #528BDB);
+  --exp-accent-hover: var(--dm-accent-blue-btn-hover, #417AD0);
+  --exp-accent-soft: var(--dm-accent-blue-bg, rgba(82, 139, 219, 0.18));
+  --exp-accent-border: var(--dm-accent-blue-border, rgba(82, 139, 219, 0.45));
+  --exp-shadow-card: 0 1px 3px rgba(8, 11, 15, 0.32);
+  --exp-shadow-elevated: 0 8px 22px -6px rgba(8, 11, 15, 0.52);
 
   background-color: var(--exp-canvas);
   color: var(--exp-text-primary);
@@ -84,46 +85,47 @@ html.theme-warm:not(.dark) .exp-v2-root .border-blue-300 {
 }
 
 html.theme-warm.dark .exp-v2-root .bg-white {
-  background-color: #111827;
+  background-color: var(--dm-bg-card, #222932);
 }
 
 html.theme-warm.dark .exp-v2-root .bg-slate-50 {
-  background-color: #0b1120;
+  background-color: var(--dm-bg-app, #14171C);
 }
 
 html.theme-warm.dark .exp-v2-root .bg-slate-100 {
-  background-color: #1e293b;
+  background-color: var(--dm-bg-panel, #252E38);
 }
 
 html.theme-warm.dark .exp-v2-root .border-slate-200 {
-  border-color: #243247;
+  border-color: var(--dm-border, #3D4958);
 }
 
 html.theme-warm.dark .exp-v2-root .border-slate-300 {
-  border-color: #334155;
+  border-color: var(--dm-border-strong, #4B5868);
 }
 
 html.theme-warm.dark .exp-v2-root .text-slate-900,
 html.theme-warm.dark .exp-v2-root .text-slate-950 {
-  color: #f1f5f9;
+  color: var(--dm-text-primary, #F0F2F5);
 }
 
 html.theme-warm.dark .exp-v2-root .text-slate-700 {
-  color: #cbd5e1;
+  color: var(--dm-text-secondary, #C0C8D2);
 }
 
 html.theme-warm.dark .exp-v2-root .text-slate-600,
 html.theme-warm.dark .exp-v2-root .text-slate-500 {
-  color: #94a3b8;
+  color: var(--dm-text-muted, #9AA6B5);
 }
 
 html.theme-warm.dark .exp-v2-root .bg-blue-700,
 html.theme-warm.dark .exp-v2-root .bg-blue-600 {
-  background-color: #2563eb;
+  background-color: var(--dm-accent-blue-btn, #356DBB);
+  color: #F0F2F5;
 }
 
 html.theme-warm.dark .exp-v2-root .text-blue-700 {
-  color: #60a5fa;
+  color: var(--dm-accent-blue-text, #75A7ED);
 }
 
 /* ==================== EXPERIMENTAL PRIMITIVES ==================== */
@@ -140,13 +142,18 @@ html.theme-warm.dark .exp-v2-root .text-blue-700 {
   border-radius: 0.625rem;
 }
 
+html.dark .exp-v2-root .exp-workbench-banner,
+html.theme-warm.dark .exp-v2-root .exp-workbench-banner {
+  background-color: var(--dm-bg-table-header, #1A2028);
+}
+
 .exp-sidebar {
   background-color: var(--exp-sidebar);
   border-right: 1px solid var(--exp-border);
 }
 
 .exp-topbar {
-  background-color: var(--exp-surface);
+  background-color: var(--exp-header, var(--exp-surface));
   border-bottom: 1px solid var(--exp-border);
 }
 
@@ -172,32 +179,37 @@ html.theme-warm.dark .exp-v2-root .text-blue-700 {
 html.dark .exp-v2-root .exp-sidebar .exp-nav-item,
 html.theme-warm.dark .exp-v2-root .exp-sidebar .exp-nav-item {
   background-color: transparent;
-  color: #cbd5e1;
+  color: var(--dm-text-secondary, #C0C8D2);
 }
 
 html.dark .exp-v2-root .exp-sidebar .exp-nav-item:hover,
 html.theme-warm.dark .exp-v2-root .exp-sidebar .exp-nav-item:hover {
-  background-color: #1e293b;
-  color: #f8fafc;
+  background-color: var(--dm-bg-panel, #252E38);
+  color: var(--dm-text-primary, #F0F2F5);
 }
 
 html.dark .exp-v2-root .exp-sidebar .exp-nav-item-active,
 html.theme-warm.dark .exp-v2-root .exp-sidebar .exp-nav-item-active {
-  background-color: rgba(37, 99, 235, 0.22);
-  color: #93c5fd;
-  box-shadow: inset 3px 0 0 0 #3b82f6;
+  background-color: var(--dm-accent-blue-bg, rgba(82, 139, 219, 0.18));
+  color: var(--dm-text-primary, #F0F2F5);
+  box-shadow: inset 3px 0 0 0 var(--dm-accent-blue, #528BDB);
+}
+
+html.dark .exp-v2-root .exp-sidebar .exp-nav-item-active svg,
+html.theme-warm.dark .exp-v2-root .exp-sidebar .exp-nav-item-active svg {
+  color: var(--dm-accent-blue-text, #75A7ED);
 }
 
 html.dark .exp-v2-root .exp-sidebar .exp-return-btn,
 html.theme-warm.dark .exp-v2-root .exp-sidebar .exp-return-btn {
-  background-color: #1e293b;
-  border-color: #334155;
-  color: #f1f5f9;
+  background-color: var(--dm-bg-elevated, #29323D);
+  border-color: var(--dm-border-strong, #4B5868);
+  color: var(--dm-text-primary, #F0F2F5);
 }
 
 html.dark .exp-v2-root .exp-sidebar .exp-return-btn:hover,
 html.theme-warm.dark .exp-v2-root .exp-sidebar .exp-return-btn:hover {
-  background-color: #334155;
+  background-color: #323D4B;
 }
 
 /* Harmonize embedded reused workbenches inside the Experimental shell */
