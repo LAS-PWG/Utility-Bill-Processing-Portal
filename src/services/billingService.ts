@@ -5542,10 +5542,101 @@ export function patchSnapshotAfterUpdateSoa(
     }
   }
 
+  const cleanSoaId = form.soaId.trim();
+  const soaIdLow = cleanSoaId.toLowerCase();
+  const prevSoa = snapshot.soaAll.find(
+    (s) => s.rowIndex === rowIndex || (soaIdLow && s.soaId.trim().toLowerCase() === soaIdLow)
+  );
+  const nextYear = normalizeYearValue(form.year);
+  const nextMonth = normalizeMonthName(form.month);
+  const nextType = form.type.trim() || 'Bills';
+  const nextAccountNo = form.accountNo.trim();
+  const nextPayee = form.payee.trim();
+  const nextSite = form.site.trim();
+  const nextDeveloper = form.developer.trim();
+  const nextLink = form.link.trim();
+  const nextFrom = form.from.trim();
+  const nextTo = form.to.trim();
+  const nextDueDate = form.dueDate.trim();
+  const nextConsumption = form.consumption.trim();
+  const nextTotalDue = parseMoneyString(form.totalDue);
+  const nextAmountBeforeDue = parseMoneyString(form.amountBeforeDue);
+
+  // Mirror Phase 1 Cascade-Sync (updateSoaRecord) in memory so immediate autoSyncPrfOutboundFeedSilent
+  // and all UI views see the updated Month/Year/Account/Period on linked Online_Payment & RFP_Request rows.
+  const prevDueIso = parseSheetDateToIso(prevSoa?.dueDate || '');
+  const prevTot = parseMoneyNumber(prevSoa?.totalDue || '');
+  const prevBefore = parseMoneyNumber(prevSoa?.amountBeforeDue || '');
+
+  const onlinePaymentRows =
+    soaIdLow && snapshot.onlinePaymentRows
+      ? snapshot.onlinePaymentRows.map((op) => {
+          if (isMovedToChequeStatus(op.status)) return op;
+          if ((op.soaId || '').trim().toLowerCase() !== soaIdLow) return op;
+          const opDueIso = parseSheetDateToIso(op.dueDate || '');
+          const shouldCascadeDue = !prevSoa || !opDueIso || opDueIso === prevDueIso;
+          const opTot = parseMoneyNumber(op.totalDue || '');
+          const shouldCascadeTot =
+            !prevSoa || opTot === null || prevTot === null || Math.abs(opTot - prevTot) < 0.01;
+          const opBefore = parseMoneyNumber(op.amountBeforeDue || '');
+          const shouldCascadeBefore =
+            !prevSoa ||
+            opBefore === null ||
+            prevBefore === null ||
+            Math.abs(opBefore - prevBefore) < 0.01;
+          return {
+            ...op,
+            type: nextType,
+            year: nextYear,
+            month: nextMonth,
+            accountNo: nextAccountNo,
+            payee: nextPayee,
+            developer: nextDeveloper,
+            link: nextLink,
+            ...(shouldCascadeDue ? { dueDate: nextDueDate } : {}),
+            ...(shouldCascadeTot ? { totalDue: nextTotalDue } : {}),
+            ...(shouldCascadeBefore ? { amountBeforeDue: nextAmountBeforeDue } : {}),
+          };
+        })
+      : snapshot.onlinePaymentRows;
+
+  const patchRfpRow = (rfp: RfpRecord): RfpRecord => {
+    if (rfp.isCancelled || !soaIdLow) return rfp;
+    if ((rfp.requestId || '').trim().toLowerCase() !== soaIdLow) return rfp;
+    return {
+      ...rfp,
+      accountNo: nextAccountNo,
+      year: nextYear,
+      month: nextMonth,
+      transactionType: nextType,
+      biller: nextPayee,
+      site: nextSite,
+      developer: nextDeveloper,
+      link: nextLink,
+      dateFrom: nextFrom,
+      dateTo: nextTo,
+      dueDate: nextDueDate,
+      consumption: nextConsumption,
+    };
+  };
+
+  const rfpAll = soaIdLow ? snapshot.rfpAll.map(patchRfpRow) : snapshot.rfpAll;
+  const rfpGroups = soaIdLow
+    ? snapshot.rfpGroups.map((g) => {
+        const hasMatch = g.rows.some(
+          (r) => !r.isCancelled && (r.requestId || '').trim().toLowerCase() === soaIdLow
+        );
+        return hasMatch ? { ...g, rows: g.rows.map(patchRfpRow) } : g;
+      })
+    : snapshot.rfpGroups;
+
   const next: BillingWorkspaceSnapshot = {
     ...snapshot,
     soaAll,
     soaWithoutRfp,
+    onlinePaymentRows,
+    rfpAll,
+    rfpGroups,
     duplicateIndex,
     loadedAt: new Date().toISOString(),
   };
@@ -11539,6 +11630,52 @@ export function buildExternalOutboundFeedPayload(
   }
 
   return { rows: out };
+}
+
+export interface ExternalOutboundFeedRow {
+  rowIndex: number;
+  'Request ID'?: string;
+  'Account No'?: string;
+  Year?: string;
+  Month?: string;
+  Helper?: string;
+  'Transaction Type'?: string;
+  'RFP Number'?: string;
+  'RFP Date'?: string;
+  'CV Number'?: string;
+  'CV Date'?: string;
+  'Pay Type'?: string;
+  'Pay Date'?: string;
+  Status?: string;
+  'Last Updated'?: string;
+  [key: string]: string | number | undefined;
+}
+
+export interface ExternalOutboundReadResult {
+  spreadsheetId: string;
+  sheetName: string;
+  headers: string[];
+  rowCount: number;
+  rows: ExternalOutboundFeedRow[];
+  readAt: string;
+}
+
+export async function fetchExternalOutboundRows(
+  dbConfig: DatabaseConfig
+): Promise<ExternalOutboundReadResult> {
+  if (!dbConfig.appsScriptUrl) {
+    throw new Error('Reading External Outbound requires Apps Script Bridge mode (Code.gs v2.17.5+).');
+  }
+  return appsScriptPost<ExternalOutboundReadResult>(
+    dbConfig.appsScriptUrl,
+    {
+      action: 'opsReadExternalOutbound',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+      targetSpreadsheetId: EXTERNAL_OUTBOUND_SPREADSHEET_ID,
+      sheetName: EXTERNAL_OUTBOUND_SHEET_NAME,
+    },
+    60000
+  );
 }
 
 export async function syncExternalOutboundFeed(

@@ -1,5 +1,5 @@
 /**
- * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.17.4)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.17.5)
  *
  * Single Web App deployment serving FIVE writable + TWO strictly read-only Google Spreadsheets:
  *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
@@ -28,7 +28,7 @@
  *
  *   5. External Outbound Status DB (Phase 2B): 1yUbh3CxvA85JiAm9SCWOoENciRpxkWK04rzVfKrpNUA
  *        Tab: Request_Status_Feed (14-col ultra-lean live request status feed for Submission System)
- *        Actions: opsSyncExternalOutbound, opsInspectPhase2Schema
+ *        Actions: opsSyncExternalOutbound, opsReadExternalOutbound, opsInspectPhase2Schema
  *
  *   6. Legacy 2026 Source (STRICTLY READ-ONLY): 1gXmyP3pctlwR75ry9-x3bTwpGqRNZDQ5TK_pAtenYsc
  *   7. External PRF Schedule (STRICTLY READ-ONLY): 1M321Iz_6KMhUMzGKlWAu8fvIPeH3um3i3oH61SbA1bI
@@ -468,6 +468,7 @@ var READ_ONLY_ACTIONS = {
   opsReadOnlineBorrowed: true,
   opsReadApprovalRequests: true,
   opsInspectPhase2Schema: true,
+  opsReadExternalOutbound: true,
   opsLockList: true
 };
 
@@ -487,6 +488,7 @@ var BILLING_ACTIONS = {
   opsFetchDriveFileBase64: true,
   opsSyncPrfOutboundFeed: true,
   opsSyncExternalOutbound: true,
+  opsReadExternalOutbound: true,
   opsInspectPhase2Schema: true,
   opsTrimForProcessBlankRows: true,
   opsBackfillSoaPayeeSite: true,
@@ -1461,6 +1463,15 @@ function handleBillingAction_(ss, action, body) {
       var extSs = openSpreadsheetFast_(EXTERNAL_OUTBOUND_SPREADSHEET_ID);
       var extRes = syncExternalOutboundFeed_(extSs, body, auditMeta);
       return jsonResponse_({ ok: true, data: extRes });
+    }
+
+    case 'opsReadExternalOutbound': {
+      var readExtId = String(body.targetSpreadsheetId || EXTERNAL_OUTBOUND_SPREADSHEET_ID).trim();
+      if (readExtId !== EXTERNAL_OUTBOUND_SPREADSHEET_ID) {
+        throw new Error('External Outbound read is restricted to spreadsheet ' + EXTERNAL_OUTBOUND_SPREADSHEET_ID + '.');
+      }
+      var readExtSs = openSpreadsheetFast_(EXTERNAL_OUTBOUND_SPREADSHEET_ID);
+      return jsonResponse_({ ok: true, data: readExternalOutboundFeed_(readExtSs, body) });
     }
 
     case 'opsInspectPhase2Schema': {
@@ -5950,6 +5961,59 @@ function syncExternalOutboundFeed_(externalSs, body, auditMeta) {
     unchangedCount: unchangedCount,
     retiredCount: retiredCount,
     syncedAt: new Date().toISOString()
+  };
+}
+
+/**
+ * Lightweight single-RPC reader for External Outbound (`Request_Status_Feed`)
+ * used by the on-demand Outbound Status Checker to compare what the Bill Submission System
+ * currently sees against live portal records.
+ */
+function readExternalOutboundFeed_(externalSs, body) {
+  var targetSheetName = String((body && body.sheetName) || EXTERNAL_OUTBOUND_SHEET_NAME).trim() || EXTERNAL_OUTBOUND_SHEET_NAME;
+  var sheet = findSheetCaseInsensitive_(externalSs, targetSheetName);
+  if (!sheet) {
+    return {
+      spreadsheetId: externalSs.getId(),
+      sheetName: targetSheetName,
+      headers: EXTERNAL_OUTBOUND_HEADERS,
+      rowCount: 0,
+      rows: [],
+      readAt: new Date().toISOString()
+    };
+  }
+  var lastRow = sheet.getLastRow();
+  var numCols = EXTERNAL_OUTBOUND_HEADERS.length;
+  if (lastRow <= 1) {
+    return {
+      spreadsheetId: externalSs.getId(),
+      sheetName: sheet.getName(),
+      headers: EXTERNAL_OUTBOUND_HEADERS,
+      rowCount: 0,
+      rows: [],
+      readAt: new Date().toISOString()
+    };
+  }
+  var displays = sheet.getRange(2, 1, lastRow - 1, numCols).getDisplayValues();
+  var rows = [];
+  for (var i = 0; i < displays.length; i++) {
+    var r = displays[i];
+    var reqId = String(r[0] || '').trim();
+    var helper = String(r[4] || '').trim();
+    if (!reqId && !helper) continue;
+    var obj = { rowIndex: i + 2 };
+    for (var c = 0; c < numCols; c++) {
+      obj[EXTERNAL_OUTBOUND_HEADERS[c]] = String(r[c] || '').trim();
+    }
+    rows.push(obj);
+  }
+  return {
+    spreadsheetId: externalSs.getId(),
+    sheetName: sheet.getName(),
+    headers: EXTERNAL_OUTBOUND_HEADERS,
+    rowCount: rows.length,
+    rows: rows,
+    readAt: new Date().toISOString()
   };
 }
 

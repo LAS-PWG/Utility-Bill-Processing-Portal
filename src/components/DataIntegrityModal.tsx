@@ -6,6 +6,7 @@ import {
   Download,
   RefreshCw,
   Search,
+  Send,
   ShieldCheck,
   Square,
   Wrench,
@@ -16,6 +17,7 @@ import { ConfirmDialogState, PortalUser } from '../types/portal';
 import {
   CrossSheetMismatchItem,
   DataIntegrityReport,
+  ExternalOutboundIntegrityReport,
   IntegrityCategory,
   RfpBatchDisparityItem,
   SoaArrearAdvanceBackfillItem,
@@ -23,8 +25,9 @@ import {
   repairCrossSheetMismatch,
   repairRfpBatchDisparity,
   runDataIntegrityScan,
+  runExternalOutboundIntegrityScan,
 } from '../services/dataIntegrityService';
-import { formatPesoDisplay } from '../services/billingService';
+import { formatPesoDisplay, syncExternalOutboundFeed } from '../services/billingService';
 import { DatabaseConfig } from '../services/sheetsDatabase';
 import { exportRowsToCsv } from '../utils/billingUi';
 
@@ -71,6 +74,91 @@ export function DataIntegrityModal({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
 
+  // On-demand External Outbound (`Request_Status_Feed`) checker state (0 API calls until user clicks Scan)
+  const [outboundReport, setOutboundReport] = useState<ExternalOutboundIntegrityReport | null>(null);
+  const [isScanningOutbound, setIsScanningOutbound] = useState(false);
+  const [isRepairingOutbound, setIsRepairingOutbound] = useState(false);
+  const [outboundError, setOutboundError] = useState<string | null>(null);
+  const [outboundFilter, setOutboundFilter] = useState<'all' | 'high' | 'missing' | 'drift'>('all');
+
+  const handleScanOutbound = async () => {
+    setIsScanningOutbound(true);
+    setOutboundError(null);
+    try {
+      const res = await runExternalOutboundIntegrityScan(dbConfig, snapshot);
+      setOutboundReport(res);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to scan External Outbound feed.';
+      setOutboundError(
+        msg.includes('Unsupported operational action')
+          ? 'Code.gs v2.17.5 is not yet deployed. Republish scripts/google-apps-script/Code.gs as a New Version to enable the Outbound Status Checker.'
+          : msg
+      );
+    } finally {
+      setIsScanningOutbound(false);
+    }
+  };
+
+  const handleRepairOutbound = () => {
+    if (!canRepair || !outboundReport) return;
+    onRequestConfirm({
+      title: 'Sync & Repair External Outbound Feed',
+      description: `Re-syncs Request_Status_Feed (${outboundReport.expectedTotalRows.toLocaleString()} live records) so the Bill Submission System sees accurate Months, Statuses, RFPs, CVs, and Pay Dates — resolving ${outboundReport.issues.length} discrepancy(ies).`,
+      details: [
+        `Target: Request_Status_Feed (External Outbound Status DB)`,
+        `High-Risk (Wrong Month / False Paid / Ghost): ${outboundReport.highRiskCount}`,
+        `Missing from Outbound: ${outboundReport.missingCount} · Field Drift: ${outboundReport.driftCount}`,
+        'Automatically re-scans immediately after sync to confirm 0 discrepancies.',
+      ],
+      confirmLabel: 'Sync & Repair Outbound',
+      tone: 'primary',
+      onConfirm: async () => {
+        setIsRepairingOutbound(true);
+        setOutboundError(null);
+        setNotice(null);
+        try {
+          const syncRes = await syncExternalOutboundFeed(
+            dbConfig,
+            snapshot,
+            { username: currentUser.username, role: currentUser.accessLevel },
+            { trigger: 'manual' }
+          );
+          const freshReport = await runExternalOutboundIntegrityScan(dbConfig, snapshot);
+          setOutboundReport(freshReport);
+          setNotice({
+            tone: 'success',
+            text: `Synced Request_Status_Feed (${syncRes.updatedCount} updated, ${syncRes.appendedCount} appended${syncRes.retiredCount ? `, ${syncRes.retiredCount} retired` : ''}). Verified: ${freshReport.issues.length} remaining discrepancy(ies).`,
+          });
+        } catch (err) {
+          setOutboundError(err instanceof Error ? err.message : 'Outbound repair sync failed.');
+        } finally {
+          setIsRepairingOutbound(false);
+        }
+      },
+    });
+  };
+
+  const q = searchQuery.trim().toLowerCase();
+
+  const filteredOutboundIssues = useMemo(() => {
+    if (!outboundReport) return [];
+    return outboundReport.issues.filter((it) => {
+      if (outboundFilter === 'high' && it.severity !== 'high') return false;
+      if (outboundFilter === 'missing' && it.kind !== 'missing_from_outbound') return false;
+      if (outboundFilter === 'drift' && (it.severity === 'high' || it.kind === 'missing_from_outbound')) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        it.requestId.toLowerCase().includes(q) ||
+        it.accountNo.toLowerCase().includes(q) ||
+        it.outboundSummary.toLowerCase().includes(q) ||
+        it.expectedSummary.toLowerCase().includes(q) ||
+        it.reason.toLowerCase().includes(q)
+      );
+    });
+  }, [outboundReport, outboundFilter, q]);
+
   useEffect(() => {
     const next = new Set<string>();
     for (const item of report.soaArrearAdvanceBackfills) {
@@ -78,8 +166,6 @@ export function DataIntegrityModal({
     }
     setSelectedArrearIds(next);
   }, [report.soaArrearAdvanceBackfills]);
-
-  const q = searchQuery.trim().toLowerCase();
 
   const filteredArrearBackfills = useMemo(
     () =>
@@ -378,6 +464,18 @@ export function DataIntegrityModal({
         `${it.developer} · ${it.site} · ${it.biller}`,
       ]);
     }
+    if (outboundReport) {
+      for (const it of outboundReport.issues) {
+        rows.push([
+          `External Outbound (${it.severity === 'high' ? 'HIGH RISK' : 'Drift'})`,
+          outboundReport.sheetName,
+          it.outboundRowIndex ? String(it.outboundRowIndex) : '',
+          it.requestId,
+          it.accountNo,
+          `Outbound: ${it.outboundSummary} | Expected: ${it.expectedSummary} — ${it.reason}`,
+        ]);
+      }
+    }
     exportRowsToCsv(
       `Data_Integrity_Audit_${new Date().toISOString().slice(0, 10)}.csv`,
       ['Category', 'Sheet', 'Row(s)', 'Reference', 'Account No', 'Detail'],
@@ -385,7 +483,7 @@ export function DataIntegrityModal({
     );
   };
 
-  const tabs: Array<{ key: IntegrityCategory; label: string; count: number; tone: string }> = [
+  const tabs: Array<{ key: IntegrityCategory; label: string; count: number | string; tone: string }> = [
     {
       key: 'soa_arrear_advance',
       label: 'Arrears & Advances',
@@ -427,6 +525,17 @@ export function DataIntegrityModal({
       label: 'One-Off / Unregistered',
       count: report.unregisteredOneOffAccounts.length,
       tone: 'text-blue-700',
+    },
+    {
+      key: 'outbound_feed',
+      label: 'Outbound Feed',
+      count: outboundReport ? outboundReport.issues.length : '—',
+      tone:
+        outboundReport && outboundReport.highRiskCount > 0
+          ? 'text-red-700'
+          : outboundReport && outboundReport.issues.length > 0
+          ? 'text-amber-700'
+          : 'text-emerald-700',
     },
   ];
 
@@ -963,6 +1072,209 @@ export function DataIntegrityModal({
                     </div>
                   ))}
                 </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 7: EXTERNAL OUTBOUND STATUS CHECKER (ON-DEMAND) */}
+          {activeTab === 'outbound_feed' && (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50/60 px-3.5 py-2.5 text-xs text-blue-900">
+                <div>
+                  <strong>Submission System Outbound Checker (<code className="font-mono">Request_Status_Feed</code>):</strong>{' '}
+                  On-demand check (zero cost when idle; 1 bulk read when clicked) verifying what the Bill Submission System sees so it never gets a false &ldquo;Paid&rdquo; or wrong-month status.
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isScanningOutbound || isRepairingOutbound}
+                    onClick={() => void handleScanOutbound()}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${isScanningOutbound ? 'animate-spin' : ''}`} />
+                    {isScanningOutbound
+                      ? 'Scanning…'
+                      : outboundReport
+                      ? 'Re-scan Outbound'
+                      : 'Scan Outbound Feed'}
+                  </button>
+                  {canRepair && outboundReport && outboundReport.issues.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={isRepairingOutbound || isScanningOutbound}
+                      onClick={handleRepairOutbound}
+                      className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                      {isRepairingOutbound
+                        ? 'Syncing…'
+                        : `Sync & Repair (${outboundReport.issues.length})`}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {outboundError && (
+                <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800">
+                  {outboundError}
+                </div>
+              )}
+
+              {!outboundReport && !isScanningOutbound && !outboundError && (
+                <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-slate-300 bg-slate-50/70 px-6 py-10 text-center">
+                  <Send className="h-7 w-7 text-slate-400" />
+                  <p className="mt-2 text-xs font-semibold text-slate-800">
+                    Click &ldquo;Scan Outbound Feed&rdquo; to audit Request_Status_Feed
+                  </p>
+                  <p className="mt-1 max-w-md text-[11px] text-slate-500">
+                    Compares every row in the External Outbound workbook against your live SOA, Online Payment, and RFP records to flag stale months, false &ldquo;Paid&rdquo; flags, ghost rows, and missing entries.
+                  </p>
+                </div>
+              )}
+
+              {outboundReport && (
+                <>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    <button
+                      type="button"
+                      onClick={() => setOutboundFilter(outboundFilter === 'high' ? 'all' : 'high')}
+                      className={`rounded-lg border px-3 py-2 text-left transition-colors ${
+                        outboundFilter === 'high'
+                          ? 'border-red-400 bg-red-50'
+                          : 'border-slate-200 bg-white hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                        High Risk (Month / False Paid / Ghost)
+                      </div>
+                      <div
+                        className={`mt-0.5 font-mono text-lg font-bold tabular-nums ${
+                          outboundReport.highRiskCount > 0 ? 'text-red-700' : 'text-emerald-700'
+                        }`}
+                      >
+                        {outboundReport.highRiskCount}
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setOutboundFilter(outboundFilter === 'missing' ? 'all' : 'missing')}
+                      className={`rounded-lg border px-3 py-2 text-left transition-colors ${
+                        outboundFilter === 'missing'
+                          ? 'border-amber-400 bg-amber-50'
+                          : 'border-slate-200 bg-white hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                        Missing from Outbound
+                      </div>
+                      <div
+                        className={`mt-0.5 font-mono text-lg font-bold tabular-nums ${
+                          outboundReport.missingCount > 0 ? 'text-amber-700' : 'text-emerald-700'
+                        }`}
+                      >
+                        {outboundReport.missingCount}
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setOutboundFilter(outboundFilter === 'drift' ? 'all' : 'drift')}
+                      className={`rounded-lg border px-3 py-2 text-left transition-colors ${
+                        outboundFilter === 'drift'
+                          ? 'border-blue-400 bg-blue-50'
+                          : 'border-slate-200 bg-white hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                        Status / RFP / CV Drift
+                      </div>
+                      <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-slate-800">
+                        {outboundReport.driftCount}
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setOutboundFilter('all')}
+                      className={`rounded-lg border px-3 py-2 text-left transition-colors ${
+                        outboundFilter === 'all'
+                          ? 'border-emerald-400 bg-emerald-50/70'
+                          : 'border-slate-200 bg-white hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                        In Sync ({outboundReport.outboundTotalRows} Sheet Rows)
+                      </div>
+                      <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-emerald-700">
+                        {outboundReport.inSyncCount}
+                      </div>
+                    </button>
+                  </div>
+
+                  {filteredOutboundIssues.length === 0 ? (
+                    <EmptyHealthy
+                      label={
+                        outboundReport.issues.length === 0
+                          ? `Request_Status_Feed is 100% in sync (${outboundReport.inSyncCount} verified records).`
+                          : 'No outbound discrepancies match the current filter.'
+                      }
+                    />
+                  ) : (
+                    <div className="divide-y divide-slate-200 rounded-lg border border-slate-200">
+                      {filteredOutboundIssues.map((it) => (
+                        <div key={it.id} className="px-3.5 py-2.5 text-xs">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                                it.severity === 'high'
+                                  ? 'bg-red-100 text-red-800'
+                                  : 'bg-amber-100 text-amber-800'
+                              }`}
+                            >
+                              {it.kind === 'period_or_account_mismatch'
+                                ? 'Wrong Month / Account'
+                                : it.kind === 'false_paid_or_stale_status'
+                                ? 'False / Stale Status'
+                                : it.kind === 'ghost_active_row'
+                                ? 'Ghost Active Row'
+                                : it.kind === 'duplicate_active_helper'
+                                ? 'Duplicate Helper'
+                                : it.kind === 'missing_from_outbound'
+                                ? 'Missing Row'
+                                : 'Field Drift'}
+                            </span>
+                            <span className="font-mono font-bold text-slate-900">{it.requestId}</span>
+                            {it.accountNo && (
+                              <span className="font-mono text-slate-600">{it.accountNo}</span>
+                            )}
+                            {it.outboundRowIndex && (
+                              <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
+                                Sheet Row #{it.outboundRowIndex}
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-1.5 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                            <div className="rounded border border-red-200/80 bg-red-50/50 px-2.5 py-1.5">
+                              <span className="text-[10px] font-semibold uppercase text-red-700">
+                                Submission System Sees:
+                              </span>{' '}
+                              <span className="font-mono text-[11px] text-slate-800">
+                                {it.outboundSummary}
+                              </span>
+                            </div>
+                            <div className="rounded border border-emerald-200/80 bg-emerald-50/50 px-2.5 py-1.5">
+                              <span className="text-[10px] font-semibold uppercase text-emerald-700">
+                                Live Portal Expected:
+                              </span>{' '}
+                              <span className="font-mono text-[11px] text-slate-800">
+                                {it.expectedSummary}
+                              </span>
+                            </div>
+                          </div>
+                          <p className="mt-1 text-[11px] text-slate-600">{it.reason}</p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
               )}
             </div>
           )}

@@ -10,6 +10,9 @@ import {
   isAdvancePaymentType,
 } from '../types/billing';
 import {
+  ExternalOutboundFeedRow,
+  buildExternalOutboundFeedPayload,
+  fetchExternalOutboundRows,
   inspectAccountPriorMonths,
   isMovedToChequeStatus,
   isOnlinePaymentRecordPaid,
@@ -28,7 +31,42 @@ export type IntegrityCategory =
   | 'soa_rfp_mismatch'
   | 'orphaned_record'
   | 'duplicate_active'
-  | 'unregistered_oneoff';
+  | 'unregistered_oneoff'
+  | 'outbound_feed';
+
+export type OutboundIssueKind =
+  | 'false_paid_or_stale_status'
+  | 'period_or_account_mismatch'
+  | 'ghost_active_row'
+  | 'duplicate_active_helper'
+  | 'missing_from_outbound'
+  | 'metadata_drift';
+
+export interface ExternalOutboundCheckItem {
+  id: string;
+  kind: OutboundIssueKind;
+  severity: 'high' | 'medium';
+  requestId: string;
+  accountNo: string;
+  outboundRowIndex?: number;
+  outboundSummary: string;
+  expectedSummary: string;
+  reason: string;
+  changedFields: string[];
+}
+
+export interface ExternalOutboundIntegrityReport {
+  scannedAt: string;
+  sheetName: string;
+  spreadsheetId: string;
+  outboundTotalRows: number;
+  expectedTotalRows: number;
+  highRiskCount: number;
+  missingCount: number;
+  driftCount: number;
+  inSyncCount: number;
+  issues: ExternalOutboundCheckItem[];
+}
 
 export type SoaArrearAdvanceBackfillKind =
   | 'positive_arrear_in_total'
@@ -558,6 +596,28 @@ export function runDataIntegrityScan(snapshot: BillingWorkspaceSnapshot): DataIn
         sheetWriteValue: soa.accountNo,
       });
     }
+    const soaM = normalizeMonthName(soa.month);
+    const opM = normalizeMonthName(op.month);
+    if (soaM && normVal(soaM) !== normVal(opM)) {
+      diffs.push({
+        fieldLabel: 'Month',
+        sheetAliases: ['Month', 'Billing Month'],
+        soaValue: soaM,
+        targetValue: opM || '—',
+        sheetWriteValue: soaM,
+      });
+    }
+    const soaY = normalizeYearValue(soa.year);
+    const opY = normalizeYearValue(op.year);
+    if (soaY && soaY !== opY) {
+      diffs.push({
+        fieldLabel: 'Year',
+        sheetAliases: ['Year', 'Billing Year'],
+        soaValue: soaY,
+        targetValue: opY || '—',
+        sheetWriteValue: soaY,
+      });
+    }
     if (soa.developer && normVal(soa.developer) !== normVal(op.developer)) {
       diffs.push({
         fieldLabel: 'Developer',
@@ -1040,4 +1100,274 @@ export async function backfillSoaArrearsAndAdvances(
   }
 
   return { updatedCount: updates.length };
+}
+
+function isOutboundRetiredStatus(status: string): boolean {
+  const s = (status || '').trim().toLowerCase();
+  return s === 'removed' || s === 'cancelled' || s === 'canceled';
+}
+
+function isOutboundPaidOrProcessingStatus(status: string): boolean {
+  const s = (status || '').trim().toLowerCase();
+  return (
+    s.includes('paid') ||
+    s.includes('liquidated') ||
+    s.includes('rfp') ||
+    s.includes('cheque') ||
+    s.includes('released') ||
+    s.includes('advance')
+  );
+}
+
+/**
+ * On-demand External Outbound (`Request_Status_Feed`) Integrity Scan.
+ * Performs 1 single bulk read of `Request_Status_Feed` and compares every row
+ * against the live portal's expected payload (`buildExternalOutboundFeedPayload`)
+ * so the Bill Submission System never sees a false "Paid" or wrong-month status.
+ */
+export async function runExternalOutboundIntegrityScan(
+  dbConfig: DatabaseConfig,
+  snapshot: BillingWorkspaceSnapshot
+): Promise<ExternalOutboundIntegrityReport> {
+  const readRes = await fetchExternalOutboundRows(dbConfig);
+  const expectedPayload = buildExternalOutboundFeedPayload(snapshot);
+  const expectedRows = expectedPayload.rows;
+  const outboundRows: ExternalOutboundFeedRow[] = readRes.rows || [];
+
+  const outByReqAndRfp = new Map<string, ExternalOutboundFeedRow>();
+  const outByReq = new Map<string, ExternalOutboundFeedRow[]>();
+  const outByHelperTxAndRfp = new Map<string, ExternalOutboundFeedRow>();
+  const outByHelperTx = new Map<string, ExternalOutboundFeedRow[]>();
+  const activeByHelperTx = new Map<string, ExternalOutboundFeedRow[]>();
+
+  for (const row of outboundRows) {
+    const req = String(row['Request ID'] || '').trim().toLowerCase();
+    const helper = String(row.Helper || '').trim().toLowerCase();
+    const tx = String(row['Transaction Type'] || 'Bills').trim().toLowerCase();
+    const rfp = String(row['RFP Number'] || '').trim().toLowerCase();
+    const status = String(row.Status || '').trim();
+    const hTx = `${helper}|${tx}`;
+
+    if (req) {
+      if (rfp && !outByReqAndRfp.has(`${req}|${rfp}`)) {
+        outByReqAndRfp.set(`${req}|${rfp}`, row);
+      }
+      const list = outByReq.get(req) || [];
+      list.push(row);
+      outByReq.set(req, list);
+    }
+    if (helper) {
+      if (rfp && !outByHelperTxAndRfp.has(`${hTx}|${rfp}`)) {
+        outByHelperTxAndRfp.set(`${hTx}|${rfp}`, row);
+      }
+      const hList = outByHelperTx.get(hTx) || [];
+      hList.push(row);
+      outByHelperTx.set(hTx, hList);
+
+      if (!isOutboundRetiredStatus(status)) {
+        const actList = activeByHelperTx.get(hTx) || [];
+        actList.push(row);
+        activeByHelperTx.set(hTx, actList);
+      }
+    }
+  }
+
+  const issues: ExternalOutboundCheckItem[] = [];
+  const matchedOutboundRowIndices = new Set<number>();
+  let inSyncCount = 0;
+
+  // 1. Duplicate active Helpers in Request_Status_Feed (can break XLOOKUP in Submission System)
+  activeByHelperTx.forEach((rows, hTx) => {
+    if (rows.length < 2) return;
+    const sample = rows[0];
+    issues.push({
+      id: `out-dup-${hTx}`,
+      kind: 'duplicate_active_helper',
+      severity: 'high',
+      requestId: rows.map((r) => String(r['Request ID'] || `Row #${r.rowIndex}`)).join(', '),
+      accountNo: String(sample['Account No'] || ''),
+      outboundRowIndex: sample.rowIndex,
+      outboundSummary: `${rows.length} active rows for ${sample.Month} ${sample.Year} (Rows #${rows.map((r) => r.rowIndex).join(', #')})`,
+      expectedSummary: '1 active row per Account + Month + Year + Type',
+      reason: `Duplicate active Helper "${sample.Helper}" in Request_Status_Feed — Submission System XLOOKUP may read the wrong status.`,
+      changedFields: ['Helper'],
+    });
+  });
+
+  // 2. Compare every expected live portal row against Request_Status_Feed
+  for (let i = 0; i < expectedRows.length; i++) {
+    const exp = expectedRows[i];
+    const req = String(exp['Request ID'] || '').trim();
+    const reqLow = req.toLowerCase();
+    const helper = String(exp.Helper || '').trim();
+    const helperLow = helper.toLowerCase();
+    const tx = String(exp['Transaction Type'] || 'Bills').trim();
+    const txLow = tx.toLowerCase();
+    const rfp = String(exp['RFP Number'] || '').trim();
+    const rfpLow = rfp.toLowerCase();
+    const hTx = `${helperLow}|${txLow}`;
+
+    let match: ExternalOutboundFeedRow | undefined;
+    if (reqLow && rfpLow) {
+      const candidate = outByReqAndRfp.get(`${reqLow}|${rfpLow}`);
+      if (candidate && !matchedOutboundRowIndices.has(candidate.rowIndex)) match = candidate;
+    }
+    if (!match && reqLow) {
+      const candidates = outByReq.get(reqLow) || [];
+      match =
+        candidates.find((c) => !matchedOutboundRowIndices.has(c.rowIndex) && !isOutboundRetiredStatus(String(c.Status || ''))) ||
+        candidates.find((c) => !matchedOutboundRowIndices.has(c.rowIndex));
+    }
+    if (!match && helperLow && rfpLow) {
+      const candidate = outByHelperTxAndRfp.get(`${hTx}|${rfpLow}`);
+      if (candidate && !matchedOutboundRowIndices.has(candidate.rowIndex)) match = candidate;
+    }
+    if (!match && helperLow) {
+      const candidates = outByHelperTx.get(hTx) || [];
+      match =
+        candidates.find((c) => !matchedOutboundRowIndices.has(c.rowIndex) && !isOutboundRetiredStatus(String(c.Status || ''))) ||
+        candidates.find((c) => !matchedOutboundRowIndices.has(c.rowIndex));
+    }
+
+    const expPeriod = `${exp.Month || ''} ${exp.Year || ''}`.trim();
+    const expSummary = `${expPeriod} · ${exp.Status || 'Encoded'}${exp['RFP Number'] ? ` · RFP ${exp['RFP Number']}` : ''}${exp['Pay Date'] ? ` · Paid ${exp['Pay Date']}` : ''}`;
+
+    if (!match) {
+      if (isOutboundRetiredStatus(String(exp.Status || ''))) {
+        inSyncCount++;
+        continue;
+      }
+      issues.push({
+        id: `out-miss-${reqLow || hTx}-${i}`,
+        kind: 'missing_from_outbound',
+        severity: 'medium',
+        requestId: req || helper,
+        accountNo: String(exp['Account No'] || ''),
+        outboundSummary: 'Not present in Request_Status_Feed',
+        expectedSummary: expSummary,
+        reason: 'Live portal request is missing from Request_Status_Feed — Submission System cannot see its current status yet.',
+        changedFields: ['Missing Row'],
+      });
+      continue;
+    }
+
+    matchedOutboundRowIndices.add(match.rowIndex);
+
+    const outPeriod = `${match.Month || ''} ${match.Year || ''}`.trim();
+    const outStatus = String(match.Status || '').trim();
+    const expStatus = String(exp.Status || '').trim();
+    const outSummary = `${outPeriod} · ${outStatus || '—'}${match['RFP Number'] ? ` · RFP ${match['RFP Number']}` : ''}${match['Pay Date'] ? ` · Paid ${match['Pay Date']}` : ''}`;
+
+    const changedFields: string[] = [];
+    const periodOrAccChanged =
+      normVal(String(match.Month || '')) !== normVal(String(exp.Month || '')) ||
+      normalizeYearValue(String(match.Year || '')) !== normalizeYearValue(String(exp.Year || '')) ||
+      normalizeAccountKey(String(match['Account No'] || '')) !== normalizeAccountKey(String(exp['Account No'] || '')) ||
+      normVal(String(match.Helper || '')) !== normVal(helper);
+
+    if (normVal(String(match.Month || '')) !== normVal(String(exp.Month || ''))) changedFields.push('Month');
+    if (normalizeYearValue(String(match.Year || '')) !== normalizeYearValue(String(exp.Year || ''))) changedFields.push('Year');
+    if (normalizeAccountKey(String(match['Account No'] || '')) !== normalizeAccountKey(String(exp['Account No'] || ''))) changedFields.push('Account No');
+    if (normVal(outStatus) !== normVal(expStatus)) changedFields.push('Status');
+    if (normVal(String(match['RFP Number'] || '')) !== normVal(rfp)) changedFields.push('RFP Number');
+    if (normDateVal(String(match['RFP Date'] || '')) !== normDateVal(String(exp['RFP Date'] || ''))) changedFields.push('RFP Date');
+    if (normVal(String(match['CV Number'] || '')) !== normVal(String(exp['CV Number'] || ''))) changedFields.push('CV Number');
+    if (normDateVal(String(match['CV Date'] || '')) !== normDateVal(String(exp['CV Date'] || ''))) changedFields.push('CV Date');
+    if (normVal(String(match['Pay Type'] || '')) !== normVal(String(exp['Pay Type'] || ''))) changedFields.push('Pay Type');
+    if (normDateVal(String(match['Pay Date'] || '')) !== normDateVal(String(exp['Pay Date'] || ''))) changedFields.push('Pay Date');
+
+    if (changedFields.length === 0) {
+      inSyncCount++;
+      continue;
+    }
+
+    const isFalsePaidRisk =
+      isOutboundPaidOrProcessingStatus(outStatus) &&
+      (isOutboundRetiredStatus(expStatus) || !isOutboundPaidOrProcessingStatus(expStatus));
+
+    if (periodOrAccChanged) {
+      issues.push({
+        id: `out-period-${match.rowIndex}`,
+        kind: 'period_or_account_mismatch',
+        severity: 'high',
+        requestId: req || String(match['Request ID'] || `Row #${match.rowIndex}`),
+        accountNo: String(exp['Account No'] || match['Account No'] || ''),
+        outboundRowIndex: match.rowIndex,
+        outboundSummary: outSummary,
+        expectedSummary: expSummary,
+        reason: `Request_Status_Feed shows "${outPeriod}" (Row #${match.rowIndex}), while live portal has "${expPeriod}". Submission System may think ${outPeriod} is already processed.`,
+        changedFields,
+      });
+    } else if (isFalsePaidRisk || normVal(outStatus) !== normVal(expStatus)) {
+      issues.push({
+        id: `out-status-${match.rowIndex}`,
+        kind: 'false_paid_or_stale_status',
+        severity: isFalsePaidRisk ? 'high' : 'medium',
+        requestId: req || String(match['Request ID'] || `Row #${match.rowIndex}`),
+        accountNo: String(exp['Account No'] || match['Account No'] || ''),
+        outboundRowIndex: match.rowIndex,
+        outboundSummary: outSummary,
+        expectedSummary: expSummary,
+        reason: isFalsePaidRisk
+          ? `HIGH RISK: Request_Status_Feed tells Submission System "${outStatus}", but live portal status is "${expStatus}".`
+          : `Status drift: Request_Status_Feed shows "${outStatus || '—'}" vs live portal "${expStatus || '—'}".`,
+        changedFields,
+      });
+    } else {
+      issues.push({
+        id: `out-meta-${match.rowIndex}`,
+        kind: 'metadata_drift',
+        severity: 'medium',
+        requestId: req || String(match['Request ID'] || `Row #${match.rowIndex}`),
+        accountNo: String(exp['Account No'] || match['Account No'] || ''),
+        outboundRowIndex: match.rowIndex,
+        outboundSummary: outSummary,
+        expectedSummary: expSummary,
+        reason: `Outbound fields behind live portal (${changedFields.join(', ')}).`,
+        changedFields,
+      });
+    }
+  }
+
+  // 3. Remaining unmatched ACTIVE rows in Request_Status_Feed are Ghost rows
+  for (const row of outboundRows) {
+    if (matchedOutboundRowIndices.has(row.rowIndex)) continue;
+    const status = String(row.Status || '').trim();
+    if (isOutboundRetiredStatus(status)) continue;
+    const outPeriod = `${row.Month || ''} ${row.Year || ''}`.trim();
+    issues.push({
+      id: `out-ghost-${row.rowIndex}`,
+      kind: 'ghost_active_row',
+      severity: 'high',
+      requestId: String(row['Request ID'] || `Row #${row.rowIndex}`),
+      accountNo: String(row['Account No'] || ''),
+      outboundRowIndex: row.rowIndex,
+      outboundSummary: `${outPeriod} · ${status || 'Active'} (Row #${row.rowIndex})`,
+      expectedSummary: 'Should be Retired / Removed',
+      reason: `Ghost active row in Request_Status_Feed (no longer exists in live portal). Submission System may falsely treat ${outPeriod} as already processed.`,
+      changedFields: ['Status → Removed'],
+    });
+  }
+
+  issues.sort((a, b) => {
+    if (a.severity !== b.severity) return a.severity === 'high' ? -1 : 1;
+    return (a.outboundRowIndex ?? 999999) - (b.outboundRowIndex ?? 999999);
+  });
+
+  const highRiskCount = issues.filter((it) => it.severity === 'high').length;
+  const missingCount = issues.filter((it) => it.kind === 'missing_from_outbound').length;
+  const driftCount = issues.length - highRiskCount - missingCount;
+
+  return {
+    scannedAt: new Date().toISOString(),
+    sheetName: readRes.sheetName,
+    spreadsheetId: readRes.spreadsheetId,
+    outboundTotalRows: outboundRows.length,
+    expectedTotalRows: expectedRows.length,
+    highRiskCount,
+    missingCount,
+    driftCount,
+    inSyncCount,
+    issues,
+  };
 }
