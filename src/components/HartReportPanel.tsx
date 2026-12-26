@@ -21,11 +21,13 @@ import {
 } from '../types/billing';
 import { ArchiveManifestEntry, ArchivedBillRecord } from '../types/archive';
 import {
+  extractBaseAccountNo,
   isMovedToChequeStatus,
   isOnlinePaymentRecordPaid,
   normalizeAccountKey,
   normalizeMonthName,
   normalizeYearValue,
+  parseBillMonthValue,
   parseMoneyNumber,
 } from '../services/billingService';
 import {
@@ -114,10 +116,11 @@ function extractActiveAndInactiveDates(acct: MasterAccountRecord): {
 
   for (const entry of statusEntries) {
     const st = (entry.status || '').trim().toUpperCase();
-    if (!activeDate && st === 'ACTIVE') {
-      activeDate = entry.date.trim();
-    }
-    if (
+    if (st === 'ACTIVE') {
+      if (!activeDate) activeDate = entry.date.trim();
+      // If reactivated later, clear any older historical inactive date
+      inactiveDate = '';
+    } else if (
       st.includes('INACTIVE') ||
       st.includes('TERMINAT') ||
       st.includes('DISCONNECT') ||
@@ -125,6 +128,11 @@ function extractActiveAndInactiveDates(acct: MasterAccountRecord): {
     ) {
       inactiveDate = entry.date.trim();
     }
+  }
+
+  // Never show an Inactive Date if the account's current status is ACTIVE
+  if ((acct.currentStatus || '').trim().toUpperCase() === 'ACTIVE') {
+    inactiveDate = '';
   }
 
   if (!activeDate && acct.snapshots && acct.snapshots.length > 0) {
@@ -144,6 +152,12 @@ function extractActiveAndInactiveDates(acct: MasterAccountRecord): {
     activeDate: activeDate ? formatDisplayDate(activeDate) : '',
     inactiveDate: inactiveDate ? formatDisplayDate(inactiveDate) : '',
   };
+}
+
+function compactAccountKey(raw: string): string {
+  return extractBaseAccountNo(raw)
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
 }
 
 function buildPeriodsList(
@@ -230,7 +244,9 @@ export function HartReportPanel({ snapshot, dbConfig, isLoading }: HartReportPan
   }, [snapshot, archiveManifestEntries]);
 
   const defaultYear = useMemo(() => {
-    if (availableYears.length === 0) return new Date().getFullYear();
+    const curYear = new Date().getFullYear();
+    if (availableYears.includes(curYear)) return curYear;
+    if (availableYears.length === 0) return curYear;
     return availableYears[availableYears.length - 1];
   }, [availableYears]);
 
@@ -366,21 +382,76 @@ export function HartReportPanel({ snapshot, dbConfig, isLoading }: HartReportPan
       cvByRfpKey.set(k2, list2);
     }
 
-    // Index every linked account number -> accntId
+    // Index every linked account number -> accntId (exact normalized + punctuation-stripped + equivalence map)
     const acctKeyToId = new Map<string, string>();
-    for (const acct of allMasterAccounts) {
-      const keys = new Set<string>();
-      if (acct.currentAccountNo) keys.add(normalizeAccountKey(acct.currentAccountNo));
-      if (acct.currentAccountNoAlt) keys.add(normalizeAccountKey(acct.currentAccountNoAlt));
-      for (const linked of acct.linkedAccountNos || []) {
-        if (linked) keys.add(normalizeAccountKey(linked));
+    const compactKeyToId = new Map<string, string>();
+    const strippedZeroKeyToId = new Map<string, string>();
+    const registerAccountAlias = (raw: string, accntId: string) => {
+      if (!raw) return;
+      const nk = normalizeAccountKey(raw);
+      if (nk && !acctKeyToId.has(nk)) acctKeyToId.set(nk, accntId);
+      const ck = compactAccountKey(raw);
+      if (ck && !compactKeyToId.has(ck)) compactKeyToId.set(ck, accntId);
+      const noZero = ck.replace(/^0+/, '');
+      if (noZero && noZero.length >= 4 && !strippedZeroKeyToId.has(noZero)) {
+        strippedZeroKeyToId.set(noZero, accntId);
       }
-      for (const k of keys) {
-        if (k && !acctKeyToId.has(k)) {
-          acctKeyToId.set(k, acct.accntId);
-        }
+    };
+
+    for (const acct of allMasterAccounts) {
+      registerAccountAlias(acct.currentAccountNo, acct.accntId);
+      registerAccountAlias(acct.currentAccountNoAlt, acct.accntId);
+      for (const linked of acct.linkedAccountNos || []) {
+        registerAccountAlias(linked, acct.accntId);
+      }
+      for (const snap of acct.snapshots || []) {
+        registerAccountAlias(snap.accountNo, acct.accntId);
+        registerAccountAlias(snap.accountNoAlt, acct.accntId);
       }
     }
+
+    // Site -> Developer lookup fallback (matches both SiteCode and SiteName)
+    const siteToDevMap = new Map<string, string>();
+    for (const s of snapshot.siteLookups || []) {
+      if (s.developer) {
+        if (s.siteCode) siteToDevMap.set(s.siteCode.trim().toLowerCase(), s.developer.trim());
+        if (s.siteName) siteToDevMap.set(s.siteName.trim().toLowerCase(), s.developer.trim());
+      }
+    }
+
+    const resolveAccntId = (accountNo: string): string | null => {
+      const nk = normalizeAccountKey(accountNo);
+      if (!nk) return null;
+      const direct = acctKeyToId.get(nk);
+      if (direct) return direct;
+      const equivs = snapshot.accountEquivalenceMap?.get(nk);
+      if (equivs) {
+        for (const eq of equivs) {
+          const hit = acctKeyToId.get(eq);
+          if (hit) return hit;
+        }
+      }
+      const ck = compactAccountKey(accountNo);
+      if (ck) {
+        const cHit = compactKeyToId.get(ck);
+        if (cHit) return cHit;
+        const noZero = ck.replace(/^0+/, '');
+        if (noZero && noZero.length >= 4) {
+          const zHit = strippedZeroKeyToId.get(noZero);
+          if (zHit) return zHit;
+        }
+      }
+      return null;
+    };
+
+    // Fallback developer map learned from live SOA / RFP / Online / Migrated rows per accntId
+    const devByAccntId = new Map<string, string>();
+    const recordDevForAccnt = (accntId: string, rawDev: string | undefined) => {
+      const clean = (rawDev || '').trim();
+      if (clean && !devByAccntId.has(accntId)) {
+        devByAccntId.set(accntId, clean);
+      }
+    };
 
     interface CellAgg {
       payTypes: Set<string>;
@@ -401,15 +472,15 @@ export function HartReportPanel({ snapshot, dbConfig, isLoading }: HartReportPan
     const getOrCreateAgg = (
       accountNo: string,
       yearRaw: string,
-      monthRaw: string
+      monthRaw: string,
+      devRaw?: string
     ): CellAgg | null => {
-      const acctKey = normalizeAccountKey(accountNo);
-      if (!acctKey) return null;
-      const accntId = acctKeyToId.get(acctKey);
+      const accntId = resolveAccntId(accountNo);
       if (!accntId) return null;
+      if (devRaw) recordDevForAccnt(accntId, devRaw);
 
       const year = normalizeYearValue(yearRaw);
-      const month = normalizeMonthName(monthRaw);
+      const month = parseBillMonthValue(monthRaw) || normalizeMonthName(monthRaw);
       if (!year || !month) return null;
       const pKeyLower = `${month}_${year}`.toLowerCase();
       if (!periodKeySet.has(pKeyLower)) return null;
@@ -435,10 +506,21 @@ export function HartReportPanel({ snapshot, dbConfig, isLoading }: HartReportPan
       return agg;
     };
 
+    // Index SOA by ID so RFP rows with blank rfpAmount can fall back to linked SOA totalDue
+    const soaById = new Map<string, { totalDue: string; developer: string }>();
+    for (const s of snapshot.soaAll || []) {
+      if (s.soaId) {
+        soaById.set(s.soaId.trim().toLowerCase(), {
+          totalDue: s.totalDue || '',
+          developer: s.developer || '',
+        });
+      }
+    }
+
     // 1. SOA records (billing cycle, consumption, due date, pay method baseline)
     for (const s of snapshot.soaAll || []) {
       if (s.isCancelled) continue;
-      const agg = getOrCreateAgg(s.accountNo, s.year, s.month);
+      const agg = getOrCreateAgg(s.accountNo, s.year, s.month, s.developer);
       if (!agg) continue;
       if ((s.recommendedPayType || '').trim()) agg.payTypes.add(s.recommendedPayType.trim());
       if ((s.consumption || '').trim() && s.consumption.trim() !== '—') {
@@ -455,12 +537,18 @@ export function HartReportPanel({ snapshot, dbConfig, isLoading }: HartReportPan
     // 2. Live RFP_Request records (authoritative for live RFPs & CV dates)
     for (const r of snapshot.rfpAll || []) {
       if (r.isCancelled) continue;
-      const agg = getOrCreateAgg(r.accountNo, r.year, r.month);
+      const linkedSoa = r.requestId ? soaById.get(r.requestId.trim().toLowerCase()) : undefined;
+      const agg = getOrCreateAgg(
+        r.accountNo,
+        r.year,
+        r.month,
+        r.developer || linkedSoa?.developer
+      );
       if (!agg) continue;
       agg.liveRfpSeen = true;
 
       if ((r.payType || '').trim()) agg.payTypes.add(r.payType.trim());
-      const amt = parseMoneyNumber(r.rfpAmount);
+      const amt = parseMoneyNumber(r.rfpAmount) ?? parseMoneyNumber(linkedSoa?.totalDue);
       if (amt !== null) {
         agg.amountSum += amt;
         agg.hasAmount = true;
@@ -495,7 +583,7 @@ export function HartReportPanel({ snapshot, dbConfig, isLoading }: HartReportPan
     for (const op of snapshot.onlinePaymentRows || []) {
       if (isMovedToChequeStatus(op.status)) continue;
       if (!isOnlinePaymentRecordPaid(op)) continue;
-      const agg = getOrCreateAgg(op.accountNo, op.year, op.month);
+      const agg = getOrCreateAgg(op.accountNo, op.year, op.month, op.developer);
       if (!agg) continue;
       if ((op.payType || '').trim()) agg.payTypes.add(op.payType.trim());
       if (!agg.liveRfpSeen) {
@@ -510,7 +598,7 @@ export function HartReportPanel({ snapshot, dbConfig, isLoading }: HartReportPan
     // 4. Historical Migrated_Bills_2026 + Archive_YYYY (skip cancelled/superseded/promoted or live-covered)
     for (const m of mergedHistoricalRecords) {
       if (m.isCancelled || m.isDuplicateSuperseded || m.isPromotedToLive) continue;
-      const agg = getOrCreateAgg(m.accountNo, m.year, m.month);
+      const agg = getOrCreateAgg(m.accountNo, m.year, m.month, m.developer);
       if (!agg) continue;
       if (agg.liveRfpSeen) continue;
 
@@ -560,12 +648,19 @@ export function HartReportPanel({ snapshot, dbConfig, isLoading }: HartReportPan
         }
       }
 
+      const rawDev =
+        (acct.developer || '').trim() ||
+        (acct.site ? siteToDevMap.get(acct.site.trim().toLowerCase()) || '' : '') ||
+        devByAccntId.get(acct.accntId) ||
+        '';
+      const resolvedCompany = resolveDeveloperDisplayName(rawDev, '');
+
       return {
         accntId: acct.accntId,
         serviceIdNo: acct.currentAccountNo || '',
         can: acct.currentAccountNoAlt || '',
-        developerCode: acct.developer || '',
-        companyName: resolveDeveloperDisplayName(acct.developer || '', ''),
+        developerCode: rawDev,
+        companyName: resolvedCompany,
         type: acct.utilityType || '',
         project: acct.site || '',
         serviceRate: acct.modifier || '',
@@ -581,6 +676,13 @@ export function HartReportPanel({ snapshot, dbConfig, isLoading }: HartReportPan
     });
 
     rows.sort((a, b) => {
+      // Keep ACTIVE accounts ahead of INACTIVE/TERMINATED and push blank Company Name to bottom
+      const aActive = a.accountStatus.trim().toUpperCase() === 'ACTIVE' ? 0 : 1;
+      const bActive = b.accountStatus.trim().toUpperCase() === 'ACTIVE' ? 0 : 1;
+      if (aActive !== bActive) return aActive - bActive;
+      const aHasCo = a.companyName ? 0 : 1;
+      const bHasCo = b.companyName ? 0 : 1;
+      if (aHasCo !== bHasCo) return aHasCo - bHasCo;
       const devCmp = a.companyName.localeCompare(b.companyName);
       if (devCmp !== 0) return devCmp;
       const provCmp = a.provider.localeCompare(b.provider);

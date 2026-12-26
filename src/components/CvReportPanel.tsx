@@ -110,10 +110,10 @@ function extractActiveAndInactiveDates(acct: MasterAccountRecord): {
 
   for (const entry of statusEntries) {
     const st = (entry.status || '').trim().toUpperCase();
-    if (!activeDate && st === 'ACTIVE') {
-      activeDate = entry.date.trim();
-    }
-    if (
+    if (st === 'ACTIVE') {
+      if (!activeDate) activeDate = entry.date.trim();
+      inactiveDate = '';
+    } else if (
       st.includes('INACTIVE') ||
       st.includes('TERMINAT') ||
       st.includes('DISCONNECT') ||
@@ -121,6 +121,10 @@ function extractActiveAndInactiveDates(acct: MasterAccountRecord): {
     ) {
       inactiveDate = entry.date.trim();
     }
+  }
+
+  if ((acct.currentStatus || '').trim().toUpperCase() === 'ACTIVE') {
+    inactiveDate = '';
   }
 
   // Fallback for Active Date: earliest snapshot date
