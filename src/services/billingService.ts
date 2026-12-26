@@ -730,13 +730,14 @@ export function computeSoaMathCheck(
   if (calc.expectedTotal === null || total === null) return null;
   const diff = Math.abs(calc.expectedTotal - total);
   if (diff <= 0.05) return null;
-  // Case 2 (Late Penalty / Surcharge): Amount Before Due matches Current (- Credit) and Total Due is higher (after-due penalty)
+  // Case 2 (Late Penalty / Surcharge, optionally combined with Early Discount):
+  // Amount Before Due is on/below Current (- Credit) and Total Due is higher (after-due penalty)
   const beforeNum = parseMoneyNumber(amountBeforeDueInput);
   if (
     beforeNum !== null &&
     beforeNum > 0.005 &&
-    Math.abs(beforeNum - calc.expectedTotal) <= 0.05 &&
-    total > beforeNum + 0.05
+    beforeNum <= calc.expectedTotal + 0.05 &&
+    total > calc.expectedTotal + 0.05
   ) {
     return null;
   }
@@ -3224,14 +3225,101 @@ function buildBillingSnapshotFromTabs(
       const prefillConsumption = isNotOnBillOrBlank(rawConsumption) ? '' : rawConsumption;
       const prefillArrear = parseMoneyString(rawArrears);
       const prefillCurrentDue = parseMoneyString(rawCurrentAmount);
-      const prefillAmountBeforeDue = parseMoneyString(rawAmountBeforeDue);
+      const rawPrefillBeforeDue = parseMoneyString(rawAmountBeforeDue);
       const rawPrefillTotalDue = parseMoneyString(rawTotalAmount);
-      // Exclude positive arrears from Total Due (positive arrears belong to a separate prior-month SOA).
-      // Negative arrears (advance/overpayment credits) remain applied to reduce Total Due.
+
+      // Single-source-of-truth reconciliation between AI-read totals and computed current-month total:
+      // - Positive arrears belong to a separate prior-month SOA and are EXCLUDED from Total Due & Before Due.
+      // - Negative arrears (advance/overpayment credits) reduce the computed base.
+      // - Valid Case 1 (Early-Pay Discount) and Case 2 (After-Due Penalty) are preserved without false conflicts.
+      // - Whenever AI-read Total Amount disagrees with the computed formula, form Total Due defaults to the
+      //   authoritative computed total while `rawTotalAmount` + `hasMathWarning` surface the conflict for 1-click resolution.
       const arrNum = parseMoneyNumber(prefillArrear) ?? 0;
       const curNum = parseMoneyNumber(prefillCurrentDue);
-      const prefillTotalDue =
-        arrNum > 0.005 && curNum !== null ? curNum.toFixed(2) : rawPrefillTotalDue;
+      const rawBeforeNum = parseMoneyNumber(rawPrefillBeforeDue);
+      const rawTotNum = parseMoneyNumber(rawPrefillTotalDue);
+      const baseNet =
+        curNum !== null ? Number((curNum + (arrNum < -0.005 ? arrNum : 0)).toFixed(2)) : null;
+
+      let prefillAmountBeforeDue = rawPrefillBeforeDue;
+      let prefillTotalDue = rawPrefillTotalDue;
+      let hasMathWarning = false;
+
+      if (curNum !== null && baseNet !== null) {
+        if (arrNum > 0.005) {
+          const sumWithArrear = Number((curNum + arrNum).toFixed(2));
+          const isCase2WithArrear =
+            rawBeforeNum !== null &&
+            Math.abs(rawBeforeNum - sumWithArrear) <= 0.05 &&
+            rawTotNum !== null &&
+            rawTotNum > rawBeforeNum + 0.05;
+          const isCase2CurrentOnly =
+            rawBeforeNum !== null &&
+            Math.abs(rawBeforeNum - curNum) <= 0.05 &&
+            rawTotNum !== null &&
+            rawTotNum > rawBeforeNum + 0.05;
+          const isCase1WithArrear =
+            rawBeforeNum !== null &&
+            rawTotNum !== null &&
+            Math.abs(rawTotNum - sumWithArrear) <= 0.05 &&
+            rawBeforeNum < rawTotNum - 0.05 &&
+            rawBeforeNum > arrNum + 0.005;
+          const isCase1CurrentOnly =
+            rawBeforeNum !== null &&
+            rawBeforeNum > 0.005 &&
+            rawBeforeNum < curNum - 0.05;
+
+          if (isCase2WithArrear && rawBeforeNum !== null && rawTotNum !== null) {
+            const penalty = Number((rawTotNum - rawBeforeNum).toFixed(2));
+            prefillAmountBeforeDue = curNum.toFixed(2);
+            prefillTotalDue = (curNum + penalty).toFixed(2);
+          } else if (isCase2CurrentOnly && rawBeforeNum !== null && rawTotNum !== null) {
+            prefillAmountBeforeDue = rawBeforeNum.toFixed(2);
+            prefillTotalDue = rawTotNum.toFixed(2);
+          } else if (isCase1WithArrear && rawBeforeNum !== null && rawTotNum !== null) {
+            const discount = Number((rawTotNum - rawBeforeNum).toFixed(2));
+            prefillAmountBeforeDue = Math.max(0, curNum - discount).toFixed(2);
+            prefillTotalDue = curNum.toFixed(2);
+          } else if (isCase1CurrentOnly && rawBeforeNum !== null) {
+            prefillAmountBeforeDue = rawBeforeNum.toFixed(2);
+            prefillTotalDue = curNum.toFixed(2);
+          } else {
+            // Strip arrear-inflated Amount Before Due so Before Due never exceeds current-only Total Due
+            prefillAmountBeforeDue =
+              rawBeforeNum !== null && rawBeforeNum > curNum + 0.05 ? '' : rawPrefillBeforeDue;
+            prefillTotalDue = curNum.toFixed(2);
+          }
+
+          if (rawTotNum !== null) {
+            const matchesSumOrCurrent =
+              Math.abs(rawTotNum - sumWithArrear) <= 0.05 ||
+              Math.abs(rawTotNum - curNum) <= 0.05;
+            hasMathWarning =
+              !matchesSumOrCurrent && !isCase2WithArrear && !isCase2CurrentOnly;
+          }
+        } else {
+          const isCase2AfterDue =
+            rawBeforeNum !== null &&
+            rawBeforeNum > 0.005 &&
+            rawBeforeNum <= baseNet + 0.05 &&
+            rawTotNum !== null &&
+            rawTotNum > baseNet + 0.05;
+
+          prefillAmountBeforeDue = rawPrefillBeforeDue;
+          prefillTotalDue =
+            isCase2AfterDue && rawTotNum !== null ? rawTotNum.toFixed(2) : baseNet.toFixed(2);
+
+          if (rawTotNum !== null) {
+            const matchesBase = Math.abs(rawTotNum - baseNet) <= 0.05;
+            const matchesDiscountedBefore =
+              rawBeforeNum !== null &&
+              rawBeforeNum > 0.005 &&
+              rawBeforeNum < baseNet - 0.05 &&
+              Math.abs(rawTotNum - rawBeforeNum) <= 0.05;
+            hasMathWarning = !matchesBase && !isCase2AfterDue && !matchesDiscountedBefore;
+          }
+        }
+      }
 
       // Authoritative Bill Month (Col E) and Bill Year (Col F); leave blank if explicitly UNREADABLE,
       // and fall back to date/Request ID inference only when Bill Month/Year cell is empty.
@@ -3251,13 +3339,6 @@ function buildBillingSnapshotFromTabs(
         ? ''
         : parsedBillYear || fallbackPeriod.year;
       const inferredType = defaultTransactionType;
-
-      // Arithmetic anomaly detection (positive arrears are excluded from Total Due; negative credit arrears apply)
-      const totNum = parseMoneyNumber(prefillTotalDue);
-      const expectedNetTotal =
-        curNum !== null ? curNum + (arrNum < 0 ? arrNum : 0) : null;
-      const hasMathWarning =
-        expectedNetTotal !== null && totNum !== null && Math.abs(expectedNetTotal - totNum) > 0.05;
 
       // Cross-sheet checks
       const alreadyEncodedSoaId = requestId

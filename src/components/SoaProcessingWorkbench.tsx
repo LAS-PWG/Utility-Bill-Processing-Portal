@@ -274,6 +274,7 @@ export function SoaProcessingWorkbench({
   const [pastDuePenaltyInput, setPastDuePenaltyInput] = useState('');
   const [applyPastDuePenaltyNow, setApplyPastDuePenaltyNow] = useState(false);
   const [adminOverrideUnlocked, setAdminOverrideUnlocked] = useState(false);
+  const [aiConflictDismissed, setAiConflictDismissed] = useState(false);
   const [softLocks, setSoftLocks] = useState<SoftLockRecord[]>([]);
   const [unlockingKey, setUnlockingKey] = useState<string | null>(null);
 
@@ -735,6 +736,80 @@ export function SoaProcessingWorkbench({
     return n > 0.005 ? n : 0;
   }, [selection]);
 
+  // Live reconciliation check between AI-read Total Amount (from For_Process) and the live Computed Total Due.
+  // Automatically clears once the difference is explained by Prior Month Arrears, Advance Credit,
+  // Early-Pay Discount, Past-Due Penalty, Admin Override, or explicit encoder confirmation.
+  const aiTotalConflict = useMemo(() => {
+    if (selection.mode !== 'for_process' || aiConflictDismissed || isCancelledSoaType(form.type)) {
+      return null;
+    }
+    const rawAiTotal = parseMoneyNumber(selection.item.rawTotalAmount);
+    const computedTotal = parseMoneyNumber(form.totalDue);
+    if (rawAiTotal === null || computedTotal === null) return null;
+
+    const priorDraftsSum = priorMonthDrafts.reduce(
+      (sum, d) => sum + Math.max(0, parseMoneyNumber(d.amount) ?? 0),
+      0
+    );
+    const activePriorArrear =
+      priorMonthDrafts.length > 0 ? priorDraftsSum : ocrDetectedPositiveArrear;
+    const separatePenalty =
+      applyPastDuePenaltyNow
+        ? Math.abs(parseMoneyNumber(pastDuePenaltyInput) ?? 0)
+        : 0;
+    const beforeDueNum = parseMoneyNumber(form.amountBeforeDue);
+
+    // Check every valid reconciliation identity (within ₱0.05 rounding tolerance)
+    if (Math.abs(rawAiTotal - computedTotal) <= 0.05) return null;
+    if (
+      activePriorArrear > 0.005 &&
+      Math.abs(rawAiTotal - (computedTotal + activePriorArrear)) <= 0.05
+    ) {
+      return null;
+    }
+    if (
+      separatePenalty > 0.005 &&
+      (Math.abs(rawAiTotal - (computedTotal + separatePenalty)) <= 0.05 ||
+        (activePriorArrear > 0.005 &&
+          Math.abs(rawAiTotal - (computedTotal + activePriorArrear + separatePenalty)) <= 0.05))
+    ) {
+      return null;
+    }
+    if (
+      beforeDueNum !== null &&
+      beforeDueNum > 0.005 &&
+      Math.abs(rawAiTotal - beforeDueNum) <= 0.05
+    ) {
+      return null;
+    }
+
+    const arrearSubtracted =
+      activePriorArrear > 0.005 && rawAiTotal > activePriorArrear + 0.005
+        ? Number(activePriorArrear.toFixed(2))
+        : 0;
+    const aiComparableTotal = Number((rawAiTotal - arrearSubtracted).toFixed(2));
+    const diff = Number((aiComparableTotal - computedTotal).toFixed(2));
+    if (Math.abs(diff) <= 0.05) return null;
+
+    return {
+      rawAiTotal,
+      arrearSubtracted,
+      aiComparableTotal,
+      computedTotal,
+      diff,
+    };
+  }, [
+    selection,
+    aiConflictDismissed,
+    form.type,
+    form.totalDue,
+    form.amountBeforeDue,
+    priorMonthDrafts,
+    ocrDetectedPositiveArrear,
+    applyPastDuePenaltyNow,
+    pastDuePenaltyInput,
+  ]);
+
   const priorMonthInspection = useMemo(
     () =>
       inspectAccountPriorMonths(snapshot, {
@@ -807,15 +882,24 @@ export function SoaProcessingWorkbench({
     }
     setApplyPastDuePenaltyNow(false);
     setAdminOverrideUnlocked(false);
+    setAiConflictDismissed(false);
     const arrearNum = parseMoneyNumber(form.arrear);
     setAdvanceCreditInput(arrearNum !== null && arrearNum < -0.005 ? Math.abs(arrearNum).toFixed(2) : '');
-    const curNum = parseMoneyNumber(form.currentDue);
+    const baseNet = computeEffectiveSoaTotal(form.arrear, form.currentDue).expectedTotal;
     const befNum = parseMoneyNumber(form.amountBeforeDue);
     const totNum = parseMoneyNumber(form.totalDue);
-    if (curNum !== null && befNum !== null && befNum > 0.005 && curNum > befNum + 0.005) {
-      setEarlyDiscountInput((curNum - befNum).toFixed(2));
-      setPastDuePenaltyInput('');
-    } else if (curNum !== null && befNum !== null && totNum !== null && Math.abs(befNum - curNum) <= 0.05 && totNum > befNum + 0.05) {
+    if (baseNet !== null && befNum !== null && befNum > 0.005 && baseNet > befNum + 0.005) {
+      setEarlyDiscountInput((baseNet - befNum).toFixed(2));
+      setPastDuePenaltyInput(
+        totNum !== null && totNum > baseNet + 0.05 ? (totNum - baseNet).toFixed(2) : ''
+      );
+    } else if (
+      baseNet !== null &&
+      befNum !== null &&
+      totNum !== null &&
+      Math.abs(befNum - baseNet) <= 0.05 &&
+      totNum > befNum + 0.05
+    ) {
       setEarlyDiscountInput('');
       setPastDuePenaltyInput((totNum - befNum).toFixed(2));
     } else {
@@ -1679,7 +1763,7 @@ export function SoaProcessingWorkbench({
                               </span>
                             )}
                             {item.hasMathWarning && (
-                              <span className="font-medium text-red-700">Total mismatch</span>
+                              <span className="font-medium text-red-700">AI ≠ Computed</span>
                             )}
                           </div>
                         </div>
@@ -2137,6 +2221,195 @@ export function SoaProcessingWorkbench({
                               If this is a separate charge (e.g., Surcharge, Recon Fee, Penalties),
                               change Transaction Type below to clear the duplicate flag.
                             </p>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* AI Read vs. Computed Total Reconciliation Alert (For_Process) */}
+                    {aiTotalConflict && (
+                      <div
+                        role="status"
+                        className="mb-4 rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950"
+                      >
+                        <div className="flex items-start gap-2.5">
+                          <Calculator className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <p className="font-semibold text-amber-950">
+                                AI Read Total vs. Computed Total Conflict
+                              </p>
+                              <span className="rounded border border-amber-300 bg-white px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-amber-900">
+                                Diff: {aiTotalConflict.diff >= 0 ? '+' : ''}
+                                {formatPesoDisplay(aiTotalConflict.diff)}
+                              </span>
+                            </div>
+                            <p className="mt-1 text-amber-900 leading-relaxed">
+                              {aiTotalConflict.arrearSubtracted > 0 ? (
+                                <>
+                                  AI read Total{' '}
+                                  <strong className="font-mono tabular-nums">
+                                    {formatPesoDisplay(aiTotalConflict.rawAiTotal)}
+                                  </strong>{' '}
+                                  (less Prior Arrear{' '}
+                                  <span className="font-mono tabular-nums">
+                                    {formatPesoDisplay(aiTotalConflict.arrearSubtracted)}
+                                  </span>{' '}
+                                  ={' '}
+                                  <strong className="font-mono tabular-nums">
+                                    {formatPesoDisplay(aiTotalConflict.aiComparableTotal)}
+                                  </strong>
+                                  )
+                                </>
+                              ) : (
+                                <>
+                                  AI read Total Due{' '}
+                                  <strong className="font-mono tabular-nums">
+                                    {formatPesoDisplay(aiTotalConflict.aiComparableTotal)}
+                                  </strong>
+                                </>
+                              )}
+                              , while Computed Total is{' '}
+                              <strong className="font-mono tabular-nums">
+                                {formatPesoDisplay(aiTotalConflict.computedTotal)}
+                              </strong>
+                              . Total Due is currently using the Computed value — verify against the scanned bill and pick how to reconcile:
+                            </p>
+                            <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                              {aiTotalConflict.diff > 0 ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const credit = Math.abs(
+                                        Math.min(0, parseMoneyNumber(form.arrear) ?? 0)
+                                      );
+                                      const nextCurrent = Number(
+                                        (aiTotalConflict.aiComparableTotal + credit).toFixed(2)
+                                      );
+                                      updateField('currentDue', nextCurrent.toFixed(2));
+                                    }}
+                                    className="rounded border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+                                  >
+                                    Use AI as Current ({formatPesoDisplay(aiTotalConflict.aiComparableTotal)})
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleAddPriorMonthDraft(aiTotalConflict.diff.toFixed(2))
+                                    }
+                                    className="rounded border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+                                  >
+                                    + Add {formatPesoDisplay(aiTotalConflict.diff)} Prior Arrear
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const pen = aiTotalConflict.diff;
+                                      const nextApplyNow = isBillPastDueToday;
+                                      setPastDuePenaltyInput(pen.toFixed(2));
+                                      setApplyPastDuePenaltyNow(nextApplyNow);
+                                      const base = computeEffectiveSoaTotal(
+                                        form.arrear,
+                                        form.currentDue
+                                      ).expectedTotal;
+                                      const disc = Math.abs(parseMoneyNumber(earlyDiscountInput) ?? 0);
+                                      if (base !== null) {
+                                        if (!nextApplyNow) {
+                                          setForm((prev) => ({
+                                            ...prev,
+                                            amountBeforeDue: Math.max(0, base - disc).toFixed(2),
+                                            totalDue: (base + pen).toFixed(2),
+                                          }));
+                                        } else {
+                                          setForm((prev) => ({
+                                            ...prev,
+                                            amountBeforeDue:
+                                              disc > 0.005 ? Math.max(0, base - disc).toFixed(2) : '',
+                                            totalDue: base.toFixed(2),
+                                          }));
+                                        }
+                                      }
+                                      setFormError(null);
+                                    }}
+                                    className="rounded border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+                                  >
+                                    Set {formatPesoDisplay(aiTotalConflict.diff)} Past-Due Penalty
+                                  </button>
+                                </>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const credit = Math.abs(
+                                        Math.min(0, parseMoneyNumber(form.arrear) ?? 0)
+                                      );
+                                      const nextCurrent = Number(
+                                        (aiTotalConflict.aiComparableTotal + credit).toFixed(2)
+                                      );
+                                      updateField('currentDue', nextCurrent.toFixed(2));
+                                    }}
+                                    className="rounded border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+                                  >
+                                    Use AI as Current ({formatPesoDisplay(aiTotalConflict.aiComparableTotal)})
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const existingCredit = Math.abs(
+                                        Math.min(0, parseMoneyNumber(form.arrear) ?? 0)
+                                      );
+                                      const nextCredit = Number(
+                                        (existingCredit + Math.abs(aiTotalConflict.diff)).toFixed(2)
+                                      );
+                                      setAdvanceCreditInput(nextCredit.toFixed(2));
+                                      updateField('arrear', (-nextCredit).toFixed(2));
+                                    }}
+                                    className="rounded border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+                                  >
+                                    Apply {formatPesoDisplay(Math.abs(aiTotalConflict.diff))} Advance Credit
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const disc = Math.abs(aiTotalConflict.diff);
+                                      setEarlyDiscountInput(disc.toFixed(2));
+                                      updateField(
+                                        'amountBeforeDue',
+                                        Math.max(0, aiTotalConflict.aiComparableTotal).toFixed(2)
+                                      );
+                                    }}
+                                    className="rounded border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+                                  >
+                                    Apply {formatPesoDisplay(Math.abs(aiTotalConflict.diff))} Early Discount
+                                  </button>
+                                </>
+                              )}
+                              {canOverrideTotal && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setAdminOverrideUnlocked(true);
+                                    setForm((prev) => ({
+                                      ...prev,
+                                      totalDue: aiTotalConflict.aiComparableTotal.toFixed(2),
+                                    }));
+                                    setFormError(null);
+                                  }}
+                                  className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                                >
+                                  Admin Override ({formatPesoDisplay(aiTotalConflict.aiComparableTotal)})
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setAiConflictDismissed(true)}
+                                className="rounded px-2 py-1 text-[11px] font-medium text-amber-800 hover:bg-amber-100"
+                              >
+                                Keep Computed (AI Misread)
+                              </button>
+                            </div>
                           </div>
                         </div>
                       </div>
@@ -2958,6 +3231,26 @@ export function SoaProcessingWorkbench({
                             Left blank — AI read was UNREADABLE
                           </p>
                         )}
+                        {!form.currentDue &&
+                          selection.mode === 'for_process' &&
+                          (() => {
+                            const rawAiTot = parseMoneyNumber(selection.item.rawTotalAmount);
+                            if (rawAiTot === null) return null;
+                            const sug =
+                              ocrDetectedPositiveArrear > 0.005 &&
+                              rawAiTot > ocrDetectedPositiveArrear + 0.005
+                                ? Number((rawAiTot - ocrDetectedPositiveArrear).toFixed(2))
+                                : rawAiTot;
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => updateField('currentDue', sug.toFixed(2))}
+                                className="mt-1 text-[11px] font-semibold text-blue-700 hover:underline"
+                              >
+                                Use AI Total ({formatPesoDisplay(sug)})
+                              </button>
+                            );
+                          })()}
                       </div>
 
                       {/* Less: Advance / Overpayment Credit (Math.abs safeguard: + or - input always subtracts) */}
@@ -3018,9 +3311,24 @@ export function SoaProcessingWorkbench({
                             const raw = e.target.value;
                             setEarlyDiscountInput(raw);
                             const disc = Math.abs(parseMoneyNumber(raw) ?? 0);
+                            const pen = Math.abs(parseMoneyNumber(pastDuePenaltyInput) ?? 0);
                             const base = computeEffectiveSoaTotal(form.arrear, form.currentDue).expectedTotal;
-                            if (disc > 0.005 && base !== null) {
-                              updateField('amountBeforeDue', Math.max(0, base - disc).toFixed(2));
+                            if (base !== null) {
+                              setForm((prev) => ({
+                                ...prev,
+                                amountBeforeDue:
+                                  disc > 0.005 || (pen > 0.005 && !applyPastDuePenaltyNow)
+                                    ? Math.max(0, base - disc).toFixed(2)
+                                    : '',
+                                ...(!adminOverrideUnlocked
+                                  ? {
+                                      totalDue: (
+                                        pen > 0.005 && !applyPastDuePenaltyNow ? base + pen : base
+                                      ).toFixed(2),
+                                    }
+                                  : {}),
+                              }));
+                              setFormError(null);
                             } else {
                               updateField('amountBeforeDue', '');
                             }
@@ -3156,7 +3464,31 @@ export function SoaProcessingWorkbench({
                             {canOverrideTotal && (
                               <button
                                 type="button"
-                                onClick={() => setAdminOverrideUnlocked((v) => !v)}
+                                onClick={() => {
+                                  const nextUnlocked = !adminOverrideUnlocked;
+                                  setAdminOverrideUnlocked(nextUnlocked);
+                                  if (!nextUnlocked) {
+                                    // Re-sync Total Due to the computed formula when turning Admin Override OFF
+                                    const base = computeEffectiveSoaTotal(
+                                      form.arrear,
+                                      form.currentDue
+                                    ).expectedTotal;
+                                    const disc = Math.abs(parseMoneyNumber(earlyDiscountInput) ?? 0);
+                                    const pen = Math.abs(parseMoneyNumber(pastDuePenaltyInput) ?? 0);
+                                    if (base !== null) {
+                                      setForm((prev) => ({
+                                        ...prev,
+                                        amountBeforeDue:
+                                          disc > 0.005 || (pen > 0.005 && !applyPastDuePenaltyNow)
+                                            ? Math.max(0, base - disc).toFixed(2)
+                                            : '',
+                                        totalDue: (
+                                          pen > 0.005 && !applyPastDuePenaltyNow ? base + pen : base
+                                        ).toFixed(2),
+                                      }));
+                                    }
+                                  }
+                                }}
                                 className={`rounded border px-2 py-0.5 text-[10.5px] font-semibold transition ${
                                   adminOverrideUnlocked
                                     ? 'border-amber-400 bg-amber-100 text-amber-900'
@@ -3250,7 +3582,23 @@ export function SoaProcessingWorkbench({
                                     onClick={() => {
                                       const before = parseMoneyNumber(form.amountBeforeDue);
                                       if (before !== null) {
-                                        updateField('totalDue', (before * 1.1).toFixed(2));
+                                        const base = computeEffectiveSoaTotal(
+                                          form.arrear,
+                                          form.currentDue
+                                        ).expectedTotal;
+                                        const afterTenPct = Number((before * 1.1).toFixed(2));
+                                        const refBase = base ?? before;
+                                        const pen = Math.max(
+                                          0,
+                                          Number((afterTenPct - refBase).toFixed(2))
+                                        );
+                                        setPastDuePenaltyInput(pen > 0.005 ? pen.toFixed(2) : '');
+                                        setApplyPastDuePenaltyNow(false);
+                                        setForm((prev) => ({
+                                          ...prev,
+                                          totalDue: afterTenPct.toFixed(2),
+                                        }));
+                                        setFormError(null);
                                       }
                                     }}
                                     className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-700 hover:bg-slate-100"
@@ -3262,8 +3610,20 @@ export function SoaProcessingWorkbench({
                                       type="button"
                                       onClick={() => {
                                         const before = parseMoneyNumber(form.amountBeforeDue);
+                                        const base = computeEffectiveSoaTotal(
+                                          form.arrear,
+                                          form.currentDue
+                                        ).expectedTotal;
+                                        setPastDuePenaltyInput('');
+                                        setApplyPastDuePenaltyNow(false);
                                         if (before !== null) {
-                                          updateField('totalDue', before.toFixed(2));
+                                          setForm((prev) => ({
+                                            ...prev,
+                                            totalDue: (
+                                              adminOverrideUnlocked ? before : base ?? before
+                                            ).toFixed(2),
+                                          }));
+                                          setFormError(null);
                                         }
                                       }}
                                       className="rounded border border-red-300 bg-white px-2 py-0.5 text-[10px] font-medium text-red-700 hover:bg-red-50"

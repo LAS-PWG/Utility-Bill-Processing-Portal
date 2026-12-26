@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.28.3",
+  "version": "1.28.4",
   "syncedFrom": "AI Studio",
   "lastUpdated": "2026-12-25",
-  "status": "write_speedup_tier1_tier2_v1_28_3",
+  "status": "bill_intake_ai_total_reconciliation_v1_28_4",
   "branding": {
     "favicon": "public/favicon.svg",
     "pwaIcons": [

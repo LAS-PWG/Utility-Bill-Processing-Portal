@@ -60,6 +60,15 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
 
 ---
 
+## v1.28.4 — 2026-12-25 *(Frontend Only — `Code.gs v2.17.4` Unchanged)*
+
+### Fixed — Bill Intake AI-Read Total Due vs. Computed Total Conflict (`billingService.ts`, `SoaProcessingWorkbench.tsx`)
+- **Authoritative Computed `Total Due` on `For_Process` Load (`billingService.ts`):** When parsing `For_Process` rows, `prefillTotalDue` and `prefillAmountBeforeDue` now strictly align with the single-source-of-truth computed formula (`Current − Advance Credit`, excluding positive arrears from both `Total Due` and `Amount Before Due`, while preserving valid Case 1 Early-Pay Discount and Case 2 After-Due Penalty even when a positive arrear was also read by AI). Eliminated the conflicting state where the locked `"Auto-calculated"` `Total Due` field displayed a raw AI-read total that disagreed with `Current Month Charges`, as well as false-positive queue warnings on valid after-due penalty bills.
+- **Actionable AI Read vs. Computed Total Reconciliation Banner (`SoaProcessingWorkbench.tsx`):** Preserves the raw AI-read `Total Amount` for verification and displays a live amber reconciliation banner whenever AI-read Total disagrees with Computed Total (showing AI Read, Computed, and Diff) with 1-click resolution buttons: **`Use AI as Current`**, **`+ Add Prior Arrear`** / **`Set Past-Due Penalty`** (when AI > Computed), **`Apply Advance Credit`** / **`Apply Early Discount`** (when AI < Computed), **`Admin Override`** (for authorized roles), and **`Keep Computed (AI Misread)`** — automatically clearing as soon as the difference is explained by prior arrears, credit, discount, penalty, or override. Added a 1-click **`Use AI Total`** helper when `Current Due` is unreadable/blank.
+- **Closed Auto-Calc Sync Leaks (`SoaProcessingWorkbench.tsx`, `billingService.ts`):** Fixed `earlyDiscountInput` / `pastDuePenaltyInput` initialization to compute against `Current − Credit` (`baseNet`) instead of raw `Current Due`; synced `Total Due` when editing `On/Before Due Discount`, toggling `Admin Override` OFF, or clicking `Set After Due (+10%)` / `Match Before Due`; and allowed combined Early Discount + After-Due Penalty in `computeSoaMathCheck`.
+
+---
+
 ## v1.28.3 — 2026-12-25 *(`Code.gs v2.17.4` — Tier 1 & Tier 2 End-to-End Write Performance Optimizations)*
 
 ### Performance — Tier 1 Frontend Optimizations (Zero Risk to Activity Log)
