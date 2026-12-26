@@ -395,8 +395,8 @@ export function ExperimentalPortalShell({
     const collapsed = !isMobile && sidebarCollapsed && !sidebarHovered;
     return (
       <div className="flex h-full flex-col">
-        {/* Authentic Portal Logo & Branding (icon stays anchored at fixed left offset) */}
-        <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3.5 dark:border-slate-800">
+        {/* Authentic Portal Logo & Branding (icon stays anchored at fixed left offset; exact h-14 match with exp-topbar) */}
+        <div className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-slate-200 px-4 dark:border-slate-700">
           <button
             type="button"
             onClick={() => handleNavigate({ route: 'overview' })}
