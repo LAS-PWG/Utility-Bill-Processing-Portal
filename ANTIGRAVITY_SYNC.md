@@ -3,7 +3,7 @@
 > **Purpose:** Keep this file synced to GitHub so **Antigravity** can immediately read the current architecture, spreadsheet boundaries, verified operational schemas, authentication rules, completed milestones, and pending handoff tasks from Google AI Studio without re-discovering context.
 
 - **Project Name:** Utility Bills Processing Portal
-- **Current Version:** `v1.28.4` *(`Code.gs v2.17.4`)* — Bill Intake AI-read vs. Computed Total Due reconciliation (authoritative computed prefill, positive-arrear stripping on `Amount Before Due`, 1-click conflict resolution banner, auto-calc sync fixes) + `v1.28.3` Tier 1 & Tier 2 write speedups; Tier 3A buffered audit log kept as roadmap plan; Phase 2C pending
+- **Current Version:** `v1.28.6` *(`Code.gs v2.17.4`)* — Dedicated 51st RBAC mod `rfp_force_adv_zero` (`CV & Releases · Force ADV / Zero Bill [TEMP]`, default Administrator only) gating `v1.28.5` Force ADV / Zero Bill tool + `v1.28.4` Bill Intake AI-read vs. Computed Total reconciliation + `v1.28.3` Tier 1 & Tier 2 write speedups; Tier 3A buffered audit log kept as roadmap plan; Phase 2C pending
 - **Last Updated (AI Studio):** `2026-12-25`
 - **Frontend Stack:** React 19 + TypeScript + Vite 8 + Tailwind CSS v4 (Apps Script Bridge · User-List-Only Login)
 - **GitHub Sync & Hosting Status:** Live on GitHub Pages (`https://las-pwg.github.io/Utility-Bill-Processing-Portal/`)

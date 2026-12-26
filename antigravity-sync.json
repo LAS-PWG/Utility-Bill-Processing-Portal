@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.28.4",
+  "version": "1.28.6",
   "syncedFrom": "AI Studio",
   "lastUpdated": "2026-12-25",
-  "status": "bill_intake_ai_total_reconciliation_v1_28_4",
+  "status": "rfp_force_adv_zero_rbac_mod_v1_28_6",
   "branding": {
     "favicon": "public/favicon.svg",
     "pwaIcons": [
@@ -723,6 +723,23 @@
         "src/components/RfpDisbursementWorkbench.tsx"
       ],
       "purpose": "Temporary scanner & migration modal checking active Pending CV and Pending OR RFPs for ADV or advance and atomically moving selected rows into standard Advance Payment Processing (-ADV RFP/CV, Pay Type = ADVANCE, Paid, and CV_OR = ADVANCE)."
+    },
+    {
+      "id": 6,
+      "name": "Temporary Force Selected RFP to Advance / Zero Bill Tool + Dedicated RBAC Mod rfp_force_adv_zero (RFP & CV Releasing)",
+      "status": "kept_monitored",
+      "files": [
+        "src/components/ForceRfpAdvOrZeroModal.tsx",
+        "src/services/advanceRfpMigrationService.ts",
+        "src/components/RfpDisbursementWorkbench.tsx",
+        "src/types/portal.ts",
+        "src/config/modules.ts",
+        "src/App.tsx",
+        "src/experimental/types.ts",
+        "src/experimental/ExperimentalPortalShell.tsx",
+        "src/components/OperationsOverview.tsx"
+      ],
+      "purpose": "Temporary checkbox selection, action bar, modal, and dedicated 51st RBAC permission (rfp_force_adv_zero, default Administrator only) in RFP & CV Releasing to force selected Pending CV / Cheque Released RFP(s) straight through Advance Payment Processing or Zero Bill Processing."
     }
   ],
   "pendingUserActions": [

@@ -157,6 +157,7 @@ export function OperationsOverview({
     ModuleKey.RfpCvView,
     ModuleKey.RfpCvRecord,
     ModuleKey.RfpCancel,
+    ModuleKey.RfpForceAdvZero,
     ModuleKey.RfpOrManage,
     ModuleKey.RfpCancelledView
   );

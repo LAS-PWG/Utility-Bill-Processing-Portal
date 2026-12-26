@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowRightLeft,
+  Ban,
   BookOpen,
   Calculator,
   Calendar,
@@ -115,6 +116,10 @@ import { runDataIntegrityScan } from '../services/dataIntegrityService';
 import { OnlinePaymentRfpBackfillModal } from './OnlinePaymentRfpBackfillModal';
 import { scanOnlinePaymentRfpBackfillCandidates } from '../services/onlinePaymentBackfillService';
 import { PendingAdvanceRfpModal } from './PendingAdvanceRfpModal';
+import {
+  ForceRfpAdvOrZeroModal,
+  ForceRfpProcessMode,
+} from './ForceRfpAdvOrZeroModal';
 import { scanPendingAdvanceRfpCandidates } from '../services/advanceRfpMigrationService';
 import { ContestedSoaDialog, ContestedSoasTabPanel } from './ContestedSoaPanel';
 import {
@@ -164,6 +169,7 @@ interface RfpDisbursementWorkbenchProps {
   canViewCv?: boolean;
   canRecordCv?: boolean;
   canCancelRfp?: boolean;
+  canForceAdvOrZero?: boolean;
   canBypassApproval?: boolean;
   canForceUnlock?: boolean;
   canOverrideSoaTotal?: boolean;
@@ -315,6 +321,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   canViewCv = true,
   canRecordCv = true,
   canCancelRfp = true,
+  canForceAdvOrZero = false,
   canBypassApproval = true,
   canForceUnlock = false,
   canOverrideSoaTotal = false,
@@ -344,6 +351,12 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   const [showDataIntegrity, setShowDataIntegrity] = useState(false);
   const [showOnlineBackfill, setShowOnlineBackfill] = useState(false);
   const [showAdvanceRfpTool, setShowAdvanceRfpTool] = useState(false);
+  const [selectedReleasingGroupKeys, setSelectedReleasingGroupKeys] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [forceAdvZeroModalMode, setForceAdvZeroModalMode] = useState<ForceRfpProcessMode | null>(
+    null
+  );
 
   const integrityIssueCount = useMemo(
     () => (snapshot ? runDataIntegrityScan(snapshot).totalActionableIssues : 0),
@@ -2283,6 +2296,28 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
       );
     });
   }, [activeRfpGroups, stageFilter, rfpSearch, rfpDateFrom, rfpDateTo]);
+
+  // Eligible Pending CV / Cheque Released RFPs in Tab 2 for Temporary Force ADV / Zero Bill tool
+  const visibleForceEligibleGroups = useMemo(
+    () =>
+      filteredRfpGroups.filter(
+        (g) => !g.isCancelled && (g.stage === 'Pending CV' || g.stage === 'Cheque Released')
+      ),
+    [filteredRfpGroups]
+  );
+
+  const selectedForceGroups = useMemo(
+    () =>
+      activeRfpGroups.filter(
+        (g) =>
+          !g.isCancelled &&
+          (g.stage === 'Pending CV' || g.stage === 'Cheque Released') &&
+          selectedReleasingGroupKeys.has(g.groupKey)
+      ),
+    [activeRfpGroups, selectedReleasingGroupKeys]
+  );
+
+  const canUseForceAdvOrZero = Boolean(canForceAdvOrZero);
 
   // Filtered Cancelled RFP Groups (Tab 4 Historical Archive)
   const filteredCancelledRfpGroups = useMemo(() => {
@@ -5083,20 +5118,102 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                   placeholder="Search RFP No, CV No, Account, Biller..."
                   className="w-full pl-8 pr-7 py-1.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-600"
                 />
-                {rfpSearch && (
+                  {rfpSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setRfpSearch('')}
+                      aria-label="Clear RFP search"
+                      title="Clear search"
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                {canUseForceAdvOrZero && (
                   <button
                     type="button"
-                    onClick={() => setRfpSearch('')}
-                    aria-label="Clear RFP search"
-                    title="Clear search"
-                    className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                    disabled={selectedForceGroups.length === 0}
+                    onClick={() => setForceAdvZeroModalMode('advance')}
+                    title={
+                      selectedForceGroups.length > 0
+                        ? `Force ${selectedForceGroups.length} selected RFP(s) through Advance Payment or Zero Bill processing`
+                        : 'Select one or more Pending CV / Cheque Released RFPs using the checkboxes below'
+                    }
+                    className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      selectedForceGroups.length > 0
+                        ? 'border-amber-400 bg-amber-500 text-white shadow-xs hover:bg-amber-600'
+                        : 'border-amber-200 bg-amber-50/70 text-amber-800/70 cursor-not-allowed'
+                    }`}
                   >
-                    <X className="h-3.5 w-3.5" />
+                    <FastForward className="h-3.5 w-3.5" />
+                    <span>
+                      Force ADV / Zero Bill
+                      {selectedForceGroups.length > 0 ? ` (${selectedForceGroups.length})` : ''}
+                    </span>
+                    <span
+                      className={`rounded px-1 py-0.2 text-[9px] font-bold uppercase tracking-wide ${
+                        selectedForceGroups.length > 0
+                          ? 'bg-amber-700/60 text-amber-50'
+                          : 'bg-amber-100 text-amber-900'
+                      }`}
+                    >
+                      TEMP
+                    </span>
                   </button>
                 )}
               </div>
             </div>
-          </div>
+
+          {/* TEMPORARY: Bulk Action Bar when 1+ Pending CV / Cheque Released RFP is selected */}
+          {canUseForceAdvOrZero && selectedForceGroups.length > 0 && (
+            <div className="rounded-lg border border-amber-300 bg-amber-50/90 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+              <div className="flex flex-wrap items-center gap-2 text-amber-950">
+                <span className="rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-900">
+                  Temporary Tool
+                </span>
+                <span className="font-semibold">
+                  {selectedForceGroups.length} RFP{selectedForceGroups.length === 1 ? '' : 's'}{' '}
+                  selected
+                </span>
+                <span className="font-mono text-[11px] text-amber-900">
+                  (
+                  {selectedForceGroups.reduce((s, g) => s + g.rows.length, 0)} line
+                  {selectedForceGroups.reduce((s, g) => s + g.rows.length, 0) === 1 ? '' : 's'} ·{' '}
+                  {formatPesoDisplay(
+                    String(selectedForceGroups.reduce((s, g) => s + g.totalAmount, 0))
+                  )}
+                  )
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setForceAdvZeroModalMode('advance')}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
+                >
+                  <FastForward className="h-3.5 w-3.5" />
+                  Force Advance Process
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setForceAdvZeroModalMode('zero_bill')}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-indigo-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-800"
+                >
+                  <Ban className="h-3.5 w-3.5" />
+                  Force Zero Bill Process
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedReleasingGroupKeys(new Set())}
+                  className="rounded-md border border-amber-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Multi-RFP Transfer Quick-Print Banner */}
           {recentTransferredRfps && recentTransferredRfps.rfpNos.length > 1 && (
@@ -5167,6 +5284,34 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
               <table className="w-full text-left border-collapse text-xs">
                 <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
                   <tr>
+                    {canUseForceAdvOrZero && (
+                      <th className="px-2.5 py-2.5 w-8 text-center">
+                        <input
+                          type="checkbox"
+                          checked={
+                            visibleForceEligibleGroups.length > 0 &&
+                            visibleForceEligibleGroups.every((g) =>
+                              selectedReleasingGroupKeys.has(g.groupKey)
+                            )
+                          }
+                          disabled={visibleForceEligibleGroups.length === 0}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setSelectedReleasingGroupKeys((prev) => {
+                              const next = new Set(prev);
+                              for (const g of visibleForceEligibleGroups) {
+                                if (checked) next.add(g.groupKey);
+                                else next.delete(g.groupKey);
+                              }
+                              return next;
+                            });
+                          }}
+                          title="Select all visible Pending CV / Cheque Released RFPs (for Force ADV / Zero Bill)"
+                          aria-label="Select all visible pending RFPs"
+                          className="h-3.5 w-3.5 rounded border-slate-300 text-amber-600 focus:ring-amber-500 cursor-pointer disabled:opacity-40"
+                        />
+                      </th>
+                    )}
                     <th className="px-3 py-2.5 w-8"></th>
                     <th className="px-3 py-2.5 whitespace-nowrap">RFP No / Date</th>
                     <th className="px-3 py-2.5">Developer &amp; Biller</th>
@@ -5181,13 +5326,21 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                 <tbody className="divide-y divide-slate-100">
                   {filteredRfpGroups.length === 0 ? (
                     <tr>
-                      <td colSpan={9} className="px-4 py-10 text-center text-slate-500">
+                      <td
+                        colSpan={canUseForceAdvOrZero ? 10 : 9}
+                        className="px-4 py-10 text-center text-slate-500"
+                      >
                         No RFP batches match your current filter.
                       </td>
                     </tr>
                   ) : (
                     filteredRfpGroups.map((group) => {
                       const isExpanded = Boolean(expandedGroupKeys[group.groupKey]);
+                      const isForceEligible =
+                        !group.isCancelled &&
+                        (group.stage === 'Pending CV' || group.stage === 'Cheque Released');
+                      const isSelectedForForce =
+                        isForceEligible && selectedReleasingGroupKeys.has(group.groupKey);
                       const isNewlyTransferred = Boolean(
                         recentTransferredRfps &&
                           (!recentTransferredRfps.developer ||
@@ -5201,11 +5354,38 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                         <React.Fragment key={group.groupKey}>
                           <tr
                             className={`transition-colors ${
-                              isNewlyTransferred
+                              isSelectedForForce
+                                ? 'bg-amber-50/75 hover:bg-amber-50'
+                                : isNewlyTransferred
                                 ? 'bg-blue-50/70 hover:bg-blue-50'
                                 : 'hover:bg-slate-50/80'
                             }`}
                           >
+                            {canUseForceAdvOrZero && (
+                              <td className="px-2.5 py-2.5 text-center">
+                                {isForceEligible ? (
+                                  <input
+                                    type="checkbox"
+                                    checked={isSelectedForForce}
+                                    onChange={() => {
+                                      setSelectedReleasingGroupKeys((prev) => {
+                                        const next = new Set(prev);
+                                        if (next.has(group.groupKey)) next.delete(group.groupKey);
+                                        else next.add(group.groupKey);
+                                        return next;
+                                      });
+                                    }}
+                                    title={`Select ${group.rfpNo} for Force ADV / Zero Bill`}
+                                    aria-label={`Select ${group.rfpNo}`}
+                                    className="h-3.5 w-3.5 rounded border-slate-300 text-amber-600 focus:ring-amber-500 cursor-pointer"
+                                  />
+                                ) : (
+                                  <span className="text-slate-300" aria-hidden="true">
+                                    ·
+                                  </span>
+                                )}
+                              </td>
+                            )}
                             <td className="px-3 py-2.5">
                               <button
                                 type="button"
@@ -5405,7 +5585,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                           {/* Expanded Account Breakdown */}
                           {isExpanded && (
                             <tr className="bg-slate-50/70">
-                              <td colSpan={9} className="px-6 py-3">
+                              <td colSpan={canUseForceAdvOrZero ? 10 : 9} className="px-6 py-3">
                                 <div className="space-y-2">
                                   <div className="text-[11px] font-semibold text-slate-700">
                                     Accounts Included in {group.rfpNo} ({group.rows.length})
@@ -7974,6 +8154,31 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           }}
           onAppliedNotice={(msg) => setStatusNotice(msg)}
           onClose={() => setShowAdvanceRfpTool(false)}
+        />
+      )}
+
+      {/* ==================== TEMPORARY: FORCE SELECTED RFP TO ADVANCE OR ZERO BILL ==================== */}
+      {forceAdvZeroModalMode && snapshot && selectedForceGroups.length > 0 && (
+        <ForceRfpAdvOrZeroModal
+          snapshot={snapshot}
+          selectedGroups={selectedForceGroups}
+          initialMode={forceAdvZeroModalMode}
+          dbConfig={dbConfig}
+          currentUser={currentUser}
+          canApply={canUseForceAdvOrZero}
+          onRequestConfirm={onRequestConfirm}
+          onRefreshSnapshot={async () => {
+            const fresh = await syncWorkspace(true);
+            if (fresh) {
+              void autoSyncPrfOutboundFeedSilent(dbConfig, fresh, {
+                username: currentUser.username,
+                role: currentUser.accessLevel,
+              });
+            }
+          }}
+          onAppliedNotice={(msg) => setStatusNotice(msg)}
+          onCompleted={() => setSelectedReleasingGroupKeys(new Set())}
+          onClose={() => setForceAdvZeroModalMode(null)}
         />
       )}
 

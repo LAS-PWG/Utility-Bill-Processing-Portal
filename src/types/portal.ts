@@ -36,6 +36,7 @@ export enum ModuleKey {
   RfpCvView = 'rfp_cv_view',
   RfpCvRecord = 'rfp_cv_record',
   RfpCancel = 'rfp_cancel',
+  RfpForceAdvZero = 'rfp_force_adv_zero',
   RfpOrManage = 'rfp_or_view_encode',
   OnlineReplenishment = 'online_replenishment',
   OnlineReplenishmentTag = 'online_replenishment_tag',

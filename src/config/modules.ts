@@ -282,6 +282,16 @@ export const PORTAL_MODULES: PortalModuleDefinition[] = [
     availableNow: true,
   },
   {
+    key: ModuleKey.RfpForceAdvZero,
+    label: 'CV & Releases · Force ADV / Zero Bill [TEMP]',
+    tabGroup: '3. RFP & CV',
+    stepBadge: 'CV & Releases',
+    category: 'Oversight',
+    description:
+      'Temporary high-impact tool: select active Pending CV / Cheque Released RFPs and force them through Advance Payment Processing or Zero Bill auto-close (default Administrator only).',
+    availableNow: true,
+  },
+  {
     key: ModuleKey.RfpOrManage,
     label: 'Receipts (OR) · View & Encode',
     tabGroup: '3. RFP & CV',
@@ -600,7 +610,7 @@ export const ACCESS_LEVEL_BY_KEY: Record<AccessLevel, AccessLevelDefinition> = A
 export const INITIAL_ACCESS_LEVEL_DEFAULTS: AccessLevelDefaultsMap = {
   [AccessLevel.Administrator]: [...ALL_MODULE_KEYS],
   [AccessLevel.SubAdministrator]: ALL_MODULE_KEYS.filter(
-    (k) => k !== ModuleKey.SoaAmountOverride
+    (k) => k !== ModuleKey.SoaAmountOverride && k !== ModuleKey.RfpForceAdvZero
   ),
   [AccessLevel.Supervisor]: [
     ModuleKey.BillsIntake,

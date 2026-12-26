@@ -20,6 +20,7 @@ import {
   OPERATIONAL_BILLING_TABS,
   RfpBatchGroup,
   RfpRecord,
+  SOA_SHEET_HEADERS,
   SoaRecord,
 } from '../types/billing';
 import { buildAuditMeta } from './auditLogService';
@@ -114,6 +115,13 @@ export interface MovePendingRfpsToAdvanceResult {
   cvOrCreatedCount: number;
   onlineUpdatedCount: number;
   movedRfpNos: string[];
+}
+
+export interface ForceRfpsToZeroBillResult {
+  cancelledRfpCount: number;
+  zeroedSoaCount: number;
+  closedOnlineCount: number;
+  processedRfpNos: string[];
 }
 
 const CANONICAL_ADV_RFP_RX = /^\d{4}-\d{2}-\d+-ADV$/i;
@@ -277,6 +285,94 @@ export function scanPendingAdvanceRfpCandidates(
 }
 
 /**
+ * TEMPORARY UTILITY HELPER — Converts any user-selected Pending CV / Pending OR
+ * `RfpBatchGroup[]` into `PendingAdvanceRfpCandidate[]` so the user can force them
+ * through either Advance Payment Processing or Zero Bill Processing regardless of
+ * whether they contain the word `ADV`.
+ */
+export function buildPendingAdvanceCandidatesFromGroups(
+  snapshot: BillingWorkspaceSnapshot,
+  groups: RfpBatchGroup[]
+): PendingAdvanceRfpCandidate[] {
+  const soaById = new Map<string, SoaRecord>();
+  const soaByCombo = new Map<string, SoaRecord>();
+  for (const soa of snapshot.soaAll || []) {
+    if (soa.isCancelled) continue;
+    if (soa.soaId) soaById.set(soa.soaId.trim().toLowerCase(), soa);
+    const ck = buildDuplicateKey(soa.accountNo, soa.year, soa.month, soa.type);
+    if (ck && !soaByCombo.has(ck)) soaByCombo.set(ck, soa);
+  }
+
+  const candidates: PendingAdvanceRfpCandidate[] = [];
+  for (const group of groups) {
+    if (group.isCancelled) continue;
+    const pendingStage: 'Pending CV' | 'Pending OR' =
+      group.stage === 'Pending CV' ? 'Pending CV' : 'Pending OR';
+
+    for (const row of group.rows) {
+      if (row.isCancelled) continue;
+
+      const reqKey = (row.requestId || '').trim().toLowerCase();
+      const comboKey = buildDuplicateKey(
+        row.accountNo,
+        row.year,
+        row.month,
+        row.transactionType
+      );
+      const matchedSoa =
+        (reqKey ? soaById.get(reqKey) : undefined) ||
+        (comboKey ? soaByCombo.get(comboKey) : undefined) ||
+        null;
+
+      const soaDueIso = parseSheetDateToIso(matchedSoa?.dueDate);
+      const rfpDueIso = parseSheetDateToIso(row.dueDate);
+      const rfpDateIso = parseSheetDateToIso(row.rfpDate || group.rfpDate);
+
+      let defaultSettlementDate = todayIsoDate();
+      let dateSource: AdvanceDateSource = 'today';
+      if (soaDueIso) {
+        defaultSettlementDate = soaDueIso;
+        dateSource = 'soa_due_date';
+      } else if (rfpDueIso) {
+        defaultSettlementDate = rfpDueIso;
+        dateSource = 'rfp_due_date';
+      } else if (rfpDateIso) {
+        defaultSettlementDate = rfpDateIso;
+        dateSource = 'rfp_date';
+      }
+
+      const normAcc = normalizeAccountKey(row.accountNo);
+      const hasExistingAdvanceCvOr = (group.orReceipts || []).some((cv) => {
+        const isAdvType = (cv.receiptType || '').trim().toUpperCase().includes('ADVANCE');
+        if (!isAdvType) return false;
+        const cvAcc = normalizeAccountKey(cv.accountNo);
+        return !cvAcc || !normAcc || cvAcc === normAcc;
+      });
+
+      const effectiveRfpNo = (row.rfpNo || group.rfpNo || '').trim();
+      const isAlreadyCanonicalAdvRfpNo = CANONICAL_ADV_RFP_RX.test(effectiveRfpNo);
+
+      candidates.push({
+        id: `force-rfp-row-${row.rowIndex}`,
+        group,
+        row,
+        matchedSoa,
+        pendingStage,
+        matchFields: [],
+        matchedRfpNo: matchesRfpNoAdv(effectiveRfpNo),
+        isAdvanceDepositOnly: false,
+        isAlreadyCanonicalAdvRfpNo,
+        hasExistingAdvanceCvOr,
+        defaultSettlementDate,
+        dateSource,
+      });
+    }
+  }
+
+  return candidates;
+}
+
+/**
  * Computes deterministic, non-colliding preview target RFP No, CV No, Dates, and CV_OR action
  * for every candidate row based on the user's mode (`keepExistingRfpNo`) and per-row settlement date.
  */
@@ -405,6 +501,7 @@ export async function movePendingRfpsToAdvanceProcessing(
   actorUsername: string,
   options?: {
     spreadsheetId?: string;
+    moduleSource?: string;
     onProgress?: (done: number, total: number) => void;
   }
 ): Promise<MovePendingRfpsToAdvanceResult> {
@@ -416,6 +513,7 @@ export async function movePendingRfpsToAdvanceProcessing(
   }
 
   const spreadsheetId = options?.spreadsheetId || DEFAULT_OPERATIONAL_SPREADSHEET_ID;
+  const auditModuleSource = options?.moduleSource || 'Advance RFP Migration Tool';
   const rfpHeaders = ensureDateReceivedHeader(
     snapshot.rfpHeaders && snapshot.rfpHeaders.length > 0
       ? snapshot.rfpHeaders
@@ -551,7 +649,7 @@ export async function movePendingRfpsToAdvanceProcessing(
 
     const rfpAuditMeta = buildAuditMeta({
       actorUsername,
-      moduleSource: 'Advance RFP Migration Tool',
+      moduleSource: auditModuleSource,
       recordKey:
         chunk.length === 1
           ? chunk[0].targetRfpNo
@@ -560,7 +658,7 @@ export async function movePendingRfpsToAdvanceProcessing(
     });
     const cvOrAuditMeta = buildAuditMeta({
       actorUsername,
-      moduleSource: 'Advance RFP Migration Tool',
+      moduleSource: auditModuleSource,
       recordKey:
         chunk.length === 1
           ? `${chunk[0].targetRfpNo} / ${chunk[0].targetCvNumber}`
@@ -569,7 +667,7 @@ export async function movePendingRfpsToAdvanceProcessing(
     });
     const opAuditMeta = buildAuditMeta({
       actorUsername,
-      moduleSource: 'Advance RFP Migration Tool',
+      moduleSource: auditModuleSource,
       recordKey: `${onlineUpdates.length} Online Rows`,
       summary: `Synced ${onlineUpdates.length} linked Online_Payment row(s) to Paid & Liquidated`,
     });
@@ -578,6 +676,7 @@ export async function movePendingRfpsToAdvanceProcessing(
       {
         op: 'batchUpdate',
         sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
+        headerRowIndex: 1,
         headers: rfpHeaders,
         updates: rfpUpdates,
         auditMeta: rfpAuditMeta,
@@ -587,6 +686,7 @@ export async function movePendingRfpsToAdvanceProcessing(
       operations.push({
         op: 'batchAppend',
         sheetName: OPERATIONAL_BILLING_TABS.CV_OR,
+        headerRowIndex: 1,
         records: cvOrRecords,
         headers: cvOrHeaders,
         createIfMissing: true,
@@ -597,6 +697,7 @@ export async function movePendingRfpsToAdvanceProcessing(
       operations.push({
         op: 'batchUpdate',
         sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
+        headerRowIndex: 1,
         updates: onlineUpdates,
         auditMeta: opAuditMeta,
       });
@@ -661,6 +762,288 @@ export async function movePendingRfpsToAdvanceProcessing(
     cvOrCreatedCount,
     onlineUpdatedCount,
     movedRfpNos: Array.from(new Set(movedRfpNos)),
+  };
+}
+
+/**
+ * TEMPORARY UTILITY — Atomically forces selected Pending CV / Pending OR RFP rows
+ * into the portal's Zero Bill process:
+ * 1. Cancels each selected `RFP_Request` row (`RFP Status = Cancelled`, `RFP Cancel = Zero Bill ...`)
+ *    so it exits Pending CV / Pending OR with full audit history.
+ * 2. Updates each linked active `SOA` row to `Arrear = 0.00`, `Current Due = 0.00`,
+ *    `Amount Before Due = ''`, `Total Due = 0.00` (when `zeroOutLinkedSoas !== false`)
+ *    so it auto-closes at SOA as `Zero Bill` and skips all payment/RFP queues.
+ * 3. Closes any linked active `Online_Payment` row as `Cancelled (Zero Bill)` (`Total Due = 0.00`).
+ */
+export async function forceRfpsToZeroBill(
+  dbConfig: DatabaseConfig,
+  snapshot: BillingWorkspaceSnapshot,
+  candidates: PendingAdvanceRfpCandidate[],
+  actorUsername: string,
+  options?: {
+    spreadsheetId?: string;
+    zeroOutLinkedSoas?: boolean;
+    reasonNote?: string;
+    onProgress?: (done: number, total: number) => void;
+  }
+): Promise<ForceRfpsToZeroBillResult> {
+  if (candidates.length === 0) {
+    return {
+      cancelledRfpCount: 0,
+      zeroedSoaCount: 0,
+      closedOnlineCount: 0,
+      processedRfpNos: [],
+    };
+  }
+  if (dbConfig.mode !== 'apps_script' || !dbConfig.appsScriptUrl) {
+    throw new Error('Forcing RFPs to Zero Bill requires Apps Script Bridge mode.');
+  }
+
+  const spreadsheetId = options?.spreadsheetId || DEFAULT_OPERATIONAL_SPREADSHEET_ID;
+  const zeroOutLinkedSoas = options?.zeroOutLinkedSoas !== false;
+  const todayIso = todayIsoDate();
+  const extraReason = (options?.reasonNote || '').trim();
+  const cancelStamp = extraReason
+    ? `Zero Bill (${extraReason}) — ${todayIso} by ${actorUsername}`
+    : `Zero Bill — Forced Zero Bill (${todayIso} by ${actorUsername})`;
+
+  const rfpHeaders = ensureDateReceivedHeader(
+    snapshot.rfpHeaders && snapshot.rfpHeaders.length > 0
+      ? snapshot.rfpHeaders
+      : Array.from(DEFAULT_RFP_HEADERS)
+  );
+  const soaHeaders =
+    snapshot.soaHeaders && snapshot.soaHeaders.length > 0
+      ? snapshot.soaHeaders
+      : Array.from(SOA_SHEET_HEADERS);
+  const opHeaders =
+    snapshot.onlinePaymentHeaders && snapshot.onlinePaymentHeaders.length > 0
+      ? snapshot.onlinePaymentHeaders
+      : Array.from(DEFAULT_ONLINE_PAYMENT_HEADERS);
+
+  const onlineBySoaId = new Map<string, (typeof snapshot.onlinePaymentRows)[number]>();
+  for (const op of snapshot.onlinePaymentRows || []) {
+    if (isMovedToChequeStatus(op.status)) continue;
+    const stLow = (op.status || '').trim().toLowerCase();
+    if (stLow.includes('consolidated into') || stLow.includes('cancel')) continue;
+    const key = (op.soaId || '').trim().toLowerCase();
+    if (key && !onlineBySoaId.has(key)) onlineBySoaId.set(key, op);
+  }
+
+  const CHUNK_SIZE = 35;
+  let cancelledRfpCount = 0;
+  let zeroedSoaCount = 0;
+  let closedOnlineCount = 0;
+  const processedRfpNos: string[] = [];
+
+  const seenSoaRows = new Set<number>();
+  const seenOnlineRows = new Set<number>();
+
+  for (let offset = 0; offset < candidates.length; offset += CHUNK_SIZE) {
+    const chunk = candidates.slice(offset, offset + CHUNK_SIZE);
+
+    const rfpUpdates: Array<{
+      rowIndex: number;
+      record: Record<string, string | number>;
+      recordKey: string;
+      expectedKeyColumn: string;
+      expectedKeyValue: string;
+      summary: string;
+    }> = [];
+    const soaUpdates: Array<{
+      rowIndex: number;
+      record: Record<string, string | number>;
+      recordKey: string;
+      expectedKeyColumn: string;
+      expectedKeyValue: string;
+      summary: string;
+    }> = [];
+    const onlineUpdates: Array<{
+      rowIndex: number;
+      record: Record<string, string | number>;
+      recordKey: string;
+      expectedKeyColumn: string;
+      expectedKeyValue: string;
+      summary: string;
+    }> = [];
+
+    for (const c of chunk) {
+      const row = c.row;
+      const rfpLabel = (row.rfpNo || c.group.rfpNo || `Row #${row.rowIndex}`).trim();
+
+      rfpUpdates.push({
+        rowIndex: row.rowIndex,
+        record: mapCanonicalFieldsToLiveHeaders(rfpHeaders, [
+          { aliases: ['RFP Cancel', 'Cancel', 'Cancelled'], value: cancelStamp },
+          { aliases: ['RFP Status', 'Status'], value: 'Cancelled' },
+        ]),
+        recordKey: `${rfpLabel} / ${row.accountNo}`,
+        expectedKeyColumn: row.rfpNo ? 'RFP No' : '',
+        expectedKeyValue: row.rfpNo || '',
+        summary: `Cancelled RFP ${rfpLabel} (${row.accountNo}) via Forced Zero Bill Processing`,
+      });
+      processedRfpNos.push(rfpLabel);
+
+      if (zeroOutLinkedSoas && c.matchedSoa && !seenSoaRows.has(c.matchedSoa.rowIndex)) {
+        seenSoaRows.add(c.matchedSoa.rowIndex);
+        soaUpdates.push({
+          rowIndex: c.matchedSoa.rowIndex,
+          record: mapCanonicalFieldsToLiveHeaders(soaHeaders, [
+            { aliases: ['Arrear', 'Arrears'], value: formatOptionalNumericForSheet('0.00') },
+            { aliases: ['Current Due', 'Current Amount'], value: formatOptionalNumericForSheet('0.00') },
+            { aliases: ['Amount Before Due'], value: '' },
+            { aliases: ['Total Due', 'Total Amount'], value: formatOptionalNumericForSheet('0.00') },
+          ]),
+          recordKey: c.matchedSoa.soaId || c.matchedSoa.accountNo,
+          expectedKeyColumn: c.matchedSoa.soaId ? 'SOA ID' : '',
+          expectedKeyValue: c.matchedSoa.soaId || '',
+          summary: `Zeroed SOA ${c.matchedSoa.soaId || c.matchedSoa.accountNo} to ₱0.00 (Zero Bill auto-close from ${rfpLabel})`,
+        });
+      }
+
+      const reqIdKey = (row.requestId || c.matchedSoa?.soaId || '').trim().toLowerCase();
+      if (reqIdKey) {
+        const linkedOp = onlineBySoaId.get(reqIdKey);
+        if (linkedOp && !seenOnlineRows.has(linkedOp.rowIndex)) {
+          seenOnlineRows.add(linkedOp.rowIndex);
+          const opPatch = {
+            ...buildOnlinePaymentPatchRecord(
+              {
+                status: 'Cancelled (Zero Bill)',
+                totalDue: '0.00',
+                amountBeforeDue: '',
+              },
+              opHeaders
+            ),
+            ...mapCanonicalFieldsToLiveHeaders(opHeaders, [
+              { aliases: ['Payment Remarks', 'Remarks'], value: cancelStamp },
+            ]),
+          };
+          onlineUpdates.push({
+            rowIndex: linkedOp.rowIndex,
+            record: opPatch,
+            recordKey: linkedOp.soaId || linkedOp.accountNo,
+            expectedKeyColumn: linkedOp.soaId ? 'SOA ID' : '',
+            expectedKeyValue: linkedOp.soaId || '',
+            summary: `Closed linked Online_Payment ${linkedOp.soaId || linkedOp.accountNo} as Cancelled (Zero Bill)`,
+          });
+        }
+      }
+    }
+
+    const moduleSource = 'Force ADV / Zero Bill Tool [TEMP]';
+    const rfpAuditMeta = buildAuditMeta({
+      actorUsername,
+      moduleSource,
+      recordKey:
+        chunk.length === 1
+          ? chunk[0].row.rfpNo || chunk[0].group.rfpNo
+          : `${chunk.length} Forced Zero Bill RFPs`,
+      summary: `Forced ${chunk.length} RFP line(s) into Zero Bill Process (RFP Cancelled${
+        soaUpdates.length > 0 ? `, ${soaUpdates.length} SOA zeroed` : ''
+      })`,
+    });
+    const soaAuditMeta = buildAuditMeta({
+      actorUsername,
+      moduleSource,
+      recordKey: `${soaUpdates.length} Zero Bill SOAs`,
+      summary: `Updated ${soaUpdates.length} linked SOA row(s) to ₱0.00 (Zero Bill auto-close)`,
+    });
+    const opAuditMeta = buildAuditMeta({
+      actorUsername,
+      moduleSource,
+      recordKey: `${onlineUpdates.length} Online Rows`,
+      summary: `Closed ${onlineUpdates.length} linked Online_Payment row(s) as Cancelled (Zero Bill)`,
+    });
+
+    const operations: Array<Record<string, unknown>> = [
+      {
+        op: 'batchUpdate',
+        sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
+        headerRowIndex: 1,
+        headers: rfpHeaders,
+        updates: rfpUpdates,
+        auditMeta: rfpAuditMeta,
+      },
+    ];
+    if (soaUpdates.length > 0) {
+      operations.push({
+        op: 'batchUpdate',
+        sheetName: OPERATIONAL_BILLING_TABS.SOA,
+        headerRowIndex: 1,
+        updates: soaUpdates,
+        auditMeta: soaAuditMeta,
+      });
+    }
+    if (onlineUpdates.length > 0) {
+      operations.push({
+        op: 'batchUpdate',
+        sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
+        headerRowIndex: 1,
+        updates: onlineUpdates,
+        auditMeta: opAuditMeta,
+      });
+    }
+
+    try {
+      await appsScriptPost(
+        dbConfig.appsScriptUrl,
+        {
+          action: 'opsMultiWrite',
+          spreadsheetId,
+          auditMeta: rfpAuditMeta,
+          operations,
+        },
+        45000
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (!msg.includes('Unsupported operational action: opsMultiWrite')) {
+        throw err;
+      }
+      await appsScriptPost(dbConfig.appsScriptUrl, {
+        action: 'opsBatchUpdateRows',
+        spreadsheetId,
+        sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
+        headerRowIndex: 1,
+        headers: rfpHeaders,
+        updates: rfpUpdates,
+        auditMeta: rfpAuditMeta,
+      });
+      if (soaUpdates.length > 0) {
+        await appsScriptPost(dbConfig.appsScriptUrl, {
+          action: 'opsBatchUpdateRows',
+          spreadsheetId,
+          sheetName: OPERATIONAL_BILLING_TABS.SOA,
+          headerRowIndex: 1,
+          updates: soaUpdates,
+          auditMeta: soaAuditMeta,
+        });
+      }
+      if (onlineUpdates.length > 0) {
+        await appsScriptPost(dbConfig.appsScriptUrl, {
+          action: 'opsBatchUpdateRows',
+          spreadsheetId,
+          sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
+          headerRowIndex: 1,
+          updates: onlineUpdates,
+          auditMeta: opAuditMeta,
+        });
+      }
+    }
+
+    cancelledRfpCount += chunk.length;
+    zeroedSoaCount += soaUpdates.length;
+    closedOnlineCount += onlineUpdates.length;
+    options?.onProgress?.(cancelledRfpCount, candidates.length);
+  }
+
+  invalidateBillingSnapshotCache();
+  return {
+    cancelledRfpCount,
+    zeroedSoaCount,
+    closedOnlineCount,
+    processedRfpNos: Array.from(new Set(processedRfpNos)),
   };
 }
 

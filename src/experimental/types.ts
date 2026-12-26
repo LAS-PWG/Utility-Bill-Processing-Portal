@@ -58,6 +58,7 @@ export interface ExpPermissions {
   canAddRfpSoa: boolean;
   canRemoveRfpSoa: boolean;
   canCancelRfp: boolean;
+  canForceAdvOrZero: boolean;
   canAccessRfpOr: boolean;
   canViewReplenishment: boolean;
   canTagReplenishment: boolean;

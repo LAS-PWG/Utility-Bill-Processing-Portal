@@ -306,7 +306,13 @@ export function isOnlinePayMethod(payMethod: string | undefined): boolean {
 
 export function isMovedToChequeStatus(status: string | undefined): boolean {
   const norm = (status || '').trim().toLowerCase();
-  return norm.includes('moved to cheque') || norm.includes('moved to check') || norm === 'cheque';
+  return (
+    norm.includes('moved to cheque') ||
+    norm.includes('moved to check') ||
+    norm === 'cheque' ||
+    norm.includes('cancelled (zero bill)') ||
+    norm === 'zero bill'
+  );
 }
 
 export function isPaidOnlineStatus(status: string | undefined): boolean {

@@ -31,7 +31,7 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 *(Completed in `v1.9.0`: Former Plan #2 — **Account Management (`LUT_Accnts`, `LUT_AccntUsage`, `LUT_AccntStatus`) & Biller Management (`LUT_Billers`)** — effective-dated master registries with permanent `AccntID`, unified cross-account history linking, adaptive billing cadence, and 4-stage migration wizard from `POWER WATER BILLS`.)*
 *(Completed in `v1.8.4`: Former Plan #2 — **Pull Migrated Bills History (`Migrated_Bills_2025`)** — 4,941 flat historical rows committed live from `POWER WATER BILLS` and active in Reports & Ledgers.)*
 
-## Monitored Temporary / Non-Primary Code Registry (6 Active Items — Tracked for Future Removal)
+## Monitored Temporary / Non-Primary Code Registry (7 Active Items — Tracked for Future Removal)
 
 These non-primary-flow migration & cutover tools are intentionally kept for now and tracked here for clean removal once 2026 cutover is complete:
 
@@ -40,7 +40,8 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
 3. **Pre-Cutover Formula-Safe Operational Test Data Wipe (`WIPE TEST DATA`):** `billingService.ts` + `Code.gs` (`wipeOperationalTestDataSafe_`).
 4. **Temporary Backfill Online RFPs Tool (`Backfill Online RFPs` button next to Integrity Checker):** `src/services/onlinePaymentBackfillService.ts` + `src/components/OnlinePaymentRfpBackfillModal.tsx` + toolbar buttons in `src/components/RfpDisbursementWorkbench.tsx` & `src/components/SoaDirectoryView.tsx`.
 5. **Temporary Pending CV/OR Advance RFP Check & Migration Tool (`Advance RFPs` button next to Backfill Online RFPs):** `src/services/advanceRfpMigrationService.ts` + `src/components/PendingAdvanceRfpModal.tsx` + toolbar button & modal wiring in `src/components/RfpDisbursementWorkbench.tsx`.
-6. **Duplicate Lockfile (`bun.lock`):** Kept alongside `package-lock.json` for AI Studio compatibility; remove once confirmed unneeded.
+6. **Temporary Force Selected RFP to Advance / Zero Bill Tool (`Force ADV / Zero Bill [TEMP]` button, row checkboxes & dedicated RBAC mod `rfp_force_adv_zero`):** `src/components/ForceRfpAdvOrZeroModal.tsx` + `buildPendingAdvanceCandidatesFromGroups` / `forceRfpsToZeroBill` in `src/services/advanceRfpMigrationService.ts` + checkbox selection & action bar in `src/components/RfpDisbursementWorkbench.tsx` + temporary `ModuleKey.RfpForceAdvZero` (`rfp_force_adv_zero`) wiring in `src/types/portal.ts`, `src/config/modules.ts`, `src/App.tsx`, `src/experimental/types.ts`, `src/experimental/ExperimentalPortalShell.tsx`, and `src/components/OperationsOverview.tsx`.
+7. **Duplicate Lockfile (`bun.lock`):** Kept alongside `package-lock.json` for AI Studio compatibility; remove once confirmed unneeded.
 
 *(Removed in `v1.21.0`: Former Monitored Item #4 — `src/components/TempAdvanceAuditModal.tsx` and the temporary `Check Previous Advances [TEMP]` button & modal wiring in `src/components/SoaDirectoryView.tsx`.)*
 *(Removed in `v1.18.0`: Former Monitored Item #1 — `src/components/LegacyMigrationPanel.tsx` retired in favor of `HistoricalArchiveMigrationPanel.tsx`; `Migrated_Bills_2026` sheet reads remain active until 2026 cutover closes.)*
@@ -57,6 +58,25 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
     FILTER(allData, INDEX(allData, 0, 1) <> "")
   )
   ```
+
+---
+
+## v1.28.6 — 2026-12-25 *(Frontend Only — `Code.gs v2.17.4` Unchanged)*
+
+### Added — Dedicated RBAC Permission for Temporary `Force ADV / Zero Bill [TEMP]` Tool (`portal.ts`, `modules.ts`, `App.tsx`, `ExperimentalPortalShell.tsx`, `RfpDisbursementWorkbench.tsx`, `OperationsOverview.tsx`)
+- **51st Granular RBAC Module (`rfp_force_adv_zero`):** Added **`CV & Releases · Force ADV / Zero Bill [TEMP]`** (`ModuleKey.RfpForceAdvZero`) under **`3. RFP & CV`**.
+- **Strict Permission Gating:** Replaced the broad RFP/CV edit fallback in `RfpDisbursementWorkbench` with a dedicated `canForceAdvOrZero` prop wired across both the Classic Portal and Experimental UI v2. Only users holding `rfp_force_adv_zero` see the row checkboxes, **`Force ADV / Zero Bill [TEMP]`** toolbar button, and bulk action bar.
+- **Safe Default (Administrator Only):** Enabled by default for **Administrator** (inherited automatically without requiring an `AccessLevelDefaults` sheet rewrite) and OFF by default for Sub-Administrator, Supervisor, Processor, and Viewer — grantable per role or per user inside **Admin Console → Role Defaults / User Directory**. Tracked under Monitored Temporary Registry Item #6 for joint removal when the temporary tool is retired.
+
+---
+
+## v1.28.5 — 2026-12-25 *(Frontend Only — `Code.gs v2.17.4` Unchanged)*
+
+### Added — Temporary `Force ADV / Zero Bill` Tool in RFP & CV Releasing (`RfpDisbursementWorkbench.tsx`, `ForceRfpAdvOrZeroModal.tsx`, `advanceRfpMigrationService.ts`, `billingService.ts`)
+- **Row Selection & Temporary Action Bar (`RFP & CV Releasing` Tab):** Added checkboxes on active `Pending CV` and `Cheque Released` RFPs (plus select-all visible) alongside a temporary **`Force ADV / Zero Bill [TEMP]`** toolbar button and bulk action bar (**`Force Advance Process`** / **`Force Zero Bill Process`**).
+- **Force Advance Payment Process (`movePendingRfpsToAdvanceProcessing`):** Transitions any selected RFP line(s) straight into standard Advance Payment Processing (`Pay Type = ADVANCE`, unique `-ADV` RFP & CV or optional `Keep existing RFP No`, `RFP Status = Paid`, editable per-row Settlement Date, `CV_OR = ADVANCE`, plus linked `Online_Payment` sync to `Paid & Liquidated`).
+- **Force Zero Bill Process (`forceRfpsToZeroBill`):** Atomically cancels the selected `RFP_Request` row(s) as `Zero Bill`, updates linked `SOA` rows to `₱0.00` (optional toggle, ON by default) so they auto-close as **`Zero Bill`** and skip all payment/RFP queues, closes any linked `Online_Payment` row as `Cancelled (Zero Bill)` (recognized by `isMovedToChequeStatus`), records `Audit_Change_Log` entries, and silently syncs outbound status feeds.
+- **Tracked for Cleanup:** Registered as Item #6 in the Monitored Temporary / Non-Primary Code Registry.
 
 ---
 

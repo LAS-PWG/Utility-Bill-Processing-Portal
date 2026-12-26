@@ -968,6 +968,7 @@ export function ExperimentalPortalShell({
                   canViewCv={permissions.canAccessCvReleases}
                   canRecordCv={permissions.canRecordCv}
                   canCancelRfp={permissions.canCancelRfp}
+                  canForceAdvOrZero={permissions.canForceAdvOrZero}
                   canBypassApproval={permissions.canBypassApproval}
                   canForceUnlock={permissions.canForceUnlock}
                   canOverrideSoaTotal={permissions.canOverrideSoaTotal}
@@ -1009,6 +1010,7 @@ export function ExperimentalPortalShell({
                   canViewCv={permissions.canAccessCvReleases}
                   canRecordCv={permissions.canRecordCv}
                   canCancelRfp={permissions.canCancelRfp}
+                  canForceAdvOrZero={permissions.canForceAdvOrZero}
                   canBypassApproval={permissions.canBypassApproval}
                   canForceUnlock={permissions.canForceUnlock}
                   canOverrideSoaTotal={permissions.canOverrideSoaTotal}

@@ -753,6 +753,8 @@ export default function App() {
   const canViewCvReleases = userHasModule(activeUser, defaultsMap, ModuleKey.RfpCvView);
   const canRecordCv = !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.RfpCvRecord);
   const canCancelRfp = !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.RfpCancel);
+  const canForceAdvOrZero =
+    !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.RfpForceAdvZero);
   const canAccessRfpOr = userHasModule(activeUser, defaultsMap, ModuleKey.RfpOrManage);
   const canViewReplenishment = userHasModule(activeUser, defaultsMap, ModuleKey.OnlineReplenishment);
   const canTagReplenishment =
@@ -767,6 +769,7 @@ export default function App() {
     canViewCvReleases ||
     canRecordCv ||
     canCancelRfp ||
+    canForceAdvOrZero ||
     canAccessRfpOr ||
     canViewReplenishment ||
     canTagReplenishment ||
@@ -902,6 +905,7 @@ export default function App() {
                 canViewCvReleases ||
                 canRecordCv ||
                 canCancelRfp ||
+                canForceAdvOrZero ||
                 canEditRfpData ||
                 canAddRfpSoa ||
                 canRemoveRfpSoa ||
@@ -914,6 +918,7 @@ export default function App() {
               canAddRfpSoa,
               canRemoveRfpSoa,
               canCancelRfp,
+              canForceAdvOrZero,
               canAccessRfpOr,
               canViewReplenishment: canViewReplenishment || canTagReplenishment,
               canTagReplenishment,
@@ -1174,9 +1179,10 @@ export default function App() {
           canEditRfpData={canEditRfpData}
           canAddRfpSoa={canAddRfpSoa}
           canRemoveRfpSoa={canRemoveRfpSoa}
-          canViewCv={canViewCvReleases || canRecordCv || canCancelRfp || canEditRfpData || canAddRfpSoa || canRemoveRfpSoa}
+          canViewCv={canViewCvReleases || canRecordCv || canCancelRfp || canForceAdvOrZero || canEditRfpData || canAddRfpSoa || canRemoveRfpSoa}
           canRecordCv={canRecordCv}
           canCancelRfp={canCancelRfp}
+          canForceAdvOrZero={canForceAdvOrZero}
           canBypassApproval={canBypassApproval}
           canForceUnlock={canForceUnlock}
           canOverrideSoaTotal={canOverrideSoaTotal}
