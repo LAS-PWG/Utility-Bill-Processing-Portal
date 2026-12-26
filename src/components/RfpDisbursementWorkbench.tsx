@@ -32,6 +32,7 @@ import {
   AttachedRfpFeeInput,
   BillingWorkspaceSnapshot,
   CreateRfpLineInput,
+  CreateRfpPayload,
   EncodeOrEntryInput,
   OnlinePaymentRecord,
   RFP_ADDITIONAL_FEE_TYPES,
@@ -82,6 +83,10 @@ import {
   parseMoneyNumber,
   patchSnapshotAfterAppendSoa,
   patchSnapshotAfterAutoAdvance,
+  patchSnapshotAfterCancelRfp,
+  patchSnapshotAfterCreateRfp,
+  patchSnapshotAfterCvRelease,
+  patchSnapshotAfterEncodeOr,
   patchSnapshotAfterUpdateOnlinePayment,
   previewCancelRfpImpact,
   releaseCvAndCheque,
@@ -2878,16 +2883,17 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         setBusy(true);
         setError(null);
         try {
+          const createPayload: CreateRfpPayload = {
+            rfpNo: createdRfpNo,
+            rfpDate: rfpDateToWrite,
+            payType: payTypeToWrite,
+            sourceKind,
+            expectedEbanking: ebankingToWrite || undefined,
+            lines: linesToWrite,
+          };
           const batchRes = await createRfpBatch(
             dbConfig,
-            {
-              rfpNo: createdRfpNo,
-              rfpDate: rfpDateToWrite,
-              payType: payTypeToWrite,
-              sourceKind,
-              expectedEbanking: ebankingToWrite || undefined,
-              lines: linesToWrite,
-            },
+            createPayload,
             snapshot,
             currentUser.username
           );
@@ -2905,22 +2911,25 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           }).then(setSoftLocks);
 
           lastOwnSaveAtRef.current = Date.now();
-          const fresh = await fetchBillingWorkspaceSnapshot(dbConfig, undefined, {
-            forceRefresh: true,
-          });
+          const fresh = patchSnapshotAfterCreateRfp(
+            dbConfig,
+            snapshot,
+            createPayload,
+            batchRes.createdArtifacts
+          );
           setSnapshot(fresh);
           onSnapshotUpdated?.(fresh);
           syncVersionBaselineSilent();
-          const outboundSyncPromise = autoSyncPrfOutboundFeedSilent(dbConfig, fresh, {
-            username: currentUser.username,
-            role: currentUser.accessLevel,
-          });
-          if (autoPrintAfterSave) {
-            // Let outbound sync finish (up to 4s) before window.print() suspends browser requests
-            await Promise.race([
-              outboundSyncPromise,
-              new Promise((resolve) => window.setTimeout(resolve, 4000)),
-            ]);
+          const triggerOutboundSync = () => {
+            void autoSyncPrfOutboundFeedSilent(dbConfig, fresh, {
+              username: currentUser.username,
+              role: currentUser.accessLevel,
+            });
+          };
+          triggerOutboundSync();
+          if (autoPrintAfterSave && typeof window !== 'undefined') {
+            // Re-trigger silently after the print dialog closes in case window.print() suspended the first request
+            window.addEventListener('afterprint', triggerOutboundSync, { once: true });
           }
           setActiveTab('releasing');
 
@@ -3030,12 +3039,17 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           }
           setCvModalGroup(null);
 
-          const fresh = await fetchBillingWorkspaceSnapshot(dbConfig, undefined, {
-            forceRefresh: true,
+          lastOwnSaveAtRef.current = Date.now();
+          const fresh = patchSnapshotAfterCvRelease(dbConfig, snapshot, targetGroup, {
+            cvNumber: trimmedCv,
+            cvDate: selectedDate,
+            dateReceived: selectedDateReceived,
+            isOnlineLiquidation: targetGroup.isOnlineLiquidation,
           });
           setSnapshot(fresh);
           onSnapshotUpdated?.(fresh);
-          autoSyncPrfOutboundFeedSilent(dbConfig, fresh, {
+          syncVersionBaselineSilent();
+          void autoSyncPrfOutboundFeedSilent(dbConfig, fresh, {
             username: currentUser.username,
             role: currentUser.accessLevel,
           });
@@ -3113,11 +3127,17 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           );
           setOrModalGroup(null);
 
-          const fresh = await fetchBillingWorkspaceSnapshot(dbConfig, undefined, {
-            forceRefresh: true,
-          });
+          lastOwnSaveAtRef.current = Date.now();
+          const fresh = patchSnapshotAfterEncodeOr(
+            dbConfig,
+            snapshot,
+            targetGroup,
+            res.createdCvOrRecords,
+            res.latestReceiptDate
+          );
           setSnapshot(fresh);
           onSnapshotUpdated?.(fresh);
+          syncVersionBaselineSilent();
           void autoSyncPrfOutboundFeedSilent(dbConfig, fresh, {
             username: currentUser.username,
             role: currentUser.accessLevel,
@@ -3302,7 +3322,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         setBusy(true);
         setError(null);
         try {
-          await cancelRfpBatch(
+          const cancelRes = await cancelRfpBatch(
             dbConfig,
             targetGroup,
             snapshot,
@@ -3311,12 +3331,18 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           );
           setCancelModalGroup(null);
           setCancelReasonInput('');
-          const fresh = await fetchBillingWorkspaceSnapshot(dbConfig, undefined, {
-            forceRefresh: true,
-          });
+          lastOwnSaveAtRef.current = Date.now();
+          const fresh = patchSnapshotAfterCancelRfp(
+            dbConfig,
+            snapshot,
+            targetGroup,
+            cancelRes.cancelStamp,
+            cancelRes.onlineRestores
+          );
           setSnapshot(fresh);
           onSnapshotUpdated?.(fresh);
-          autoSyncPrfOutboundFeedSilent(dbConfig, fresh, {
+          syncVersionBaselineSilent();
+          void autoSyncPrfOutboundFeedSilent(dbConfig, fresh, {
             username: currentUser.username,
             role: currentUser.accessLevel,
           });

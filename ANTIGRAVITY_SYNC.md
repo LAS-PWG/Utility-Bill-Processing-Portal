@@ -3,7 +3,7 @@
 > **Purpose:** Keep this file synced to GitHub so **Antigravity** can immediately read the current architecture, spreadsheet boundaries, verified operational schemas, authentication rules, completed milestones, and pending handoff tasks from Google AI Studio without re-discovering context.
 
 - **Project Name:** Utility Bills Processing Portal
-- **Current Version:** `v1.28.2` *(`Code.gs v2.17.3` — zero Apps Script changes)* — CV Encoding 4-stop keyboard Tab navigation (`CV Number` → `CV Date` → `Date Received` → `Record CV`) with auto-focus, `selectOnFocus` date overwrite, and Tab-shorthand commit; builds on `v1.28.1` HART Report (`50` RBAC mods), Bill Intake 2×2 monetary grid & prior-month arrears, opt-in Experimental UI v2, and `v1.27.4` temporary Advance RFPs tool; Phase 2C pending
+- **Current Version:** `v1.28.3` *(`Code.gs v2.17.4`)* — Tier 1 & Tier 2 write performance optimizations (optimistic snapshot patching for Create RFP, CV Release, OR Encoding, Cancel RFP & Online Desk; batched multi-line SOA Intake; non-blocking Save & Print outbound sync; trimmed `linkSheets`; single-row `headerRowIndex: 1` fast-path; auto-detected formula-free `RFP_Request`; real-time fast-path `Audit_Change_Log` appends without inline pruning); Tier 3A buffered audit log kept as roadmap plan; Phase 2C pending
 - **Last Updated (AI Studio):** `2026-12-25`
 - **Frontend Stack:** React 19 + TypeScript + Vite 8 + Tailwind CSS v4 (Apps Script Bridge · User-List-Only Login)
 - **GitHub Sync & Hosting Status:** Live on GitHub Pages (`https://las-pwg.github.io/Utility-Bill-Processing-Portal/`)
@@ -34,9 +34,9 @@
   - **Sync Mode:** Populated & verified live (`2026-12-21`). Stable-row in-place upsert (`opsSyncExternalOutbound`) running in parallel with Internal `PRF_Outbound_Feed` (independently toggleable in **Admin Console → Data & Migration → Lean Schema & Outbound**) so the Submission System can transition cleanly with zero downtime.
 - **Legacy 2026 Source Workbook (STRICTLY READ-ONLY):** `1gXmyP3pctlwR75ry9-x3bTwpGqRNZDQ5TK_pAtenYsc`
   - **Tabs Inspected:** `RFP_Request`, `CV_OR`, `Database` (unpivoted wide monthly columns for pre-2026 archive + 2026 gap fill; strictly read-only)
-  - **Unified Apps Script Bridge:** `scripts/google-apps-script/Code.gs` (`v2.17.3`, `VITE_APPS_SCRIPT_URL`) with strict multi-spreadsheet isolation across 5 writable workbooks (User DB, Operational Billing DB, Audit Log DB, Historical Archive DB `1JFx...4mc`, and External Outbound Status DB `1yUb...NUA`) + 2 strictly read-only workbooks (Legacy 2026 Source & External PRF Schedule), Parallel-User Concurrency Guards with composite `(Developer + RFP No)` uniqueness, `CacheService` Soft-Locks & `dataVersions` auto-refresh stamps (`v2.17.0`–`v2.17.3`), orphaned legacy migration endpoints cleaned (`v2.17.1`), Phase 2A/2B actions, and all operational/desk/PRF/audit/archive endpoints.
+  - **Unified Apps Script Bridge:** `scripts/google-apps-script/Code.gs` (`v2.17.4`, `VITE_APPS_SCRIPT_URL`) with strict multi-spreadsheet isolation across 5 writable workbooks (User DB, Operational Billing DB, Audit Log DB, Historical Archive DB `1JFx...4mc`, and External Outbound Status DB `1yUb...NUA`) + 2 strictly read-only workbooks (Legacy 2026 Source & External PRF Schedule), Parallel-User Concurrency Guards with composite `(Developer + RFP No)` uniqueness & batch `soa_unique`, `CacheService` Soft-Locks & `dataVersions` auto-refresh stamps (`v2.17.0`–`v2.17.3`), Tier 2 write fast-paths (`v2.17.4`: single-row `resolveHeaders_`, Phase 2A formula-free `RFP_Request` auto-detect, fast-path real-time `Audit_Change_Log` appends), orphaned legacy migration endpoints cleaned (`v2.17.1`), Phase 2A/2B actions, and all operational/desk/PRF/audit/archive endpoints.
 - **Connection Mode Supported:**
-  1. `apps_script` *(Exclusive active mode as of `v1.13.0`)*: Unified `Code.gs v2.17.3` serving all 5 writable + 2 read-only spreadsheets under one `/exec` URL. Google Sign-In / OAuth fallback code fully removed (`v1.27.1`).
+  1. `apps_script` *(Exclusive active mode as of `v1.13.0`)*: Unified `Code.gs v2.17.4` serving all 5 writable + 2 read-only spreadsheets under one `/exec` URL. Google Sign-In / OAuth fallback code fully removed (`v1.27.1`).
 
 ### Verified Live Operational Schemas (`Utility Bill V2027` — Post Phase 2A Slimming `2026-12-21`)
 
@@ -226,6 +226,8 @@
 3. **Phase 3+ Remaining Portal Modules — Meter Reading Validation & Tariff Computation *(Planned — Normal Priority)*:**
    - **`meter_validation`:** Validate consecutive meter readings, flag abnormal consumption jumps or missing readings against account averages, and cross-verify billed usage.
    - **`tariff_computation`:** Compute expected utility charges from biller tariff rates and `LUT_Accnts!Modifier` service rates to catch billing variances prior to SOA approval.
+4. **Tier 3A — Buffered / Deferred Activity Log Queue (`Code.gs`, Optional Future Optimization — Planned):**
+   - Queue `Audit_Change_Log` entries in `PropertiesService` (~15 ms) and flush via a 1-minute time-driven trigger (plus automatic flush on `listAuditLogs` read and direct-write bypass for bulk operations) to shave the remaining ~0.35–0.65s per write if ever needed.
 
 ---
 

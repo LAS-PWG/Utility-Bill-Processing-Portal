@@ -594,26 +594,19 @@ export async function fetchPortalOnlineDeskWorkspace(
   appsScriptUrl: string,
   pic: { accessId: string; picName: string; roleScope: OnlineDeskRoleScope }
 ): Promise<OnlineDeskWorkspaceData> {
-  const [tables, borrowedRes] = await Promise.all([
-    postBridgeJson<Record<string, RawSheetTable>>(appsScriptUrl, {
-      action: 'opsReadMultiple',
-      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
-      sheetNames: ['Online_Payment', 'Online_Replenishment', 'RFP_Request', 'SOA', 'GL_Tracker', 'Online_Borrowed'],
-      linkSheets: ['Online_Payment', 'SOA'],
-      bypassCache: true,
-    }),
-    postBridgeJson<OnlineBorrowedRecord[]>(appsScriptUrl, {
-      action: 'opsReadOnlineBorrowed',
-      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
-    }).catch(() => null),
-  ]);
+  const tables = await postBridgeJson<Record<string, RawSheetTable>>(appsScriptUrl, {
+    action: 'opsReadMultiple',
+    spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+    sheetNames: ['Online_Payment', 'Online_Replenishment', 'RFP_Request', 'SOA', 'GL_Tracker', 'Online_Borrowed'],
+    linkSheets: ['SOA'],
+    bypassCache: true,
+  });
   const glTrackerRows = parseGlTrackerTable(tables?.GL_Tracker);
   return buildOnlineDeskWorkspaceFromTables({
     loadedAt: new Date().toISOString(),
     pic,
     tables: tables || {},
     glTrackerRows,
-    borrowedRows: Array.isArray(borrowedRes) ? borrowedRes : undefined,
   });
 }
 
@@ -846,13 +839,6 @@ export async function submitPortalMarkPaidOnline(
   items: Parameters<typeof submitDeskMarkPaidOnline>[2],
   addOnFees?: Parameters<typeof submitDeskMarkPaidOnline>[3]
 ): Promise<{ updatedCount: number; createdFeeSoas?: number; picName: string }> {
-  await postBridgeJson(appsScriptUrl, {
-    action: 'opsSyncHeaders',
-    spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
-    sheetName: 'Online_Payment',
-    headers: ONLINE_PAYMENT_NATIVE_EXTRA_HEADERS,
-  });
-
   const updates = items.map((it) => {
     const record: Record<string, string> = {
       Status: (it.status || 'Paid Online').trim() || 'Paid Online',
@@ -879,19 +865,12 @@ export async function submitPortalMarkPaidOnline(
     };
   });
 
-  await postBridgeJson(appsScriptUrl, {
-    action: 'opsBatchUpdateRows',
-    spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
-    sheetName: 'Online_Payment',
-    headers: ONLINE_PAYMENT_NATIVE_EXTRA_HEADERS,
-    updates,
-    auditMeta: {
-      actorUsername: actor.username,
-      moduleSource: 'Online Payment Desk (Main Portal)',
-      actionType: 'UPDATE',
-      summary: `Marked ${updates.length} bill(s) Paid Online by ${actor.picName}`,
-    },
-  });
+  const paidAuditMeta = {
+    actorUsername: actor.username,
+    moduleSource: 'Online Payment Desk (Main Portal)',
+    actionType: 'UPDATE',
+    summary: `Marked ${updates.length} bill(s) Paid Online by ${actor.picName}`,
+  };
 
   let createdFeeSoas = 0;
   const validFees = (addOnFees || []).filter((f) => f.type && f.accountNo && f.amount > 0);
@@ -914,18 +893,43 @@ export async function submitPortalMarkPaidOnline(
       'Total Due': fee.amount,
     }));
     await postBridgeJson(appsScriptUrl, {
-      action: 'opsBatchAppendRows',
+      action: 'opsMultiWrite',
       spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
-      sheetName: 'SOA',
-      records: feeRecords,
-      auditMeta: {
-        actorUsername: actor.username,
-        moduleSource: 'Online Payment Desk (Main Portal)',
-        actionType: 'CREATE',
-        summary: `Auto-created ${feeRecords.length} add-on fee SOA row(s) via Main Portal Desk (${actor.picName})`,
-      },
+      auditMeta: paidAuditMeta,
+      operations: [
+        {
+          op: 'batchUpdate',
+          sheetName: 'Online_Payment',
+          headerRowIndex: 1,
+          headers: ONLINE_PAYMENT_NATIVE_EXTRA_HEADERS,
+          updates,
+          auditMeta: paidAuditMeta,
+        },
+        {
+          op: 'batchAppend',
+          sheetName: 'SOA',
+          headerRowIndex: 1,
+          records: feeRecords,
+          auditMeta: {
+            actorUsername: actor.username,
+            moduleSource: 'Online Payment Desk (Main Portal)',
+            actionType: 'CREATE',
+            summary: `Auto-created ${feeRecords.length} add-on fee SOA row(s) via Main Portal Desk (${actor.picName})`,
+          },
+        },
+      ],
     });
     createdFeeSoas = feeRecords.length;
+  } else {
+    await postBridgeJson(appsScriptUrl, {
+      action: 'opsBatchUpdateRows',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+      sheetName: 'Online_Payment',
+      headerRowIndex: 1,
+      headers: ONLINE_PAYMENT_NATIVE_EXTRA_HEADERS,
+      updates,
+      auditMeta: paidAuditMeta,
+    });
   }
 
   return {

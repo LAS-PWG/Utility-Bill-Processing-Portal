@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.28.2",
+  "version": "1.28.3",
   "syncedFrom": "AI Studio",
   "lastUpdated": "2026-12-25",
-  "status": "cv_encoding_tab_stops_v1_28_2",
+  "status": "write_speedup_tier1_tier2_v1_28_3",
   "branding": {
     "favicon": "public/favicon.svg",
     "pwaIcons": [
@@ -726,7 +726,7 @@
     }
   ],
   "pendingUserActions": [
-    "Republish scripts/google-apps-script/Code.gs (v2.17.3) as a new Apps Script Web App version to activate v2.17.0 Parallel-User Concurrency Protection, v2.17.1 dead-code cleanup, v2.17.2 ScriptCache dataVersions auto-refresh stamps, and v2.17.3 composite (Developer + RFP No) uniqueness enforcement.",
+    "Republish scripts/google-apps-script/Code.gs (v2.17.4) as a new Apps Script Web App version to activate v2.17.0-v2.17.3 Concurrency/Auto-Refresh/Composite-RFP uniqueness plus v2.17.4 Tier 2 write speedups (single-row header fast-path, auto-detected formula-free RFP_Request, fast-path real-time Audit_Change_Log appends, and batch soa_unique guard).",
     "When Ready for Submission Formula Cutover (Phase 2B): Point the Submission System IMPORTRANGE/XLOOKUP formula to 1yUbh3CxvA85JiAm9SCWOoENciRpxkWK04rzVfKrpNUA!Request_Status_Feed!A:N (copyable in Admin Console -> Lean Schema & Outbound), verify live status reads, and toggle Internal Outbound (P2B-INT) OFF.",
     "Post-Cutover Reminder (Phase 2C Later): Once all old 2026 bills are closed in POWER WATER BILLS, seal Archive_2026, detach Migrated_Bills_2026 from daily reads, delete retired Internal PRF_Outbound_Feed, and remove the tracked temporary tools."
   ],
@@ -742,11 +742,18 @@
       "name": "Phase 3+ — Meter Reading Validation & Tariff Computation",
       "timing": "Normal Priority",
       "details": "Validate current vs. previous meter readings, flag abnormal consumption spikes, and cross-check tariff rates against LUT_Accnts!Modifier."
+    },
+    {
+      "priority": 3,
+      "name": "Tier 3A — Buffered / Deferred Activity Log Queue (Optional Future Write Speedup)",
+      "timing": "Optional Future Optimization (Plan Only)",
+      "details": "Buffer Audit_Change_Log entries in PropertiesService (~15ms) and flush via a 1-minute Apps Script trigger (with auto-flush inside listAuditLogs so Change Log & Safe Revert always stay current, plus direct-write bypass for bulk operations) to shave the remaining ~0.35-0.65s per write if ever needed."
     }
   ],
   "nextMilestones": [
     "1. Phase 2B Formula Switch (When Ready): Repoint Submission System formula to External Outbound (1yUbh3...NUA!Request_Status_Feed) and toggle off Internal Outbound",
     "2. Phase 2C (Pending Post-2026 Cutover): Seal Archive_2026, detach Migrated_Bills_2026 & remove tracked temporary tools",
-    "3. Phase 3+ Modules: Meter Reading Validation & Tariff Computation"
+    "3. Phase 3+ Modules: Meter Reading Validation & Tariff Computation",
+    "4. Tier 3A (Optional Plan): Buffered / Deferred Activity Log Queue in Code.gs"
   ]
 }

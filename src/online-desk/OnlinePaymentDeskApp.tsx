@@ -1310,7 +1310,34 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
           res.createdFeeSoas ? ` + auto-created ${res.createdFeeSoas} separate Add-On Fee SOA(s)` : ''
         }.`,
       });
-      await loadWorkspace();
+      // Optimistically patch Online_Payment rows in memory instead of blocking on a full 6-tab reload
+      const patchByRow = new Map(payload.map((p) => [p.rowIndex, p]));
+      setData((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          loadedAt: new Date().toISOString(),
+          onlinePaymentRows: prev.onlinePaymentRows.map((row) => {
+            const p = patchByRow.get(row.rowIndex);
+            if (!p) return row;
+            return {
+              ...row,
+              status: p.status || 'Paid Online',
+              paymentDate: p.paymentDate || row.paymentDate,
+              actualAmountPaid: p.actualAmountPaid ?? row.actualAmountPaid,
+              transactionFee: p.transactionFee ?? row.transactionFee,
+              transferFee: p.transferFee ?? row.transferFee,
+              sourceFund: p.sourceFund || row.sourceFund,
+              channelSourceFund: p.channelSourceFund || row.channelSourceFund,
+              paymentRef: p.paymentRef ?? row.paymentRef,
+              paidBy: res.picName || row.paidBy,
+              paymentRemarks: p.paymentRemarks ?? row.paymentRemarks,
+              ...(p.coveredPeriods ? { coveredPeriods: p.coveredPeriods } : {}),
+            };
+          }),
+        };
+      });
+      setSelectedRowIndices(new Set());
     } catch (err) {
       setToast({
         tone: 'error',
@@ -1418,15 +1445,38 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
             glPayload
           )
         : await submitDeskLogGlStatus(appsScriptUrl, token, glPayload);
+      const targetGlGroupKey = glModalGroup.groupKey;
       setGlModalGroup(null);
       setToast({
         tone: 'success',
         text:
           res.appended > 0
-            ? `Logged GL Status "${statusText}" for ${glModalGroup.groupKey}.`
-            : `Milestone "${statusText}" (${glMilestoneDate}) is already logged for ${glModalGroup.groupKey}.`,
+            ? `Logged GL Status "${statusText}" for ${targetGlGroupKey}.`
+            : `Milestone "${statusText}" (${glMilestoneDate}) is already logged for ${targetGlGroupKey}.`,
       });
-      await loadWorkspace();
+      if (res.appended > 0) {
+        const actorLabel = portalMode?.currentUserName || data?.pic.picName || 'Online Desk';
+        setData((prev) => {
+          if (!prev) return prev;
+          const nextRowIdx =
+            prev.glTrackerRows.reduce((m, r) => Math.max(m, r.rowIndex || 0), 1) + 1;
+          return {
+            ...prev,
+            loadedAt: new Date().toISOString(),
+            glTrackerRows: [
+              ...prev.glTrackerRows,
+              {
+                rowIndex: nextRowIdx,
+                dateChecked: glDateChecked,
+                rfpKey: targetGlGroupKey,
+                glDate: glMilestoneDate,
+                glStatus: statusText,
+                encodedBy: actorLabel,
+              },
+            ],
+          };
+        });
+      }
     } catch (err) {
       setToast({
         tone: 'error',
@@ -1457,12 +1507,72 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
         await submitDeskTagReplenished(appsScriptUrl, token, repPayload);
       }
       const count = groupsToTag.length;
+      const repDateSaved = repDateReceived;
+      const repRemarksSaved = repRemarks.trim();
+      const actorTag = portalMode
+        ? `Main Portal Desk (${portalMode.currentUserName})`
+        : `Online Desk (${data?.pic.picName || 'PIC'})`;
       setRepModalGroups(null);
       setToast({
         tone: 'success',
-        text: `Tagged ${count} RFP${count === 1 ? '' : 's'} as Replenished (${formatDisplayDate(repDateReceived)}).`,
+        text: `Tagged ${count} RFP${count === 1 ? '' : 's'} as Replenished (${formatDisplayDate(repDateSaved)}).`,
       });
-      await loadWorkspace();
+      setData((prev) => {
+        if (!prev) return prev;
+        const taggedByNormKey = new Map<string, RfpBatchGroup>();
+        for (const g of groupsToTag) {
+          taggedByNormKey.set(normalizeGlRfpKey(g.groupKey), g);
+        }
+        const matchedKeys = new Set<string>();
+        const updatedRows = prev.onlineReplenishmentRows.map((row) => {
+          const nk = normalizeGlRfpKey(row.rfpKey);
+          const grp = taggedByNormKey.get(nk);
+          if (!grp) return row;
+          matchedKeys.add(nk);
+          return {
+            ...row,
+            replenishmentStatus: 'Replenished',
+            dateReplenished: repDateSaved,
+            remarks: repRemarksSaved || row.remarks,
+            syncSource: actorTag,
+          };
+        });
+        let nextRowIdx =
+          prev.onlineReplenishmentRows.reduce((m, r) => Math.max(m, r.rowIndex || 0), 1) + 1;
+        for (const g of groupsToTag) {
+          const nk = normalizeGlRfpKey(g.groupKey);
+          if (matchedKeys.has(nk)) continue;
+          const sf =
+            rfpSourceFundMap[nk] || rfpSourceFundMap[g.groupKey.toLowerCase()] || '';
+          updatedRows.push({
+            rowIndex: nextRowIdx++,
+            rfpKey: g.groupKey,
+            developer: g.developer,
+            rfpNo: g.rfpNo,
+            rfpDate: g.rfpDate,
+            accountCount: g.accountCount,
+            coveredLines: g.rows.map((r) => `${r.month}_${r.year}_${r.accountNo}`),
+            rfpTotalAmount: Number(g.totalAmount.toFixed(2)),
+            onlinePaidPrincipal: Number(g.totalAmount.toFixed(2)),
+            onlinePaidFees: 0,
+            varianceAmount: 0,
+            checkStatus: 'VERIFIED',
+            replenishmentStatus: 'Replenished',
+            dateReplenished: repDateSaved,
+            expectedDate: '',
+            sourceFund: sf,
+            remarks: repRemarksSaved,
+            updatedAt: new Date().toISOString(),
+            syncSource: actorTag,
+          });
+        }
+        return {
+          ...prev,
+          loadedAt: new Date().toISOString(),
+          onlineReplenishmentRows: updatedRows,
+        };
+      });
+      setSelectedRfpKeys(new Set());
     } catch (err) {
       setToast({
         tone: 'error',
@@ -1495,7 +1605,23 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
         tone: 'success',
         text: `Reverted ${group.groupKey} back to For Replenishment.`,
       });
-      await loadWorkspace();
+      const targetNk = normalizeGlRfpKey(group.groupKey);
+      setData((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          loadedAt: new Date().toISOString(),
+          onlineReplenishmentRows: prev.onlineReplenishmentRows.map((row) =>
+            normalizeGlRfpKey(row.rfpKey) === targetNk
+              ? {
+                  ...row,
+                  replenishmentStatus: 'For Replenishment',
+                  dateReplenished: '',
+                }
+              : row
+          ),
+        };
+      });
     } catch (err) {
       setToast({
         tone: 'error',

@@ -4,16 +4,20 @@ All notable changes to the Utility Bills Processing Portal are documented here.
 
 ---
 
-## Planned Roadmap (2 Remaining Tracked Features)
+## Planned Roadmap (3 Remaining Tracked Features)
 
 1. **Phase 2C — Post-2026 Cutover Cleanup & Internal Outbound Retirement *(Pending — Phase 2A Executed Live & Phase 2B Running in Parallel as of `2026-12-21`)***
    - **Phase 2A *(Completed Live `2026-12-21` on `Code.gs v2.16.1`)*:** `For_Process` blank rows trimmed (Row 1 `=QUERY` + 500-row buffer intact), `SOA` backfilled across all 478 rows (`0` blank Payees, `Payee` / `Site` / `Is One-Off` cols live), `RFP_Request` slimmed to 18 pure-data zero-formula columns, `Online_Payment` slimmed to 18 columns (20 `Channel / Source Fund` values merged into `Source Fund`), and One-Off account support live. Pre-slim backup preserved (`Utility Bill V2027 - Backup 2026Dec22 Pre Slimdown`).
    - **Phase 2B *(Live in Parallel `2026-12-21`)*:** External Outbound (`1yUbh3CxvA85JiAm9SCWOoENciRpxkWK04rzVfKrpNUA!Request_Status_Feed`, 14 cols) populated & auto-syncing alongside Internal Outbound (`PRF_Outbound_Feed`, 26 cols) until the Submission System formula switches over, at which point Internal Outbound can be toggled OFF in Admin Console.
-   - **Phase 2C *(Pending Implementation — Post-2026 Cutover)*:** Seal `Archive_2026`, detach `Migrated_Bills_2026` from daily reads, delete retired Internal `PRF_Outbound_Feed`, and remove the 4 monitored temporary migration/cutover/backfill tools.
+   - **Phase 2C *(Pending Implementation — Post-2026 Cutover)*:** Seal `Archive_2026`, detach `Migrated_Bills_2026` from daily reads, delete retired Internal `PRF_Outbound_Feed`, and remove the 5 monitored temporary migration/cutover/backfill tools.
 
 2. **Phase 3+ Remaining Portal Modules — Meter Reading Validation & Tariff Computation *(Planned — Normal Priority)***
    - **Meter Reading Validation (`meter_validation`):** Validate current vs. previous meter readings, flag abnormal consumption spikes or missing readings against historical baselines, and cross-check billed kWh / cubic meters.
    - **Tariff & Rate Computation (`tariff_computation`):** Calculate expected charges from provider tariff schedules and `LUT_Accnts!Modifier` service rates to highlight billing variances before SOA approval.
+
+3. **Tier 3A — Buffered / Deferred Activity Log Queue (`Code.gs`, Optional Future Optimization — Planned)**
+   - **Goal:** Shave the remaining ~0.35–0.65s per write caused by opening the separate `Audit_Change_Log` spreadsheet (`AUDIT_LOG_SPREADSHEET_ID`) synchronously on every mutation.
+   - **Design:** Buffer audit rows in `PropertiesService` (~15 ms), batch-flush via a 1-minute time-driven trigger (with automatic direct-write fallback for bulk migrations or queue > 50 entries), and auto-flush inside `listAuditLogs` so admins opening Change Log / Safe Revert always see 100% up-to-date history.
 
 *(Optional Future Packaging Note — Verified `2026-12-23`: The portal can be packaged as a lightweight ~6–10 MB Windows `.exe` via **Tauri v2** + GitHub Actions `windows-latest`, including a **Live-URL mode** pointing to GitHub Pages so the `.exe` stays auto-updated without re-distributing binaries. Removed experimental scaffold to keep the repo lean while continuing with the Web / PWA app.)*
 
@@ -53,6 +57,23 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
     FILTER(allData, INDEX(allData, 0, 1) <> "")
   )
   ```
+
+---
+
+## v1.28.3 — 2026-12-25 *(`Code.gs v2.17.4` — Tier 1 & Tier 2 End-to-End Write Performance Optimizations)*
+
+### Performance — Tier 1 Frontend Optimizations (Zero Risk to Activity Log)
+- **Optimistic Snapshot Patching for RFP, CV, OR & Cancel (`billingService.ts`, `RfpDisbursementWorkbench.tsx`):** Added `patchSnapshotAfterCreateRfp`, `patchSnapshotAfterCvRelease`, `patchSnapshotAfterEncodeOr`, and `patchSnapshotAfterCancelRfp` so Create RFP, CV Receiving, OR Encoding, and Cancel RFP update the UI in-memory immediately (~1.4–2.0s faster per click) instead of blocking on a 2nd 6-tab `forceRefresh: true` reload. `syncVersionBaselineSilent()` and background polling continue keeping dual-user views in sync.
+- **Instant Save & Print Outbound Sync (`RfpDisbursementWorkbench.tsx`):** Removed the up-to-4s blocking `Promise.race` wait on `autoSyncPrfOutboundFeedSilent` during Save & Print; outbound sync now runs non-blocking with a one-time `afterprint` follow-up so the print preview launches immediately.
+- **Batched Multi-Row SOA Intake (`billingService.ts`, `SoaProcessingWorkbench.tsx`):** Added `appendSoaBatchWithAutoAdvance` so encoding a bill together with Prior-Month Arrears and/or a separate Past-Due Penalty sends **1 atomic POST** (`opsBatchAppendRows` / `opsMultiWrite`) instead of sequential per-row round-trips.
+- **Online Payment Desk Speedups (`onlineDeskService.ts`, `OnlinePaymentDeskApp.tsx`):** Replaced blocking `loadWorkspace()` reloads after Mark Paid Online, Log GL Status, Tag Replenished, and Revert Replenished with instant local state patching; removed the redundant pre-flight `opsSyncHeaders` POST in `submitPortalMarkPaidOnline`, batched Mark Paid + Add-On Fee SOAs into a single `opsMultiWrite`, and eliminated the duplicate parallel `opsReadOnlineBorrowed` fetch in `fetchPortalOnlineDeskWorkspace`.
+- **Trimmed `linkSheets` & Mojibake Cleanup (`billingService.ts`, `onlineDeskService.ts`):** Removed `RFP_Request` and `Online_Payment` from `linkSheets` (neither tab stores a `Link` column post-Phase 2A), avoiding unnecessary `getRichTextValues()` scans on every refresh, and fixed mojibake (`â€”` / `Â·`) in compact `CV_OR` receipt strings and RFP cancellation summaries.
+
+### Performance — Tier 2 Safe `Code.gs` Optimizations (`scripts/google-apps-script/Code.gs v2.17.4`)
+- **Single-Row Header Fast-Path (2A):** Passed `headerRowIndex: 1` from operational writes and updated `resolveHeaders_()` to read only Row 1 instead of probing Rows 1–10 when `headerRowOverride` is provided.
+- **Auto-Detected Formula-Free `RFP_Request` Fast-Path (2B):** `batchUpdateOperationalRows_()` automatically skips `getFormulas()` on `RFP_Request` whenever legacy formula columns (`Bill Code`, `RFP Code`) are absent (post-Phase 2A schema), while staying 100% formula-preserving if legacy columns still exist.
+- **Fast-Path Real-Time Audit Append (2C):** `ensureAuditLogSheet_()` uses direct `getSheetByName('Audit_Change_Log')` and skips redundant Row 1 header verification on live writes (keeping header sync on creation/init), and `appendAuditLogsSafe_()` no longer runs inline lazy pruning during user saves (retention pruning runs on the daily trigger / Admin manual prune). `Audit_Change_Log` remains **100% real-time** for Change Log and Safe Revert.
+- **Batch `soa_unique` Guard:** Upgraded `runConcurrencyGuards_()` `soa_unique` to validate all `guard.items` in one pass for batched SOA Intake writes.
 
 ---
 

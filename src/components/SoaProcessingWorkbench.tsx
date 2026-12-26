@@ -24,7 +24,7 @@ import {
 } from '../types/billing';
 import { ConfirmDialogState, PortalUser } from '../types/portal';
 import {
-  appendSoaWithAutoAdvance,
+  appendSoaBatchWithAutoAdvance,
   autoProcessAdvanceSoas,
   autoSyncPrfOutboundFeedSilent,
   buildAccountHistoricalLedger,
@@ -1038,91 +1038,45 @@ export function SoaProcessingWorkbench({
           const penaltyAmt = applyPastDuePenaltyNow
             ? Math.abs(parseMoneyNumber(pastDuePenaltyInput) ?? 0)
             : 0;
-          const { rowIndex, autoAdvanced } = await appendSoaWithAutoAdvance(
-            dbConfig,
-            form,
-            snapshot,
-            currentUser.username,
-            DEFAULT_OPERATIONAL_SPREADSHEET_ID,
-            { allowDuplicateOverride: liveDuplicateMatches.length > 0 }
-          );
-          lastOwnSaveAtRef.current = Date.now();
 
+          const existingIds = new Set<string>(
+            (snapshot?.soaAll || []).map((r) => r.soaId.trim().toLowerCase())
+          );
+          existingIds.add(form.soaId.trim().toLowerCase());
+
+          const formsToSave: SoaFormValues[] = [form];
           const encodedPriorLabels: string[] = [];
-          let workingSnapshot = snapshot;
-          if (workingSnapshot) {
-            workingSnapshot = patchSnapshotAfterAppendSoa(
-              dbConfig,
-              workingSnapshot,
-              form,
-              rowIndex,
-              DEFAULT_OPERATIONAL_SPREADSHEET_ID
-            );
-            if (autoAdvanced) {
-              workingSnapshot = patchSnapshotAfterAutoAdvance(
-                dbConfig,
-                workingSnapshot,
-                [autoAdvanced],
-                DEFAULT_OPERATIONAL_SPREADSHEET_ID
-              );
-            }
+          for (const draft of validPriorDrafts) {
+            const priorSoaId = generateManualSoaId(existingIds, draft.year, draft.month);
+            existingIds.add(priorSoaId.toLowerCase());
+            const amtStr = (parseMoneyNumber(draft.amount) ?? 0).toFixed(2);
+            formsToSave.push({
+              ...form,
+              soaId: priorSoaId,
+              type: 'Bills',
+              year: draft.year.trim(),
+              month: draft.month.trim(),
+              from: draft.from.trim(),
+              to: draft.to.trim(),
+              dueDate: draft.dueDate.trim() || form.dueDate,
+              consumption: draft.consumption.trim(),
+              arrear: '',
+              currentDue: amtStr,
+              amountBeforeDue: '',
+              totalDue: amtStr,
+            });
+            encodedPriorLabels.push(`${draft.month} ${draft.year} (${formatPesoDisplay(amtStr)})`);
           }
-          if (validPriorDrafts.length > 0) {
-            const existingIds = new Set<string>(
-              (workingSnapshot?.soaAll || []).map((r) => r.soaId.trim().toLowerCase())
-            );
-            existingIds.add(form.soaId.trim().toLowerCase());
-            for (const draft of validPriorDrafts) {
-              const priorSoaId = generateManualSoaId(existingIds, draft.year, draft.month);
-              existingIds.add(priorSoaId.toLowerCase());
-              const amtStr = (parseMoneyNumber(draft.amount) ?? 0).toFixed(2);
-              const priorForm: SoaFormValues = {
-                ...form,
-                soaId: priorSoaId,
-                type: 'Bills',
-                year: draft.year.trim(),
-                month: draft.month.trim(),
-                from: draft.from.trim(),
-                to: draft.to.trim(),
-                dueDate: draft.dueDate.trim() || form.dueDate,
-                consumption: draft.consumption.trim(),
-                arrear: '',
-                currentDue: amtStr,
-                amountBeforeDue: '',
-                totalDue: amtStr,
-              };
-              const priorRes = await appendSoaWithAutoAdvance(
-                dbConfig,
-                priorForm,
-                workingSnapshot,
-                currentUser.username,
-                DEFAULT_OPERATIONAL_SPREADSHEET_ID
-              );
-              lastOwnSaveAtRef.current = Date.now();
-              encodedPriorLabels.push(`${draft.month} ${draft.year} (${formatPesoDisplay(amtStr)})`);
-              if (workingSnapshot) {
-                workingSnapshot = patchSnapshotAfterAppendSoa(
-                  dbConfig,
-                  workingSnapshot,
-                  priorForm,
-                  priorRes.rowIndex,
-                  DEFAULT_OPERATIONAL_SPREADSHEET_ID
-                );
-              }
-            }
-          }
-          // Auto-create separate 'Penalties' SOA line if Past-Due Penalty > 0
+
           let penaltyLabel = '';
           if (penaltyAmt > 0.005) {
-            const existingIdsForPen = new Set<string>(
-              (workingSnapshot?.soaAll || []).map((r) => r.soaId.trim().toLowerCase())
-            );
-            existingIdsForPen.add(form.soaId.trim().toLowerCase());
-            const penSoaId = generateManualSoaId(existingIdsForPen, form.year, form.month);
+            const penSoaId = generateManualSoaId(existingIds, form.year, form.month);
+            existingIds.add(penSoaId.toLowerCase());
             const penAmtStr = penaltyAmt.toFixed(2);
             const penaltyTypeName =
-              (snapshot?.transactionTypes || []).find((t) => /^penalt/i.test(t.trim())) || 'Penalties';
-            const penaltyForm: SoaFormValues = {
+              (snapshot?.transactionTypes || []).find((t) => /^penalt/i.test(t.trim())) ||
+              'Penalties';
+            formsToSave.push({
               ...form,
               soaId: penSoaId,
               type: penaltyTypeName,
@@ -1131,22 +1085,37 @@ export function SoaProcessingWorkbench({
               currentDue: penAmtStr,
               amountBeforeDue: '',
               totalDue: penAmtStr,
-            };
-            const penRes = await appendSoaWithAutoAdvance(
-              dbConfig,
-              penaltyForm,
-              workingSnapshot,
-              currentUser.username,
-              DEFAULT_OPERATIONAL_SPREADSHEET_ID
-            );
-            lastOwnSaveAtRef.current = Date.now();
+            });
             penaltyLabel = `${penaltyTypeName} (${formatPesoDisplay(penAmtStr)})`;
-            if (workingSnapshot) {
+          }
+
+          const { rowIndices, autoAdvancedItems } = await appendSoaBatchWithAutoAdvance(
+            dbConfig,
+            formsToSave,
+            snapshot,
+            currentUser.username,
+            DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+            { allowDuplicateOverride: liveDuplicateMatches.length > 0 }
+          );
+          const autoAdvanced = autoAdvancedItems[0] || null;
+          lastOwnSaveAtRef.current = Date.now();
+
+          let workingSnapshot = snapshot;
+          if (workingSnapshot) {
+            for (let fi = 0; fi < formsToSave.length; fi += 1) {
               workingSnapshot = patchSnapshotAfterAppendSoa(
                 dbConfig,
                 workingSnapshot,
-                penaltyForm,
-                penRes.rowIndex,
+                formsToSave[fi],
+                rowIndices[fi] ?? 2,
+                DEFAULT_OPERATIONAL_SPREADSHEET_ID
+              );
+            }
+            if (autoAdvancedItems.length > 0) {
+              workingSnapshot = patchSnapshotAfterAutoAdvance(
+                dbConfig,
+                workingSnapshot,
+                autoAdvancedItems,
                 DEFAULT_OPERATIONAL_SPREADSHEET_ID
               );
             }
@@ -1186,7 +1155,8 @@ export function SoaProcessingWorkbench({
               setSelection({ mode: 'for_process', item: first, isDuplicatePane: false });
               setForm(buildPrefillFormFromForProcess(first));
             } else if (next.soaWithoutRfp.length > 0) {
-              const created = next.soaAll.find((r) => r.rowIndex === rowIndex) || next.soaWithoutRfp[0];
+              const created =
+                next.soaAll.find((r) => r.rowIndex === rowIndices[0]) || next.soaWithoutRfp[0];
               setSelection({ mode: 'encoded_soa', record: created });
               setForm(buildFormFromSoaRecord(created));
             } else {

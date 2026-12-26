@@ -1,5 +1,5 @@
 /**
- * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.17.3)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.17.4)
  *
  * Single Web App deployment serving FIVE writable + TWO strictly read-only Google Spreadsheets:
  *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
@@ -635,7 +635,7 @@ function doGet(e) {
       ok: true,
       data: {
         service: 'Utility Bills Processing Portal Unified Sheets Bridge',
-        version: '2.17.3',
+        version: '2.17.4',
         supportsConcurrencyGuards: true,
         supportsSoftLocks: true,
         supportsDataVersionPoll: true,
@@ -1661,16 +1661,21 @@ function handleAuditAction_(auditSs, action, body) {
   }
 }
 
-function ensureAuditLogSheet_(ss) {
+function ensureAuditLogSheet_(ss, ensureHeaders) {
   var ssId = ss.getId();
-  if (__AUDIT_READY_MEMO__[ssId]) {
+  if (__AUDIT_READY_MEMO__[ssId] && !ensureHeaders) {
     return __AUDIT_READY_MEMO__[ssId];
   }
-  var sheet = findSheetCaseInsensitive_(ss, AUDIT_LOG_SHEET);
+  var sheet = ss.getSheetByName(AUDIT_LOG_SHEET) || findSheetCaseInsensitive_(ss, AUDIT_LOG_SHEET);
+  var createdNow = false;
   if (!sheet) {
     sheet = ss.insertSheet(AUDIT_LOG_SHEET);
+    createdNow = true;
   }
-  syncMissingHeaders_(sheet, 1, AUDIT_LOG_HEADERS);
+  // Only check/sync headers when newly created, empty, or explicitly requested by admin/init calls
+  if (createdNow || ensureHeaders || sheet.getLastRow() === 0) {
+    syncMissingHeaders_(sheet, 1, AUDIT_LOG_HEADERS);
+  }
   __AUDIT_READY_MEMO__[ssId] = sheet;
   return sheet;
 }
@@ -1728,10 +1733,9 @@ function appendAuditLogsSafe_(rows) {
   if (!Array.isArray(rows) || rows.length === 0) return null;
   try {
     var auditSs = openSpreadsheetFast_(AUDIT_LOG_SPREADSHEET_ID);
-    var sheet = ensureAuditLogSheet_(auditSs);
+    var sheet = ensureAuditLogSheet_(auditSs, false);
     var nextRow = Math.max(sheet.getLastRow() + 1, 2);
     sheet.getRange(nextRow, 1, rows.length, AUDIT_LOG_HEADERS.length).setValues(rows);
-    maybeLazyPruneAuditLogs_(auditSs);
     return null;
   } catch (err) {
     return 'Audit log write skipped: ' + (err && err.message ? err.message : String(err));
@@ -3167,7 +3171,22 @@ function batchUpdateOperationalRows_(ss, sheetName, updates, headerRowOverride, 
     lut_accntstatus: true,
     lut_sites: true
   };
-  var isFormulaFreeTab = Boolean(FORMULA_FREE_WRITE_TABS[String(sheet.getName() || '').trim().toLowerCase()]);
+  var sheetNameLow = String(sheet.getName() || '').trim().toLowerCase();
+  var isFormulaFreeTab = Boolean(FORMULA_FREE_WRITE_TABS[sheetNameLow]);
+  // Auto-enable formula-free write fast path on RFP_Request once Phase 2A schema cleanup has removed legacy formula columns (Bill Code / RFP Code)
+  if (!isFormulaFreeTab && sheetNameLow === 'rfp_request' && Array.isArray(meta.headers) && meta.headers.length > 0) {
+    var hasLegacyRfpFormulaCols = false;
+    for (var hi = 0; hi < meta.headers.length; hi++) {
+      var hLow = String(meta.headers[hi] || '').trim().toLowerCase();
+      if (hLow === 'bill code' || hLow === 'rfp code') {
+        hasLegacyRfpFormulaCols = true;
+        break;
+      }
+    }
+    if (!hasLegacyRfpFormulaCols) {
+      isFormulaFreeTab = true;
+    }
+  }
 
   for (var cl = 0; cl < clusters.length; cl++) {
     var cluster = clusters[cl];
@@ -3507,16 +3526,23 @@ function resolveHeaders_(sheet, headerRowOverride) {
   if (lastRow === 0) {
     throw new Error('Sheet "' + sheet.getName() + '" has no header row yet.');
   }
-  var probeCount = Math.min(lastRow, 10);
-  var probeValues = sheet.getRange(1, 1, probeCount, lastCol).getDisplayValues();
-  var headerRowIndex = headerRowOverride >= 1
-    ? headerRowOverride
-    : detectHeaderRowIndex_(probeValues) + 1;
-
-  // Reuse already-fetched probeValues row when headerRowIndex <= probeCount (saves 1 RPC!)
-  var rawHeaderRow = headerRowIndex <= probeCount
-    ? probeValues[headerRowIndex - 1]
-    : sheet.getRange(headerRowIndex, 1, 1, lastCol).getDisplayValues()[0];
+  var headerRowIndex = 1;
+  var rawHeaderRow;
+  if (headerRowOverride >= 1 && headerRowOverride <= lastRow) {
+    // Fast path: read only the known header row (avoids scanning 10 rows on every write)
+    headerRowIndex = headerRowOverride;
+    rawHeaderRow = sheet.getRange(headerRowIndex, 1, 1, lastCol).getDisplayValues()[0];
+  } else {
+    var probeCount = Math.min(lastRow, 10);
+    var probeValues = sheet.getRange(1, 1, probeCount, lastCol).getDisplayValues();
+    headerRowIndex = headerRowOverride >= 1
+      ? headerRowOverride
+      : detectHeaderRowIndex_(probeValues) + 1;
+    // Reuse already-fetched probeValues row when headerRowIndex <= probeCount (saves 1 RPC!)
+    rawHeaderRow = headerRowIndex <= probeCount
+      ? probeValues[headerRowIndex - 1]
+      : sheet.getRange(headerRowIndex, 1, 1, lastCol).getDisplayValues()[0];
+  }
 
   var headers = rawHeaderRow.map(function (h, idx) {
     var trimmed = String(h || '').trim();
@@ -10060,27 +10086,43 @@ function runConcurrencyGuards_(ss, guards) {
         }
       }
 
-      var checkSoaId = normConcKey_(guard.soaId);
-      if (checkSoaId && existingSoaIds[checkSoaId]) {
-        throw new Error(
-          'CONFLICT: SOA "' + existingSoaIds[checkSoaId] +
-          '" was already saved by another user. Your workspace will refresh automatically.'
-        );
-      }
+      var soaItemsToCheck = Array.isArray(guard.items) && guard.items.length > 0
+        ? guard.items
+        : [
+            {
+              soaId: guard.soaId,
+              accountNo: guard.accountNo,
+              year: guard.year,
+              month: guard.month,
+              transactionType: guard.transactionType,
+              allowDuplicateOverride: guard.allowDuplicateOverride
+            }
+          ];
 
-      if (!guard.allowDuplicateOverride) {
-        var compKey =
-          normConcAcct_(guard.accountNo) + '|' +
-          normConcKey_(guard.year) + '|' +
-          normConcKey_(guard.month) + '|' +
-          normConcKey_(guard.transactionType || 'bills');
-        if (normConcAcct_(guard.accountNo) && normConcKey_(guard.year) && normConcKey_(guard.month) && existingComposite[compKey]) {
+      for (var sci = 0; sci < soaItemsToCheck.length; sci++) {
+        var soaItem = soaItemsToCheck[sci] || {};
+        var checkSoaId = normConcKey_(soaItem.soaId);
+        if (checkSoaId && existingSoaIds[checkSoaId]) {
           throw new Error(
-            'CONFLICT: An active SOA for Account "' + String(guard.accountNo || '').trim() +
-            '" (' + String(guard.month || '').trim() + ' ' + String(guard.year || '').trim() +
-            ' · ' + String(guard.transactionType || 'Bills').trim() +
-            ') already exists (' + existingComposite[compKey] + '). Please refresh.'
+            'CONFLICT: SOA "' + existingSoaIds[checkSoaId] +
+            '" was already saved by another user. Your workspace will refresh automatically.'
           );
+        }
+
+        if (!soaItem.allowDuplicateOverride) {
+          var compKey =
+            normConcAcct_(soaItem.accountNo) + '|' +
+            normConcKey_(soaItem.year) + '|' +
+            normConcKey_(soaItem.month) + '|' +
+            normConcKey_(soaItem.transactionType || 'bills');
+          if (normConcAcct_(soaItem.accountNo) && normConcKey_(soaItem.year) && normConcKey_(soaItem.month) && existingComposite[compKey]) {
+            throw new Error(
+              'CONFLICT: An active SOA for Account "' + String(soaItem.accountNo || '').trim() +
+              '" (' + String(soaItem.month || '').trim() + ' ' + String(soaItem.year || '').trim() +
+              ' · ' + String(soaItem.transactionType || 'Bills').trim() +
+              ') already exists (' + existingComposite[compKey] + '). Please refresh.'
+            );
+          }
         }
       }
     } else if (guard.type === 'online_payment_unique') {

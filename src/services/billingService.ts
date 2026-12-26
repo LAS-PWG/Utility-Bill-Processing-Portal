@@ -1562,8 +1562,6 @@ async function readAllOperationalTabs(
     linkSheets: [
       OPERATIONAL_BILLING_TABS.FOR_PROCESS,
       OPERATIONAL_BILLING_TABS.SOA,
-      OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
-      OPERATIONAL_BILLING_TABS.RFP_REQUEST,
     ],
   });
 
@@ -3857,6 +3855,7 @@ export async function appendSoaRecord(
     action: 'opsAppendRow',
     spreadsheetId,
     sheetName: OPERATIONAL_BILLING_TABS.SOA,
+    headerRowIndex: 1,
     record,
     headers: effectiveHeaders,
     concurrencyGuard: {
@@ -4000,6 +3999,7 @@ export async function updateSoaRecord(
       {
         op: 'batchUpdate',
         sheetName: OPERATIONAL_BILLING_TABS.SOA,
+        headerRowIndex: 1,
         headers: effectiveHeaders,
         updates: [
           {
@@ -4018,6 +4018,7 @@ export async function updateSoaRecord(
       operations.push({
         op: 'batchUpdate',
         sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
+        headerRowIndex: 1,
         updates: linkedOpUpdates,
         auditMeta: soaAuditMeta,
       });
@@ -4026,6 +4027,7 @@ export async function updateSoaRecord(
       operations.push({
         op: 'batchUpdate',
         sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
+        headerRowIndex: 1,
         updates: linkedRfpUpdates,
         auditMeta: soaAuditMeta,
       });
@@ -4043,6 +4045,7 @@ export async function updateSoaRecord(
   await appsScriptPost(dbConfig.appsScriptUrl, {
     action: 'opsUpdateRow',
     spreadsheetId,
+    headerRowIndex: 1,
     sheetName: OPERATIONAL_BILLING_TABS.SOA,
     rowIndex,
     record,
@@ -4420,6 +4423,7 @@ export async function appendSoaWithAutoAdvance(
           {
             op: 'batchAppend',
             sheetName: OPERATIONAL_BILLING_TABS.SOA,
+            headerRowIndex: 1,
             records: [soaRecord],
             headers: soaHeaders,
             auditMeta: soaAuditMeta,
@@ -4427,6 +4431,7 @@ export async function appendSoaWithAutoAdvance(
           {
             op: 'batchAppend',
             sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
+            headerRowIndex: 1,
             records: [artifacts.rfpSheetRecord],
             headers: rfpHeaders,
             auditMeta: rfpAuditMeta,
@@ -4434,6 +4439,7 @@ export async function appendSoaWithAutoAdvance(
           {
             op: 'batchAppend',
             sheetName: OPERATIONAL_BILLING_TABS.CV_OR,
+            headerRowIndex: 1,
             records: [artifacts.cvOrSheetRecord],
             headers: cvOrHeaders,
             createIfMissing: true,
@@ -4463,6 +4469,7 @@ export async function appendSoaWithAutoAdvance(
       action: 'opsBatchAppendRows',
       spreadsheetId,
       sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
+      headerRowIndex: 1,
       records: [artifacts.rfpSheetRecord],
       headers: rfpHeaders,
       auditMeta: rfpAuditMeta,
@@ -4473,6 +4480,7 @@ export async function appendSoaWithAutoAdvance(
       action: 'opsBatchAppendRows',
       spreadsheetId,
       sheetName: OPERATIONAL_BILLING_TABS.CV_OR,
+      headerRowIndex: 1,
       records: [artifacts.cvOrSheetRecord],
       headers: cvOrHeaders,
       createIfMissing: true,
@@ -4494,6 +4502,198 @@ export async function appendSoaWithAutoAdvance(
       rfpRecord: { ...artifacts.rfpMemoryBase, rowIndex: rfpRowIndex },
       cvOrRecord: { ...artifacts.cvOrMemoryBase, rowIndex: cvOrRowIndex },
     },
+  };
+}
+
+/**
+ * Appends 1 or more SOA forms (e.g., primary bill + prior-month arrears + separate past-due penalty)
+ * in a SINGLE atomic POST (`opsBatchAppendRows` or `opsMultiWrite` if any row qualifies for Auto-Advance).
+ */
+export async function appendSoaBatchWithAutoAdvance(
+  dbConfig: DatabaseConfig,
+  forms: SoaFormValues[],
+  snapshot: BillingWorkspaceSnapshot | null,
+  actorUsername: string,
+  spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+  options?: { allowDuplicateOverride?: boolean }
+): Promise<{ rowIndices: number[]; autoAdvancedItems: AutoAdvanceProcessedItem[] }> {
+  if (forms.length === 0) {
+    return { rowIndices: [], autoAdvancedItems: [] };
+  }
+  if (forms.length === 1) {
+    const single = await appendSoaWithAutoAdvance(
+      dbConfig,
+      forms[0],
+      snapshot,
+      actorUsername,
+      spreadsheetId,
+      options
+    );
+    return {
+      rowIndices: [single.rowIndex],
+      autoAdvancedItems: single.autoAdvanced ? [single.autoAdvanced] : [],
+    };
+  }
+  if (dbConfig.mode !== 'apps_script' || !dbConfig.appsScriptUrl) {
+    throw new Error('Encoding SOAs requires Apps Script Bridge mode.');
+  }
+
+  const soaHeaders =
+    snapshot?.soaHeaders && snapshot.soaHeaders.length > 0
+      ? snapshot.soaHeaders
+      : Array.from(SOA_SHEET_HEADERS);
+  const rfpHeaders = ensureDateReceivedHeader(
+    snapshot?.rfpHeaders && snapshot.rfpHeaders.length > 0
+      ? snapshot.rfpHeaders
+      : Array.from(DEFAULT_RFP_HEADERS)
+  );
+  const cvOrHeaders =
+    snapshot?.cvOrHeaders && snapshot.cvOrHeaders.length > 0
+      ? snapshot.cvOrHeaders
+      : Array.from(DEFAULT_CV_OR_HEADERS);
+
+  const soaRecords = forms.map((f) => buildSoaRecordPayload(f, soaHeaders));
+  const reservedRfps = new Set<string>();
+  const reservedCvs = new Set<string>();
+  const advPrepared: Array<{
+    form: SoaFormValues;
+    artifacts: ReturnType<typeof buildAutoAdvanceRowArtifacts>;
+  }> = [];
+
+  for (const f of forms) {
+    const isCancelled = isCancelledSoaType(f.type);
+    const treatmentInfo = classifySoaBillingTreatment({
+      type: f.type.trim(),
+      arrear: f.arrear,
+      currentDue: f.currentDue,
+      totalDue: f.totalDue,
+      isCancelled,
+    });
+    if (!isCancelled && isAutoAdvanceBillingTreatment(treatmentInfo.treatment)) {
+      const artifacts = buildAutoAdvanceRowArtifacts(
+        f,
+        snapshot,
+        rfpHeaders,
+        cvOrHeaders,
+        reservedRfps,
+        reservedCvs
+      );
+      advPrepared.push({ form: f, artifacts });
+    }
+  }
+
+  const primary = forms[0];
+  const soaGuard = {
+    type: 'soa_unique',
+    soaId: primary.soaId.trim(),
+    accountNo: primary.accountNo.trim(),
+    year: primary.year.trim(),
+    month: primary.month.trim(),
+    transactionType: primary.type.trim() || 'Bills',
+    allowDuplicateOverride: Boolean(options?.allowDuplicateOverride),
+    items: forms.map((f, idx) => ({
+      soaId: f.soaId.trim(),
+      accountNo: f.accountNo.trim(),
+      year: f.year.trim(),
+      month: f.month.trim(),
+      transactionType: f.type.trim() || 'Bills',
+      allowDuplicateOverride: idx === 0 ? Boolean(options?.allowDuplicateOverride) : false,
+    })),
+  };
+
+  const soaAuditMeta = buildAuditMeta({
+    actorUsername,
+    recordKey: primary.soaId.trim() || primary.accountNo.trim(),
+    summary: `Encoded ${forms.length} SOA record(s) starting with ${primary.soaId.trim() || primary.accountNo.trim()} (${primary.month} ${primary.year} · ${primary.payee || primary.accountNo})`,
+  });
+
+  if (advPrepared.length === 0) {
+    const res = await appsScriptPost<{ startRowIndex?: number; createdCount?: number }>(
+      dbConfig.appsScriptUrl,
+      {
+        action: 'opsBatchAppendRows',
+        spreadsheetId,
+        sheetName: OPERATIONAL_BILLING_TABS.SOA,
+        headerRowIndex: 1,
+        records: soaRecords,
+        headers: soaHeaders,
+        concurrencyGuard: soaGuard,
+        auditMeta: soaAuditMeta,
+      }
+    );
+    const startRow = res.startRowIndex ?? 2;
+    return {
+      rowIndices: forms.map((_, idx) => startRow + idx),
+      autoAdvancedItems: [],
+    };
+  }
+
+  const rfpAuditMeta = buildAuditMeta({
+    actorUsername,
+    moduleSource: 'Auto-Advance Settlement',
+    recordKey: advPrepared.map((a) => a.artifacts.rfpNo).join(', '),
+    summary: `Auto-generated ${advPrepared.length} Advance RFP/CV entry(ies) during batched SOA intake`,
+  });
+  const cvOrAuditMeta = buildAuditMeta({
+    actorUsername,
+    moduleSource: 'Auto-Advance Settlement',
+    recordKey: advPrepared.map((a) => `${a.artifacts.rfpNo} / ${a.artifacts.cvNumber}`).join(', '),
+    summary: `Auto-generated ${advPrepared.length} ADVANCE OR entry(ies) in CV_OR during batched SOA intake`,
+  });
+
+  const multiRes = await appsScriptPost<{
+    results?: Array<{ startRowIndex?: number; createdCount?: number }>;
+  }>(dbConfig.appsScriptUrl, {
+    action: 'opsMultiWrite',
+    spreadsheetId,
+    auditMeta: soaAuditMeta,
+    concurrencyGuard: soaGuard,
+    operations: [
+      {
+        op: 'batchAppend',
+        sheetName: OPERATIONAL_BILLING_TABS.SOA,
+        headerRowIndex: 1,
+        records: soaRecords,
+        headers: soaHeaders,
+        auditMeta: soaAuditMeta,
+      },
+      {
+        op: 'batchAppend',
+        sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
+        headerRowIndex: 1,
+        records: advPrepared.map((a) => a.artifacts.rfpSheetRecord),
+        headers: rfpHeaders,
+        auditMeta: rfpAuditMeta,
+      },
+      {
+        op: 'batchAppend',
+        sheetName: OPERATIONAL_BILLING_TABS.CV_OR,
+        headerRowIndex: 1,
+        records: advPrepared.map((a) => a.artifacts.cvOrSheetRecord),
+        headers: cvOrHeaders,
+        createIfMissing: true,
+        auditMeta: cvOrAuditMeta,
+      },
+    ],
+  });
+
+  const soaStart = multiRes.results?.[0]?.startRowIndex ?? 2;
+  const rfpStart = multiRes.results?.[1]?.startRowIndex ?? 2;
+  const cvOrStart = multiRes.results?.[2]?.startRowIndex ?? 2;
+
+  return {
+    rowIndices: forms.map((_, idx) => soaStart + idx),
+    autoAdvancedItems: advPrepared.map(({ form: f, artifacts }, idx) => ({
+      soaId: f.soaId.trim(),
+      accountNo: f.accountNo.trim(),
+      rfpNo: artifacts.rfpNo,
+      cvNumber: artifacts.cvNumber,
+      dueDateIso: artifacts.dueDateIso,
+      rfpRowIndex: rfpStart + idx,
+      cvOrRowIndex: cvOrStart + idx,
+      rfpRecord: { ...artifacts.rfpMemoryBase, rowIndex: rfpStart + idx },
+      cvOrRecord: { ...artifacts.cvOrMemoryBase, rowIndex: cvOrStart + idx },
+    })),
   };
 }
 
@@ -4919,6 +5119,7 @@ export async function appendOnlinePaymentRecords(
         action: 'opsBatchAppendRows',
         spreadsheetId,
         sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
+        headerRowIndex: 1,
         records: payloads,
         headers: effectiveHeaders,
         createIfMissing: true,
@@ -5032,6 +5233,7 @@ export async function updateOnlinePaymentRecord(
     action: 'opsUpdateRow',
     spreadsheetId,
     sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
+    headerRowIndex: 1,
     rowIndex: existingRow.rowIndex,
     record: patchRecord,
     ...(existingRow.soaId
@@ -5563,13 +5765,25 @@ export function getRfpLineCombinedTotal(line: {
  * - Writes each attached fee (new or existing connected non-bill SOA) as its own `RFP_Request` row under the same RFP No so SOA List marks them RFP'd and totals match Billed Amount + Fees.
  * - If `sourceKind === 'online_liquidation'`, also updates linked `Online_Payment` rows to `RFP Created` and saves Online Receipts to `CV_OR`.
  */
+export interface CreateRfpBatchArtifacts {
+  rfpRecords: RfpRecord[];
+  feeSoaEntries: Array<{ form: SoaFormValues; rowIndex: number }>;
+  opUpdates: Array<{ rowIndex: number; override: OnlinePaymentOverride }>;
+  cvOrRecords: CvOrRecord[];
+}
+
 export async function createRfpBatch(
   dbConfig: DatabaseConfig,
   payload: CreateRfpPayload,
   snapshot: BillingWorkspaceSnapshot,
   actorUsername: string,
   spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID
-): Promise<{ createdCount: number; startRowIndex: number; createdFeeSoaCount: number }> {
+): Promise<{
+  createdCount: number;
+  startRowIndex: number;
+  createdFeeSoaCount: number;
+  createdArtifacts: CreateRfpBatchArtifacts;
+}> {
   if (payload.lines.length === 0) {
     throw new Error('Select at least one SOA or Online Payment line before creating an RFP.');
   }
@@ -5585,6 +5799,7 @@ export async function createRfpBatch(
 
   const isOnlineLiq = payload.sourceKind === 'online_liquidation';
   const rfpDateSheet = formatIsoDateForSheet(payload.rfpDate) || todaySheetDate();
+  const rfpDateIso = parseSheetDateToIso(payload.rfpDate) || todayIsoDate();
   const initialStatus = isOnlineLiq ? 'For Liquidation (CV Pending)' : 'RFP Processing';
   const rfpCategory = isOnlineLiq ? 'Online Liquidation' : 'Regular';
   const effectivePayType =
@@ -5598,6 +5813,7 @@ export async function createRfpBatch(
       .filter(Boolean)
   );
   const newFeeSoaRecords: Array<Record<string, string | number>> = [];
+  const newFeeSoaForms: SoaFormValues[] = [];
   const createdFeeSummaryList: string[] = [];
 
   const buildRfpRowRecord = (rowInput: {
@@ -5616,17 +5832,20 @@ export async function createRfpBatch(
     dueDate: string;
     consumption: string;
     amount: string;
-  }): Record<string, string | number> => {
+  }): { sheetRecord: Record<string, string | number>; memoryBase: Omit<RfpRecord, 'rowIndex'> } => {
     const yearNum = Number(normalizeYearValue(rowInput.year));
-    return mapCanonicalFieldsToLiveHeaders(rfpHeaders, [
+    const normMonth = normalizeMonthName(rowInput.month);
+    const normYear = normalizeYearValue(rowInput.year);
+    const txType = rowInput.transactionType.trim() || 'Bills';
+    const sheetRecord = mapCanonicalFieldsToLiveHeaders(rfpHeaders, [
       { aliases: ['Request ID', 'SOA ID', 'SOA_ID'], value: rowInput.soaId.trim() },
       { aliases: ['Account_No', 'Account No', 'AccountNo'], value: rowInput.accountNo.trim() },
       {
         aliases: ['Year', 'Billing Year'],
         value: Number.isFinite(yearNum) && yearNum >= 2000 ? yearNum : rowInput.year.trim(),
       },
-      { aliases: ['Month', 'Billing Month'], value: normalizeMonthName(rowInput.month) },
-      { aliases: ['Transaction Type'], value: rowInput.transactionType.trim() || 'Bills' },
+      { aliases: ['Month', 'Billing Month'], value: normMonth },
+      { aliases: ['Transaction Type'], value: txType },
       { aliases: ['Account Status'], value: 'Active' },
       { aliases: ['Biller', 'Payee'], value: rowInput.biller.trim() },
       { aliases: ['Site', 'Site Code'], value: rowInput.site.trim() },
@@ -5648,30 +5867,63 @@ export async function createRfpBatch(
       { aliases: ['RFP Cancel'], value: '' },
       { aliases: ['RFP Status', 'Status'], value: initialStatus },
     ]);
+    const memoryBase: Omit<RfpRecord, 'rowIndex'> = {
+      requestId: rowInput.soaId.trim(),
+      accountNo: rowInput.accountNo.trim(),
+      year: normYear,
+      month: normMonth,
+      transactionType: txType,
+      accountStatus: 'Active',
+      biller: rowInput.biller.trim(),
+      site: rowInput.site.trim(),
+      developer: rowInput.developer.trim(),
+      rfpCategory,
+      submitted: parseSheetDateToIso(rowInput.submitted) || rowInput.submitted.trim(),
+      link: rowInput.link.trim(),
+      dateFrom: parseSheetDateToIso(rowInput.dateFrom) || rowInput.dateFrom.trim(),
+      dateTo: parseSheetDateToIso(rowInput.dateTo) || rowInput.dateTo.trim(),
+      dueDate: parseSheetDateToIso(rowInput.dueDate) || rowInput.dueDate.trim(),
+      consumption: rowInput.consumption.trim(),
+      payType: effectivePayType,
+      rfpNo: payload.rfpNo.trim(),
+      rfpDate: rfpDateIso,
+      rfpAmount: parseMoneyString(rowInput.amount),
+      rfpCancel: '',
+      rfpStatus: initialStatus,
+      cvNumber: '',
+      cvDate: '',
+      cvReceivedDate: '',
+      paymentDate: '',
+      expectedEbanking: effectiveExpectedEbanking,
+      isCancelled: false,
+      isOnlineLiquidation: isOnlineLiq,
+    };
+    return { sheetRecord, memoryBase };
   };
 
   const records: Array<Record<string, string | number>> = [];
+  const rfpMemoryBases: Array<Omit<RfpRecord, 'rowIndex'>> = [];
   for (const line of payload.lines) {
     // 1. Primary bill / SOA line
-    records.push(
-      buildRfpRowRecord({
-        soaId: line.soaId,
-        accountNo: line.accountNo,
-        year: line.year,
-        month: line.month,
-        transactionType: line.transactionType || 'Bills',
-        biller: line.biller,
-        site: line.site,
-        developer: line.developer,
-        submitted: line.submitted,
-        link: line.link,
-        dateFrom: line.dateFrom,
-        dateTo: line.dateTo,
-        dueDate: line.dueDate,
-        consumption: line.consumption,
-        amount: line.amount,
-      })
-    );
+    const builtPrimary = buildRfpRowRecord({
+      soaId: line.soaId,
+      accountNo: line.accountNo,
+      year: line.year,
+      month: line.month,
+      transactionType: line.transactionType || 'Bills',
+      biller: line.biller,
+      site: line.site,
+      developer: line.developer,
+      submitted: line.submitted,
+      link: line.link,
+      dateFrom: line.dateFrom,
+      dateTo: line.dateTo,
+      dueDate: line.dueDate,
+      consumption: line.consumption,
+      amount: line.amount,
+    });
+    records.push(builtPrimary.sheetRecord);
+    rfpMemoryBases.push(builtPrimary.memoryBase);
 
     // 2. Attached fees (either newly created SOA entries from Online -> RFP, or existing connected non-bill SOAs)
     const fees = line.attachedFees || [];
@@ -5708,28 +5960,29 @@ export async function createRfpBatch(
           totalDue: cleanFeeAmt,
         };
         newFeeSoaRecords.push(buildSoaRecordPayload(feeSoaForm, soaHeaders));
+        newFeeSoaForms.push(feeSoaForm);
         createdFeeSummaryList.push(`${feeSoaId} (${feeType} ${formatPesoDisplay(cleanFeeAmt)})`);
       }
 
-      records.push(
-        buildRfpRowRecord({
-          soaId: feeSoaId,
-          accountNo: line.accountNo,
-          year: line.year,
-          month: line.month,
-          transactionType: feeType,
-          biller: line.biller,
-          site: line.site,
-          developer: line.developer,
-          submitted: fee.submitted || line.submitted,
-          link: fee.link || line.link,
-          dateFrom: fee.dateFrom || line.dateFrom,
-          dateTo: fee.dateTo || line.dateTo,
-          dueDate: fee.dueDate || line.dueDate,
-          consumption: '',
-          amount: cleanFeeAmt,
-        })
-      );
+      const builtFee = buildRfpRowRecord({
+        soaId: feeSoaId,
+        accountNo: line.accountNo,
+        year: line.year,
+        month: line.month,
+        transactionType: feeType,
+        biller: line.biller,
+        site: line.site,
+        developer: line.developer,
+        submitted: fee.submitted || line.submitted,
+        link: fee.link || line.link,
+        dateFrom: fee.dateFrom || line.dateFrom,
+        dateTo: fee.dateTo || line.dateTo,
+        dueDate: fee.dueDate || line.dueDate,
+        consumption: '',
+        amount: cleanFeeAmt,
+      });
+      records.push(builtFee.sheetRecord);
+      rfpMemoryBases.push(builtFee.memoryBase);
     }
   }
 
@@ -5830,6 +6083,8 @@ export async function createRfpBatch(
   const opRowsToUpdate: OnlinePaymentRecord[] = opEntriesToUpdate.map((e) => e.row);
 
   let startRowIndex = 2;
+  let feeSoaStartRowIndex = 2;
+  let cvOrStartRowIndex = 2;
   let createdCount = records.length;
 
   const overrideReasons = payload.lines
@@ -5848,6 +6103,7 @@ export async function createRfpBatch(
     snapshot.cvOrHeaders && snapshot.cvOrHeaders.length > 0
       ? snapshot.cvOrHeaders
       : Array.from(DEFAULT_CV_OR_HEADERS);
+  const cvOrMemoryBasesForCreate: Array<Omit<CvOrRecord, 'rowIndex'>> = [];
   const cvOrRecordsForCreate =
     onlineReceiptLines.length > 0
       ? (() => {
@@ -5878,6 +6134,18 @@ export async function createRfpBatch(
               metaParts.length > 0
                 ? `${parts.join(' ')} (${metaParts.join(' · ')})`
                 : parts.join(' ');
+            const receiptDateIso = parseSheetDateToIso(r.receiptDate) || todayIsoDate();
+            cvOrMemoryBasesForCreate.push({
+              developer: devName,
+              rfpNo: payload.rfpNo.trim(),
+              cvNo: '',
+              cvDate: '',
+              receiptType: packedReceiptType,
+              receiptDate: receiptDateIso,
+              accountNo: r.accountNo.trim(),
+              receiptNo: r.receiptNo.trim(),
+              amount: parseMoneyString(r.amount),
+            });
             return mapCanonicalFieldsToLiveHeaders(cvOrHeadersForCreate, [
               { aliases: ['Developer', 'Company'], value: devName },
               { aliases: ['RFP No', 'RFP_No', 'RFP ID'], value: payload.rfpNo.trim() },
@@ -5937,15 +6205,20 @@ export async function createRfpBatch(
           {
             op: 'batchAppend',
             sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
+            headerRowIndex: 1,
             records,
             headers: rfpHeaders,
             auditMeta: rfpAuditMeta,
           },
         ];
+        let feeOpIdx = -1;
+        let cvOrOpIdx = -1;
         if (newFeeSoaRecords.length > 0) {
+          feeOpIdx = multiOps.length;
           multiOps.push({
             op: 'batchAppend',
             sheetName: OPERATIONAL_BILLING_TABS.SOA,
+            headerRowIndex: 1,
             records: newFeeSoaRecords,
             headers: soaHeaders,
             auditMeta: buildAuditMeta({
@@ -5960,6 +6233,7 @@ export async function createRfpBatch(
           multiOps.push({
             op: 'batchUpdate',
             sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
+            headerRowIndex: 1,
             headers: opHeadersWithNative,
             updates: opEntriesToUpdate.map((e) => ({
               rowIndex: e.row.rowIndex,
@@ -5979,9 +6253,11 @@ export async function createRfpBatch(
           });
         }
         if (cvOrRecordsForCreate.length > 0) {
+          cvOrOpIdx = multiOps.length;
           multiOps.push({
             op: 'batchAppend',
             sheetName: OPERATIONAL_BILLING_TABS.CV_OR,
+            headerRowIndex: 1,
             records: cvOrRecordsForCreate,
             headers: cvOrHeadersForCreate,
             createIfMissing: true,
@@ -6015,6 +6291,8 @@ export async function createRfpBatch(
         const firstRes = multiRes.results?.[0];
         startRowIndex = firstRes?.startRowIndex ?? 2;
         createdCount = firstRes?.createdCount ?? records.length;
+        if (feeOpIdx >= 0) feeSoaStartRowIndex = multiRes.results?.[feeOpIdx]?.startRowIndex ?? 2;
+        if (cvOrOpIdx >= 0) cvOrStartRowIndex = multiRes.results?.[cvOrOpIdx]?.startRowIndex ?? 2;
         executedAtomically = true;
       } catch (err) {
         const msg = err instanceof Error ? err.message : '';
@@ -6035,6 +6313,7 @@ export async function createRfpBatch(
           action: 'opsBatchAppendRows',
           spreadsheetId,
           sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
+          headerRowIndex: 1,
           records,
           headers: rfpHeaders,
           concurrencyGuard: {
@@ -6052,10 +6331,11 @@ export async function createRfpBatch(
       createdCount = res.createdCount ?? records.length;
 
       if (newFeeSoaRecords.length > 0) {
-        await appsScriptPost(dbConfig.appsScriptUrl, {
+        const feeRes = await appsScriptPost<{ startRowIndex?: number }>(dbConfig.appsScriptUrl, {
           action: 'opsBatchAppendRows',
           spreadsheetId,
           sheetName: OPERATIONAL_BILLING_TABS.SOA,
+          headerRowIndex: 1,
           records: newFeeSoaRecords,
           headers: soaHeaders,
           auditMeta: buildAuditMeta({
@@ -6065,6 +6345,7 @@ export async function createRfpBatch(
             summary: `Auto-created ${newFeeSoaRecords.length} fee SOA entry(ies) for RFP ${payload.rfpNo.trim()}: ${createdFeeSummaryList.join('; ')}`,
           }),
         });
+        feeSoaStartRowIndex = feeRes.startRowIndex ?? 2;
       }
 
       if (opEntriesToUpdate.length > 0) {
@@ -6072,6 +6353,7 @@ export async function createRfpBatch(
           action: 'opsBatchUpdateRows',
           spreadsheetId,
           sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
+          headerRowIndex: 1,
           headers: opHeadersWithNative,
           updates: opEntriesToUpdate.map((e) => ({
             rowIndex: e.row.rowIndex,
@@ -6092,10 +6374,11 @@ export async function createRfpBatch(
       }
 
       if (cvOrRecordsForCreate.length > 0) {
-        await appsScriptPost(dbConfig.appsScriptUrl, {
+        const cvOrRes = await appsScriptPost<{ startRowIndex?: number }>(dbConfig.appsScriptUrl, {
           action: 'opsBatchAppendRows',
           spreadsheetId,
           sheetName: OPERATIONAL_BILLING_TABS.CV_OR,
+          headerRowIndex: 1,
           records: cvOrRecordsForCreate,
           headers: cvOrHeadersForCreate,
           createIfMissing: true,
@@ -6106,6 +6389,7 @@ export async function createRfpBatch(
             summary: `Recorded ${cvOrRecordsForCreate.length} online payment receipt(s) into CV_OR for ${payload.rfpNo.trim()}`,
           }),
         });
+        cvOrStartRowIndex = cvOrRes.startRowIndex ?? 2;
       }
     }
   } else {
@@ -6124,7 +6408,26 @@ export async function createRfpBatch(
   }
 
   invalidateBillingSnapshotCache();
-  return { createdCount, startRowIndex, createdFeeSoaCount: newFeeSoaRecords.length };
+  return {
+    createdCount,
+    startRowIndex,
+    createdFeeSoaCount: newFeeSoaRecords.length,
+    createdArtifacts: {
+      rfpRecords: rfpMemoryBases.map((base, idx) => ({ ...base, rowIndex: startRowIndex + idx })),
+      feeSoaEntries: newFeeSoaForms.map((form, idx) => ({
+        form,
+        rowIndex: feeSoaStartRowIndex + idx,
+      })),
+      opUpdates: opEntriesToUpdate.map((e) => ({
+        rowIndex: e.row.rowIndex,
+        override: e.override,
+      })),
+      cvOrRecords: cvOrMemoryBasesForCreate.map((base, idx) => ({
+        ...base,
+        rowIndex: cvOrStartRowIndex + idx,
+      })),
+    },
+  };
 }
 
 /**
@@ -6152,6 +6455,7 @@ export async function moveOnlinePaymentToCheque(
       action: 'opsUpdateRow',
       spreadsheetId,
       sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
+      headerRowIndex: 1,
       rowIndex: onlineRow.rowIndex,
       record: patchRecord,
       ...(onlineRow.soaId
@@ -6255,6 +6559,7 @@ export async function releaseCvAndCheque(
       action: 'opsBatchUpdateRows',
       spreadsheetId,
       sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
+      headerRowIndex: 1,
       headers: rfpHeaders,
       updates: group.rows.map((r) => ({
         rowIndex: r.rowIndex,
@@ -6369,6 +6674,7 @@ export async function releaseOnlineLiquidationCv(
             {
               op: 'batchUpdate',
               sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
+              headerRowIndex: 1,
               headers: rfpHeaders,
               updates: rfpUpdates,
               auditMeta: rfpAuditMeta,
@@ -6376,6 +6682,7 @@ export async function releaseOnlineLiquidationCv(
             {
               op: 'batchUpdate',
               sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
+              headerRowIndex: 1,
               updates: opUpdates,
               auditMeta: opAuditMeta,
             },
@@ -6397,6 +6704,7 @@ export async function releaseOnlineLiquidationCv(
         action: 'opsBatchUpdateRows',
         spreadsheetId,
         sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
+        headerRowIndex: 1,
         headers: rfpHeaders,
         updates: rfpUpdates,
         auditMeta: rfpAuditMeta,
@@ -6407,6 +6715,7 @@ export async function releaseOnlineLiquidationCv(
           action: 'opsBatchUpdateRows',
           spreadsheetId,
           sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
+          headerRowIndex: 1,
           updates: opUpdates,
           auditMeta: opAuditMeta,
         });
@@ -6430,7 +6739,12 @@ export async function encodeCvOrReceipts(
   snapshot: BillingWorkspaceSnapshot,
   actorUsername: string,
   spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID
-): Promise<{ createdCount: number }> {
+): Promise<{
+  createdCount: number;
+  startRowIndex: number;
+  latestReceiptDate: string;
+  createdCvOrRecords: CvOrRecord[];
+}> {
   if (receipts.length === 0) {
     throw new Error('Add at least one Official Receipt or payment receipt before saving.');
   }
@@ -6448,6 +6762,7 @@ export async function encodeCvOrReceipts(
   const hasDedicatedReceiptNoCol =
     headerIdx.has('receiptno') || headerIdx.has('ornumber') || headerIdx.has('referenceno');
 
+  const cvOrMemoryBases: Array<Omit<CvOrRecord, 'rowIndex'>> = [];
   const records = receipts.map((r) => {
     // Pack account & receipt reference cleanly into Receipt Type when live CV_OR uses the compact 6-column schema (A:F)
     const parts: string[] = [r.receiptType.trim() || 'Official Receipt'];
@@ -6460,10 +6775,23 @@ export async function encodeCvOrReceipts(
     }
     if (r.amount.trim()) {
       const formattedAmt = formatPesoDisplay(r.amount);
-      if (formattedAmt !== 'â€”') metaParts.push(formattedAmt);
+      if (formattedAmt !== '—') metaParts.push(formattedAmt);
     }
     const packedReceiptType =
-      metaParts.length > 0 ? `${parts.join(' ')} (${metaParts.join(' Â· ')})` : parts.join(' ');
+      metaParts.length > 0 ? `${parts.join(' ')} (${metaParts.join(' · ')})` : parts.join(' ');
+    const receiptDateIso = parseSheetDateToIso(r.receiptDate) || todayIsoDate();
+
+    cvOrMemoryBases.push({
+      developer: group.developer,
+      rfpNo: group.rfpNo,
+      cvNo: group.cvNumber,
+      cvDate: parseSheetDateToIso(group.cvDate) || group.cvDate,
+      receiptType: packedReceiptType,
+      receiptDate: receiptDateIso,
+      accountNo: r.accountNo.trim(),
+      receiptNo: r.receiptNo.trim(),
+      amount: parseMoneyString(r.amount),
+    });
 
     return mapCanonicalFieldsToLiveHeaders(cvOrHeaders, [
       { aliases: ['Developer', 'Company'], value: group.developer },
@@ -6519,12 +6847,13 @@ export async function encodeCvOrReceipts(
 
   const urlKey = dbConfig.appsScriptUrl.trim();
   let createdCount = records.length;
+  let startRowIndex = 2;
   let executedAtomically = false;
 
   if (!legacyMultiWriteUrls.has(urlKey)) {
     try {
       const multiRes = await appsScriptPost<{
-        results?: Array<{ createdCount?: number }>;
+        results?: Array<{ createdCount?: number; startRowIndex?: number }>;
       }>(dbConfig.appsScriptUrl, {
         action: 'opsMultiWrite',
         spreadsheetId,
@@ -6533,6 +6862,7 @@ export async function encodeCvOrReceipts(
           {
             op: 'batchAppend',
             sheetName: OPERATIONAL_BILLING_TABS.CV_OR,
+            headerRowIndex: 1,
             records,
             headers: cvOrHeaders,
             createIfMissing: true,
@@ -6541,12 +6871,14 @@ export async function encodeCvOrReceipts(
           {
             op: 'batchUpdate',
             sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
+            headerRowIndex: 1,
             updates: rfpPaidUpdates,
             auditMeta: rfpPaidAuditMeta,
           },
         ],
       });
       createdCount = multiRes.results?.[0]?.createdCount ?? records.length;
+      startRowIndex = multiRes.results?.[0]?.startRowIndex ?? 2;
       executedAtomically = true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
@@ -6559,28 +6891,42 @@ export async function encodeCvOrReceipts(
   }
 
   if (!executedAtomically) {
-    const res = await appsScriptPost<{ createdCount: number }>(dbConfig.appsScriptUrl, {
-      action: 'opsBatchAppendRows',
-      spreadsheetId,
-      sheetName: OPERATIONAL_BILLING_TABS.CV_OR,
-      records,
-      headers: cvOrHeaders,
-      createIfMissing: true,
-      auditMeta: cvOrAuditMeta,
-    });
+    const res = await appsScriptPost<{ createdCount: number; startRowIndex?: number }>(
+      dbConfig.appsScriptUrl,
+      {
+        action: 'opsBatchAppendRows',
+        spreadsheetId,
+        sheetName: OPERATIONAL_BILLING_TABS.CV_OR,
+        headerRowIndex: 1,
+        records,
+        headers: cvOrHeaders,
+        createIfMissing: true,
+        auditMeta: cvOrAuditMeta,
+      }
+    );
     createdCount = res.createdCount ?? records.length;
+    startRowIndex = res.startRowIndex ?? 2;
 
     await appsScriptPost(dbConfig.appsScriptUrl, {
       action: 'opsBatchUpdateRows',
       spreadsheetId,
       sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
+      headerRowIndex: 1,
       updates: rfpPaidUpdates,
       auditMeta: rfpPaidAuditMeta,
     });
   }
 
   invalidateBillingSnapshotCache();
-  return { createdCount };
+  return {
+    createdCount,
+    startRowIndex,
+    latestReceiptDate,
+    createdCvOrRecords: cvOrMemoryBases.map((base, idx) => ({
+      ...base,
+      rowIndex: startRowIndex + idx,
+    })),
+  };
 }
 
 /**
@@ -6596,7 +6942,10 @@ export async function cancelRfpBatch(
   actorUsername: string,
   cancelReason = '',
   spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID
-): Promise<void> {
+): Promise<{
+  cancelStamp: string;
+  onlineRestores: Array<{ rowIndex: number; restoreStatus: string }>;
+}> {
   if (dbConfig.mode !== 'apps_script' || !dbConfig.appsScriptUrl) {
     throw new Error('Cancelling an RFP requires Apps Script Bridge mode.');
   }
@@ -6620,7 +6969,7 @@ export async function cancelRfpBatch(
     recordKey: `${group.rfpNo} / ${r.accountNo}`,
     expectedKeyColumn: r.rfpNo ? 'RFP No' : '',
     expectedKeyValue: r.rfpNo || '',
-    summary: `Cancelled RFP ${group.rfpNo} (${r.accountNo})${trimmedReason ? ` â€” ${trimmedReason}` : ''}`,
+    summary: `Cancelled RFP ${group.rfpNo} (${r.accountNo})${trimmedReason ? ` — ${trimmedReason}` : ''}`,
   }));
   const rfpCancelAuditMeta = buildAuditMeta({
     actorUsername,
@@ -6666,12 +7015,14 @@ export async function cancelRfpBatch(
           {
             op: 'batchUpdate',
             sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
+            headerRowIndex: 1,
             updates: rfpCancelUpdates,
             auditMeta: rfpCancelAuditMeta,
           },
           {
             op: 'batchUpdate',
             sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
+            headerRowIndex: 1,
             updates: opUnlockUpdates,
             auditMeta: opUnlockAuditMeta,
           },
@@ -6693,6 +7044,7 @@ export async function cancelRfpBatch(
       action: 'opsBatchUpdateRows',
       spreadsheetId,
       sheetName: OPERATIONAL_BILLING_TABS.RFP_REQUEST,
+      headerRowIndex: 1,
       updates: rfpCancelUpdates,
       auditMeta: rfpCancelAuditMeta,
     });
@@ -6702,6 +7054,7 @@ export async function cancelRfpBatch(
         action: 'opsBatchUpdateRows',
         spreadsheetId,
         sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
+        headerRowIndex: 1,
         updates: opUnlockUpdates,
         auditMeta: opUnlockAuditMeta,
       });
@@ -6713,6 +7066,560 @@ export async function cancelRfpBatch(
   }
 
   invalidateBillingSnapshotCache();
+  return {
+    cancelStamp,
+    onlineRestores: onlineRestores.map(({ op, restoreStatus }) => ({
+      rowIndex: op.rowIndex,
+      restoreStatus,
+    })),
+  };
+}
+
+/* ======================= OPTIMISTIC RFP / CV / OR SNAPSHOT PATCHERS ======================= */
+
+function applyOnlinePaymentCellPatch(
+  row: OnlinePaymentRecord,
+  updates: OnlinePaymentOverride,
+  effectiveHeaders: string[],
+  headerIndex: Map<string, number>
+): OnlinePaymentRecord {
+  const nextCells = { ...row.cells };
+  const setCell = (aliases: string[], displayVal: string) => {
+    const matched = findMatchedHeaderName(effectiveHeaders, headerIndex, aliases);
+    if (matched) nextCells[matched] = displayVal;
+  };
+  const nextStatus = updates.status !== undefined ? updates.status.trim() : row.status;
+  const nextPaymentDate =
+    updates.paymentDate !== undefined
+      ? parseSheetDateToIso(updates.paymentDate) || updates.paymentDate.trim()
+      : row.paymentDate;
+  const nextActualPaid =
+    updates.actualAmountPaid !== undefined
+      ? parseMoneyString(updates.actualAmountPaid)
+      : row.actualAmountPaid;
+  const nextTxFee =
+    updates.transactionFee !== undefined
+      ? parseMoneyString(updates.transactionFee)
+      : row.transactionFee;
+  const nextTrFee =
+    updates.transferFee !== undefined ? parseMoneyString(updates.transferFee) : row.transferFee;
+  const nextPaymentRef =
+    updates.paymentRef !== undefined ? updates.paymentRef.trim() : row.paymentRef;
+  const nextPaidBy = updates.paidBy !== undefined ? updates.paidBy.trim() : row.paidBy;
+
+  if (updates.status !== undefined) setCell(ONLINE_PAYMENT_STATUS_ALIASES, nextStatus);
+  if (updates.paymentDate !== undefined) {
+    setCell(ONLINE_PAYMENT_PAYMENT_DATE_ALIASES, formatIsoDateForSheet(updates.paymentDate));
+  }
+  if (updates.actualAmountPaid !== undefined) {
+    setCell(ONLINE_PAYMENT_ACTUAL_PAID_ALIASES, nextActualPaid || '');
+  }
+  if (updates.transactionFee !== undefined) {
+    setCell(ONLINE_PAYMENT_TX_FEE_ALIASES, nextTxFee || '');
+  }
+  if (updates.transferFee !== undefined) {
+    setCell(ONLINE_PAYMENT_TR_FEE_ALIASES, nextTrFee || '');
+  }
+  if (updates.paymentRef !== undefined) setCell(ONLINE_PAYMENT_REF_ALIASES, nextPaymentRef || '');
+  if (updates.paidBy !== undefined) setCell(ONLINE_PAYMENT_PAID_BY_ALIASES, nextPaidBy || '');
+
+  return {
+    ...row,
+    status: nextStatus,
+    paymentDate: nextPaymentDate,
+    actualAmountPaid: nextActualPaid,
+    transactionFee: nextTxFee,
+    transferFee: nextTrFee,
+    paymentRef: nextPaymentRef,
+    paidBy: nextPaidBy,
+    cells: nextCells,
+  };
+}
+
+/**
+ * Optimistically patches the cached BillingWorkspaceSnapshot immediately after `createRfpBatch`
+ * so the UI updates without a blocking 6-tab `forceRefresh` reload.
+ */
+export function patchSnapshotAfterCreateRfp(
+  dbConfig: DatabaseConfig,
+  snapshot: BillingWorkspaceSnapshot,
+  payload: CreateRfpPayload,
+  artifacts: CreateRfpBatchArtifacts,
+  spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID
+): BillingWorkspaceSnapshot {
+  let working = snapshot;
+  for (const feeEntry of artifacts.feeSoaEntries) {
+    working = patchSnapshotAfterAppendSoa(
+      dbConfig,
+      working,
+      feeEntry.form,
+      feeEntry.rowIndex,
+      spreadsheetId
+    );
+  }
+
+  const isOnlineLiq = payload.sourceKind === 'online_liquidation';
+  const rfpNoClean = payload.rfpNo.trim();
+  const rfpRecords = artifacts.rfpRecords;
+  const rfpAll = [...working.rfpAll, ...rfpRecords];
+  const cvOrAll =
+    artifacts.cvOrRecords.length > 0
+      ? [...working.cvOrAll, ...artifacts.cvOrRecords]
+      : working.cvOrAll;
+
+  const first = rfpRecords[0];
+  const developer = rfpRecords.find((r) => r.developer)?.developer || '';
+  const rfpDate = rfpRecords.find((r) => r.rfpDate)?.rfpDate || parseSheetDateToIso(payload.rfpDate) || todayIsoDate();
+  const payType = rfpRecords.find((r) => r.payType)?.payType || payload.payType.trim();
+  const expectedEbanking = rfpRecords.find((r) => r.expectedEbanking)?.expectedEbanking || '';
+  const uniqueBillers = Array.from(new Set(rfpRecords.map((r) => r.biller).filter(Boolean)));
+  const billerSummary =
+    uniqueBillers.length === 0
+      ? '—'
+      : uniqueBillers.length === 1
+      ? uniqueBillers[0]
+      : `${uniqueBillers[0]} +${uniqueBillers.length - 1}`;
+  const totalAmount = rfpRecords.reduce((sum, r) => sum + (parseMoneyNumber(r.rfpAmount) ?? 0), 0);
+  const newGroup: RfpBatchGroup = {
+    groupKey: buildRfpCompositeKey(developer, rfpNoClean),
+    rfpNo: rfpNoClean,
+    rfpDate,
+    developer,
+    billerSummary,
+    payType,
+    isOnlineLiquidation: isOnlineLiq,
+    isCancelled: false,
+    isMultiAccount: rfpRecords.length > 1,
+    accountCount: rfpRecords.length,
+    totalAmount,
+    cvNumber: '',
+    cvDate: '',
+    cvReceivedDate: '',
+    paymentDate: '',
+    expectedEbanking,
+    cancelReason: '',
+    stage: 'Pending CV',
+    rows: rfpRecords,
+    orReceipts: artifacts.cvOrRecords,
+  };
+  const replacedRefs = resolveCancelledRfpRefsForGroup(newGroup, rfpAll);
+  if (replacedRefs.length > 0) {
+    newGroup.replacedCancelledRfpNos = replacedRefs;
+  }
+
+  const rfpGroups = [...working.rfpGroups, newGroup].sort((a, b) => {
+    const dateCmp = (b.rfpDate || '').localeCompare(a.rfpDate || '');
+    if (dateCmp !== 0) return dateCmp;
+    return (b.rows[0]?.rowIndex || 0) - (a.rows[0]?.rowIndex || 0);
+  });
+
+  // Update linked Online_Payment rows
+  let onlinePaymentRows = working.onlinePaymentRows;
+  if (artifacts.opUpdates.length > 0) {
+    const effectiveOpHeaders =
+      working.onlinePaymentHeaders.length > 0
+        ? working.onlinePaymentHeaders
+        : Array.from(DEFAULT_ONLINE_PAYMENT_HEADERS);
+    const opHeaderIdx = buildHeaderIndex(effectiveOpHeaders);
+    const updateByRow = new Map<number, OnlinePaymentOverride>();
+    for (const u of artifacts.opUpdates) updateByRow.set(u.rowIndex, u.override);
+    onlinePaymentRows = working.onlinePaymentRows.map((row) => {
+      const upd = updateByRow.get(row.rowIndex);
+      return upd ? applyOnlinePaymentCellPatch(row, upd, effectiveOpHeaders, opHeaderIdx) : row;
+    });
+  }
+
+  // Tag matched SOAs as having an active RFP
+  const matchedSoaIds = new Set(
+    rfpRecords.map((r) => r.requestId.trim().toLowerCase()).filter(Boolean)
+  );
+  const matchedCombos = new Set(
+    rfpRecords
+      .map((r) => buildDuplicateKey(r.accountNo, r.year, r.month, r.transactionType))
+      .filter(Boolean)
+  );
+  const nextLifecycle: SoaLifecycleStatus = 'RFP Processing';
+  const soaAll = working.soaAll.map((rec) => {
+    if (rec.isCancelled) return rec;
+    const idMatch = rec.soaId && matchedSoaIds.has(rec.soaId.trim().toLowerCase());
+    const ck = buildDuplicateKey(rec.accountNo, rec.year, rec.month, rec.type);
+    const comboMatch = Boolean(ck && matchedCombos.has(ck));
+    if (!idMatch && !comboMatch) return rec;
+    return {
+      ...rec,
+      hasRfp: true,
+      matchedRfpRef: rfpNoClean,
+      lifecycleStatus: nextLifecycle,
+      ...(isOnlineLiq ? { isInOnlinePayment: true, onlinePaymentStatus: 'RFP Created' } : {}),
+    };
+  });
+  const soaWithoutRfp = soaAll.filter((r) => !r.hasRfp).sort(sortByPayeeThenDeveloper);
+
+  const duplicateIndex = new Map<string, DuplicateMatch[]>();
+  working.duplicateIndex.forEach((list, k) => duplicateIndex.set(k, [...list]));
+  for (const r of rfpRecords) {
+    const key = buildDuplicateKey(r.accountNo, r.year, r.month, r.transactionType);
+    if (key) {
+      addDuplicateToIndex(duplicateIndex, key, {
+        source: 'RFP_Request',
+        referenceId: rfpNoClean,
+        rowIndex: r.rowIndex,
+        accountNo: extractBaseAccountNo(r.accountNo),
+        year: r.year,
+        month: r.month,
+        type: r.transactionType,
+      });
+    }
+  }
+
+  const next: BillingWorkspaceSnapshot = {
+    ...working,
+    soaAll,
+    soaWithoutRfp,
+    rfpAll,
+    rfpGroups,
+    cvOrAll,
+    onlinePaymentRows,
+    duplicateIndex,
+    rfpCount: working.rfpCount + (first ? rfpRecords.length : 0),
+    loadedAt: new Date().toISOString(),
+  };
+  return storeBillingSnapshotCache(dbConfig, spreadsheetId, next);
+}
+
+/**
+ * Optimistically patches the cached BillingWorkspaceSnapshot immediately after
+ * `releaseCvAndCheque` or `releaseOnlineLiquidationCv`.
+ */
+export function patchSnapshotAfterCvRelease(
+  dbConfig: DatabaseConfig,
+  snapshot: BillingWorkspaceSnapshot,
+  group: RfpBatchGroup,
+  params: {
+    cvNumber: string;
+    cvDate: string;
+    dateReceived: string;
+    isOnlineLiquidation: boolean;
+  },
+  spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID
+): BillingWorkspaceSnapshot {
+  const trimmedCv = params.cvNumber.trim();
+  const cvDateIso = parseSheetDateToIso(params.cvDate) || params.cvDate.trim() || todayIsoDate();
+  const dateReceivedIso =
+    parseSheetDateToIso(params.dateReceived) || params.dateReceived.trim() || cvDateIso;
+  const nextStatus = params.isOnlineLiquidation ? 'Paid & Liquidated' : 'Cheque Released';
+  const nextStage: RfpStage = params.isOnlineLiquidation ? 'Paid & Liquidated' : 'Cheque Released';
+  const nextLifecycle: SoaLifecycleStatus = params.isOnlineLiquidation
+    ? 'Paid & Liquidated'
+    : 'Cheque Released';
+
+  const targetRowIndices = new Set(group.rows.map((r) => r.rowIndex));
+  const targetReqIds = new Set(
+    group.rows.map((r) => r.requestId.trim().toLowerCase()).filter(Boolean)
+  );
+  const targetCombos = new Set(
+    group.rows
+      .map((r) => buildDuplicateKey(r.accountNo, r.year, r.month, r.transactionType))
+      .filter(Boolean)
+  );
+
+  const patchRfpRow = (r: RfpRecord): RfpRecord =>
+    targetRowIndices.has(r.rowIndex)
+      ? {
+          ...r,
+          cvNumber: trimmedCv,
+          cvDate: cvDateIso,
+          cvReceivedDate: dateReceivedIso,
+          rfpStatus: nextStatus,
+          ...(params.isOnlineLiquidation ? { paymentDate: dateReceivedIso } : {}),
+        }
+      : r;
+
+  const rfpAll = snapshot.rfpAll.map(patchRfpRow);
+  const rfpGroups = snapshot.rfpGroups.map((g) =>
+    g.groupKey === group.groupKey
+      ? {
+          ...g,
+          cvNumber: trimmedCv,
+          cvDate: cvDateIso,
+          cvReceivedDate: dateReceivedIso,
+          ...(params.isOnlineLiquidation ? { paymentDate: dateReceivedIso } : {}),
+          stage: nextStage,
+          rows: g.rows.map(patchRfpRow),
+        }
+      : g
+  );
+
+  let onlinePaymentRows = snapshot.onlinePaymentRows;
+  if (params.isOnlineLiquidation && targetReqIds.size > 0) {
+    const effectiveOpHeaders =
+      snapshot.onlinePaymentHeaders.length > 0
+        ? snapshot.onlinePaymentHeaders
+        : Array.from(DEFAULT_ONLINE_PAYMENT_HEADERS);
+    const opHeaderIdx = buildHeaderIndex(effectiveOpHeaders);
+    onlinePaymentRows = snapshot.onlinePaymentRows.map((op) => {
+      if (isMovedToChequeStatus(op.status)) return op;
+      if (!op.soaId || !targetReqIds.has(op.soaId.trim().toLowerCase())) return op;
+      return applyOnlinePaymentCellPatch(
+        op,
+        { status: 'Paid & Liquidated' },
+        effectiveOpHeaders,
+        opHeaderIdx
+      );
+    });
+  }
+
+  const soaAll = snapshot.soaAll.map((rec) => {
+    if (rec.isCancelled) return rec;
+    const idMatch = rec.soaId && targetReqIds.has(rec.soaId.trim().toLowerCase());
+    const ck = buildDuplicateKey(rec.accountNo, rec.year, rec.month, rec.type);
+    const comboMatch =
+      Boolean(ck && targetCombos.has(ck)) &&
+      (rec.matchedRfpRef || '').trim().toLowerCase() === group.rfpNo.trim().toLowerCase();
+    if (!idMatch && !comboMatch) return rec;
+    return {
+      ...rec,
+      hasRfp: true,
+      matchedRfpRef: rec.matchedRfpRef || group.rfpNo,
+      matchedCvNo: trimmedCv,
+      lifecycleStatus: nextLifecycle,
+      ...(params.isOnlineLiquidation ? { onlinePaymentStatus: 'Paid & Liquidated' } : {}),
+    };
+  });
+  const soaWithoutRfp = soaAll.filter((r) => !r.hasRfp).sort(sortByPayeeThenDeveloper);
+
+  const next: BillingWorkspaceSnapshot = {
+    ...snapshot,
+    rfpHeaders: ensureDateReceivedHeader(snapshot.rfpHeaders),
+    soaAll,
+    soaWithoutRfp,
+    rfpAll,
+    rfpGroups,
+    onlinePaymentRows,
+    loadedAt: new Date().toISOString(),
+  };
+  return storeBillingSnapshotCache(dbConfig, spreadsheetId, next);
+}
+
+/**
+ * Optimistically patches the cached BillingWorkspaceSnapshot immediately after `encodeCvOrReceipts`.
+ */
+export function patchSnapshotAfterEncodeOr(
+  dbConfig: DatabaseConfig,
+  snapshot: BillingWorkspaceSnapshot,
+  group: RfpBatchGroup,
+  createdCvOrRecords: CvOrRecord[],
+  latestReceiptDate: string,
+  spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID
+): BillingWorkspaceSnapshot {
+  const payDateIso = parseSheetDateToIso(latestReceiptDate) || latestReceiptDate || todayIsoDate();
+  const targetRowIndices = new Set(group.rows.map((r) => r.rowIndex));
+  const targetReqIds = new Set(
+    group.rows.map((r) => r.requestId.trim().toLowerCase()).filter(Boolean)
+  );
+  const targetCombos = new Set(
+    group.rows
+      .map((r) => buildDuplicateKey(r.accountNo, r.year, r.month, r.transactionType))
+      .filter(Boolean)
+  );
+
+  const patchRfpRow = (r: RfpRecord): RfpRecord =>
+    targetRowIndices.has(r.rowIndex)
+      ? {
+          ...r,
+          paymentDate: payDateIso,
+          rfpStatus: 'Paid',
+        }
+      : r;
+
+  const rfpAll = snapshot.rfpAll.map(patchRfpRow);
+  const cvOrAll = [...snapshot.cvOrAll, ...createdCvOrRecords];
+  const rfpGroups = snapshot.rfpGroups.map((g) =>
+    g.groupKey === group.groupKey
+      ? {
+          ...g,
+          paymentDate: payDateIso,
+          stage: 'Paid' as RfpStage,
+          rows: g.rows.map(patchRfpRow),
+          orReceipts: [...g.orReceipts, ...createdCvOrRecords],
+        }
+      : g
+  );
+
+  const soaAll = snapshot.soaAll.map((rec) => {
+    if (rec.isCancelled) return rec;
+    const idMatch = rec.soaId && targetReqIds.has(rec.soaId.trim().toLowerCase());
+    const ck = buildDuplicateKey(rec.accountNo, rec.year, rec.month, rec.type);
+    const comboMatch =
+      Boolean(ck && targetCombos.has(ck)) &&
+      (rec.matchedRfpRef || '').trim().toLowerCase() === group.rfpNo.trim().toLowerCase();
+    if (!idMatch && !comboMatch) return rec;
+    return {
+      ...rec,
+      lifecycleStatus: 'Paid' as SoaLifecycleStatus,
+    };
+  });
+  const soaWithoutRfp = soaAll.filter((r) => !r.hasRfp).sort(sortByPayeeThenDeveloper);
+
+  const next: BillingWorkspaceSnapshot = {
+    ...snapshot,
+    soaAll,
+    soaWithoutRfp,
+    rfpAll,
+    rfpGroups,
+    cvOrAll,
+    loadedAt: new Date().toISOString(),
+  };
+  return storeBillingSnapshotCache(dbConfig, spreadsheetId, next);
+}
+
+/**
+ * Optimistically patches the cached BillingWorkspaceSnapshot immediately after `cancelRfpBatch`.
+ */
+export function patchSnapshotAfterCancelRfp(
+  dbConfig: DatabaseConfig,
+  snapshot: BillingWorkspaceSnapshot,
+  group: RfpBatchGroup,
+  cancelStamp: string,
+  onlineRestores: Array<{ rowIndex: number; restoreStatus: string }>,
+  spreadsheetId = DEFAULT_OPERATIONAL_SPREADSHEET_ID
+): BillingWorkspaceSnapshot {
+  const targetRowIndices = new Set(group.rows.map((r) => r.rowIndex));
+  const targetReqIds = new Set(
+    group.rows.map((r) => r.requestId.trim().toLowerCase()).filter(Boolean)
+  );
+  const targetCombos = new Set(
+    group.rows
+      .map((r) => buildDuplicateKey(r.accountNo, r.year, r.month, r.transactionType))
+      .filter(Boolean)
+  );
+
+  const patchRfpRow = (r: RfpRecord): RfpRecord =>
+    targetRowIndices.has(r.rowIndex)
+      ? {
+          ...r,
+          rfpCancel: cancelStamp,
+          rfpStatus: 'Cancelled',
+          isCancelled: true,
+        }
+      : r;
+
+  const rfpAll = snapshot.rfpAll.map(patchRfpRow);
+  const rfpGroups = snapshot.rfpGroups.map((g) =>
+    g.groupKey === group.groupKey
+      ? {
+          ...g,
+          isCancelled: true,
+          cancelReason: cancelStamp,
+          stage: 'Cancelled' as RfpStage,
+          rows: g.rows.map(patchRfpRow),
+        }
+      : g
+  );
+
+  // Restore Online_Payment rows
+  let onlinePaymentRows = snapshot.onlinePaymentRows;
+  if (onlineRestores.length > 0) {
+    const effectiveOpHeaders =
+      snapshot.onlinePaymentHeaders.length > 0
+        ? snapshot.onlinePaymentHeaders
+        : Array.from(DEFAULT_ONLINE_PAYMENT_HEADERS);
+    const opHeaderIdx = buildHeaderIndex(effectiveOpHeaders);
+    const restoreMap = new Map<number, string>();
+    for (const r of onlineRestores) restoreMap.set(r.rowIndex, r.restoreStatus);
+    onlinePaymentRows = snapshot.onlinePaymentRows.map((op) => {
+      const st = restoreMap.get(op.rowIndex);
+      return st ? applyOnlinePaymentCellPatch(op, { status: st }, effectiveOpHeaders, opHeaderIdx) : op;
+    });
+  }
+
+  // Index remaining active RFPs and updated Online_Payment rows to accurately restore SOA lifecycle
+  const remainingActiveRfpBySoaId = new Map<string, RfpRecord>();
+  for (const r of rfpAll) {
+    if (r.isCancelled) continue;
+    const idLow = r.requestId.trim().toLowerCase();
+    if (idLow && !remainingActiveRfpBySoaId.has(idLow)) {
+      remainingActiveRfpBySoaId.set(idLow, r);
+    }
+  }
+  const activeOpBySoaId = new Map<string, OnlinePaymentRecord>();
+  for (const op of onlinePaymentRows) {
+    if (isMovedToChequeStatus(op.status)) continue;
+    const idLow = op.soaId.trim().toLowerCase();
+    if (idLow) activeOpBySoaId.set(idLow, op);
+  }
+
+  const soaAll = snapshot.soaAll.map((rec) => {
+    if (rec.isCancelled) return rec;
+    const idLow = rec.soaId.trim().toLowerCase();
+    const ck = buildDuplicateKey(rec.accountNo, rec.year, rec.month, rec.type);
+    const wasInCancelled =
+      (idLow && targetReqIds.has(idLow)) ||
+      (Boolean(ck && targetCombos.has(ck)) &&
+        (rec.matchedRfpRef || '').trim().toLowerCase() === group.rfpNo.trim().toLowerCase());
+    if (!wasInCancelled) return rec;
+
+    const otherActive = idLow ? remainingActiveRfpBySoaId.get(idLow) : undefined;
+    if (otherActive) {
+      return {
+        ...rec,
+        hasRfp: true,
+        matchedRfpRef: otherActive.rfpNo,
+        matchedCvNo: otherActive.cvNumber,
+      };
+    }
+
+    const opMatch = idLow ? activeOpBySoaId.get(idLow) : undefined;
+    if (opMatch) {
+      return {
+        ...rec,
+        hasRfp: false,
+        matchedRfpRef: '',
+        matchedCvNo: '',
+        isInOnlinePayment: true,
+        onlinePaymentStatus: opMatch.status,
+        lifecycleStatus: isOnlinePaymentRecordPaid(opMatch)
+          ? ('Paid Online (For Liquidation)' as SoaLifecycleStatus)
+          : ('Queued Online' as SoaLifecycleStatus),
+      };
+    }
+
+    const treatmentInfo = classifySoaBillingTreatment({
+      type: rec.type,
+      arrear: rec.arrear,
+      currentDue: rec.currentDue,
+      totalDue: rec.totalDue,
+      isCancelled: rec.isCancelled,
+    });
+    return {
+      ...rec,
+      hasRfp: false,
+      matchedRfpRef: '',
+      matchedCvNo: '',
+      lifecycleStatus: resolveUnlinkedSoaLifecycleStatus(rec.isCancelled, treatmentInfo),
+    };
+  });
+  const soaWithoutRfp = soaAll.filter((r) => !r.hasRfp).sort(sortByPayeeThenDeveloper);
+
+  const duplicateIndex = new Map<string, DuplicateMatch[]>();
+  snapshot.duplicateIndex.forEach((list, k) => {
+    const filtered = list.filter(
+      (m) => !(m.source === 'RFP_Request' && targetRowIndices.has(m.rowIndex))
+    );
+    if (filtered.length > 0) duplicateIndex.set(k, filtered);
+  });
+
+  const next: BillingWorkspaceSnapshot = {
+    ...snapshot,
+    soaAll,
+    soaWithoutRfp,
+    rfpAll,
+    rfpGroups,
+    onlinePaymentRows,
+    duplicateIndex,
+    loadedAt: new Date().toISOString(),
+  };
+  return storeBillingSnapshotCache(dbConfig, spreadsheetId, next);
 }
 
 const TRANSFERRED_TO_RFP_REGEX = /\[Transferred to:\s*([^\]]+)\]/i;
