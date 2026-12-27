@@ -348,7 +348,8 @@ function buildOnlineDeskWorkspaceFromTables(params: {
           const deferUntilRaw = getVal(r, h, ['Defer Until Date', 'Hold Until Date', 'Defer Until']);
           const deferUntil = parseSheetDateToIso(deferUntilRaw) || deferUntilRaw;
           const isDeferred = /^deferred|on\s*hold/i.test(deferSt);
-          const todayIso = new Date().toISOString().slice(0, 10);
+          const nowLocal = new Date();
+          const todayIso = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-${String(nowLocal.getDate()).padStart(2, '0')}`;
           const isDeferredMatured = Boolean(
             isDeferred && /^\d{4}-\d{2}-\d{2}$/.test(deferUntil) && todayIso >= deferUntil
           );

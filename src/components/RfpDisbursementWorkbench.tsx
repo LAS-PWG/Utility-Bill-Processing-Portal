@@ -990,6 +990,13 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         `Deferred ${soa.accountNo} (${soa.month} ${soa.year}) until ${formatDisplayDate(deferUntilDate) || deferUntilDate}.`
       );
       await syncWorkspace(true);
+      const freshAfterDefer = getCachedBillingSnapshot(dbConfig);
+      if (freshAfterDefer) {
+        void autoSyncPrfOutboundFeedSilent(dbConfig, freshAfterDefer, {
+          username: currentUser.username,
+          role: currentUser.accessLevel,
+        });
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to defer SOA.');
     } finally {
@@ -1037,6 +1044,13 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           );
           setStatusNotice(`Released ${soa.accountNo} (${soa.month} ${soa.year}) back to processing.`);
           await syncWorkspace(true);
+          const freshAfterRelease = getCachedBillingSnapshot(dbConfig);
+          if (freshAfterRelease) {
+            void autoSyncPrfOutboundFeedSilent(dbConfig, freshAfterRelease, {
+              username: currentUser.username,
+              role: currentUser.accessLevel,
+            });
+          }
         } catch (err) {
           setError(err instanceof Error ? err.message : 'Failed to release deferred SOA.');
         } finally {

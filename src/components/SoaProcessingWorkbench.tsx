@@ -1243,6 +1243,9 @@ export function SoaProcessingWorkbench({
           );
           if (releasedDeferred.length > 0 && workingSnapshot) {
             const releasedRows = new Set(releasedDeferred.map((r) => r.rowIndex));
+            const releasedSoaIds = new Set(
+              releasedDeferred.map((r) => (r.soaId || '').trim().toLowerCase()).filter(Boolean)
+            );
             const nextSoaAll = workingSnapshot.soaAll.map((r) =>
               releasedRows.has(r.rowIndex)
                 ? {
@@ -1261,10 +1264,18 @@ export function SoaProcessingWorkbench({
                   }
                 : r
             );
+            const nextOnlineRows = (workingSnapshot.onlinePaymentRows || []).map((op) =>
+              op.soaId &&
+              releasedSoaIds.has(op.soaId.trim().toLowerCase()) &&
+              /^deferred|on\s*hold/i.test((op.status || '').trim())
+                ? { ...op, status: 'Pending' }
+                : op
+            );
             workingSnapshot = {
               ...workingSnapshot,
               soaAll: nextSoaAll,
               soaWithoutRfp: nextSoaAll.filter((r) => !r.hasRfp),
+              onlinePaymentRows: nextOnlineRows,
             };
           }
 

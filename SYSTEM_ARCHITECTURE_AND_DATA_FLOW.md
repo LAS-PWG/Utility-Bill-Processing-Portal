@@ -1,4 +1,4 @@
-# Utility Bills Processing Portal — Complete System Architecture, Workflow & UI/UX Report (`v1.29.0` / `Code.gs v2.17.5`)
+# Utility Bills Processing Portal — Complete System Architecture, Workflow & UI/UX Report (`v1.29.1` / `Code.gs v2.17.5`)
 
 > **Purpose:** Living end-to-end reference documenting how every module works, where every piece of data lives, how data flows between spreadsheets and UI workbenches, all RBAC permissions, Online Payment Desk scopes, Special Rules governance, Phase 2A Lean-Schema & Phase 2B Split Outbound Bridge, Parallel-User Concurrency Protection, and read/write isolation, caching, and audit logging. *(Updated on every feature release per standing workflow rule.)*
 
@@ -56,7 +56,7 @@ flowchart LR
 flowchart TD
   S1["Site Submission & AI OCR\nIR_SiteSub + IR_BillAIRead -> For_Process (Read-Only)"]
   S2["1. Bill Intake\nSoaProcessingWorkbench\nVerify OCR · Exclude Positive Arrears · Quick Ledger · Duplicate Check"]
-  S3["SOA Sheet\nAuthoritative Bill Register\n(Auto-closes Zero Bills, Full Advance & Credit Carryover)"]
+  S3["SOA Sheet\nAuthoritative Bill Register\n(Auto-closes Zero Bills, Full Advance & Credit Carryover · Per-SOA Timeline Audit Trail)"]
   CON["SOA Contested Hold\nDedicated Contested Tab in Online Pay & RFP Creation\n(Held out of all payment & RFP queues until Resolved)"]
 
   L_CHQ["Cheque Lane\nCreate RFP (From SOA)\nSame Developer + Same Payee Lock"]

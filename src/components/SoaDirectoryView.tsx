@@ -12,6 +12,7 @@ import {
   ExternalLink,
   Eye,
   FolderKanban,
+  History,
   Pencil,
   RefreshCw,
   RotateCcw,
@@ -75,6 +76,7 @@ import {
 import { NumericDateInput } from './NumericDateInput';
 import { ContestedSoaDialog } from './ContestedSoaPanel';
 import { DeferredSoaDialog } from './DeferredSoaPanel';
+import { SoaLifecycleModal } from './SoaLifecycleModal';
 import {
   AccountLedgerPopupModal,
   AccountLedgerPopupTarget,
@@ -239,6 +241,7 @@ export function SoaDirectoryView({
   const [contestBusyKey, setContestBusyKey] = useState<string | null>(null);
   const [deferTargetSoa, setDeferTargetSoa] = useState<SoaRecord | null>(null);
   const [deferBusyKey, setDeferBusyKey] = useState<string | null>(null);
+  const [lifecycleTargetSoa, setLifecycleTargetSoa] = useState<SoaRecord | null>(null);
 
   const handleConfirmDeferSoa = async (
     soa: SoaRecord,
@@ -264,6 +267,13 @@ export function SoaDirectoryView({
         `Deferred ${soa.accountNo} (${soa.month} ${soa.year}) until ${formatDisplayDate(deferUntilDate) || deferUntilDate}.`
       );
       await loadDirectory(true);
+      const freshAfterDefer = getCachedBillingSnapshot(dbConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID);
+      if (freshAfterDefer) {
+        void autoSyncPrfOutboundFeedSilent(dbConfig, freshAfterDefer, {
+          username: currentUser.username,
+          role: currentUser.accessLevel,
+        });
+      }
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Failed to defer Online SOA.');
     } finally {
@@ -311,6 +321,13 @@ export function SoaDirectoryView({
           );
           setStatusNotice(`Released ${soa.accountNo} (${soa.month} ${soa.year}) back to Online Pay.`);
           await loadDirectory(true);
+          const freshAfterRelease = getCachedBillingSnapshot(dbConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID);
+          if (freshAfterRelease) {
+            void autoSyncPrfOutboundFeedSilent(dbConfig, freshAfterRelease, {
+              username: currentUser.username,
+              role: currentUser.accessLevel,
+            });
+          }
         } catch (err) {
           setLoadError(err instanceof Error ? err.message : 'Failed to release deferred SOA.');
         } finally {
@@ -1948,6 +1965,15 @@ export function SoaDirectoryView({
                         </button>
                         <button
                           type="button"
+                          onClick={() => setLifecycleTargetSoa(record)}
+                          title="View SOA Lifecycle & Audit Trail (current stage, linked Online/RFP/CV/OR & recent history)"
+                          className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:border-blue-600 hover:text-blue-700"
+                        >
+                          <History className="h-3 w-3" />
+                          Timeline
+                        </button>
+                        <button
+                          type="button"
                           onClick={() =>
                             setLedgerTarget({
                               accountNo: record.accountNo,
@@ -3153,6 +3179,13 @@ export function SoaDirectoryView({
         saving={Boolean(deferBusyKey)}
         onClose={() => setDeferTargetSoa(null)}
         onConfirm={handleConfirmDeferSoa}
+      />
+
+      <SoaLifecycleModal
+        soa={lifecycleTargetSoa}
+        snapshot={snapshot}
+        dbConfig={dbConfig}
+        onClose={() => setLifecycleTargetSoa(null)}
       />
 
       <AccountLedgerPopupModal

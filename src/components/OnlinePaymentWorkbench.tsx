@@ -617,6 +617,13 @@ export function OnlinePaymentWorkbench({
         `Deferred ${soa.accountNo} (${soa.month} ${soa.year}) until ${formatDisplayDate(deferUntilDate) || deferUntilDate} (or next bill filed).`
       );
       await loadWorkspace(true);
+      const freshAfterDefer = getCachedBillingSnapshot(dbConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID);
+      if (freshAfterDefer) {
+        void autoSyncPrfOutboundFeedSilent(dbConfig, freshAfterDefer, {
+          username: currentUser.username,
+          role: currentUser.accessLevel,
+        });
+      }
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Failed to defer Online SOA.');
     } finally {
@@ -669,6 +676,13 @@ export function OnlinePaymentWorkbench({
             `Released ${soa.accountNo} (${soa.month} ${soa.year}) back into Online Pay.`
           );
           await loadWorkspace(true);
+          const freshAfterRelease = getCachedBillingSnapshot(dbConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID);
+          if (freshAfterRelease) {
+            void autoSyncPrfOutboundFeedSilent(dbConfig, freshAfterRelease, {
+              username: currentUser.username,
+              role: currentUser.accessLevel,
+            });
+          }
         } catch (err) {
           setLoadError(err instanceof Error ? err.message : 'Failed to release deferred SOA.');
         } finally {
