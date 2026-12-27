@@ -60,6 +60,7 @@ import {
   patchSnapshotAfterCancelSoa,
   patchSnapshotAfterUpdateSoa,
   setSoaContestedStatus,
+  setSoaDeferredStatus,
   updateSoaRecord,
 } from '../services/billingService';
 import { DatabaseConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID } from '../services/sheetsDatabase';
@@ -73,6 +74,7 @@ import {
 } from '../utils/billingUi';
 import { NumericDateInput } from './NumericDateInput';
 import { ContestedSoaDialog } from './ContestedSoaPanel';
+import { DeferredSoaDialog } from './DeferredSoaPanel';
 import {
   AccountLedgerPopupModal,
   AccountLedgerPopupTarget,
@@ -94,6 +96,8 @@ interface SoaDirectoryViewProps {
   canBypassApproval?: boolean;
   canOverrideTotal?: boolean;
   canContest?: boolean;
+  canDefer?: boolean;
+  canDeferOverride?: boolean;
   initialSearch?: string;
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
   experimentalMode?: boolean;
@@ -212,6 +216,8 @@ export function SoaDirectoryView({
   canBypassApproval = true,
   canOverrideTotal = false,
   canContest = false,
+  canDefer = false,
+  canDeferOverride = false,
   initialSearch,
   onRequestConfirm,
   experimentalMode = false,
@@ -231,6 +237,88 @@ export function SoaDirectoryView({
   const [searchQuery, setSearchQuery] = useState(initialSearch || '');
   const [contestTargetSoa, setContestTargetSoa] = useState<SoaRecord | null>(null);
   const [contestBusyKey, setContestBusyKey] = useState<string | null>(null);
+  const [deferTargetSoa, setDeferTargetSoa] = useState<SoaRecord | null>(null);
+  const [deferBusyKey, setDeferBusyKey] = useState<string | null>(null);
+
+  const handleConfirmDeferSoa = async (
+    soa: SoaRecord,
+    deferUntilDate: string,
+    reason: string
+  ) => {
+    setDeferBusyKey(soa.soaId || String(soa.rowIndex));
+    try {
+      await setSoaDeferredStatus(
+        dbConfig,
+        snapshot,
+        soa,
+        true,
+        { deferUntilDate, reason },
+        {
+          username: currentUser.username,
+          role: currentUser.accessLevel,
+          moduleSource: 'SOA Directory · Deferred (Next Cycle)',
+        }
+      );
+      setDeferTargetSoa(null);
+      setStatusNotice(
+        `Deferred ${soa.accountNo} (${soa.month} ${soa.year}) until ${formatDisplayDate(deferUntilDate) || deferUntilDate}.`
+      );
+      await loadDirectory(true);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Failed to defer Online SOA.');
+    } finally {
+      setDeferBusyKey(null);
+    }
+  };
+
+  const handleReleaseDeferSoa = (soa: SoaRecord) => {
+    const isMatured = Boolean(soa.isDeferredMatured);
+    if (!isMatured && !canDeferOverride) {
+      setLoadError('Early release before maturity requires Admin Override (online_defer_override).');
+      return;
+    }
+    onRequestConfirm({
+      title: isMatured
+        ? `Clear Matured Hold on ${soa.accountNo}`
+        : `Admin Override: Release Deferred SOA Early`,
+      description: isMatured
+        ? `Clears the matured Deferred (Next Cycle) flag on ${soa.accountNo} (${soa.month} ${soa.year}).`
+        : `Moves ${soa.accountNo} (${soa.month} ${soa.year}) back into Online Pay before maturity (${soa.deferUntilDate ? formatDisplayDate(soa.deferUntilDate) : 'Next Cycle'}). Logged to Audit_Change_Log.`,
+      details: [
+        `Account: ${soa.accountNo} · ${soa.month} ${soa.year} · ${formatPesoDisplay(soa.totalDue)}`,
+        `Payee: ${soa.payee || '—'} · Developer: ${soa.developer || '—'}`,
+      ],
+      confirmLabel: isMatured ? 'Clear Hold Flag' : 'Override & Release Now',
+      tone: 'primary',
+      onConfirm: async () => {
+        setDeferBusyKey(soa.soaId || String(soa.rowIndex));
+        try {
+          await setSoaDeferredStatus(
+            dbConfig,
+            snapshot,
+            soa,
+            false,
+            {
+              releaseNote: isMatured
+                ? 'Cleared after maturity date'
+                : `Admin Override early release by ${currentUser.username}`,
+            },
+            {
+              username: currentUser.username,
+              role: currentUser.accessLevel,
+              moduleSource: 'SOA Directory · Release Deferred',
+            }
+          );
+          setStatusNotice(`Released ${soa.accountNo} (${soa.month} ${soa.year}) back to Online Pay.`);
+          await loadDirectory(true);
+        } catch (err) {
+          setLoadError(err instanceof Error ? err.message : 'Failed to release deferred SOA.');
+        } finally {
+          setDeferBusyKey(null);
+        }
+      },
+    });
+  };
   const [ledgerTarget, setLedgerTarget] = useState<AccountLedgerPopupTarget | null>(null);
 
   const handleConfirmContestSoa = async (soa: SoaRecord, reason: string) => {
@@ -1201,7 +1289,19 @@ export function SoaDirectoryView({
           }
           className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 whitespace-nowrap"
         >
+          <CalendarClock className="h-3 w-3" />
           Deferred · Next Cycle
+        </span>
+      );
+    }
+    if (record.isDeferredMatured && !record.hasRfp) {
+      return (
+        <span
+          title={`Matured from Deferred Hold (${record.deferUntilDate || ''}) — ready for Online Pay`}
+          className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 whitespace-nowrap"
+        >
+          <CalendarClock className="h-3 w-3" />
+          Matured from Hold
         </span>
       );
     }
@@ -1874,6 +1974,42 @@ export function SoaDirectoryView({
                             Edit
                           </button>
                         )}
+                        {(canDefer || canDeferOverride) &&
+                          !record.isCancelled &&
+                          !record.hasRfp &&
+                          !record.isContested &&
+                          (record.isDeferred ||
+                            isOnlinePayMethod(record.recommendedPayType) ||
+                            record.isInOnlinePayment) && (
+                            record.isDeferred ? (
+                              (record.isDeferredMatured ? canDefer || canDeferOverride : canDeferOverride) ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleReleaseDeferSoa(record)}
+                                  disabled={deferBusyKey === (record.soaId || String(record.rowIndex))}
+                                  title={
+                                    record.isDeferredMatured
+                                      ? 'Clear matured Deferred hold flag'
+                                      : 'Admin Override: release Deferred SOA early'
+                                  }
+                                  className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
+                                >
+                                  <CalendarClock className="h-3 w-3" />
+                                  Release
+                                </button>
+                              ) : null
+                            ) : canDefer ? (
+                              <button
+                                type="button"
+                                onClick={() => setDeferTargetSoa(record)}
+                                title="Defer Online SOA to Next Cycle (hold for consolidation)"
+                                className="inline-flex items-center gap-1 rounded border border-amber-300 bg-white px-2 py-1 text-[11px] font-medium text-amber-800 hover:bg-amber-50"
+                              >
+                                <CalendarClock className="h-3 w-3" />
+                                Defer
+                              </button>
+                            ) : null
+                          )}
                         {canContest && !record.isCancelled && !record.hasRfp && (
                           record.isContested ? (
                             <button
@@ -2078,6 +2214,50 @@ export function SoaDirectoryView({
               <div className="overflow-y-auto border-b border-slate-200 bg-white p-5 lg:border-r lg:border-b-0">
                 {modalMode === 'view' ? (
                   <div className="space-y-5">
+                    {selectedRecord.isDeferred && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-950">
+                        <div className="space-y-0.5">
+                          <div className="inline-flex items-center gap-1.5 font-semibold">
+                            <CalendarClock className="h-3.5 w-3.5 text-amber-700" />
+                            {selectedRecord.isDeferredMatured
+                              ? 'Deferred Hold Matured — Ready for Online Pay'
+                              : 'Deferred (Next Cycle) — Held for Online Consolidation'}
+                          </div>
+                          <div className="text-[11px] text-amber-900">
+                            Maturity:{' '}
+                            <strong className="font-mono">
+                              {selectedRecord.deferUntilDate
+                                ? formatDisplayDate(selectedRecord.deferUntilDate)
+                                : 'Next Bill'}
+                            </strong>
+                            {selectedRecord.deferredBy ? ` · Held by ${selectedRecord.deferredBy}` : ''}
+                            {selectedRecord.deferReason ? ` · ${selectedRecord.deferReason}` : ''}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {canDefer && (
+                            <button
+                              type="button"
+                              onClick={() => setDeferTargetSoa(selectedRecord)}
+                              className="rounded border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-medium text-amber-900 hover:bg-amber-100"
+                            >
+                              Edit Hold
+                            </button>
+                          )}
+                          {(selectedRecord.isDeferredMatured
+                            ? canDefer || canDeferOverride
+                            : canDeferOverride) && (
+                            <button
+                              type="button"
+                              onClick={() => handleReleaseDeferSoa(selectedRecord)}
+                              className="rounded bg-blue-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-800"
+                            >
+                              {selectedRecord.isDeferredMatured ? 'Clear Hold' : 'Release (Override)'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
                     {/* Financial Summary Strip */}
                     <div className="grid grid-cols-2 gap-4 rounded-lg border border-slate-200 bg-slate-50/70 p-4">
                       <div>
@@ -2965,6 +3145,14 @@ export function SoaDirectoryView({
         saving={Boolean(contestBusyKey)}
         onClose={() => setContestTargetSoa(null)}
         onConfirm={handleConfirmContestSoa}
+      />
+
+      <DeferredSoaDialog
+        key={deferTargetSoa ? `defer-${deferTargetSoa.soaId}-${deferTargetSoa.rowIndex}` : 'defer-none'}
+        soa={deferTargetSoa}
+        saving={Boolean(deferBusyKey)}
+        onClose={() => setDeferTargetSoa(null)}
+        onConfirm={handleConfirmDeferSoa}
       />
 
       <AccountLedgerPopupModal

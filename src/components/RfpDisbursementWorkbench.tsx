@@ -95,6 +95,7 @@ import {
   resolveEbankingLookup,
   setPrfOutboundExcludeMigratedPref,
   setSoaContestedStatus,
+  setSoaDeferredStatus,
   subscribePrfOutboundSyncStatus,
   syncPrfOutboundFeed,
   todayIsoDate,
@@ -122,6 +123,7 @@ import {
 } from './ForceRfpAdvOrZeroModal';
 import { scanPendingAdvanceRfpCandidates } from '../services/advanceRfpMigrationService';
 import { ContestedSoaDialog, ContestedSoasTabPanel } from './ContestedSoaPanel';
+import { DeferredSoaDialog, DeferredSoaPanel } from './DeferredSoaPanel';
 import {
   AccountLedgerPopupModal,
   AccountLedgerPopupTarget,
@@ -179,10 +181,12 @@ interface RfpDisbursementWorkbenchProps {
   canTagReplenishment?: boolean;
   canViewCancelled?: boolean;
   canContest?: boolean;
+  canDefer?: boolean;
+  canDeferOverride?: boolean;
   experimentalMode?: 'create_rfp' | 'rfp_directory';
 }
 
-type WorkbenchTab = 'create' | 'releasing' | 'or_register' | 'replenishment' | 'cancelled_history' | 'contested';
+type WorkbenchTab = 'create' | 'releasing' | 'or_register' | 'replenishment' | 'cancelled_history' | 'deferred' | 'contested';
 type CreateSource = 'soa_regular' | 'online_liquidation';
 type StageFilter =
   | 'ALL'
@@ -331,6 +335,8 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   canTagReplenishment = true,
   canViewCancelled = true,
   canContest = false,
+  canDefer = false,
+  canDeferOverride = false,
   experimentalMode,
 }) => {
   const [snapshot, setSnapshot] = useState<BillingWorkspaceSnapshot | null>(
@@ -950,6 +956,96 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     return (snapshot.soaWithoutRfp || []).filter((soa) => !soa.isCancelled && Boolean(soa.isContested));
   }, [snapshot]);
 
+  const [deferTargetSoa, setDeferTargetSoa] = useState<SoaRecord | null>(null);
+  const [deferBusyKey, setDeferBusyKey] = useState<string | null>(null);
+
+  const deferredSoas = useMemo(() => {
+    if (!snapshot) return [];
+    return (snapshot.soaWithoutRfp || []).filter(
+      (soa) => !soa.isCancelled && !soa.isContested && Boolean(soa.isDeferred)
+    );
+  }, [snapshot]);
+
+  const handleConfirmDeferSoa = async (
+    soa: SoaRecord,
+    deferUntilDate: string,
+    reason: string
+  ) => {
+    setDeferBusyKey(soa.soaId || `row-${soa.rowIndex}`);
+    try {
+      await setSoaDeferredStatus(
+        dbConfig,
+        snapshot,
+        soa,
+        true,
+        { deferUntilDate, reason },
+        {
+          username: currentUser.username,
+          role: currentUser.accessLevel,
+          moduleSource: 'RFP Creation · Deferred (Next Cycle)',
+        }
+      );
+      setDeferTargetSoa(null);
+      setStatusNotice(
+        `Deferred ${soa.accountNo} (${soa.month} ${soa.year}) until ${formatDisplayDate(deferUntilDate) || deferUntilDate}.`
+      );
+      await syncWorkspace(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to defer SOA.');
+    } finally {
+      setDeferBusyKey(null);
+    }
+  };
+
+  const handleReleaseDeferSoa = (soa: SoaRecord) => {
+    const isMatured = Boolean(soa.isDeferredMatured);
+    if (!isMatured && !canDeferOverride) {
+      setError('Early release before maturity requires Admin Override (online_defer_override).');
+      return;
+    }
+    onRequestConfirm({
+      title: isMatured
+        ? `Clear Matured Hold on ${soa.accountNo}`
+        : `Admin Override: Release Deferred SOA Early`,
+      description: isMatured
+        ? `Clears the matured Deferred (Next Cycle) flag on ${soa.accountNo} (${soa.month} ${soa.year}).`
+        : `Moves ${soa.accountNo} (${soa.month} ${soa.year}) back into processing before maturity (${soa.deferUntilDate ? formatDisplayDate(soa.deferUntilDate) : 'Next Cycle'}). Logged to Audit_Change_Log.`,
+      details: [
+        `Account: ${soa.accountNo} · ${soa.month} ${soa.year} · ${formatPesoDisplay(soa.totalDue)}`,
+        `Payee: ${soa.payee || '—'} · Developer: ${soa.developer || '—'}`,
+      ],
+      confirmLabel: isMatured ? 'Clear Hold Flag' : 'Override & Release Now',
+      tone: 'primary',
+      onConfirm: async () => {
+        setDeferBusyKey(soa.soaId || `row-${soa.rowIndex}`);
+        try {
+          await setSoaDeferredStatus(
+            dbConfig,
+            snapshot,
+            soa,
+            false,
+            {
+              releaseNote: isMatured
+                ? 'Cleared after maturity date'
+                : `Admin Override early release by ${currentUser.username}`,
+            },
+            {
+              username: currentUser.username,
+              role: currentUser.accessLevel,
+              moduleSource: 'RFP Creation · Release Deferred',
+            }
+          );
+          setStatusNotice(`Released ${soa.accountNo} (${soa.month} ${soa.year}) back to processing.`);
+          await syncWorkspace(true);
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Failed to release deferred SOA.');
+        } finally {
+          setDeferBusyKey(null);
+        }
+      },
+    });
+  };
+
   const handleConfirmContestSoa = async (soa: SoaRecord, reason: string) => {
     setContestBusyKey(soa.soaId || String(soa.rowIndex));
     try {
@@ -997,6 +1093,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         if (
           soa.isCancelled ||
           soa.isContested ||
+          soa.isDeferredActive ||
           soa.hasRfp ||
           soa.isInOnlinePayment ||
           !soa.requiresDisbursement
@@ -3546,6 +3643,20 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
               </button>
               <button
                 type="button"
+                onClick={() => handleSwitchWorkbenchTab('deferred')}
+                className={`inline-flex items-center gap-1 px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
+                  activeTab === 'deferred'
+                    ? 'bg-amber-700 text-white'
+                    : pendingPrintedDraft
+                      ? 'text-slate-400 cursor-not-allowed'
+                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                {pendingPrintedDraft ? <Lock className="w-3 h-3" /> : <CalendarClock className="w-3 h-3" />}
+                Deferred ({deferredSoas.length})
+              </button>
+              <button
+                type="button"
                 onClick={() => handleSwitchWorkbenchTab('contested')}
                 className={`inline-flex items-center gap-1 px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
                   activeTab === 'contested'
@@ -3638,6 +3749,20 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                 Cancelled ({cancelledRfpGroups.length})
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => handleSwitchWorkbenchTab('deferred')}
+              className={`inline-flex items-center gap-1 px-3 py-1.5 rounded font-semibold transition-colors whitespace-nowrap ${
+                activeTab === 'deferred'
+                  ? 'bg-amber-700 text-white'
+                  : pendingPrintedDraft
+                    ? 'text-slate-400 cursor-not-allowed'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+              }`}
+            >
+              {pendingPrintedDraft ? <Lock className="w-3 h-3" /> : <CalendarClock className="w-3 h-3" />}
+              Deferred ({deferredSoas.length})
+            </button>
             <button
               type="button"
               onClick={() => handleSwitchWorkbenchTab('contested')}
@@ -5765,6 +5890,17 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           onRefreshSnapshot={async () => {
             await syncWorkspace(true);
           }}
+        />
+      )}
+
+      {activeTab === 'deferred' && (
+        <DeferredSoaPanel
+          deferredSoas={deferredSoas}
+          canDeferManage={canDefer}
+          canDeferOverride={canDeferOverride}
+          busySoaKey={deferBusyKey}
+          onEditDefer={(soa) => setDeferTargetSoa(soa)}
+          onReleaseDefer={handleReleaseDeferSoa}
         />
       )}
 
@@ -8329,6 +8465,14 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         saving={Boolean(contestBusyKey)}
         onClose={() => setContestTargetSoa(null)}
         onConfirm={handleConfirmContestSoa}
+      />
+
+      <DeferredSoaDialog
+        key={deferTargetSoa ? `defer-${deferTargetSoa.soaId}-${deferTargetSoa.rowIndex}` : 'defer-none'}
+        soa={deferTargetSoa}
+        saving={Boolean(deferBusyKey)}
+        onClose={() => setDeferTargetSoa(null)}
+        onConfirm={handleConfirmDeferSoa}
       />
     </div>
   );

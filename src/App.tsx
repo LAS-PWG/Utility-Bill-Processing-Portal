@@ -1129,6 +1129,8 @@ export default function App() {
           canBypassApproval={canBypassApproval}
           canOverrideTotal={canOverrideSoaTotal}
           canContest={canContestSoa}
+          canDefer={canQueueOnlinePay}
+          canDeferOverride={canDeferOverride}
           initialSearch={routeIntent?.route === 'soa_directory' ? routeIntent.search : undefined}
           onRequestConfirm={setConfirmDialog}
         />
@@ -1196,6 +1198,8 @@ export default function App() {
           canTagReplenishment={canTagReplenishment}
           canViewCancelled={canViewCancelledRfps}
           canContest={canContestSoa}
+          canDefer={canQueueOnlinePay}
+          canDeferOverride={canDeferOverride}
         />
       )}
 

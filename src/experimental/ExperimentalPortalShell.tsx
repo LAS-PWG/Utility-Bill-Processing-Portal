@@ -893,6 +893,8 @@ export function ExperimentalPortalShell({
                   canBypassApproval={permissions.canBypassApproval}
                   canOverrideTotal={permissions.canOverrideSoaTotal}
                   canContest={permissions.canContestSoa}
+                  canDefer={permissions.canQueueOnlinePay}
+                  canDeferOverride={permissions.canDeferOverride}
                   initialSearch={
                     routeIntent?.route === 'soa_directory' ? routeIntent.search : undefined
                   }
@@ -979,6 +981,8 @@ export function ExperimentalPortalShell({
                   canTagReplenishment={permissions.canTagReplenishment}
                   canViewCancelled={permissions.canViewCancelledRfps}
                   canContest={permissions.canContestSoa}
+                  canDefer={permissions.canQueueOnlinePay}
+                  canDeferOverride={permissions.canDeferOverride}
                   experimentalMode="create_rfp"
                 />
               </div>
@@ -1021,6 +1025,8 @@ export function ExperimentalPortalShell({
                   canTagReplenishment={permissions.canTagReplenishment}
                   canViewCancelled={permissions.canViewCancelledRfps}
                   canContest={permissions.canContestSoa}
+                  canDefer={permissions.canQueueOnlinePay}
+                  canDeferOverride={permissions.canDeferOverride}
                   experimentalMode="rfp_directory"
                 />
               </div>
