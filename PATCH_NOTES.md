@@ -61,6 +61,27 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
 
 ---
 
+## v1.29.2 — 2026-12-27 *(`Code.gs v2.17.6` — Outbound 1 Final Sync & Global Update-Only Freeze Mode)*
+
+### Added — Server-Authoritative Outbound Update-Only Cutover Lock (`Code.gs`, `billing.ts`, `billingService.ts`, `dataIntegrityService.ts`, `DataIntegrityModal.tsx`, `Phase2SchemaOutboundPanel.tsx`)
+- **Global Server-Side Freeze Lock (`Code.gs v2.17.6` — `UBPP_OUTBOUND_FREEZE_STATE_V1`):** Stored in `PropertiesService.getScriptProperties()` so once triggered, **every user, browser, auto-sync, and manual sync** obeys Update-Only mode across both **External Outbound (`Request_Status_Feed`)** and **Internal Outbound (`PRF_Outbound_Feed`)** independently or together.
+- **Atomic `1 Final Sync & Stop Adding New SOAs` (`finalSyncAndFreeze: true`):** Runs **1 final full sync** (appending all current SOAs/RFPs/Online Payments up to that moment) and immediately persists `frozen: true` (`frozenAt`, `frozenBy`, `frozenRowCount`) inside the same `ScriptLock` transaction.
+- **2-Pass In-Place Update-Only Matching (`syncExternalOutboundFeed_` & `syncPrfOutboundFeed_`):** Once frozen, brand-new SOAs created after the final sync are **never appended** (reported as `skippedNewCount`), while all existing rows from the final sync continue receiving live in-place updates — including fallback matching by `Request ID` or `(Helper + Transaction Type)` (or `Helper` on `PRF_Outbound_Feed`) so existing frozen rows update in place even when an RFP is cancelled, re-created with a new RFP number, or newly assigned.
+- **Admin Controls & Unlock (`opsSetOutboundFreeze` + `Phase2SchemaOutboundPanel.tsx`):** Added live **`Update-Only`** badges, lock metadata (`Locked by ... on ... · N rows`), per-feed and combined **`1 Final Sync & Stop New SOAs`** buttons, **`Sync Updates Only Now`**, and confirmation-guarded **`Unlock (Allow New SOAs)`** (Administrator only, logged to `Audit_Change_Log`).
+- **Freeze-Aware Outbound Integrity Checker (`dataIntegrityService.ts`, `DataIntegrityModal.tsx`):** `opsReadExternalOutbound` now returns `freezeState`. When frozen, the Data Integrity Checker **Outbound Feed** tab displays an **Update-Only Lock Active** banner and counts post-freeze SOAs under **`New SOAs Skipped (Locked)`** instead of flagging them as `missing_from_outbound` errors, while still auditing every existing frozen row for stale status, false `"Paid"`, wrong Month/Year, RFP/CV drift, duplicates, and ghost rows.
+
+---
+
+## v1.29.1 — 2026-12-26 *(`Code.gs v2.17.5` — Deferred SOAs, Per-SOA Lifecycle Timeline, Outbound Status Checker & High-Readability Dark Mode)*
+
+### Added & Improved
+- **Deferred SOA Hold (`DeferredSoaPanel.tsx`, `online_defer_override` 52nd RBAC mod):** Allows deferring unpaid Online Payment SOAs to the next billing cycle while holding them out of active payment/RFP queues until resumed or overridden.
+- **Per-SOA Lifecycle Timeline Modal (`SoaLifecycleModal.tsx`):** Full chronological lifecycle view per SOA across Intake, Online Pay, RFP, CV, and OR stages.
+- **On-Demand Outbound Status Checker (`opsReadExternalOutbound`, `DataIntegrityModal.tsx` Outbound Feed tab):** Single-RPC audit comparing `Request_Status_Feed` against live portal records for wrong Month/Year, false `"Paid"`, ghost rows, duplicates, and missing entries with 1-click sync repair.
+- **High-Readability Dark Mode (`index.css`, `warmTheme.css`, `experimental.css`):** Centralized `--dm-*` dark-mode token architecture improving contrast across Classic, Warm Studio, and Experimental UI v2.
+
+---
+
 ## v1.28.6 — 2026-12-25 *(Frontend Only — `Code.gs v2.17.4` Unchanged)*
 
 ### Added — Dedicated RBAC Permission for Temporary `Force ADV / Zero Bill [TEMP]` Tool (`portal.ts`, `modules.ts`, `App.tsx`, `ExperimentalPortalShell.tsx`, `RfpDisbursementWorkbench.tsx`, `OperationsOverview.tsx`)

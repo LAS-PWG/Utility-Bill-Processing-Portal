@@ -1,5 +1,5 @@
 /**
- * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.17.5)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.17.6)
  *
  * Single Web App deployment serving FIVE writable + TWO strictly read-only Google Spreadsheets:
  *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
@@ -14,7 +14,7 @@
  *                 opsReadSheet, opsReadMultiple, opsAppendRow, opsBatchAppendRows,
  *                 opsUpdateRow, opsBatchUpdateRows, opsMultiWrite, opsDeleteRow, opsSyncHeaders,
  *                 opsInspectPhase2Schema, opsTrimForProcessBlankRows, opsBackfillSoaPayeeSite,
- *                 opsSlimRfpRequestSchema, opsSlimOnlinePaymentSchema
+ *                 opsSlimRfpRequestSchema, opsSlimOnlinePaymentSchema, opsSetOutboundFreeze
  *
  *   3. Dedicated Audit & Change Log DB: 1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY
  *        Tab: Audit_Change_Log (7-14 day rolling retention, daily pruning & safe revert)
@@ -28,7 +28,7 @@
  *
  *   5. External Outbound Status DB (Phase 2B): 1yUbh3CxvA85JiAm9SCWOoENciRpxkWK04rzVfKrpNUA
  *        Tab: Request_Status_Feed (14-col ultra-lean live request status feed for Submission System)
- *        Actions: opsSyncExternalOutbound, opsReadExternalOutbound, opsInspectPhase2Schema
+ *        Actions: opsSyncExternalOutbound, opsReadExternalOutbound, opsSetOutboundFreeze, opsInspectPhase2Schema
  *
  *   6. Legacy 2026 Source (STRICTLY READ-ONLY): 1gXmyP3pctlwR75ry9-x3bTwpGqRNZDQ5TK_pAtenYsc
  *   7. External PRF Schedule (STRICTLY READ-ONLY): 1M321Iz_6KMhUMzGKlWAu8fvIPeH3um3i3oH61SbA1bI
@@ -68,6 +68,7 @@ var APPROVAL_REQUESTS_SHEET = 'Approval_Requests';
 var ONLINE_DESK_ACCESS_SHEET = 'Online_Desk_Access';
 var ARCHIVE_MANIFEST_SHEET = '_Archive_Manifest';
 var ARCHIVE_TAB_PREFIX = 'Archive_';
+var OUTBOUND_FREEZE_PROP_KEY = 'UBPP_OUTBOUND_FREEZE_STATE_V1';
 
 var GL_TRACKER_HEADERS = [
   'Date',
@@ -489,6 +490,7 @@ var BILLING_ACTIONS = {
   opsSyncPrfOutboundFeed: true,
   opsSyncExternalOutbound: true,
   opsReadExternalOutbound: true,
+  opsSetOutboundFreeze: true,
   opsInspectPhase2Schema: true,
   opsTrimForProcessBlankRows: true,
   opsBackfillSoaPayeeSite: true,
@@ -637,7 +639,7 @@ function doGet(e) {
       ok: true,
       data: {
         service: 'Utility Bills Processing Portal Unified Sheets Bridge',
-        version: '2.17.4',
+        version: '2.17.6',
         supportsConcurrencyGuards: true,
         supportsSoftLocks: true,
         supportsDataVersionPoll: true,
@@ -649,6 +651,7 @@ function doGet(e) {
         supportsFormulaFreeFastWrites: true,
         supportsPhase2LeanSchema: true,
         supportsExternalOutboundFeed: true,
+        supportsOutboundUpdateOnlyFreeze: true,
         userDbSpreadsheetId: USER_DB_SPREADSHEET_ID,
         billingDbSpreadsheetId: BILLING_DB_SPREADSHEET_ID,
         auditLogSpreadsheetId: AUDIT_LOG_SPREADSHEET_ID,
@@ -1472,6 +1475,10 @@ function handleBillingAction_(ss, action, body) {
       }
       var readExtSs = openSpreadsheetFast_(EXTERNAL_OUTBOUND_SPREADSHEET_ID);
       return jsonResponse_({ ok: true, data: readExternalOutboundFeed_(readExtSs, body) });
+    }
+
+    case 'opsSetOutboundFreeze': {
+      return jsonResponse_({ ok: true, data: setOutboundFreeze_(ss, body, auditMeta) });
     }
 
     case 'opsInspectPhase2Schema': {
@@ -5528,18 +5535,160 @@ function fetchDriveFileBase64_(body) {
   };
 }
 
+function defaultOutboundFreezeEntry_() {
+  return {
+    frozen: false,
+    frozenAt: '',
+    frozenBy: '',
+    frozenRowCount: 0
+  };
+}
+
+function normalizeOutboundFreezeEntry_(raw) {
+  if (!raw || typeof raw !== 'object') return defaultOutboundFreezeEntry_();
+  return {
+    frozen: Boolean(raw.frozen),
+    frozenAt: String(raw.frozenAt || ''),
+    frozenBy: String(raw.frozenBy || ''),
+    frozenRowCount: Number(raw.frozenRowCount || 0) || 0
+  };
+}
+
 /**
- * Stable-Row In-Place Upsert for `PRF_Outbound_Feed` (v2.12.0).
+ * Global server-authoritative Outbound Update-Only Freeze state stored in ScriptProperties.
+ * Ensures every user, browser, auto-sync, and manual sync stops appending new SOAs once locked.
+ */
+function getOutboundFreezeState_() {
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var raw = props.getProperty(OUTBOUND_FREEZE_PROP_KEY);
+    if (!raw) {
+      return {
+        external: defaultOutboundFreezeEntry_(),
+        internal: defaultOutboundFreezeEntry_()
+      };
+    }
+    var parsed = JSON.parse(raw);
+    return {
+      external: normalizeOutboundFreezeEntry_(parsed && parsed.external),
+      internal: normalizeOutboundFreezeEntry_(parsed && parsed.internal)
+    };
+  } catch (_) {
+    return {
+      external: defaultOutboundFreezeEntry_(),
+      internal: defaultOutboundFreezeEntry_()
+    };
+  }
+}
+
+function saveOutboundFreezeState_(nextState) {
+  var safe = {
+    external: normalizeOutboundFreezeEntry_(nextState && nextState.external),
+    internal: normalizeOutboundFreezeEntry_(nextState && nextState.internal)
+  };
+  PropertiesService.getScriptProperties().setProperty(OUTBOUND_FREEZE_PROP_KEY, JSON.stringify(safe));
+  return safe;
+}
+
+/**
+ * Admin toggle to explicitly lock or unlock Update-Only Freeze mode on External, Internal, or Both outbound feeds.
+ */
+function setOutboundFreeze_(billingSs, body, auditMeta) {
+  var target = String((body && body.target) || 'external').trim().toLowerCase();
+  if (target !== 'external' && target !== 'internal' && target !== 'both') {
+    throw new Error('Invalid outbound freeze target "' + target + '". Expected external, internal, or both.');
+  }
+  var frozen = Boolean(body && body.frozen);
+  var nowIso = new Date().toISOString();
+  var actorName = String(
+    (auditMeta && (auditMeta.actorUsername || auditMeta.actor)) ||
+    (body && body.actorUsername) ||
+    'admin'
+  ).trim();
+
+  var state = getOutboundFreezeState_();
+
+  if (target === 'external' || target === 'both') {
+    if (frozen) {
+      var extCount = state.external.frozenRowCount || 0;
+      try {
+        var extSs = openSpreadsheetFast_(EXTERNAL_OUTBOUND_SPREADSHEET_ID);
+        var extSheet = findSheetCaseInsensitive_(extSs, EXTERNAL_OUTBOUND_SHEET_NAME);
+        if (extSheet) extCount = Math.max(0, extSheet.getLastRow() - 1);
+      } catch (_) {}
+      state.external = {
+        frozen: true,
+        frozenAt: nowIso,
+        frozenBy: actorName,
+        frozenRowCount: extCount
+      };
+    } else {
+      state.external = defaultOutboundFreezeEntry_();
+    }
+  }
+
+  if (target === 'internal' || target === 'both') {
+    if (frozen) {
+      var intCount = state.internal.frozenRowCount || 0;
+      try {
+        var intSheet = findSheetCaseInsensitive_(billingSs, PRF_OUTBOUND_FEED_SHEET);
+        if (intSheet) intCount = Math.max(0, intSheet.getLastRow() - 1);
+      } catch (_) {}
+      state.internal = {
+        frozen: true,
+        frozenAt: nowIso,
+        frozenBy: actorName,
+        frozenRowCount: intCount
+      };
+    } else {
+      state.internal = defaultOutboundFreezeEntry_();
+    }
+  }
+
+  var saved = saveOutboundFreezeState_(state);
+
+  appendAuditLogsSafe_([
+    buildAuditEntry_({
+      auditMeta: auditMeta || {},
+      dbScope: 'billing_db',
+      sheetName: target === 'internal' ? PRF_OUTBOUND_FEED_SHEET : EXTERNAL_OUTBOUND_SHEET_NAME + ' (Outbound Freeze)',
+      actionType: 'BATCH_UPDATE',
+      recordKey: 'OUTBOUND_FREEZE_' + target.toUpperCase(),
+      targetRowIndex: 1,
+      summary:
+        (frozen ? 'LOCKED (Update-Only / No New SOAs)' : 'UNLOCKED (Allow New SOAs)') +
+        ' outbound freeze for target=' + target + ' by ' + actorName + '.',
+      beforeObj: null,
+      afterObj: saved
+    })
+  ]);
+
+  return {
+    target: target,
+    frozen: frozen,
+    freezeState: saved,
+    updatedAt: nowIso
+  };
+}
+
+/**
+ * Stable-Row In-Place Upsert for `PRF_Outbound_Feed` (v2.17.6).
  * Never reorders or wipes existing rows so external `IMPORTRANGE` formulas in `PRF Schedule`
  * never flicker, shift row references, or break with #REF!.
  *  - Existing rows matching (Helper + RFP No) or (Helper with blank RFP No) are updated IN PLACE
  *    only when their cell values actually changed.
- *  - Brand-new Online Payment rows are appended strictly at the bottom.
- *  - Existing rows no longer in the active Online Payment payload are marked CANCELLED/Removed in place
+ *  - Supports global Update-Only Freeze (`finalSyncAndFreeze: true` runs 1 final full sync then locks):
+ *    once frozen, existing rows update in place (including fallback match by Helper if RFP changes),
+ *    while brand-new SOAs/bills created after the final sync are skipped and never appended.
+ *  - Existing rows no longer in the active Online Payment payload are marked REMOVED/Cancel in place
  *    without deleting or shifting rows below them.
  */
 function syncPrfOutboundFeed_(billingSs, body, auditMeta) {
   var rows = Array.isArray(body.rows) ? body.rows : [];
+  var freezeState = getOutboundFreezeState_();
+  var isFinalFreeze = Boolean(body && body.finalSyncAndFreeze);
+  var updateOnly = !isFinalFreeze && Boolean(freezeState.internal && freezeState.internal.frozen);
+
   var sheet = findSheetCaseInsensitive_(billingSs, PRF_OUTBOUND_FEED_SHEET);
   if (!sheet) {
     sheet = billingSs.insertSheet(PRF_OUTBOUND_FEED_SHEET);
@@ -5588,9 +5737,10 @@ function syncPrfOutboundFeed_(billingSs, body, auditMeta) {
   var idxRfpStatus = PRF_OUTBOUND_FEED_HEADERS.indexOf('RFP Status');// 19 (Col T)
   var idxRfpCancel = PRF_OUTBOUND_FEED_HEADERS.indexOf('RFP Cancel');// 20 (Col U)
 
-  // Map existing rows by (Helper|RfpNo) and by Helper (for rows with blank RFP No that later receive an RFP)
+  // Map existing rows by (Helper|RfpNo), blank RFP Helper, and any row by Helper (Update-Only fallback)
   var rowByHelperAndRfp = {};
   var blankRfpRowByHelper = {};
+  var anyRowsByHelper = {};
   var activeExistingRows = [];
 
   for (var er = 0; er < existingDataCount; er++) {
@@ -5599,6 +5749,8 @@ function syncPrfOutboundFeed_(billingSs, body, auditMeta) {
     if (!eHelper) continue;
     var sheetRowNum = er + 2;
     activeExistingRows.push({ rowIndex: sheetRowNum, arrayIdx: er, helper: eHelper, rfpNo: eRfpNo });
+    if (!anyRowsByHelper[eHelper]) anyRowsByHelper[eHelper] = [];
+    anyRowsByHelper[eHelper].push(sheetRowNum);
     if (eRfpNo) {
       rowByHelperAndRfp[eHelper + '|' + eRfpNo] = sheetRowNum;
     } else if (!blankRfpRowByHelper[eHelper]) {
@@ -5630,42 +5782,80 @@ function syncPrfOutboundFeed_(billingSs, body, auditMeta) {
   var matchedSheetRows = {};
   var updatedCount = 0;
   var unchangedCount = 0;
+  var skippedNewCount = 0;
   var appendMatrix = [];
 
+  var applyPrfRowUpdate = function (targetSheetRow, nextArr) {
+    matchedSheetRows[targetSheetRow] = true;
+    var arrIdx = targetSheetRow - 2;
+    if (!rowsAreEqual(arrIdx, nextArr)) {
+      var rRange = sheet.getRange(targetSheetRow, 1, 1, numCols);
+      sheet.getRange(targetSheetRow, 1).setNumberFormat('@');
+      sheet.getRange(targetSheetRow, 4).setNumberFormat('@');
+      sheet.getRange(targetSheetRow, 17).setNumberFormat('@');
+      sheet.getRange(targetSheetRow, 22).setNumberFormat('@');
+      rRange.setValues([nextArr]);
+      updatedCount += 1;
+    } else {
+      unchangedCount += 1;
+    }
+  };
+
+  var preparedRows = [];
   for (var i = 0; i < rows.length; i++) {
     var obj = rows[i] || {};
-    var nextArr = toRowArray(obj);
     var inHelper = String(obj['Helper'] || '').trim().toLowerCase();
     var inRfpNo = String(obj['RFP No'] || '').trim().toLowerCase();
     if (!inHelper) continue;
+    preparedRows.push({
+      nextArr: toRowArray(obj),
+      inHelper: inHelper,
+      inRfpNo: inRfpNo,
+      matched: false
+    });
+  }
 
+  // Pass 1: Exact primary matches ((Helper|RfpNo) or blank-RFP Helper)
+  for (var p1 = 0; p1 < preparedRows.length; p1++) {
+    var item1 = preparedRows[p1];
     var targetSheetRow = 0;
-    if (inRfpNo && rowByHelperAndRfp[inHelper + '|' + inRfpNo]) {
-      targetSheetRow = rowByHelperAndRfp[inHelper + '|' + inRfpNo];
-    } else if (blankRfpRowByHelper[inHelper] && !matchedSheetRows[blankRfpRowByHelper[inHelper]]) {
-      targetSheetRow = blankRfpRowByHelper[inHelper];
+    if (item1.inRfpNo && rowByHelperAndRfp[item1.inHelper + '|' + item1.inRfpNo]) {
+      targetSheetRow = rowByHelperAndRfp[item1.inHelper + '|' + item1.inRfpNo];
+    } else if (blankRfpRowByHelper[item1.inHelper] && !matchedSheetRows[blankRfpRowByHelper[item1.inHelper]]) {
+      targetSheetRow = blankRfpRowByHelper[item1.inHelper];
     }
-
     if (targetSheetRow > 0 && !matchedSheetRows[targetSheetRow]) {
-      matchedSheetRows[targetSheetRow] = true;
-      var arrIdx = targetSheetRow - 2;
-      if (!rowsAreEqual(arrIdx, nextArr)) {
-        var rRange = sheet.getRange(targetSheetRow, 1, 1, numCols);
-        sheet.getRange(targetSheetRow, 1).setNumberFormat('@');
-        sheet.getRange(targetSheetRow, 4).setNumberFormat('@');
-        sheet.getRange(targetSheetRow, 17).setNumberFormat('@');
-        sheet.getRange(targetSheetRow, 22).setNumberFormat('@');
-        rRange.setValues([nextArr]);
-        updatedCount += 1;
-      } else {
-        unchangedCount += 1;
-      }
-    } else {
-      appendMatrix.push(nextArr);
+      item1.matched = true;
+      applyPrfRowUpdate(targetSheetRow, item1.nextArr);
     }
   }
 
-  // Mark any previously synced rows no longer in active online payload as CANCELLED in place (never shift rows!)
+  // Pass 2: Unmatched incoming rows -> in Update-Only mode, fallback-match existing frozen Helper row in place; never append new SOAs
+  for (var p2 = 0; p2 < preparedRows.length; p2++) {
+    var item2 = preparedRows[p2];
+    if (item2.matched) continue;
+
+    if (updateOnly) {
+      var fallbackRow = 0;
+      var helperCandidates = anyRowsByHelper[item2.inHelper] || [];
+      for (var hc2 = 0; hc2 < helperCandidates.length; hc2++) {
+        if (!matchedSheetRows[helperCandidates[hc2]]) {
+          fallbackRow = helperCandidates[hc2];
+          break;
+        }
+      }
+      if (fallbackRow > 0) {
+        item2.matched = true;
+        applyPrfRowUpdate(fallbackRow, item2.nextArr);
+      } else {
+        skippedNewCount += 1;
+      }
+    } else {
+      appendMatrix.push(item2.nextArr);
+    }
+  }
+
+  // Mark any previously synced rows no longer in active online payload as REMOVED/Cancel in place (never shift rows!)
   var retiredCount = 0;
   for (var a = 0; a < activeExistingRows.length; a++) {
     var info = activeExistingRows[a];
@@ -5679,8 +5869,8 @@ function syncPrfOutboundFeed_(billingSs, body, auditMeta) {
     }
   }
 
-  // Append brand-new rows strictly at the bottom
-  if (appendMatrix.length > 0) {
+  // Append brand-new rows strictly at the bottom (only when NOT in Update-Only freeze mode)
+  if (!updateOnly && appendMatrix.length > 0) {
     var startAppendRow = Math.max(2, lastRow + 1);
     var neededRows = startAppendRow + appendMatrix.length - 1;
     if (sheet.getMaxRows() < neededRows) {
@@ -5695,16 +5885,36 @@ function syncPrfOutboundFeed_(billingSs, body, auditMeta) {
 
   SpreadsheetApp.flush();
 
+  var nowIso = new Date().toISOString();
+  if (isFinalFreeze) {
+    var actorName = String(
+      (auditMeta && (auditMeta.actorUsername || auditMeta.actor)) ||
+      (body && body.actorUsername) ||
+      'admin'
+    ).trim();
+    freezeState.internal = {
+      frozen: true,
+      frozenAt: nowIso,
+      frozenBy: actorName,
+      frozenRowCount: Math.max(0, sheet.getLastRow() - 1)
+    };
+    freezeState = saveOutboundFreezeState_(freezeState);
+  }
+
   var warnAudit = appendAuditLogsSafe_([
     buildAuditEntry_({
       auditMeta: auditMeta || {},
       dbScope: 'billing_db',
       sheetName: PRF_OUTBOUND_FEED_SHEET,
       actionType: 'BATCH_UPDATE',
-      recordKey: 'PRF_OUTBOUND_SYNC',
+      recordKey: isFinalFreeze ? 'PRF_OUTBOUND_FINAL_FREEZE' : 'PRF_OUTBOUND_SYNC',
       targetRowIndex: 2,
       summary:
-        'Stable upsert to ' +
+        (isFinalFreeze
+          ? 'FINAL SYNC & LOCKED (Update-Only) '
+          : updateOnly
+          ? 'Update-Only sync to '
+          : 'Stable upsert to ') +
         PRF_OUTBOUND_FEED_SHEET +
         ': ' +
         appendMatrix.length +
@@ -5713,6 +5923,7 @@ function syncPrfOutboundFeed_(billingSs, body, auditMeta) {
         ' updated in place, ' +
         unchangedCount +
         ' unchanged' +
+        (skippedNewCount > 0 ? ', ' + skippedNewCount + ' new SOA(s) skipped (frozen)' : '') +
         (retiredCount > 0 ? ', ' + retiredCount + ' retired in place' : '') +
         '.',
       beforeObj: null,
@@ -5721,7 +5932,11 @@ function syncPrfOutboundFeed_(billingSs, body, auditMeta) {
         appended: appendMatrix.length,
         updated: updatedCount,
         unchanged: unchangedCount,
-        retired: retiredCount
+        skippedNew: skippedNewCount,
+        retired: retiredCount,
+        updateOnlyMode: updateOnly,
+        finalSyncAndFreeze: isFinalFreeze,
+        freezeState: freezeState.internal
       }
     })
   ]);
@@ -5733,14 +5948,18 @@ function syncPrfOutboundFeed_(billingSs, body, auditMeta) {
     appendedCount: appendMatrix.length,
     updatedCount: updatedCount,
     unchangedCount: unchangedCount,
+    skippedNewCount: skippedNewCount,
     retiredCount: retiredCount,
-    syncedAt: new Date().toISOString()
+    updateOnlyMode: updateOnly,
+    finalSyncAndFreeze: isFinalFreeze,
+    freezeState: freezeState.internal,
+    syncedAt: nowIso
   };
   if (warnAudit) out.auditWarning = warnAudit;
   return out;
 }
 
-/* ==================== PHASE 2A LEAN-SCHEMA & PHASE 2B EXTERNAL OUTBOUND (v2.16.0) ==================== */
+/* ==================== PHASE 2A LEAN-SCHEMA & PHASE 2B EXTERNAL OUTBOUND (v2.16.0–v2.17.6) ==================== */
 
 function normalizePhase2Header_(name) {
   return String(name || '')
@@ -5752,9 +5971,14 @@ function normalizePhase2Header_(name) {
 /**
  * Phase 2B External Outbound Status Feed (`Request_Status_Feed` in 1yUbh3CxvA85JiAm9SCWOoENciRpxkWK04rzVfKrpNUA).
  * Stable-row in-place upsert of the 14-column lean request status feed for live Submission System lookups.
+ * Supports global Update-Only Freeze (`finalSyncAndFreeze: true` runs 1 final full sync then stops adding new SOAs).
  */
 function syncExternalOutboundFeed_(externalSs, body, auditMeta) {
   var rows = Array.isArray(body.rows) ? body.rows : [];
+  var freezeState = getOutboundFreezeState_();
+  var isFinalFreeze = Boolean(body && body.finalSyncAndFreeze);
+  var updateOnly = !isFinalFreeze && Boolean(freezeState.external && freezeState.external.frozen);
+
   var targetSheetName = String(body.sheetName || EXTERNAL_OUTBOUND_SHEET_NAME).trim() || EXTERNAL_OUTBOUND_SHEET_NAME;
   var sheet = findSheetCaseInsensitive_(externalSs, targetSheetName);
   if (!sheet) {
@@ -5805,8 +6029,10 @@ function syncExternalOutboundFeed_(externalSs, body, auditMeta) {
 
   var rowByReqAndRfp = {};
   var blankRfpRowByReq = {};
+  var anyRowsByReq = {};
   var rowByHelperAndRfp = {};
   var blankRfpRowByHelper = {};
+  var anyRowsByHelperTx = {};
   var activeExistingRows = [];
 
   for (var er = 0; er < existingDataCount; er++) {
@@ -5820,6 +6046,8 @@ function syncExternalOutboundFeed_(externalSs, body, auditMeta) {
     activeExistingRows.push({ rowIndex: sheetRowNum, arrayIdx: er });
 
     if (eReq) {
+      if (!anyRowsByReq[eReq]) anyRowsByReq[eReq] = [];
+      anyRowsByReq[eReq].push(sheetRowNum);
       if (eRfp) {
         rowByReqAndRfp[eReq + '|' + eRfp] = sheetRowNum;
       } else if (!blankRfpRowByReq[eReq]) {
@@ -5828,6 +6056,8 @@ function syncExternalOutboundFeed_(externalSs, body, auditMeta) {
     }
     if (eHelper) {
       var hTxKey = eHelper + '|' + eTx;
+      if (!anyRowsByHelperTx[hTxKey]) anyRowsByHelperTx[hTxKey] = [];
+      anyRowsByHelperTx[hTxKey].push(sheetRowNum);
       if (eRfp) {
         rowByHelperAndRfp[hTxKey + '|' + eRfp] = sheetRowNum;
       } else if (!blankRfpRowByHelper[hTxKey]) {
@@ -5857,44 +6087,96 @@ function syncExternalOutboundFeed_(externalSs, body, auditMeta) {
   var matchedSheetRows = {};
   var updatedCount = 0;
   var unchangedCount = 0;
+  var skippedNewCount = 0;
   var appendMatrix = [];
   var plainTextCols = [1, 2, 5, 7, 9]; // Request ID, Account No, Helper, RFP Number, CV Number
 
+  var applyExtRowUpdate = function (targetSheetRow, nextArr) {
+    matchedSheetRows[targetSheetRow] = true;
+    var arrIdx = targetSheetRow - 2;
+    if (!rowsMeaningfullyEqual(arrIdx, nextArr)) {
+      for (var pt = 0; pt < plainTextCols.length; pt++) {
+        sheet.getRange(targetSheetRow, plainTextCols[pt]).setNumberFormat('@');
+      }
+      sheet.getRange(targetSheetRow, 1, 1, numCols).setValues([nextArr]);
+      updatedCount += 1;
+    } else {
+      unchangedCount += 1;
+    }
+  };
+
+  var preparedRows = [];
   for (var i = 0; i < rows.length; i++) {
     var obj = rows[i] || {};
-    var nextArr = toRowArray(obj);
     var inReq = String(obj['Request ID'] || '').trim().toLowerCase();
     var inHelper = String(obj['Helper'] || '').trim().toLowerCase();
     var inTx = String(obj['Transaction Type'] || 'bills').trim().toLowerCase();
     var inRfp = String(obj['RFP Number'] || '').trim().toLowerCase();
     if (!inReq && !inHelper) continue;
+    preparedRows.push({
+      nextArr: toRowArray(obj),
+      inReq: inReq,
+      inHelper: inHelper,
+      hTx: inHelper + '|' + inTx,
+      inRfp: inRfp,
+      matched: false
+    });
+  }
 
+  // Pass 1: Exact primary matches ((Req|Rfp), blankRfpByReq, (Helper|Tx|Rfp), blankRfpByHelper)
+  for (var p1 = 0; p1 < preparedRows.length; p1++) {
+    var item1 = preparedRows[p1];
     var targetSheetRow = 0;
-    var hTx = inHelper + '|' + inTx;
-    if (inReq && inRfp && rowByReqAndRfp[inReq + '|' + inRfp]) {
-      targetSheetRow = rowByReqAndRfp[inReq + '|' + inRfp];
-    } else if (inReq && blankRfpRowByReq[inReq] && !matchedSheetRows[blankRfpRowByReq[inReq]]) {
-      targetSheetRow = blankRfpRowByReq[inReq];
-    } else if (inHelper && inRfp && rowByHelperAndRfp[hTx + '|' + inRfp]) {
-      targetSheetRow = rowByHelperAndRfp[hTx + '|' + inRfp];
-    } else if (inHelper && blankRfpRowByHelper[hTx] && !matchedSheetRows[blankRfpRowByHelper[hTx]]) {
-      targetSheetRow = blankRfpRowByHelper[hTx];
+    if (item1.inReq && item1.inRfp && rowByReqAndRfp[item1.inReq + '|' + item1.inRfp]) {
+      targetSheetRow = rowByReqAndRfp[item1.inReq + '|' + item1.inRfp];
+    } else if (item1.inReq && blankRfpRowByReq[item1.inReq] && !matchedSheetRows[blankRfpRowByReq[item1.inReq]]) {
+      targetSheetRow = blankRfpRowByReq[item1.inReq];
+    } else if (item1.inHelper && item1.inRfp && rowByHelperAndRfp[item1.hTx + '|' + item1.inRfp]) {
+      targetSheetRow = rowByHelperAndRfp[item1.hTx + '|' + item1.inRfp];
+    } else if (item1.inHelper && blankRfpRowByHelper[item1.hTx] && !matchedSheetRows[blankRfpRowByHelper[item1.hTx]]) {
+      targetSheetRow = blankRfpRowByHelper[item1.hTx];
     }
 
     if (targetSheetRow > 0 && !matchedSheetRows[targetSheetRow]) {
-      matchedSheetRows[targetSheetRow] = true;
-      var arrIdx = targetSheetRow - 2;
-      if (!rowsMeaningfullyEqual(arrIdx, nextArr)) {
-        for (var pt = 0; pt < plainTextCols.length; pt++) {
-          sheet.getRange(targetSheetRow, plainTextCols[pt]).setNumberFormat('@');
+      item1.matched = true;
+      applyExtRowUpdate(targetSheetRow, item1.nextArr);
+    }
+  }
+
+  // Pass 2: Unmatched incoming rows -> in Update-Only mode, fallback-match existing frozen Request ID or Helper+Tx row in place; never append brand-new SOAs
+  for (var p2 = 0; p2 < preparedRows.length; p2++) {
+    var item2 = preparedRows[p2];
+    if (item2.matched) continue;
+
+    if (updateOnly) {
+      var fallbackRow = 0;
+      if (item2.inReq && anyRowsByReq[item2.inReq]) {
+        var reqList = anyRowsByReq[item2.inReq];
+        for (var rc = 0; rc < reqList.length; rc++) {
+          if (!matchedSheetRows[reqList[rc]]) {
+            fallbackRow = reqList[rc];
+            break;
+          }
         }
-        sheet.getRange(targetSheetRow, 1, 1, numCols).setValues([nextArr]);
-        updatedCount += 1;
+      }
+      if (!fallbackRow && item2.inHelper && anyRowsByHelperTx[item2.hTx]) {
+        var hList = anyRowsByHelperTx[item2.hTx];
+        for (var hc2 = 0; hc2 < hList.length; hc2++) {
+          if (!matchedSheetRows[hList[hc2]]) {
+            fallbackRow = hList[hc2];
+            break;
+          }
+        }
+      }
+
+      if (fallbackRow > 0) {
+        item2.matched = true;
+        applyExtRowUpdate(fallbackRow, item2.nextArr);
       } else {
-        unchangedCount += 1;
+        skippedNewCount += 1;
       }
     } else {
-      appendMatrix.push(nextArr);
+      appendMatrix.push(item2.nextArr);
     }
   }
 
@@ -5910,7 +6192,7 @@ function syncExternalOutboundFeed_(externalSs, body, auditMeta) {
     }
   }
 
-  if (appendMatrix.length > 0) {
+  if (!updateOnly && appendMatrix.length > 0) {
     var startAppendRow = Math.max(2, lastRow + 1);
     var neededRows = startAppendRow + appendMatrix.length - 1;
     if (sheet.getMaxRows() < neededRows) {
@@ -5924,19 +6206,41 @@ function syncExternalOutboundFeed_(externalSs, body, auditMeta) {
 
   SpreadsheetApp.flush();
 
+  var nowIso = new Date().toISOString();
+  if (isFinalFreeze) {
+    var actorName = String(
+      (auditMeta && (auditMeta.actorUsername || auditMeta.actor)) ||
+      (body && body.actorUsername) ||
+      'admin'
+    ).trim();
+    freezeState.external = {
+      frozen: true,
+      frozenAt: nowIso,
+      frozenBy: actorName,
+      frozenRowCount: Math.max(0, sheet.getLastRow() - 1)
+    };
+    freezeState = saveOutboundFreezeState_(freezeState);
+  }
+
   appendAuditLogsSafe_([
     buildAuditEntry_({
       auditMeta: auditMeta || {},
       dbScope: 'billing_db',
       sheetName: targetSheetName + ' (External)',
       actionType: 'BATCH_UPDATE',
-      recordKey: 'EXTERNAL_OUTBOUND_SYNC',
+      recordKey: isFinalFreeze ? 'EXTERNAL_OUTBOUND_FINAL_FREEZE' : 'EXTERNAL_OUTBOUND_SYNC',
       targetRowIndex: 2,
       summary:
-        'Synced External Outbound (' + targetSheetName + '): ' +
+        (isFinalFreeze
+          ? 'FINAL SYNC & LOCKED (Update-Only) External Outbound ('
+          : updateOnly
+          ? 'Update-Only sync to External Outbound ('
+          : 'Synced External Outbound (') +
+        targetSheetName + '): ' +
         appendMatrix.length + ' appended, ' +
         updatedCount + ' updated, ' +
         unchangedCount + ' unchanged' +
+        (skippedNewCount > 0 ? ', ' + skippedNewCount + ' new SOA(s) skipped (frozen)' : '') +
         (retiredCount > 0 ? ', ' + retiredCount + ' retired' : '') + '.',
       beforeObj: null,
       afterObj: {
@@ -5946,7 +6250,11 @@ function syncExternalOutboundFeed_(externalSs, body, auditMeta) {
         appended: appendMatrix.length,
         updated: updatedCount,
         unchanged: unchangedCount,
-        retired: retiredCount
+        skippedNew: skippedNewCount,
+        retired: retiredCount,
+        updateOnlyMode: updateOnly,
+        finalSyncAndFreeze: isFinalFreeze,
+        freezeState: freezeState.external
       }
     })
   ]);
@@ -5959,8 +6267,12 @@ function syncExternalOutboundFeed_(externalSs, body, auditMeta) {
     updatedCount: updatedCount,
     appendedCount: appendMatrix.length,
     unchangedCount: unchangedCount,
+    skippedNewCount: skippedNewCount,
     retiredCount: retiredCount,
-    syncedAt: new Date().toISOString()
+    updateOnlyMode: updateOnly,
+    finalSyncAndFreeze: isFinalFreeze,
+    freezeState: freezeState.external,
+    syncedAt: nowIso
   };
 }
 
@@ -5971,6 +6283,7 @@ function syncExternalOutboundFeed_(externalSs, body, auditMeta) {
  */
 function readExternalOutboundFeed_(externalSs, body) {
   var targetSheetName = String((body && body.sheetName) || EXTERNAL_OUTBOUND_SHEET_NAME).trim() || EXTERNAL_OUTBOUND_SHEET_NAME;
+  var extFreeze = getOutboundFreezeState_().external;
   var sheet = findSheetCaseInsensitive_(externalSs, targetSheetName);
   if (!sheet) {
     return {
@@ -5979,6 +6292,7 @@ function readExternalOutboundFeed_(externalSs, body) {
       headers: EXTERNAL_OUTBOUND_HEADERS,
       rowCount: 0,
       rows: [],
+      freezeState: extFreeze,
       readAt: new Date().toISOString()
     };
   }
@@ -5991,6 +6305,7 @@ function readExternalOutboundFeed_(externalSs, body) {
       headers: EXTERNAL_OUTBOUND_HEADERS,
       rowCount: 0,
       rows: [],
+      freezeState: extFreeze,
       readAt: new Date().toISOString()
     };
   }
@@ -6013,6 +6328,7 @@ function readExternalOutboundFeed_(externalSs, body) {
     headers: EXTERNAL_OUTBOUND_HEADERS,
     rowCount: rows.length,
     rows: rows,
+    freezeState: extFreeze,
     readAt: new Date().toISOString()
   };
 }
@@ -6128,7 +6444,8 @@ function inspectPhase2Schema_(billingSs, body) {
     }
   }
 
-  // 5. Internal Outbound (`PRF_Outbound_Feed`)
+  // 5. Internal Outbound (`PRF_Outbound_Feed`) + Server-Side Freeze State
+  var freezeState = getOutboundFreezeState_();
   var intSheet = findSheetCaseInsensitive_(billingSs, PRF_OUTBOUND_FEED_SHEET);
   var intRowCount = intSheet ? Math.max(0, intSheet.getLastRow() - 1) : 0;
   var intColCount = intSheet ? intSheet.getLastColumn() : 0;
@@ -6141,7 +6458,8 @@ function inspectPhase2Schema_(billingSs, body) {
     exists: false,
     sheetName: EXTERNAL_OUTBOUND_SHEET_NAME,
     rowCount: 0,
-    colCount: 0
+    colCount: 0,
+    freezeState: freezeState.external
   };
   try {
     var extSs = openSpreadsheetFast_(extId);
@@ -6194,7 +6512,8 @@ function inspectPhase2Schema_(billingSs, body) {
       exists: Boolean(intSheet),
       sheetName: PRF_OUTBOUND_FEED_SHEET,
       rowCount: intRowCount,
-      colCount: intColCount
+      colCount: intColCount,
+      freezeState: freezeState.internal
     },
     externalOutbound: extInfo
   };

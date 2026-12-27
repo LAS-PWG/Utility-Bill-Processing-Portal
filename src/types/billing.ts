@@ -833,6 +833,13 @@ export interface SoaFormValues {
   isOneOff?: boolean;
 }
 
+export interface OutboundFreezeInfo {
+  frozen: boolean;
+  frozenAt: string;
+  frozenBy: string;
+  frozenRowCount: number;
+}
+
 export interface Phase2SchemaInspection {
   inspectedAt: string;
   forProcess: {
@@ -871,6 +878,7 @@ export interface Phase2SchemaInspection {
     sheetName: string;
     rowCount: number;
     colCount: number;
+    freezeState?: OutboundFreezeInfo;
   };
   externalOutbound: {
     spreadsheetId: string;
@@ -880,6 +888,7 @@ export interface Phase2SchemaInspection {
     sheetName: string;
     rowCount: number;
     colCount: number;
+    freezeState?: OutboundFreezeInfo;
   };
 }
 
@@ -891,7 +900,11 @@ export interface ExternalOutboundSyncResult {
   updatedCount: number;
   appendedCount: number;
   unchangedCount: number;
+  skippedNewCount?: number;
   retiredCount: number;
+  updateOnlyMode?: boolean;
+  finalSyncAndFreeze?: boolean;
+  freezeState?: OutboundFreezeInfo;
   syncedAt: string;
 }
 

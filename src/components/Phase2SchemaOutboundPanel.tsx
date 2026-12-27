@@ -7,11 +7,13 @@ import {
   Database,
   ExternalLink,
   Layers,
+  Lock,
   RefreshCw,
   Scissors,
   Send,
   ShieldAlert,
   Sparkles,
+  Unlock,
 } from 'lucide-react';
 import {
   ConfirmDialogState,
@@ -35,6 +37,7 @@ import {
   inspectPhase2Schema,
   setExternalOutboundEnabledPref,
   setInternalOutboundEnabledPref,
+  setOutboundFreezeMode,
   slimOnlinePaymentSchema,
   slimRfpRequestSchema,
   syncExternalOutboundFeed,
@@ -92,6 +95,7 @@ export function Phase2SchemaOutboundPanel({
   );
   const [isSyncingExternal, setIsSyncingExternal] = useState(false);
   const [isSyncingInternal, setIsSyncingInternal] = useState(false);
+  const [isFreezingTarget, setIsFreezingTarget] = useState<'external' | 'internal' | 'both' | null>(null);
 
   const [isRunningP2a01, setIsRunningP2a01] = useState(false);
   const [isRunningP2a02, setIsRunningP2a02] = useState(false);
@@ -167,7 +171,11 @@ export function Phase2SchemaOutboundPanel({
       );
       setActionBanner({
         tone: 'success',
-        message: `Synced ${res.rowCount.toLocaleString()} request status row(s) to External Outbound (${res.sheetName}): ${res.appendedCount} appended, ${res.updatedCount} updated, ${res.unchangedCount} unchanged${res.retiredCount ? `, ${res.retiredCount} retired` : ''}.`,
+        message: `${
+          res.updateOnlyMode ? 'Update-Only Sync' : 'Synced'
+        } External Outbound (${res.sheetName}): ${res.updatedCount} updated, ${res.appendedCount} appended, ${res.unchangedCount} unchanged${
+          res.skippedNewCount ? `, ${res.skippedNewCount} new SOA(s) skipped (frozen)` : ''
+        }${res.retiredCount ? `, ${res.retiredCount} retired` : ''}.`,
       });
       void runInspection();
     } catch (err) {
@@ -195,7 +203,11 @@ export function Phase2SchemaOutboundPanel({
       );
       setActionBanner({
         tone: 'success',
-        message: `Synced ${res.rowCount.toLocaleString()} live Online row(s) to Internal Outbound (${res.sheetName}).`,
+        message: res.updateOnlyMode
+          ? `Update-Only Sync Internal Outbound (${res.sheetName}): ${res.updatedCount ?? 0} updated, ${res.unchangedCount ?? 0} unchanged${
+              res.skippedNewCount ? `, ${res.skippedNewCount} new SOA(s) skipped (frozen)` : ''
+            }.`
+          : `Synced ${res.rowCount.toLocaleString()} live Online row(s) to Internal Outbound (${res.sheetName}).`,
       });
       void runInspection();
     } catch (err) {
@@ -206,6 +218,127 @@ export function Phase2SchemaOutboundPanel({
     } finally {
       setIsSyncingInternal(false);
     }
+  };
+
+  const handleFinalSyncAndFreeze = (target: 'external' | 'internal' | 'both') => {
+    if (!isFullAdmin) return;
+    const label =
+      target === 'both'
+        ? 'Both Outbound Feeds (Request_Status_Feed & PRF_Outbound_Feed)'
+        : target === 'external'
+        ? `External Outbound (${EXTERNAL_OUTBOUND_SHEET_NAME})`
+        : 'Internal Outbound (PRF_Outbound_Feed)';
+
+    onRequestConfirm({
+      title: `1 Final Sync & Stop Adding New SOAs`,
+      description: `Runs ONE final full sync to ${label}, then immediately activates a global server-side Update-Only Lock. After this final sync completes, NO new SOAs will ever be appended by any user or auto-sync — only rows already in the final sync will continue receiving live status/RFP/CV/payment updates.`,
+      details: [
+        `Target: ${label}`,
+        'Step 1: Fetches fresh live workspace data and syncs all current SOAs/RFPs right now.',
+        'Step 2: Locks outbound globally in Apps Script PropertiesService (enforced across all browsers & users).',
+        'Future updates to existing rows (RFP No, CV No, Pay Date, Status) still sync in place automatically.',
+        'Reversible anytime by an Administrator via "Unlock (Allow New SOAs)".',
+      ],
+      confirmLabel: 'Run 1 Final Sync & Lock',
+      tone: 'primary',
+      onConfirm: async () => {
+        setIsFreezingTarget(target);
+        setActionBanner(null);
+        try {
+          const snap = await fetchBillingWorkspaceSnapshot(
+            dbConfig,
+            DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+            { forceRefresh: true }
+          );
+          const actor = { username: currentUser.username, role: currentUser.accessLevel };
+          const parts: string[] = [];
+
+          if (target === 'external' || target === 'both') {
+            const extRes = await syncExternalOutboundFeed(dbConfig, snap, actor, {
+              trigger: 'manual',
+              finalSyncAndFreeze: true,
+            });
+            parts.push(
+              `External (${extRes.sheetName}): ${extRes.appendedCount} appended, ${extRes.updatedCount} updated, locked at ${
+                extRes.freezeState?.frozenRowCount ?? extRes.rowCount
+              } rows`
+            );
+          }
+
+          if (target === 'internal' || target === 'both') {
+            const intRes = await syncPrfOutboundFeed(dbConfig, snap, actor, {
+              excludeMigratedToLive: true,
+              trigger: 'manual',
+              finalSyncAndFreeze: true,
+            });
+            parts.push(
+              `Internal (${intRes.sheetName}): ${intRes.appendedCount ?? 0} appended, ${intRes.updatedCount ?? 0} updated, locked at ${
+                intRes.freezeState?.frozenRowCount ?? intRes.rowCount
+              } rows`
+            );
+          }
+
+          setActionBanner({
+            tone: 'success',
+            message: `1 Final Sync & Update-Only Lock complete — ${parts.join(' · ')}. No new SOAs will be added going forward.`,
+          });
+          await runInspection();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Final sync & lock failed.';
+          setActionBanner({
+            tone: 'error',
+            message: msg.includes('Unsupported operational action')
+              ? 'Republish Code.gs v2.17.6 as a New Version before running Final Sync & Lock.'
+              : msg,
+          });
+        } finally {
+          setIsFreezingTarget(null);
+        }
+      },
+    });
+  };
+
+  const handleUnlockOutbound = (target: 'external' | 'internal' | 'both') => {
+    if (!isFullAdmin) return;
+    const label =
+      target === 'both'
+        ? 'Both Outbound Feeds'
+        : target === 'external'
+        ? `External Outbound (${EXTERNAL_OUTBOUND_SHEET_NAME})`
+        : 'Internal Outbound (PRF_Outbound_Feed)';
+
+    onRequestConfirm({
+      title: `Unlock ${label} (Allow New SOAs)`,
+      description: `Removes the global Update-Only Lock on ${label}. The next auto-sync or manual sync will resume appending new SOAs that were created after the freeze.`,
+      details: [
+        `Target: ${label}`,
+        'Logged in Audit_Change_Log.',
+      ],
+      confirmLabel: 'Unlock Outbound',
+      tone: 'danger',
+      onConfirm: async () => {
+        setIsFreezingTarget(target);
+        setActionBanner(null);
+        try {
+          await setOutboundFreezeMode(dbConfig, target, false, {
+            username: currentUser.username,
+            role: currentUser.accessLevel,
+          });
+          setActionBanner({
+            tone: 'success',
+            message: `Unlocked ${label}. Appending new SOAs is re-enabled.`,
+          });
+          await runInspection();
+        } catch (err) {
+          setActionBanner({
+            tone: 'error',
+            message: err instanceof Error ? err.message : 'Failed to unlock outbound freeze.',
+          });
+        } finally {
+          setIsFreezingTarget(null);
+        }
+      },
+    });
   };
 
   const handleRunTrimForProcess = () => {
@@ -554,15 +687,23 @@ export function Phase2SchemaOutboundPanel({
                 <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                   Internal Outbound (P2B-INT)
                 </span>
-                <span
-                  className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
-                    internalOutboundOn
-                      ? 'border-blue-200 bg-blue-50 text-blue-700'
-                      : 'border-slate-200 bg-slate-100 text-slate-600'
-                  }`}
-                >
-                  {internalOutboundOn ? 'Auto-Sync ON' : 'Paused'}
-                </span>
+                <div className="flex items-center gap-1">
+                  {inspection.internalOutbound.freezeState?.frozen && (
+                    <span className="inline-flex items-center gap-0.5 rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                      <Lock className="h-2.5 w-2.5" />
+                      Update-Only
+                    </span>
+                  )}
+                  <span
+                    className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                      internalOutboundOn
+                        ? 'border-blue-200 bg-blue-50 text-blue-700'
+                        : 'border-slate-200 bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    {internalOutboundOn ? 'Auto-Sync ON' : 'Paused'}
+                  </span>
+                </div>
               </div>
               <p className="mt-1.5 font-mono text-sm font-semibold text-slate-900 tabular-nums">
                 {inspection.internalOutbound.exists
@@ -570,7 +711,9 @@ export function Phase2SchemaOutboundPanel({
                   : 'Tab not created yet'}
               </p>
               <p className="mt-0.5 text-[11px] text-slate-600">
-                {inspection.internalOutbound.sheetName} (inside Utility Bill V2027)
+                {inspection.internalOutbound.freezeState?.frozen
+                  ? `Frozen (no new SOAs) · ${inspection.internalOutbound.sheetName}`
+                  : `${inspection.internalOutbound.sheetName} (inside Utility Bill V2027)`}
               </p>
             </div>
 
@@ -579,21 +722,29 @@ export function Phase2SchemaOutboundPanel({
                 <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                   External Outbound (P2B-EXT)
                 </span>
-                <span
-                  className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
-                    !inspection.externalOutbound.accessible
-                      ? 'border-red-200 bg-red-50 text-red-700'
+                <div className="flex items-center gap-1">
+                  {inspection.externalOutbound.freezeState?.frozen && (
+                    <span className="inline-flex items-center gap-0.5 rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                      <Lock className="h-2.5 w-2.5" />
+                      Update-Only
+                    </span>
+                  )}
+                  <span
+                    className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                      !inspection.externalOutbound.accessible
+                        ? 'border-red-200 bg-red-50 text-red-700'
+                        : externalOutboundOn
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                        : 'border-slate-200 bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    {!inspection.externalOutbound.accessible
+                      ? 'No Access'
                       : externalOutboundOn
-                      ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                      : 'border-slate-200 bg-slate-100 text-slate-600'
-                  }`}
-                >
-                  {!inspection.externalOutbound.accessible
-                    ? 'No Access'
-                    : externalOutboundOn
-                    ? 'Auto-Sync ON'
-                    : 'Paused'}
-                </span>
+                      ? 'Auto-Sync ON'
+                      : 'Paused'}
+                  </span>
+                </div>
               </div>
               <p className="mt-1.5 font-mono text-sm font-semibold text-slate-900 tabular-nums">
                 {inspection.externalOutbound.accessible
@@ -605,6 +756,8 @@ export function Phase2SchemaOutboundPanel({
               <p className="mt-0.5 truncate text-[11px] text-slate-600" title={inspection.externalOutbound.error || EXTERNAL_OUTBOUND_SPREADSHEET_ID}>
                 {inspection.externalOutbound.error
                   ? inspection.externalOutbound.error
+                  : inspection.externalOutbound.freezeState?.frozen
+                  ? `Frozen (no new SOAs) · ${EXTERNAL_OUTBOUND_SHEET_NAME}`
                   : `${EXTERNAL_OUTBOUND_SHEET_NAME} · ${EXTERNAL_OUTBOUND_SPREADSHEET_ID.slice(0, 14)}...`}
               </p>
             </div>
@@ -617,117 +770,271 @@ export function Phase2SchemaOutboundPanel({
         <div className="flex flex-col justify-between gap-3 border-b border-slate-100 pb-4 sm:flex-row sm:items-center">
           <div>
             <h4 className="text-sm font-semibold text-slate-900">
-              Phase 2B — Split Outbound Bridge (Parallel Cutover)
+              Phase 2B — Split Outbound Bridge &amp; Update-Only Cutover Lock
             </h4>
             <p className="mt-0.5 text-xs text-slate-500">
-              Run External Outbound (<code className="font-mono text-[11px]">{EXTERNAL_OUTBOUND_SHEET_NAME}</code>) alongside Internal Outbound until you update the Submission System lookup formula, then pause Internal Outbound here.
+              Run <strong>1 Final Sync &amp; Stop Adding New SOAs</strong> to freeze outbound globally on the server: no new SOAs will be appended by any user or auto-sync, while existing rows from the final sync continue receiving live RFP, CV, payment, and status updates in place.
             </p>
           </div>
-          <span className="rounded border border-blue-200 bg-blue-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-blue-800 whitespace-nowrap">
-            14 Lean Columns
-          </span>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {isFullAdmin &&
+              !(
+                inspection?.externalOutbound.freezeState?.frozen &&
+                inspection?.internalOutbound.freezeState?.frozen
+              ) && (
+                <button
+                  type="button"
+                  disabled={isFreezingTarget !== null || isSyncingExternal || isSyncingInternal}
+                  onClick={() => handleFinalSyncAndFreeze('both')}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Lock className="h-3.5 w-3.5" />
+                  {isFreezingTarget === 'both'
+                    ? 'Running Final Sync & Locking...'
+                    : '1 Final Sync & Stop New SOAs (Both)'}
+                </button>
+              )}
+            {isFullAdmin &&
+              inspection?.externalOutbound.freezeState?.frozen &&
+              inspection?.internalOutbound.freezeState?.frozen && (
+                <button
+                  type="button"
+                  disabled={isFreezingTarget !== null}
+                  onClick={() => handleUnlockOutbound('both')}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Unlock className="h-3.5 w-3.5" />
+                  {isFreezingTarget === 'both' ? 'Unlocking...' : 'Unlock Both Feeds'}
+                </button>
+              )}
+            <span className="rounded border border-blue-200 bg-blue-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-blue-800 whitespace-nowrap">
+              14 Lean Columns
+            </span>
+          </div>
         </div>
 
         <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
           {/* External Outbound Card */}
-          <div className="rounded-lg border border-emerald-200 bg-emerald-50/30 p-4 space-y-3">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h5 className="text-xs font-semibold text-slate-900">
-                  P2B-EXT · External Outbound Status Feed (Primary Target)
-                </h5>
-                <p className="mt-0.5 text-[11px] text-slate-600">
-                  Dedicated file <code className="font-mono text-[10.5px]">{EXTERNAL_OUTBOUND_SPREADSHEET_ID}</code> · Tab <code className="font-mono text-[10.5px]">{EXTERNAL_OUTBOUND_SHEET_NAME}</code>. Emits Request ID, Account No, Year, Month, Helper, Transaction Type + RFP No/Date, CV No/Date, Pay Type, Pay Date, Status.
-                </p>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={externalOutboundOn}
-                onClick={handleToggleExternal}
-                className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
-                  externalOutboundOn ? 'bg-emerald-600' : 'bg-slate-300'
+          {(() => {
+            const extFreeze = inspection?.externalOutbound.freezeState;
+            const isExtFrozen = Boolean(extFreeze?.frozen);
+            return (
+              <div
+                className={`rounded-lg border p-4 space-y-3 ${
+                  isExtFrozen
+                    ? 'border-amber-300 bg-amber-50/30'
+                    : 'border-emerald-200 bg-emerald-50/30'
                 }`}
-                title="Toggle automatic External Outbound sync on portal mutations"
               >
-                <span
-                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
-                    externalOutboundOn ? 'translate-x-4.5' : 'translate-x-1'
-                  }`}
-                />
-              </button>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => void handleSyncExternalNow()}
-                disabled={isSyncingExternal}
-                className="inline-flex items-center gap-1.5 rounded-md bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
-              >
-                <Send className={`h-3.5 w-3.5 ${isSyncingExternal ? 'animate-pulse' : ''}`} />
-                {isSyncingExternal ? 'Syncing External Feed...' : 'Sync External Outbound Now'}
-              </button>
-              <a
-                href={externalSheetUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              >
-                <ExternalLink className="h-3 w-3" />
-                Open File
-              </a>
-            </div>
-          </div>
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h5 className="text-xs font-semibold text-slate-900">
+                        P2B-EXT · External Outbound Status Feed (Primary Target)
+                      </h5>
+                      {isExtFrozen && (
+                        <span className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                          <Lock className="h-2.5 w-2.5" />
+                          UPDATE-ONLY LOCKED
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-slate-600">
+                      Dedicated file <code className="font-mono text-[10.5px]">{EXTERNAL_OUTBOUND_SPREADSHEET_ID}</code> · Tab <code className="font-mono text-[10.5px]">{EXTERNAL_OUTBOUND_SHEET_NAME}</code>. Emits Request ID, Account No, Year, Month, Helper, Transaction Type + RFP No/Date, CV No/Date, Pay Type, Pay Date, Status.
+                    </p>
+                    {isExtFrozen && extFreeze && (
+                      <p className="mt-1.5 rounded border border-amber-200 bg-amber-50/90 px-2.5 py-1 text-[11px] text-amber-950">
+                        <strong>Frozen</strong>
+                        {extFreeze.frozenBy ? ` by ${extFreeze.frozenBy}` : ''}
+                        {extFreeze.frozenAt
+                          ? ` on ${new Date(extFreeze.frozenAt).toLocaleString()}`
+                          : ''}
+                        {extFreeze.frozenRowCount
+                          ? ` (${extFreeze.frozenRowCount.toLocaleString()} locked rows)`
+                          : ''}
+                        . New SOAs are skipped; existing rows continue updating in place.
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={externalOutboundOn}
+                    onClick={handleToggleExternal}
+                    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+                      externalOutboundOn ? 'bg-emerald-600' : 'bg-slate-300'
+                    }`}
+                    title="Toggle automatic External Outbound sync on portal mutations"
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                        externalOutboundOn ? 'translate-x-4.5' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => void handleSyncExternalNow()}
+                    disabled={isSyncingExternal || isFreezingTarget !== null}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                  >
+                    <Send className={`h-3.5 w-3.5 ${isSyncingExternal ? 'animate-pulse' : ''}`} />
+                    {isSyncingExternal
+                      ? 'Syncing External Feed...'
+                      : isExtFrozen
+                      ? 'Sync Updates Only Now'
+                      : 'Sync External Outbound Now'}
+                  </button>
+                  {isFullAdmin && !isExtFrozen && (
+                    <button
+                      type="button"
+                      disabled={isFreezingTarget !== null || isSyncingExternal}
+                      onClick={() => handleFinalSyncAndFreeze('external')}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                    >
+                      <Lock className="h-3.5 w-3.5" />
+                      {isFreezingTarget === 'external'
+                        ? 'Final Sync & Locking...'
+                        : '1 Final Sync & Lock'}
+                    </button>
+                  )}
+                  {isFullAdmin && isExtFrozen && (
+                    <button
+                      type="button"
+                      disabled={isFreezingTarget !== null}
+                      onClick={() => handleUnlockOutbound('external')}
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      <Unlock className="h-3 w-3" />
+                      {isFreezingTarget === 'external' ? 'Unlocking...' : 'Unlock (Allow New SOAs)'}
+                    </button>
+                  )}
+                  <a
+                    href={externalSheetUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    Open File
+                  </a>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Internal Outbound Card */}
-          <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-4 space-y-3">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h5 className="text-xs font-semibold text-slate-900">
-                  P2B-INT · Internal Outbound (`PRF_Outbound_Feed`, 26 Cols)
-                </h5>
-                <p className="mt-0.5 text-[11px] text-slate-600">
-                  Legacy tab inside <code className="font-mono text-[10.5px]">Utility Bill V2027</code>. Keep ON while your Submission System &amp; PRF Schedule still point here; switch OFF once formulas move to External Outbound.
-                </p>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={internalOutboundOn}
-                onClick={handleToggleInternal}
-                className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
-                  internalOutboundOn ? 'bg-blue-700' : 'bg-slate-300'
+          {(() => {
+            const intFreeze = inspection?.internalOutbound.freezeState;
+            const isIntFrozen = Boolean(intFreeze?.frozen);
+            return (
+              <div
+                className={`rounded-lg border p-4 space-y-3 ${
+                  isIntFrozen
+                    ? 'border-amber-300 bg-amber-50/30'
+                    : 'border-slate-200 bg-slate-50/60'
                 }`}
-                title="Toggle automatic Internal PRF_Outbound_Feed sync on portal mutations"
               >
-                <span
-                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
-                    internalOutboundOn ? 'translate-x-4.5' : 'translate-x-1'
-                  }`}
-                />
-              </button>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => void handleSyncInternalNow()}
-                disabled={isSyncingInternal}
-                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-50"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${isSyncingInternal ? 'animate-spin' : ''}`} />
-                {isSyncingInternal ? 'Syncing Internal...' : 'Sync Internal Outbound Now'}
-              </button>
-              <a
-                href={operationalSheetUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              >
-                <ExternalLink className="h-3 w-3" />
-                Open V2027
-              </a>
-            </div>
-          </div>
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h5 className="text-xs font-semibold text-slate-900">
+                        P2B-INT · Internal Outbound (`PRF_Outbound_Feed`, 26 Cols)
+                      </h5>
+                      {isIntFrozen && (
+                        <span className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                          <Lock className="h-2.5 w-2.5" />
+                          UPDATE-ONLY LOCKED
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-slate-600">
+                      Legacy tab inside <code className="font-mono text-[10.5px]">Utility Bill V2027</code>. Keep ON while your Submission System &amp; PRF Schedule still point here; switch OFF once formulas move to External Outbound.
+                    </p>
+                    {isIntFrozen && intFreeze && (
+                      <p className="mt-1.5 rounded border border-amber-200 bg-amber-50/90 px-2.5 py-1 text-[11px] text-amber-950">
+                        <strong>Frozen</strong>
+                        {intFreeze.frozenBy ? ` by ${intFreeze.frozenBy}` : ''}
+                        {intFreeze.frozenAt
+                          ? ` on ${new Date(intFreeze.frozenAt).toLocaleString()}`
+                          : ''}
+                        {intFreeze.frozenRowCount
+                          ? ` (${intFreeze.frozenRowCount.toLocaleString()} locked rows)`
+                          : ''}
+                        . New SOAs are skipped; existing rows continue updating in place.
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={internalOutboundOn}
+                    onClick={handleToggleInternal}
+                    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+                      internalOutboundOn ? 'bg-blue-700' : 'bg-slate-300'
+                    }`}
+                    title="Toggle automatic Internal PRF_Outbound_Feed sync on portal mutations"
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                        internalOutboundOn ? 'translate-x-4.5' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => void handleSyncInternalNow()}
+                    disabled={isSyncingInternal || isFreezingTarget !== null}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${isSyncingInternal ? 'animate-spin' : ''}`} />
+                    {isSyncingInternal
+                      ? 'Syncing Internal...'
+                      : isIntFrozen
+                      ? 'Sync Updates Only Now'
+                      : 'Sync Internal Outbound Now'}
+                  </button>
+                  {isFullAdmin && !isIntFrozen && (
+                    <button
+                      type="button"
+                      disabled={isFreezingTarget !== null || isSyncingInternal}
+                      onClick={() => handleFinalSyncAndFreeze('internal')}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                    >
+                      <Lock className="h-3.5 w-3.5" />
+                      {isFreezingTarget === 'internal'
+                        ? 'Final Sync & Locking...'
+                        : '1 Final Sync & Lock'}
+                    </button>
+                  )}
+                  {isFullAdmin && isIntFrozen && (
+                    <button
+                      type="button"
+                      disabled={isFreezingTarget !== null}
+                      onClick={() => handleUnlockOutbound('internal')}
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      <Unlock className="h-3 w-3" />
+                      {isFreezingTarget === 'internal' ? 'Unlocking...' : 'Unlock (Allow New SOAs)'}
+                    </button>
+                  )}
+                  <a
+                    href={operationalSheetUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    Open V2027
+                  </a>
+                </div>
+              </div>
+            );
+          })()}
         </div>
 
         {/* Columns Reference & Submission System Formulas */}

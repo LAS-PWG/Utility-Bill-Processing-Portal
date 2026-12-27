@@ -30,6 +30,7 @@ import {
   OnlinePaymentOverride,
   OnlinePaymentRecord,
   OnlineReplenishmentRecord,
+  OutboundFreezeInfo,
   PayMethodLookupEntry,
   Phase2SchemaInspection,
   PrfInboundBridgeSnapshot,
@@ -10814,11 +10815,19 @@ export async function syncPrfOutboundFeed(
   dbConfig: DatabaseConfig,
   snapshot: BillingWorkspaceSnapshot,
   actor?: { username?: string; role?: string },
-  options?: { excludeMigratedToLive?: boolean; trigger?: 'auto' | 'manual' }
+  options?: { excludeMigratedToLive?: boolean; trigger?: 'auto' | 'manual'; finalSyncAndFreeze?: boolean }
 ): Promise<{
   synced: boolean;
   sheetName: string;
   rowCount: number;
+  appendedCount?: number;
+  updatedCount?: number;
+  unchangedCount?: number;
+  skippedNewCount?: number;
+  retiredCount?: number;
+  updateOnlyMode?: boolean;
+  finalSyncAndFreeze?: boolean;
+  freezeState?: OutboundFreezeInfo;
   excludedMigratedCount: number;
   syncedAt: string;
 }> {
@@ -10826,6 +10835,7 @@ export async function syncPrfOutboundFeed(
     throw new Error('Syncing PRF_Outbound_Feed requires the deployed Apps Script URL (v2.9.0+).');
   }
   const trigger = options?.trigger || 'manual';
+  const finalSyncAndFreeze = Boolean(options?.finalSyncAndFreeze);
   const excludeMigrated =
     options?.excludeMigratedToLive !== undefined
       ? options.excludeMigratedToLive
@@ -10842,7 +10852,9 @@ export async function syncPrfOutboundFeed(
     excludedMigratedCount,
     excludeMigratedToLive: excludeMigrated,
     syncedAt: lastPrfOutboundSyncStatus.syncedAt,
-    message: `${trigger === 'auto' ? 'Auto-syncing' : 'Syncing'} ${rows.length} row(s) to PRF_Outbound_Feed…`,
+    message: finalSyncAndFreeze
+      ? `Running 1 final sync & locking PRF_Outbound_Feed (${rows.length} row(s))…`
+      : `${trigger === 'auto' ? 'Auto-syncing' : 'Syncing'} ${rows.length} row(s) to PRF_Outbound_Feed…`,
   });
 
   const maxAttempts = 3;
@@ -10854,6 +10866,14 @@ export async function syncPrfOutboundFeed(
         synced: boolean;
         sheetName: string;
         rowCount: number;
+        appendedCount?: number;
+        updatedCount?: number;
+        unchangedCount?: number;
+        skippedNewCount?: number;
+        retiredCount?: number;
+        updateOnlyMode?: boolean;
+        finalSyncAndFreeze?: boolean;
+        freezeState?: OutboundFreezeInfo;
         syncedAt: string;
       }>(
         dbConfig.appsScriptUrl,
@@ -10861,19 +10881,36 @@ export async function syncPrfOutboundFeed(
           action: 'opsSyncPrfOutboundFeed',
           spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
           rows,
+          finalSyncAndFreeze,
+          actorUsername: actor?.username || 'user',
           auditMeta: buildAuditMeta({
             actorUsername: actor?.username || 'user',
             actorRole: actor?.role || '',
-            moduleSource:
-              trigger === 'auto'
-                ? 'PRF Outbound Compatibility Feed (Auto)'
-                : 'PRF Outbound Compatibility Feed',
+            moduleSource: finalSyncAndFreeze
+              ? 'PRF Outbound Final Sync & Freeze'
+              : trigger === 'auto'
+              ? 'PRF Outbound Compatibility Feed (Auto)'
+              : 'PRF Outbound Compatibility Feed',
           }),
         },
         90000
       );
 
       const isZeroDueToFilter = res.rowCount === 0 && excludedMigratedCount > 0;
+      const statusMsg = isZeroDueToFilter
+        ? `Wrote 0 rows to ${res.sheetName} because all ${excludedMigratedCount} active row(s) are promoted 2026 bills excluded by "Fresh 2027 Only". Uncheck "Fresh 2027 Only" to include them.`
+        : res.finalSyncAndFreeze
+        ? `Final sync & locked ${res.sheetName}: ${res.appendedCount ?? 0} appended, ${res.updatedCount ?? 0} updated. Now in Update-Only mode (no new SOAs will be added).`
+        : res.updateOnlyMode
+        ? `Update-Only (${res.sheetName}): ${res.updatedCount ?? 0} updated, ${res.unchangedCount ?? 0} unchanged${
+            (res.skippedNewCount ?? 0) > 0 ? `, ${res.skippedNewCount} new SOA(s) skipped (frozen)` : ''
+          }.`
+        : `${trigger === 'auto' ? 'Auto-synced' : 'Synced'} ${res.rowCount} row(s) to ${res.sheetName}${
+            excludedMigratedCount > 0
+              ? ` (${excludedMigratedCount} promoted 2026 row(s) excluded)`
+              : ''
+          }.`;
+
       emitPrfOutboundSyncStatus({
         state: isZeroDueToFilter ? 'warning' : 'ok',
         trigger,
@@ -10881,13 +10918,7 @@ export async function syncPrfOutboundFeed(
         excludedMigratedCount,
         excludeMigratedToLive: excludeMigrated,
         syncedAt: res.syncedAt || new Date().toISOString(),
-        message: isZeroDueToFilter
-          ? `Wrote 0 rows to ${res.sheetName} because all ${excludedMigratedCount} active row(s) are promoted 2026 bills excluded by "Fresh 2027 Only". Uncheck "Fresh 2027 Only" to include them.`
-          : `${trigger === 'auto' ? 'Auto-synced' : 'Synced'} ${res.rowCount} row(s) to ${res.sheetName}${
-              excludedMigratedCount > 0
-                ? ` (${excludedMigratedCount} promoted 2026 row(s) excluded)`
-                : ''
-            }.`,
+        message: statusMsg,
       });
 
       return { ...res, excludedMigratedCount };
@@ -11921,6 +11952,7 @@ export interface ExternalOutboundReadResult {
   headers: string[];
   rowCount: number;
   rows: ExternalOutboundFeedRow[];
+  freezeState?: OutboundFreezeInfo;
   readAt: string;
 }
 
@@ -11946,12 +11978,13 @@ export async function syncExternalOutboundFeed(
   dbConfig: DatabaseConfig,
   snapshot: BillingWorkspaceSnapshot,
   actor?: { username?: string; role?: string },
-  options?: { trigger?: 'auto' | 'manual' }
+  options?: { trigger?: 'auto' | 'manual'; finalSyncAndFreeze?: boolean }
 ): Promise<ExternalOutboundSyncResult> {
   if (!dbConfig.appsScriptUrl) {
     throw new Error('Syncing External Outbound requires the deployed Apps Script URL (v2.16.0+).');
   }
   const trigger = options?.trigger || 'manual';
+  const finalSyncAndFreeze = Boolean(options?.finalSyncAndFreeze);
   const { rows } = buildExternalOutboundFeedPayload(snapshot);
 
   return appsScriptPost<ExternalOutboundSyncResult>(
@@ -11962,16 +11995,51 @@ export async function syncExternalOutboundFeed(
       targetSpreadsheetId: EXTERNAL_OUTBOUND_SPREADSHEET_ID,
       sheetName: EXTERNAL_OUTBOUND_SHEET_NAME,
       rows,
+      finalSyncAndFreeze,
+      actorUsername: actor?.username || 'user',
       auditMeta: buildAuditMeta({
         actorUsername: actor?.username || 'user',
         actorRole: actor?.role || '',
-        moduleSource:
-          trigger === 'auto'
-            ? 'External Outbound Status Feed (Auto)'
-            : 'External Outbound Status Feed',
+        moduleSource: finalSyncAndFreeze
+          ? 'External Outbound Final Sync & Freeze'
+          : trigger === 'auto'
+          ? 'External Outbound Status Feed (Auto)'
+          : 'External Outbound Status Feed',
       }),
     },
     90000
+  );
+}
+
+export async function setOutboundFreezeMode(
+  dbConfig: DatabaseConfig,
+  target: 'external' | 'internal' | 'both',
+  frozen: boolean,
+  actor?: { username?: string; role?: string }
+): Promise<{
+  target: 'external' | 'internal' | 'both';
+  frozen: boolean;
+  freezeState: { external: OutboundFreezeInfo; internal: OutboundFreezeInfo };
+  updatedAt: string;
+}> {
+  if (!dbConfig.appsScriptUrl) {
+    throw new Error('Outbound freeze controls require Apps Script Bridge mode (Code.gs v2.17.6+).');
+  }
+  return appsScriptPost(
+    dbConfig.appsScriptUrl,
+    {
+      action: 'opsSetOutboundFreeze',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+      target,
+      frozen,
+      actorUsername: actor?.username || 'admin',
+      auditMeta: buildAuditMeta({
+        actorUsername: actor?.username || 'admin',
+        actorRole: actor?.role || '',
+        moduleSource: 'Outbound Update-Only Freeze Control',
+      }),
+    },
+    60000
   );
 }
 

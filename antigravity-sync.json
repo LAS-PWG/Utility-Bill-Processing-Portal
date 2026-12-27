@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.28.6",
+  "version": "1.29.2",
   "syncedFrom": "AI Studio",
-  "lastUpdated": "2026-12-25",
-  "status": "rfp_force_adv_zero_rbac_mod_v1_28_6",
+  "lastUpdated": "2026-12-27",
+  "status": "outbound_final_sync_update_only_freeze_v1_29_2",
   "branding": {
     "favicon": "public/favicon.svg",
     "pwaIcons": [
@@ -369,9 +369,9 @@
         "Status",
         "Last Updated"
       ],
-      "syncStrategy": "Stable-row in-place upsert via opsSyncExternalOutbound running in parallel with Internal PRF_Outbound_Feed (independently toggleable in Admin Console -> Lean Schema & Outbound)",
+      "syncStrategy": "Stable-row in-place upsert via opsSyncExternalOutbound running in parallel with Internal PRF_Outbound_Feed, plus Global Server-Authoritative 1 Final Sync & Update-Only Freeze (PropertiesService UBPP_OUTBOUND_FREEZE_STATE_V1, opsSetOutboundFreeze) that stops appending new SOAs across all users/auto-syncs while continuing to update existing frozen rows in place",
       "adminComponent": "src/components/Phase2SchemaOutboundPanel.tsx",
-      "status": "deployed_and_synced_live_code_gs_v2_16_1"
+      "status": "requires_republish_code_gs_v2_17_6_for_update_only_freeze"
     }
   },
   "security": {
@@ -505,7 +505,8 @@
     "parallelUserConcurrencyGuardsAndSoftLocks": true,
     "parallelUserDataVersionAutoRefreshQueues": true,
     "compositeDeveloperPlusRfpNoUniqueness": true,
-    "temporaryPendingAdvanceRfpMigrationTool": true
+    "temporaryPendingAdvanceRfpMigrationTool": true,
+    "outboundFinalSyncUpdateOnlyFreeze": true
   },
   "accessLevels": [
     "administrator",
@@ -743,8 +744,8 @@
     }
   ],
   "pendingUserActions": [
-    "Republish scripts/google-apps-script/Code.gs (v2.17.4) as a new Apps Script Web App version to activate v2.17.0-v2.17.3 Concurrency/Auto-Refresh/Composite-RFP uniqueness plus v2.17.4 Tier 2 write speedups (single-row header fast-path, auto-detected formula-free RFP_Request, fast-path real-time Audit_Change_Log appends, and batch soa_unique guard).",
-    "When Ready for Submission Formula Cutover (Phase 2B): Point the Submission System IMPORTRANGE/XLOOKUP formula to 1yUbh3CxvA85JiAm9SCWOoENciRpxkWK04rzVfKrpNUA!Request_Status_Feed!A:N (copyable in Admin Console -> Lean Schema & Outbound), verify live status reads, and toggle Internal Outbound (P2B-INT) OFF.",
+    "Republish scripts/google-apps-script/Code.gs (v2.17.6) as a new Apps Script Web App version to activate Global Server-Authoritative Outbound 1 Final Sync & Update-Only Freeze (opsSetOutboundFreeze + finalSyncAndFreeze on opsSyncExternalOutbound / opsSyncPrfOutboundFeed) alongside v2.17.5 Outbound Status Checker.",
+    "After republishing Code.gs v2.17.6, open Admin Console -> Data & Migration -> Lean Schema & Outbound and click '1 Final Sync & Stop New SOAs' (on External, Internal, or Both) to perform the 1 final full sync and lock outbound to update-only mode.",
     "Post-Cutover Reminder (Phase 2C Later): Once all old 2026 bills are closed in POWER WATER BILLS, seal Archive_2026, detach Migrated_Bills_2026 from daily reads, delete retired Internal PRF_Outbound_Feed, and remove the tracked temporary tools."
   ],
   "plannedRoadmap": [

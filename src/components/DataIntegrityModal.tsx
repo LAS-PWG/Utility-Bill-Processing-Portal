@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   CheckSquare,
   Download,
+  Lock,
   RefreshCw,
   Search,
   Send,
@@ -101,16 +102,23 @@ export function DataIntegrityModal({
 
   const handleRepairOutbound = () => {
     if (!canRepair || !outboundReport) return;
+    const isFrozen = outboundReport.isUpdateOnlyFrozen;
     onRequestConfirm({
-      title: 'Sync & Repair External Outbound Feed',
-      description: `Re-syncs Request_Status_Feed (${outboundReport.expectedTotalRows.toLocaleString()} live records) so the Bill Submission System sees accurate Months, Statuses, RFPs, CVs, and Pay Dates — resolving ${outboundReport.issues.length} discrepancy(ies).`,
+      title: isFrozen
+        ? 'Sync Updates Only & Repair Frozen Outbound Feed'
+        : 'Sync & Repair External Outbound Feed',
+      description: isFrozen
+        ? `Update-Only Lock is active: updates ONLY existing rows already in Request_Status_Feed (resolving ${outboundReport.issues.length} discrepancy(ies)) without appending any new SOAs.`
+        : `Re-syncs Request_Status_Feed (${outboundReport.expectedTotalRows.toLocaleString()} live records) so the Bill Submission System sees accurate Months, Statuses, RFPs, CVs, and Pay Dates — resolving ${outboundReport.issues.length} discrepancy(ies).`,
       details: [
         `Target: Request_Status_Feed (External Outbound Status DB)`,
         `High-Risk (Wrong Month / False Paid / Ghost): ${outboundReport.highRiskCount}`,
-        `Missing from Outbound: ${outboundReport.missingCount} · Field Drift: ${outboundReport.driftCount}`,
+        isFrozen
+          ? `Update-Only Lock Active · New SOAs Skipped: ${outboundReport.skippedNewCount} · Field Drift: ${outboundReport.driftCount}`
+          : `Missing from Outbound: ${outboundReport.missingCount} · Field Drift: ${outboundReport.driftCount}`,
         'Automatically re-scans immediately after sync to confirm 0 discrepancies.',
       ],
-      confirmLabel: 'Sync & Repair Outbound',
+      confirmLabel: isFrozen ? 'Sync Updates Only' : 'Sync & Repair Outbound',
       tone: 'primary',
       onConfirm: async () => {
         setIsRepairingOutbound(true);
@@ -127,7 +135,9 @@ export function DataIntegrityModal({
           setOutboundReport(freshReport);
           setNotice({
             tone: 'success',
-            text: `Synced Request_Status_Feed (${syncRes.updatedCount} updated, ${syncRes.appendedCount} appended${syncRes.retiredCount ? `, ${syncRes.retiredCount} retired` : ''}). Verified: ${freshReport.issues.length} remaining discrepancy(ies).`,
+            text: `Synced Request_Status_Feed (${syncRes.updatedCount} updated, ${syncRes.appendedCount} appended${
+              syncRes.skippedNewCount ? `, ${syncRes.skippedNewCount} new SOA(s) skipped (frozen)` : ''
+            }${syncRes.retiredCount ? `, ${syncRes.retiredCount} retired` : ''}). Verified: ${freshReport.issues.length} remaining discrepancy(ies).`,
           });
         } catch (err) {
           setOutboundError(err instanceof Error ? err.message : 'Outbound repair sync failed.');
@@ -1134,6 +1144,25 @@ export function DataIntegrityModal({
 
               {outboundReport && (
                 <>
+                  {outboundReport.isUpdateOnlyFrozen && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50/80 px-3.5 py-2 text-xs text-amber-950">
+                      <div className="flex items-center gap-2">
+                        <Lock className="h-3.5 w-3.5 shrink-0 text-amber-700" />
+                        <span>
+                          <strong>Update-Only Lock Active (No New SOAs):</strong> Locked
+                          {outboundReport.freezeState?.frozenBy
+                            ? ` by ${outboundReport.freezeState.frozenBy}`
+                            : ''}
+                          {outboundReport.freezeState?.frozenAt
+                            ? ` on ${new Date(outboundReport.freezeState.frozenAt).toLocaleString()}`
+                            : ''}
+                          . Only existing rows in the final sync are audited &amp; updated;{' '}
+                          <strong>{outboundReport.skippedNewCount.toLocaleString()}</strong> newer SOA(s) are intentionally skipped.
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                     <button
                       type="button"
@@ -1157,22 +1186,34 @@ export function DataIntegrityModal({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setOutboundFilter(outboundFilter === 'missing' ? 'all' : 'missing')}
+                      onClick={() =>
+                        outboundReport.isUpdateOnlyFrozen
+                          ? setOutboundFilter('all')
+                          : setOutboundFilter(outboundFilter === 'missing' ? 'all' : 'missing')
+                      }
                       className={`rounded-lg border px-3 py-2 text-left transition-colors ${
-                        outboundFilter === 'missing'
+                        !outboundReport.isUpdateOnlyFrozen && outboundFilter === 'missing'
                           ? 'border-amber-400 bg-amber-50'
                           : 'border-slate-200 bg-white hover:bg-slate-50'
                       }`}
                     >
                       <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
-                        Missing from Outbound
+                        {outboundReport.isUpdateOnlyFrozen
+                          ? 'New SOAs Skipped (Locked)'
+                          : 'Missing from Outbound'}
                       </div>
                       <div
                         className={`mt-0.5 font-mono text-lg font-bold tabular-nums ${
-                          outboundReport.missingCount > 0 ? 'text-amber-700' : 'text-emerald-700'
+                          outboundReport.isUpdateOnlyFrozen
+                            ? 'text-amber-700'
+                            : outboundReport.missingCount > 0
+                            ? 'text-amber-700'
+                            : 'text-emerald-700'
                         }`}
                       >
-                        {outboundReport.missingCount}
+                        {outboundReport.isUpdateOnlyFrozen
+                          ? outboundReport.skippedNewCount
+                          : outboundReport.missingCount}
                       </div>
                     </button>
                     <button
@@ -1213,7 +1254,9 @@ export function DataIntegrityModal({
                     <EmptyHealthy
                       label={
                         outboundReport.issues.length === 0
-                          ? `Request_Status_Feed is 100% in sync (${outboundReport.inSyncCount} verified records).`
+                          ? outboundReport.isUpdateOnlyFrozen
+                            ? `All ${outboundReport.inSyncCount} frozen outbound row(s) are 100% in sync (${outboundReport.skippedNewCount} post-freeze SOA(s) intentionally skipped).`
+                            : `Request_Status_Feed is 100% in sync (${outboundReport.inSyncCount} verified records).`
                           : 'No outbound discrepancies match the current filter.'
                       }
                     />

@@ -4,6 +4,7 @@ import {
   DEFAULT_RFP_HEADERS,
   OPERATIONAL_BILLING_TABS,
   OnlinePaymentRecord,
+  OutboundFreezeInfo,
   RfpRecord,
   SOA_SHEET_HEADERS,
   SoaRecord,
@@ -65,6 +66,9 @@ export interface ExternalOutboundIntegrityReport {
   missingCount: number;
   driftCount: number;
   inSyncCount: number;
+  isUpdateOnlyFrozen: boolean;
+  freezeState?: OutboundFreezeInfo;
+  skippedNewCount: number;
   issues: ExternalOutboundCheckItem[];
 }
 
@@ -1174,7 +1178,9 @@ export async function runExternalOutboundIntegrityScan(
 
   const issues: ExternalOutboundCheckItem[] = [];
   const matchedOutboundRowIndices = new Set<number>();
+  const isUpdateOnlyFrozen = Boolean(readRes.freezeState?.frozen);
   let inSyncCount = 0;
+  let skippedNewCount = 0;
 
   // 1. Duplicate active Helpers in Request_Status_Feed (can break XLOOKUP in Submission System)
   activeByHelperTx.forEach((rows, hTx) => {
@@ -1235,6 +1241,10 @@ export async function runExternalOutboundIntegrityScan(
     if (!match) {
       if (isOutboundRetiredStatus(String(exp.Status || ''))) {
         inSyncCount++;
+        continue;
+      }
+      if (isUpdateOnlyFrozen) {
+        skippedNewCount++;
         continue;
       }
       issues.push({
@@ -1368,6 +1378,9 @@ export async function runExternalOutboundIntegrityScan(
     missingCount,
     driftCount,
     inSyncCount,
+    isUpdateOnlyFrozen,
+    freezeState: readRes.freezeState,
+    skippedNewCount,
     issues,
   };
 }
