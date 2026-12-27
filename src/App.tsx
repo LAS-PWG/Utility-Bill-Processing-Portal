@@ -740,6 +740,8 @@ export default function App() {
   const canViewOnlinePay = userHasModule(activeUser, defaultsMap, ModuleKey.PaymentBatching);
   const canQueueOnlinePay =
     !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.OnlinePayQueue);
+  const canDeferOverride =
+    !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.OnlineDeferOverride);
   const canSyncOnlinePrf =
     !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.OnlinePayPrfSync);
   const canAccessOnlinePayment = canViewOnlinePay || canQueueOnlinePay || canSyncOnlinePrf;
@@ -888,6 +890,7 @@ export default function App() {
               canContestSoa,
               canAccessOnlinePayment,
               canQueueOnlinePay,
+              canDeferOverride,
               canSyncOnlinePrf,
               canAccessOnlineDesk,
               canViewDeskToPay,
@@ -1138,6 +1141,7 @@ export default function App() {
           canQueue={canQueueOnlinePay}
           canSyncPrf={canSyncOnlinePrf}
           canContest={canContestSoa}
+          canDeferOverride={canDeferOverride}
           initialSearch={routeIntent?.route === 'online_payment' ? routeIntent.search : undefined}
           onRequestConfirm={setConfirmDialog}
         />

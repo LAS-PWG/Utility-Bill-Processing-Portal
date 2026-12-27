@@ -6,6 +6,7 @@ import {
   ArrowUp,
   ArrowUpDown,
   BookOpen,
+  CalendarClock,
   Check,
   CheckCircle2,
   ChevronLeft,
@@ -60,6 +61,7 @@ import {
   patchSnapshotAfterUpdateOnlinePayment,
   setPrfOutboundExcludeMigratedPref,
   setSoaContestedStatus,
+  setSoaDeferredStatus,
   subscribePrfOutboundExcludeMigratedPref,
   subscribePrfOutboundSyncStatus,
   syncPrfOutboundFeed,
@@ -75,6 +77,7 @@ import {
 import { computeConsolidatedSoaTotal } from '../utils/onlineMultiMonth';
 import { NumericDateInput } from './NumericDateInput';
 import { ContestedSoaDialog, ContestedSoasTabPanel } from './ContestedSoaPanel';
+import { DeferredSoaDialog, DeferredSoaPanel } from './DeferredSoaPanel';
 import {
   AccountLedgerPopupModal,
   AccountLedgerPopupTarget,
@@ -88,6 +91,7 @@ interface OnlinePaymentWorkbenchProps {
   canQueue?: boolean;
   canSyncPrf?: boolean;
   canContest?: boolean;
+  canDeferOverride?: boolean;
   initialSearch?: string;
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
   experimentalMode?: boolean;
@@ -192,6 +196,7 @@ export function OnlinePaymentWorkbench({
   canQueue = true,
   canSyncPrf = true,
   canContest = false,
+  canDeferOverride = false,
   initialSearch,
   onRequestConfirm,
   experimentalMode = false,
@@ -571,14 +576,107 @@ export function OnlinePaymentWorkbench({
     [editingOnlineRow, findOriginalSoaForOnlineRow]
   );
 
-  const [activeViewTab, setActiveViewTab] = useState<'queue' | 'contested'>('queue');
+  const [activeViewTab, setActiveViewTab] = useState<'queue' | 'deferred' | 'contested'>('queue');
   const [contestTargetSoa, setContestTargetSoa] = useState<SoaRecord | null>(null);
   const [contestBusyKey, setContestBusyKey] = useState<string | null>(null);
+  const [deferTargetSoa, setDeferTargetSoa] = useState<SoaRecord | null>(null);
+  const [deferBusyKey, setDeferBusyKey] = useState<string | null>(null);
   const [ledgerTarget, setLedgerTarget] = useState<AccountLedgerPopupTarget | null>(null);
 
   const contestedSoas = useMemo(() => {
     return (snapshot?.soaWithoutRfp || []).filter((r) => !r.isCancelled && Boolean(r.isContested));
   }, [snapshot]);
+
+  const deferredSoas = useMemo(() => {
+    return (snapshot?.soaWithoutRfp || []).filter(
+      (r) => !r.isCancelled && !r.isContested && Boolean(r.isDeferred)
+    );
+  }, [snapshot]);
+
+  const handleConfirmDeferSoa = async (
+    soa: SoaRecord,
+    deferUntilDate: string,
+    reason: string
+  ) => {
+    setDeferBusyKey(soa.soaId || `row-${soa.rowIndex}`);
+    try {
+      await setSoaDeferredStatus(
+        dbConfig,
+        snapshot,
+        soa,
+        true,
+        { deferUntilDate, reason },
+        {
+          username: currentUser.username,
+          role: currentUser.accessLevel,
+          moduleSource: 'Online Pay · Deferred (Next Cycle)',
+        }
+      );
+      setDeferTargetSoa(null);
+      setStatusNotice(
+        `Deferred ${soa.accountNo} (${soa.month} ${soa.year}) until ${formatDisplayDate(deferUntilDate) || deferUntilDate} (or next bill filed).`
+      );
+      await loadWorkspace(true);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Failed to defer Online SOA.');
+    } finally {
+      setDeferBusyKey(null);
+    }
+  };
+
+  const handleReleaseDeferSoa = (soa: SoaRecord) => {
+    const isMatured = Boolean(soa.isDeferredMatured);
+    if (!isMatured && !canDeferOverride) {
+      setLoadError('Early release before maturity requires Admin Override (online_defer_override).');
+      return;
+    }
+    onRequestConfirm({
+      title: isMatured
+        ? `Clear Matured Hold on ${soa.accountNo}`
+        : `Admin Override: Release Deferred SOA Early`,
+      description: isMatured
+        ? `Clears the matured Deferred (Next Cycle) flag on ${soa.accountNo} (${soa.month} ${soa.year}) in SOA & Online_Payment.`
+        : `Moves ${soa.accountNo} (${soa.month} ${soa.year}) back into Online Pay before its maturity date (${soa.deferUntilDate ? formatDisplayDate(soa.deferUntilDate) : 'Next Cycle'}). Logged to Audit_Change_Log.`,
+      details: [
+        `Account: ${soa.accountNo} · ${soa.month} ${soa.year} · ${formatPesoDisplay(soa.totalDue)}`,
+        `Payee: ${soa.payee || '—'} · Developer: ${soa.developer || '—'}`,
+        ...(soa.deferReason ? [`Original Hold Reason: ${soa.deferReason}`] : []),
+      ],
+      confirmLabel: isMatured ? 'Clear Hold Flag' : 'Override & Release Now',
+      tone: 'primary',
+      onConfirm: async () => {
+        setDeferBusyKey(soa.soaId || `row-${soa.rowIndex}`);
+        try {
+          await setSoaDeferredStatus(
+            dbConfig,
+            snapshot,
+            soa,
+            false,
+            {
+              releaseNote: isMatured
+                ? 'Cleared after maturity date'
+                : `Admin Override early release by ${currentUser.username}`,
+            },
+            {
+              username: currentUser.username,
+              role: currentUser.accessLevel,
+              moduleSource: isMatured
+                ? 'Online Pay · Matured Hold Cleared'
+                : 'Online Pay · Admin Override Release',
+            }
+          );
+          setStatusNotice(
+            `Released ${soa.accountNo} (${soa.month} ${soa.year}) back into Online Pay.`
+          );
+          await loadWorkspace(true);
+        } catch (err) {
+          setLoadError(err instanceof Error ? err.message : 'Failed to release deferred SOA.');
+        } finally {
+          setDeferBusyKey(null);
+        }
+      },
+    });
+  };
 
   const handleConfirmContestSoa = async (soa: SoaRecord, reason: string) => {
     setContestBusyKey(soa.soaId || String(soa.rowIndex));
@@ -617,11 +715,11 @@ export function OnlinePaymentWorkbench({
     }
   };
 
-  // All active (non-cancelled, non-contested, payable) SOAs without an RFP tag, sorted by Suggested Pay Type -> Payee -> Developer
-  // Auto-closed zero-bill, full-advance, and overpayment-credit SOAs do not require disbursement.
+  // All active (non-cancelled, non-contested, non-actively-deferred, payable) SOAs without an RFP tag
+  // Matured deferred SOAs (Today >= Defer Until Date) automatically return here!
   const unRfpActiveSoas = useMemo(() => {
     const active = (snapshot?.soaWithoutRfp || []).filter(
-      (r) => !r.isCancelled && !r.isContested && r.requiresDisbursement
+      (r) => !r.isCancelled && !r.isContested && !r.isDeferredActive && r.requiresDisbursement
     );
     return [...active].sort((a, b) => {
       const rankDiff =
@@ -1374,6 +1472,18 @@ export function OnlinePaymentWorkbench({
             </button>
             <button
               type="button"
+              onClick={() => setActiveViewTab('deferred')}
+              className={`inline-flex items-center gap-1 rounded px-2.5 py-1 font-semibold transition-colors whitespace-nowrap ${
+                activeViewTab === 'deferred'
+                  ? 'bg-amber-700 text-white'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <CalendarClock className="h-3 w-3" />
+              Deferred ({deferredSoas.length})
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveViewTab('contested')}
               className={`inline-flex items-center gap-1 rounded px-2.5 py-1 font-semibold transition-colors whitespace-nowrap ${
                 activeViewTab === 'contested'
@@ -1534,8 +1644,19 @@ export function OnlinePaymentWorkbench({
         </div>
       )}
 
-      {/* CONTESTED SOAS TAB OR 2-PANE WORKBENCH GRID */}
-      {activeViewTab === 'contested' ? (
+      {/* DEFERRED / CONTESTED SOAS TAB OR 2-PANE WORKBENCH GRID */}
+      {activeViewTab === 'deferred' ? (
+        <div className="mt-4 flex-1 overflow-y-auto">
+          <DeferredSoaPanel
+            deferredSoas={deferredSoas}
+            canDeferManage={canQueue}
+            canDeferOverride={canDeferOverride}
+            busySoaKey={deferBusyKey}
+            onEditDefer={(soa) => setDeferTargetSoa(soa)}
+            onReleaseDefer={handleReleaseDeferSoa}
+          />
+        </div>
+      ) : activeViewTab === 'contested' ? (
         <div className="mt-4 flex-1 overflow-y-auto">
           <ContestedSoasTabPanel
             contestedSoas={contestedSoas}
@@ -1853,6 +1974,15 @@ export function OnlinePaymentWorkbench({
                               </span>
                             </>
                           )}
+                          {record.isDeferredMatured && (
+                            <span
+                              className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 whitespace-nowrap"
+                              title={`Matured from Deferred Hold (${record.deferUntilDate || ''})`}
+                            >
+                              <CalendarClock className="h-3 w-3" />
+                              Matured from Hold
+                            </span>
+                          )}
                           {record.dueDate && (() => {
                             const urgency = getDueDateUrgency(record.dueDate);
                             return (
@@ -1896,6 +2026,23 @@ export function OnlinePaymentWorkbench({
                             <BookOpen className="h-3 w-3" />
                             Ledger
                           </button>
+
+                          {canQueue &&
+                            (isOnlinePayMethod(record.recommendedPayType) ||
+                              record.isInOnlinePayment) && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setDeferTargetSoa(record);
+                                }}
+                                title="Defer Online SOA to Next Cycle (hold for consolidation)"
+                                className="inline-flex items-center gap-1 rounded border border-amber-300 bg-white px-2 py-0.5 text-[11px] font-medium text-amber-800 transition-colors hover:bg-amber-50 whitespace-nowrap shrink-0"
+                              >
+                                <CalendarClock className="h-3 w-3" />
+                                Defer
+                              </button>
+                            )}
 
                           {canContest && (
                             <button
@@ -3734,6 +3881,14 @@ export function OnlinePaymentWorkbench({
         saving={Boolean(contestBusyKey)}
         onClose={() => setContestTargetSoa(null)}
         onConfirm={handleConfirmContestSoa}
+      />
+
+      <DeferredSoaDialog
+        key={deferTargetSoa ? `defer-${deferTargetSoa.soaId}-${deferTargetSoa.rowIndex}` : 'defer-none'}
+        soa={deferTargetSoa}
+        saving={Boolean(deferBusyKey)}
+        onClose={() => setDeferTargetSoa(null)}
+        onConfirm={handleConfirmDeferSoa}
       />
 
       <ToastBanner message={statusNotice} onDismiss={() => setStatusNotice(null)} />

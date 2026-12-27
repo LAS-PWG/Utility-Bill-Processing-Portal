@@ -1,4 +1,4 @@
-# Utility Bills Processing Portal — Complete System Architecture, Workflow & UI/UX Report (`v1.28.7` / `Code.gs v2.17.5`)
+# Utility Bills Processing Portal — Complete System Architecture, Workflow & UI/UX Report (`v1.29.0` / `Code.gs v2.17.5`)
 
 > **Purpose:** Living end-to-end reference documenting how every module works, where every piece of data lives, how data flows between spreadsheets and UI workbenches, all RBAC permissions, Online Payment Desk scopes, Special Rules governance, Phase 2A Lean-Schema & Phase 2B Split Outbound Bridge, Parallel-User Concurrency Protection, and read/write isolation, caching, and audit logging. *(Updated on every feature release per standing workflow rule.)*
 
@@ -10,7 +10,7 @@ All browser traffic — both the **Main Portal** (`index.html`) and the **Standa
 
 ```mermaid
 flowchart LR
-  UI["Main Portal PWA\n(index.html · React 19 + Vite 8)\n51 Granular RBAC Modules"]
+  UI["Main Portal PWA\n(index.html · React 19 + Vite 8)\n52 Granular RBAC Modules"]
   DESK["Online Payment Desk PWA\n(online-desk.html · Per-PIC No-Login Links)\nDesktop & Mobile · 4 Scopes"]
   GAS["Unified Apps Script Bridge\nCode.gs v2.17.5 (/exec)\n76 Actions · 25 Lock-Free Reads"]
 
@@ -40,7 +40,7 @@ flowchart LR
 
 | # | Spreadsheet Name | Spreadsheet ID | Portal Access | Tabs & Role |
 | :-: | :--- | :--- | :---: | :--- |
-| **1** | **User & Permissions DB** | `1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY` | Read / Write | `Users` (PBKDF2-SHA256 hashes, per-user module overrides), `AccessLevelDefaults` (5 role templates across **51** permissions), `Online_Desk_Access` (per-PIC no-login tokens & 4 desk scopes). |
+| **1** | **User & Permissions DB** | `1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY` | Read / Write | `Users` (PBKDF2-SHA256 hashes, per-user module overrides), `AccessLevelDefaults` (5 role templates across **52** permissions, including `online_defer_override`), `Online_Desk_Access` (per-PIC no-login tokens & 4 desk scopes). |
 | **2** | **Operational Billing DB (`Utility Bill V2027`)** | `1gcA-Mia4mQowKvCqFAQD0bJUuxDzpirgkowPqz04swc` | Read / Write | Lean live operational tables: `For_Process` (trimmed via `P2A-01`, Row 1 `=QUERY` + 500-row buffer), `SOA` (self-contained with `Payee`, `Site`, `Is One-Off`, & Contest cols via `P2A-02`), `Online_Payment` (**18 lean cols** via `P2A-05`, unified `Source Fund`), `RFP_Request` (**18 pure-data cols, zero formulas** via `P2A-04`), `CV_OR`, `Online_Replenishment`, `GL_Tracker`, `Online_Borrowed`, `Approval_Requests`, `Special_Rules`, `PRF_Outbound_Feed` (Internal Outbound), `Migrated_Bills_2026`, master tables (`LUT_*`), and upstream site/AI feeds (`IR_SiteSub`, `IR_BillAIRead`). |
 | **3** | **Audit & Change Log DB** | `1Dz-J2JyGLOV59eEy2xqzYGNsUvgo_ZMQDUR9HIDcMxY` | Read / Write | `Audit_Change_Log` (`A:O`, 15 cols, 7–14 day rolling retention + conflict-checked Revert/Remove). |
 | **4** | **Historical Archive DB** | `1JFxI__BlBvGBoYdfp6mhghPw1qb19ptO4ENDIM0z4mc` | Read / Write (On-Demand) | `_Archive_Manifest` + per-year flat zero-formula `Archive_YYYY` tabs (`Archive_2022`..`Archive_2026`, 39 cols with permanent `AccntID` + FNV-1a content hash). |
@@ -60,7 +60,7 @@ flowchart TD
   CON["SOA Contested Hold\nDedicated Contested Tab in Online Pay & RFP Creation\n(Held out of all payment & RFP queues until Resolved)"]
 
   L_CHQ["Cheque Lane\nCreate RFP (From SOA)\nSame Developer + Same Payee Lock"]
-  L_ONL["Online Pay Lane\nOnline_Payment Sheet\nNon-Destructive Overrides · Multi-Month Latest Consolidation"]
+  L_ONL["Online Pay Lane\nOnline_Payment Sheet\nNon-Destructive Overrides · Deferred (Next Cycle) Hold · Multi-Month Consolidation"]
 
   DESK1["Online Desk · Tab 1: To Pay Online\nPay-By Cutoff (-2d) · Arrears Backtracking · Mark Paid + Source Fund"]
   DESK2["Online Desk · Tab 2: For RFP\nPaid Online Awaiting RFP · Group by Date Paid / Payee"]

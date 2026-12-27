@@ -111,6 +111,7 @@ type StatusFilter =
   | 'online_payment'
   | 'advance_credit'
   | 'zero_bill'
+  | 'deferred'
   | 'contested'
   | 'one_off'
   | 'cancelled';
@@ -129,6 +130,7 @@ const STATUS_PILLS: Array<{ key: StatusFilter; label: string }> = [
   { key: 'online_payment', label: 'Online Payment' },
   { key: 'advance_credit', label: 'Advance / Credit' },
   { key: 'zero_bill', label: 'Zero Bill' },
+  { key: 'deferred', label: 'Deferred' },
   { key: 'contested', label: 'Contested' },
   { key: 'one_off', label: 'One-Off' },
   { key: 'cancelled', label: 'Cancelled' },
@@ -504,6 +506,9 @@ export function SoaDirectoryView({
         return false;
       }
       if (statusFilter === 'zero_bill' && (r.isCancelled || r.billingTreatment !== 'zero_bill')) {
+        return false;
+      }
+      if (statusFilter === 'deferred' && (r.isCancelled || !r.isDeferred)) {
         return false;
       }
       if (statusFilter === 'contested' && (r.isCancelled || !r.isContested)) {
@@ -1183,6 +1188,20 @@ export function SoaDirectoryView({
         >
           <ShieldAlert className="h-3 w-3" />
           Contested
+        </span>
+      );
+    }
+    if (record.isDeferredActive || status === 'Deferred (Next Cycle)') {
+      return (
+        <span
+          title={
+            record.deferReason
+              ? `Deferred until ${record.deferUntilDate || 'next cycle'}: ${record.deferReason}`
+              : `Deferred until ${record.deferUntilDate || 'next cycle'}`
+          }
+          className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 whitespace-nowrap"
+        >
+          Deferred · Next Cycle
         </span>
       );
     }

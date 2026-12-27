@@ -471,6 +471,14 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
       if (!isRowQueuedToPay(r)) return false;
       if ((r.status || '').trim().toLowerCase() === 'contested') return false;
       if (r.soaId && data.soaById[r.soaId.toLowerCase()]?.isContested) return false;
+      const linkedSoa = r.soaId ? data.soaById[r.soaId.toLowerCase()] : undefined;
+      if (linkedSoa?.isDeferredActive) return false;
+      if (
+        !linkedSoa?.isDeferredMatured &&
+        /^deferred|on\s*hold/i.test((r.status || '').trim())
+      ) {
+        return false;
+      }
       if (r.soaId && data.activeRfpSoaIds.has(r.soaId.toLowerCase())) return false;
       if (devFilter !== 'ALL' && (r.developer || '').toUpperCase() !== devFilter) return false;
       return true;

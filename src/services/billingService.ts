@@ -41,6 +41,7 @@ import {
   SOA_ACTIVE_TRANSACTION_TYPES,
   SOA_CANCELLED_TYPE,
   SOA_CONTEST_EXTRA_HEADERS,
+  SOA_DEFER_EXTRA_HEADERS,
   SOA_MONTH_OPTIONS,
   SOA_ONE_OFF_HEADER,
   SOA_SHEET_HEADERS,
@@ -2940,6 +2941,22 @@ function buildBillingSnapshotFromTabs(
       const contestedDateRaw = getCellByAliases(row, hIdx, ['Contested Date', 'Contest Date']);
       const contestedBy = getCellByAliases(row, hIdx, ['Contested By']);
       const isContested = contestStatusRaw.trim().toLowerCase() === 'contested';
+
+      const deferStatusRaw = getCellByAliases(row, hIdx, ['Defer Status', 'Hold Status', 'Deferred']);
+      const deferUntilDateRaw = getCellByAliases(row, hIdx, ['Defer Until Date', 'Hold Until Date', 'Defer Until']);
+      const deferReason = getCellByAliases(row, hIdx, ['Defer Reason', 'Hold Reason']);
+      const deferredDateRaw = getCellByAliases(row, hIdx, ['Deferred Date', 'Hold Date']);
+      const deferredBy = getCellByAliases(row, hIdx, ['Deferred By', 'Held By']);
+      const deferUntilDateIso = parseSheetDateToIso(deferUntilDateRaw) || deferUntilDateRaw.trim();
+      const isDeferred = /^deferred|on\s*hold/i.test(deferStatusRaw.trim());
+      const todayIsoForDefer = todaySheetDate();
+      const isDeferredMatured = Boolean(
+        isDeferred &&
+          /^\d{4}-\d{2}-\d{2}$/.test(deferUntilDateIso) &&
+          todayIsoForDefer >= deferUntilDateIso
+      );
+      const isDeferredActive = Boolean(isDeferred && !isDeferredMatured);
+
       const isOneOffRaw = getCellByAliases(row, hIdx, [SOA_ONE_OFF_HEADER, 'One-Off', 'One Off', 'IsOneOff']);
       const isOneOff = /^(yes|true|1|y|one-?off)$/i.test(isOneOffRaw.trim());
       const treatmentInfo = classifySoaBillingTreatment({
@@ -2977,6 +2994,12 @@ function buildBillingSnapshotFromTabs(
         lifecycleStatus = 'Cancelled';
       } else if (isContested && !matchedRfpRec) {
         lifecycleStatus = 'Contested';
+      } else if (
+        isDeferredActive &&
+        !matchedRfpRec &&
+        !(matchedOnlineRec && isOnlinePaymentRecordPaid(matchedOnlineRec))
+      ) {
+        lifecycleStatus = 'Deferred (Next Cycle)';
       } else if (matchedRfpRec) {
         const matchedRfpOrs = matchedRfpRec.rfpNo
           ? getCvOrForRfp(cvOrByRfpNo, matchedRfpRec.developer, matchedRfpRec.rfpNo)
@@ -3115,6 +3138,13 @@ function buildBillingSnapshotFromTabs(
         contestReason: contestReason || undefined,
         contestedDate: parseSheetDateToIso(contestedDateRaw) || contestedDateRaw || undefined,
         contestedBy: contestedBy || undefined,
+        isDeferred: isDeferred || undefined,
+        isDeferredActive: isDeferredActive || undefined,
+        isDeferredMatured: isDeferredMatured || undefined,
+        deferUntilDate: deferUntilDateIso || undefined,
+        deferReason: deferReason || undefined,
+        deferredDate: parseSheetDateToIso(deferredDateRaw) || deferredDateRaw || undefined,
+        deferredBy: deferredBy || undefined,
         isOneOff: isOneOff || undefined,
       };
 
@@ -11343,6 +11373,238 @@ export async function setSoaContestedStatus(
   invalidateBillingSnapshotCache();
 }
 
+/**
+ * Estimates the next billing cycle maturity date for a deferred Online SOA:
+ *   1) Date To + 30 days (preferred cycle end)
+ *   2) Due Date + 28 days
+ *   3) Today + 30 days
+ */
+export function estimateNextCycleDeferDate(dateTo?: string, dueDate?: string): string {
+  const addDays = (iso: string, days: number): string => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+    if (!m) return '';
+    const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + days));
+    return d.toISOString().slice(0, 10);
+  };
+  const toIso = parseSheetDateToIso(dateTo || '');
+  if (/^\d{4}-\d{2}-\d{2}$/.test(toIso)) {
+    const est = addDays(toIso, 30);
+    if (est) return est;
+  }
+  const dueIso = parseSheetDateToIso(dueDate || '');
+  if (/^\d{4}-\d{2}-\d{2}$/.test(dueIso)) {
+    const est = addDays(dueIso, 28);
+    if (est) return est;
+  }
+  return addDays(todaySheetDate(), 30) || todaySheetDate();
+}
+
+function periodSortKey(yearRaw: string, monthRaw: string): number {
+  const y = Number(normalizeYearValue(yearRaw));
+  const mName = parseBillMonthValue(monthRaw) || normalizeMonthName(monthRaw);
+  const mIdx = SOA_MONTH_OPTIONS.findIndex((m) => m.toLowerCase() === mName.toLowerCase());
+  if (!Number.isFinite(y) || y < 2000 || mIdx < 0) return -1;
+  return y * 12 + mIdx;
+}
+
+/**
+ * Finds any un-RFP'd, unpaid Deferred (Next Cycle) SOAs for the same Account
+ * (account-equivalence aware) whose billing period is earlier than (year, month).
+ * Used by Bill Intake (Auto & Manual) to auto-release prior deferred bills when
+ * the next cycle's bill arrives.
+ */
+export function findPriorDeferredSoasForAccount(
+  snapshot: BillingWorkspaceSnapshot | null,
+  accountNo: string,
+  year: string,
+  month: string
+): SoaRecord[] {
+  if (!snapshot) return [];
+  const normKey = normalizeAccountKey(accountNo);
+  if (!normKey) return [];
+  const equivSet = new Set<string>([normKey]);
+  const mapped = snapshot.accountEquivalenceMap?.get(normKey);
+  if (mapped) {
+    for (const k of mapped) equivSet.add(k);
+  }
+  const incomingKey = periodSortKey(year, month);
+
+  return (snapshot.soaAll || []).filter((s) => {
+    if (s.isCancelled || s.hasRfp || !s.isDeferred) return false;
+    const sNorm = normalizeAccountKey(s.accountNo);
+    if (!sNorm || !equivSet.has(sNorm)) return false;
+    const sKey = periodSortKey(s.year, s.month);
+    if (incomingKey > 0 && sKey > 0) {
+      return sKey < incomingKey;
+    }
+    return true;
+  });
+}
+
+/**
+ * Defers or releases an Online SOA ("Deferred (Next Cycle)") in the `SOA` sheet
+ * (auto-adding additive `Defer Status`, `Defer Until Date`, `Defer Reason`, `Deferred Date`,
+ * `Deferred By` columns if missing).
+ * If the SOA also has an unpaid `Online_Payment` row, syncs its Status to
+ * `Deferred (Next Cycle)` / `Pending` so it is automatically hidden from Online Payment Desk
+ * `To Pay Online` until maturity or release.
+ */
+export async function setSoaDeferredStatus(
+  dbConfig: DatabaseConfig,
+  snapshot: BillingWorkspaceSnapshot | null,
+  soa: SoaRecord,
+  deferred: boolean,
+  options: { deferUntilDate?: string; reason?: string; releaseNote?: string },
+  actor?: { username?: string; role?: string; moduleSource?: string }
+): Promise<void> {
+  if (!dbConfig.appsScriptUrl) {
+    throw new Error('Deferring an Online SOA requires the deployed Apps Script URL.');
+  }
+  const cleanReason = (options.reason || '').trim();
+  const cleanUntil =
+    parseSheetDateToIso(options.deferUntilDate || '') || (options.deferUntilDate || '').trim();
+  const actorName = (actor?.username || 'user').trim();
+  const moduleSource = actor?.moduleSource || 'Online Pay · Deferred (Next Cycle)';
+
+  // Ensure additive defer columns exist on SOA
+  const existingHeaders = (snapshot?.soaHeaders || []).map((h) => h.trim().toLowerCase());
+  const missingDeferHeader = SOA_DEFER_EXTRA_HEADERS.some(
+    (h) => !existingHeaders.includes(h.toLowerCase())
+  );
+  if (missingDeferHeader) {
+    const mergedHeaders = [
+      ...(snapshot?.soaHeaders && snapshot.soaHeaders.length > 0
+        ? snapshot.soaHeaders
+        : [...SOA_SHEET_HEADERS, ...SOA_CONTEST_EXTRA_HEADERS]),
+      ...SOA_DEFER_EXTRA_HEADERS.filter((h) => !existingHeaders.includes(h.toLowerCase())),
+    ];
+    await appsScriptPost(
+      dbConfig.appsScriptUrl,
+      {
+        action: 'opsSyncHeaders',
+        spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+        sheetName: OPERATIONAL_BILLING_TABS.SOA,
+        headers: mergedHeaders,
+      },
+      30000
+    );
+  }
+
+  const soaUpdates: Record<string, string | number> = {
+    'Defer Status': deferred ? 'Deferred' : '',
+    'Defer Until Date': deferred ? cleanUntil : '',
+    'Defer Reason': deferred ? cleanReason : '',
+    'Deferred Date': deferred ? todaySheetDate() : '',
+    'Deferred By': deferred ? actorName : '',
+  };
+
+  await appsScriptPost(
+    dbConfig.appsScriptUrl,
+    {
+      action: 'opsUpdateRow',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+      sheetName: OPERATIONAL_BILLING_TABS.SOA,
+      rowIndex: soa.rowIndex,
+      record: soaUpdates,
+      ...(soa.soaId ? { expectedKeyColumn: 'SOA ID', expectedKeyValue: soa.soaId } : {}),
+      auditMeta: buildAuditMeta({
+        actorUsername: actorName,
+        actorRole: actor?.role || '',
+        moduleSource,
+        actionType: 'UPDATE',
+        recordKey: soa.soaId || `${soa.accountNo}-${soa.month}-${soa.year}`,
+        summary: deferred
+          ? `Deferred Online SOA ${soa.soaId || soa.accountNo} (${soa.month} ${soa.year}) until ${cleanUntil || 'next cycle'}${cleanReason ? `: ${cleanReason}` : ''}`
+          : `Released Deferred Online SOA ${soa.soaId || soa.accountNo} (${soa.month} ${soa.year})${options.releaseNote ? ` (${options.releaseNote})` : ''}`,
+      }),
+    },
+    30000
+  );
+
+  // Sync matching unpaid Online_Payment row if present
+  if (snapshot && soa.soaId) {
+    const matchingOnline = (snapshot.onlinePaymentRows || []).find(
+      (op) =>
+        op.soaId &&
+        op.soaId.trim().toLowerCase() === soa.soaId.trim().toLowerCase() &&
+        !isOnlinePaymentRecordPaid(op) &&
+        !isMovedToChequeStatus(op.status) &&
+        !(op.status || '').toLowerCase().includes('consolidated into')
+    );
+    if (matchingOnline) {
+      await appsScriptPost(
+        dbConfig.appsScriptUrl,
+        {
+          action: 'opsUpdateRow',
+          spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+          sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
+          rowIndex: matchingOnline.rowIndex,
+          record: {
+            Status: deferred ? 'Deferred (Next Cycle)' : 'Pending',
+          },
+          expectedKeyColumn: 'SOA ID',
+          expectedKeyValue: matchingOnline.soaId,
+          auditMeta: buildAuditMeta({
+            actorUsername: actorName,
+            actorRole: actor?.role || '',
+            moduleSource,
+            actionType: 'UPDATE',
+            recordKey: matchingOnline.soaId,
+            summary: deferred
+              ? `Synced Online_Payment row to Deferred (Next Cycle) for ${matchingOnline.soaId}`
+              : `Restored Online_Payment row to Pending for ${matchingOnline.soaId}`,
+          }),
+        },
+        30000
+      );
+    }
+  }
+
+  invalidateBillingSnapshotCache();
+}
+
+/**
+ * Trigger A: Automatically releases any prior Deferred (Next Cycle) SOAs for the same account
+ * when a newer billing cycle is saved in Bill Intake (auto or manual).
+ */
+export async function releasePriorDeferredSoasOnNewBill(
+  dbConfig: DatabaseConfig,
+  snapshot: BillingWorkspaceSnapshot | null,
+  newBill: { accountNo: string; year: string; month: string; soaId?: string },
+  actor?: { username?: string; role?: string }
+): Promise<SoaRecord[]> {
+  const priorDeferred = findPriorDeferredSoasForAccount(
+    snapshot,
+    newBill.accountNo,
+    newBill.year,
+    newBill.month
+  );
+  if (priorDeferred.length === 0) return [];
+  const released: SoaRecord[] = [];
+  for (const soa of priorDeferred) {
+    try {
+      await setSoaDeferredStatus(
+        dbConfig,
+        snapshot,
+        soa,
+        false,
+        {
+          releaseNote: `Auto-released on filing ${newBill.month} ${newBill.year} bill${newBill.soaId ? ` (${newBill.soaId})` : ''}`,
+        },
+        {
+          username: actor?.username || 'user',
+          role: actor?.role || '',
+          moduleSource: 'Bill Intake · Auto-Release Deferred',
+        }
+      );
+      released.push(soa);
+    } catch {
+      // Non-blocking: never fail the primary Bill Intake save
+    }
+  }
+  return released;
+}
+
 /* ==================== PHASE 2A LEAN-SCHEMA & PHASE 2B EXTERNAL OUTBOUND ==================== */
 
 const INTERNAL_OUTBOUND_ENABLED_KEY = 'ubpp_phase2b_internal_outbound_enabled_v1';
@@ -11565,6 +11827,8 @@ export function buildExternalOutboundFeedPayload(
     const isPaid = isOnlinePaymentRecordPaid(op);
     const statusLabel = soa?.isContested
       ? 'Contested'
+      : soa?.isDeferredActive && !isPaid
+      ? 'Deferred (Next Cycle)'
       : isPaid
       ? 'Paid Online (For RFP)'
       : op.status || 'Queued Online';

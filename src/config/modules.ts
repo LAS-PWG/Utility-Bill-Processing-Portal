@@ -114,7 +114,16 @@ export const PORTAL_MODULES: PortalModuleDefinition[] = [
     tabGroup: '2. Online Pay',
     stepBadge: 'Online Pay',
     category: 'Finance',
-    description: 'Add SOAs to Online Pay, review/override amounts & due dates, consolidate multi-month bills, or switch to Cheque.',
+    description: 'Add SOAs to Online Pay, defer low-value bills to next cycle, review/override amounts & due dates, consolidate multi-month bills, or switch to Cheque.',
+    availableNow: true,
+  },
+  {
+    key: ModuleKey.OnlineDeferOverride,
+    label: 'Online Pay · Release Deferred Early (Admin Override)',
+    tabGroup: '2. Online Pay',
+    stepBadge: 'Online Pay',
+    category: 'Finance',
+    description: 'Admin override to manually release a Deferred (Next Cycle) Online SOA back into Online Pay before its next bill or maturity date.',
     availableNow: true,
   },
   {
@@ -610,7 +619,10 @@ export const ACCESS_LEVEL_BY_KEY: Record<AccessLevel, AccessLevelDefinition> = A
 export const INITIAL_ACCESS_LEVEL_DEFAULTS: AccessLevelDefaultsMap = {
   [AccessLevel.Administrator]: [...ALL_MODULE_KEYS],
   [AccessLevel.SubAdministrator]: ALL_MODULE_KEYS.filter(
-    (k) => k !== ModuleKey.SoaAmountOverride && k !== ModuleKey.RfpForceAdvZero
+    (k) =>
+      k !== ModuleKey.SoaAmountOverride &&
+      k !== ModuleKey.RfpForceAdvZero &&
+      k !== ModuleKey.OnlineDeferOverride
   ),
   [AccessLevel.Supervisor]: [
     ModuleKey.BillsIntake,

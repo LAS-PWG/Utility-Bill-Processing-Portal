@@ -131,6 +131,14 @@ export const SOA_CONTEST_EXTRA_HEADERS = [
   'Contested By',
 ] as const;
 
+export const SOA_DEFER_EXTRA_HEADERS = [
+  'Defer Status',
+  'Defer Until Date',
+  'Defer Reason',
+  'Deferred Date',
+  'Deferred By',
+] as const;
+
 export const SOA_ONE_OFF_HEADER = 'Is One-Off' as const;
 
 export const EXTERNAL_OUTBOUND_SPREADSHEET_ID =
@@ -301,6 +309,13 @@ export interface SoaBillingTreatmentInfo {
   contestReason?: string;
   contestedDate?: string;
   contestedBy?: string;
+  isDeferred?: boolean;
+  isDeferredActive?: boolean;
+  isDeferredMatured?: boolean;
+  deferUntilDate?: string;
+  deferReason?: string;
+  deferredDate?: string;
+  deferredBy?: string;
 }
 
 export type SoaLifecycleStatus =
@@ -316,6 +331,7 @@ export type SoaLifecycleStatus =
   | 'Credit Carryover'
   | 'Zero Bill'
   | 'Contested'
+  | 'Deferred (Next Cycle)'
   | 'No RFP';
 
 export function isAutoClosedSoaStatus(status: string | undefined): boolean {
@@ -372,6 +388,13 @@ export interface SoaRecord {
   contestReason?: string;
   contestedDate?: string;
   contestedBy?: string;
+  isDeferred?: boolean;
+  isDeferredActive?: boolean;
+  isDeferredMatured?: boolean;
+  deferUntilDate?: string;
+  deferReason?: string;
+  deferredDate?: string;
+  deferredBy?: string;
   isOneOff?: boolean;
 }
 
@@ -1404,6 +1427,11 @@ export interface OnlineDeskWorkspaceData {
     dateTo: string;
     isContested?: boolean;
     contestReason?: string;
+    isDeferred?: boolean;
+    isDeferredActive?: boolean;
+    isDeferredMatured?: boolean;
+    deferUntilDate?: string;
+    deferReason?: string;
   }>;
   activeRfpSoaIds: Set<string>;
 }

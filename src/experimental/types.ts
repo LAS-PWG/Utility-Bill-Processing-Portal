@@ -39,6 +39,7 @@ export interface ExpPermissions {
   canContestSoa: boolean;
   canAccessOnlinePayment: boolean;
   canQueueOnlinePay: boolean;
+  canDeferOverride: boolean;
   canSyncOnlinePrf: boolean;
   canAccessOnlineDesk: boolean;
   canViewDeskToPay: boolean;

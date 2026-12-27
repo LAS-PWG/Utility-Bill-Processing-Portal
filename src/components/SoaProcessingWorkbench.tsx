@@ -39,6 +39,8 @@ import {
   findDuplicatesForForm,
   formatPesoDisplay,
   formatSoaTreatmentSummary,
+  estimateNextCycleDeferDate,
+  findPriorDeferredSoasForAccount,
   generateManualSoaId,
   generateNextAdvanceRfpAndCvNumbers,
   getCachedBillingSnapshot,
@@ -53,6 +55,8 @@ import {
   patchSnapshotAfterAutoAdvance,
   patchSnapshotAfterCancelSoa,
   patchSnapshotAfterUpdateSoa,
+  releasePriorDeferredSoasOnNewBill,
+  setSoaDeferredStatus,
   updateSoaRecord,
 } from '../services/billingService';
 import { DatabaseConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID } from '../services/sheetsDatabase';
@@ -272,6 +276,18 @@ export function SoaProcessingWorkbench({
   const [advanceCreditInput, setAdvanceCreditInput] = useState('');
   const [earlyDiscountInput, setEarlyDiscountInput] = useState('');
   const [pastDuePenaltyInput, setPastDuePenaltyInput] = useState('');
+  const [deferNewBillToNextCycle, setDeferNewBillToNextCycle] = useState(false);
+
+  const priorDeferredSoasForForm = useMemo(() => {
+    if (!snapshot || selection.mode === 'encoded_soa' || !form.accountNo.trim()) return [];
+    return findPriorDeferredSoasForAccount(snapshot, form.accountNo, form.year, form.month);
+  }, [snapshot, selection.mode, form.accountNo, form.year, form.month]);
+
+  const isFormOnlineRecommended = useMemo(() => {
+    if (!snapshot || !form.payee.trim()) return false;
+    const rec = lookupRecommendedPayMethod(form.payee, snapshot.recommendedPayMethodMap);
+    return isOnlinePayMethod(rec);
+  }, [snapshot, form.payee]);
   const [applyPastDuePenaltyNow, setApplyPastDuePenaltyNow] = useState(false);
   const [adminOverrideUnlocked, setAdminOverrideUnlocked] = useState(false);
   const [aiConflictDismissed, setAiConflictDismissed] = useState(false);
@@ -1207,6 +1223,98 @@ export function SoaProcessingWorkbench({
           setPriorMonthDrafts([]);
           setShowPriorMonthSection(false);
           setPastDuePenaltyInput('');
+          const shouldDeferNewlySaved = deferNewBillToNextCycle && !autoAdvanced;
+          setDeferNewBillToNextCycle(false);
+
+          // Trigger A: Automatically release any prior Deferred (Next Cycle) Online SOAs for this account
+          const releasedDeferred = await releasePriorDeferredSoasOnNewBill(
+            dbConfig,
+            workingSnapshot,
+            {
+              accountNo: form.accountNo,
+              year: form.year,
+              month: form.month,
+              soaId: form.soaId,
+            },
+            {
+              username: currentUser.username,
+              role: currentUser.accessLevel,
+            }
+          );
+          if (releasedDeferred.length > 0 && workingSnapshot) {
+            const releasedRows = new Set(releasedDeferred.map((r) => r.rowIndex));
+            const nextSoaAll = workingSnapshot.soaAll.map((r) =>
+              releasedRows.has(r.rowIndex)
+                ? {
+                    ...r,
+                    isDeferred: undefined,
+                    isDeferredActive: undefined,
+                    isDeferredMatured: undefined,
+                    deferUntilDate: undefined,
+                    deferReason: undefined,
+                    lifecycleStatus:
+                      r.lifecycleStatus === 'Deferred (Next Cycle)'
+                        ? r.isInOnlinePayment
+                          ? ('Queued Online' as const)
+                          : ('No RFP' as const)
+                        : r.lifecycleStatus,
+                  }
+                : r
+            );
+            workingSnapshot = {
+              ...workingSnapshot,
+              soaAll: nextSoaAll,
+              soaWithoutRfp: nextSoaAll.filter((r) => !r.hasRfp),
+            };
+          }
+
+          // Optional: Defer newly encoded low-value Online bill to next cycle immediately
+          let deferredNewUntil = '';
+          if (shouldDeferNewlySaved && workingSnapshot) {
+            const newlyCreated = workingSnapshot.soaAll.find((r) => r.rowIndex === rowIndices[0]);
+            if (newlyCreated && newlyCreated.requiresDisbursement) {
+              const estDate = estimateNextCycleDeferDate(form.to, form.dueDate);
+              try {
+                await setSoaDeferredStatus(
+                  dbConfig,
+                  workingSnapshot,
+                  newlyCreated,
+                  true,
+                  {
+                    deferUntilDate: estDate,
+                    reason: 'Low amount vs online transaction fee — deferred on Bill Intake',
+                  },
+                  {
+                    username: currentUser.username,
+                    role: currentUser.accessLevel,
+                    moduleSource: 'Bill Intake · Deferred (Next Cycle)',
+                  }
+                );
+                deferredNewUntil = estDate;
+                const nextSoaAll = workingSnapshot.soaAll.map((r) =>
+                  r.rowIndex === newlyCreated.rowIndex
+                    ? {
+                        ...r,
+                        isDeferred: true,
+                        isDeferredActive: true,
+                        isDeferredMatured: false,
+                        deferUntilDate: estDate,
+                        deferReason: 'Low amount vs online transaction fee — deferred on Bill Intake',
+                        deferredBy: currentUser.username,
+                        lifecycleStatus: 'Deferred (Next Cycle)' as const,
+                      }
+                    : r
+                );
+                workingSnapshot = {
+                  ...workingSnapshot,
+                  soaAll: nextSoaAll,
+                  soaWithoutRfp: nextSoaAll.filter((r) => !r.hasRfp),
+                };
+              } catch {
+                // Non-blocking: primary SOA save already succeeded
+              }
+            }
+          }
 
           if (isForProcess && selection.mode === 'for_process' && selection.item.requestId) {
             void releaseSoftLocks(dbConfig, {
@@ -1218,6 +1326,14 @@ export function SoaProcessingWorkbench({
           const extraParts = [
             ...(encodedPriorLabels.length > 0 ? [`prior month(s): ${encodedPriorLabels.join(', ')}`] : []),
             ...(penaltyLabel ? [`separate ${penaltyLabel} SOA`] : []),
+            ...(releasedDeferred.length > 0
+              ? [
+                  `auto-released ${releasedDeferred.length} prior deferred SOA(s) (${releasedDeferred
+                    .map((r) => `${r.month} ${r.year}`)
+                    .join(', ')}) for Online consolidation`,
+                ]
+              : []),
+            ...(deferredNewUntil ? [`deferred to next cycle (${deferredNewUntil})`] : []),
           ];
           const priorSuffix = extraParts.length > 0 ? ` + encoded ${extraParts.join(' & ')}` : '';
           setStatusNotice(
@@ -3672,6 +3788,54 @@ export function SoaProcessingWorkbench({
                         </div>
                       </div>
                     </div>
+
+                    {/* Auto-release notice when account has prior Deferred (Next Cycle) Online SOAs */}
+                    {selection.mode !== 'encoded_soa' && priorDeferredSoasForForm.length > 0 && (
+                      <div className="mt-4 rounded-lg border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 text-xs text-blue-950">
+                        <div className="font-semibold">
+                          Prior Deferred Online SOA Detected ({priorDeferredSoasForForm.length})
+                        </div>
+                        <p className="mt-0.5 text-[11px] text-blue-900">
+                          {priorDeferredSoasForForm
+                            .map(
+                              (s) =>
+                                `${s.month} ${s.year} (${formatPesoDisplay(s.totalDue)})`
+                            )
+                            .join(', ')}{' '}
+                          is currently <strong>Deferred (Next Cycle)</strong>. Saving this bill will
+                          automatically release it back to <strong>Online Pay</strong> for
+                          single-fee multi-month consolidation.
+                        </p>
+                      </div>
+                    )}
+
+                    {/* Optional Bill Intake checkbox to defer low-value Online bills to next cycle */}
+                    {canEdit &&
+                      selection.mode !== 'encoded_soa' &&
+                      isFormOnlineRecommended &&
+                      liveTreatmentInfo.requiresDisbursement && (
+                        <label className="mt-3 flex cursor-pointer items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50/50 px-3.5 py-2.5 text-xs text-amber-950">
+                          <input
+                            type="checkbox"
+                            checked={deferNewBillToNextCycle}
+                            onChange={(e) => setDeferNewBillToNextCycle(e.target.checked)}
+                            className="mt-0.5 h-3.5 w-3.5 rounded border-amber-400 text-amber-700"
+                          />
+                          <span>
+                            <strong className="font-semibold">
+                              Defer to Next Cycle (Online Consolidation Hold)
+                            </strong>
+                            <span className="block text-[11px] text-amber-800">
+                              Hold this small-amount Online bill out of Online Pay &amp; Online
+                              Payment Desk until next cycle&apos;s bill is filed or est.{' '}
+                              <span className="font-mono font-semibold">
+                                {estimateNextCycleDeferDate(form.to, form.dueDate)}
+                              </span>
+                              .
+                            </span>
+                          </span>
+                        </label>
+                      )}
 
                     {/* Read-only For_Process workflow note */}
                     {selection.mode === 'for_process' && (

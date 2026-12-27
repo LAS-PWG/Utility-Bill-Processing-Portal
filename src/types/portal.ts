@@ -17,6 +17,7 @@ export enum ModuleKey {
   // 2. Online Pay
   PaymentBatching = 'payment_batching',
   OnlinePayQueue = 'online_pay_queue',
+  OnlineDeferOverride = 'online_defer_override',
   OnlinePayPrfSync = 'online_pay_prf_sync',
   // 2b. Online Desk (Built-In)
   OnlineDeskAccess = 'online_desk_access',

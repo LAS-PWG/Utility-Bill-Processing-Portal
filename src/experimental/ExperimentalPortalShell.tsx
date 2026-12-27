@@ -911,6 +911,7 @@ export function ExperimentalPortalShell({
                   canQueue={permissions.canQueueOnlinePay}
                   canSyncPrf={permissions.canSyncOnlinePrf}
                   canContest={permissions.canContestSoa}
+                  canDeferOverride={permissions.canDeferOverride}
                   initialSearch={
                     routeIntent?.route === 'online_pay' ? routeIntent.search : undefined
                   }

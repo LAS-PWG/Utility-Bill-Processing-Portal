@@ -343,6 +343,23 @@ function buildOnlineDeskWorkspaceFromTables(params: {
         dateTo: parseSheetDateToIso(getVal(r, h, ['To', 'Date To'])) || getVal(r, h, ['To', 'Date To']),
         isContested: getVal(r, h, ['Contest Status', 'Contested']).toLowerCase() === 'contested',
         contestReason: getVal(r, h, ['Contest Reason', 'Contest Remarks']),
+        ...(() => {
+          const deferSt = getVal(r, h, ['Defer Status', 'Hold Status', 'Deferred']);
+          const deferUntilRaw = getVal(r, h, ['Defer Until Date', 'Hold Until Date', 'Defer Until']);
+          const deferUntil = parseSheetDateToIso(deferUntilRaw) || deferUntilRaw;
+          const isDeferred = /^deferred|on\s*hold/i.test(deferSt);
+          const todayIso = new Date().toISOString().slice(0, 10);
+          const isDeferredMatured = Boolean(
+            isDeferred && /^\d{4}-\d{2}-\d{2}$/.test(deferUntil) && todayIso >= deferUntil
+          );
+          return {
+            isDeferred,
+            isDeferredMatured,
+            isDeferredActive: Boolean(isDeferred && !isDeferredMatured),
+            deferUntilDate: deferUntil,
+            deferReason: getVal(r, h, ['Defer Reason', 'Hold Reason']),
+          };
+        })(),
       };
     }
   }
