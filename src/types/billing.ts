@@ -1447,6 +1447,8 @@ export interface OnlineDeskWorkspaceData {
     deferReason?: string;
   }>;
   activeRfpSoaIds: Set<string>;
+  /** Normalized AccountNo -> lowercase space-separated aliases (AccntID, AccountNo, AccountNoAlt, compact digits) */
+  accountAltMap?: Record<string, string>;
 }
 
 export interface TwoLevelRfpCheckLine {

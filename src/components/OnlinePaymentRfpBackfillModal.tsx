@@ -19,7 +19,7 @@ import {
   scanOnlinePaymentRfpBackfillCandidates,
 } from '../services/onlinePaymentBackfillService';
 import { DatabaseConfig } from '../services/sheetsDatabase';
-import { formatPesoDisplay } from '../services/billingService';
+import { formatPesoDisplay, matchesAccountAwareQuery } from '../services/billingService';
 import { NumericDateInput } from './NumericDateInput';
 
 interface OnlinePaymentRfpBackfillModalProps {
@@ -136,12 +136,10 @@ export function OnlinePaymentRfpBackfillModal({
         c.opRow.year,
         c.rfpNo,
         c.cvNumber,
-      ]
-        .join(' ')
-        .toLowerCase();
-      return hay.includes(q);
+      ].join(' ');
+      return matchesAccountAwareQuery(hay, c.opRow.accountNo, q, snapshot);
     });
-  }, [report.candidates, searchQuery, filterMode, includeRfpDateFallback]);
+  }, [report.candidates, snapshot, searchQuery, filterMode, includeRfpDateFallback]);
 
   const visibleSelectedCount = useMemo(
     () => filteredCandidates.filter((c) => selectedIds.has(c.id)).length,

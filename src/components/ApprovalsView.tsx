@@ -26,6 +26,10 @@ import {
   parseApprovalDiffs,
   resolveApprovalRequestStatus,
 } from '../services/approvalService';
+import {
+  expandQueryWithEquivalentAccounts,
+  getCachedBillingSnapshot,
+} from '../services/billingService';
 import { DatabaseConfig } from '../services/sheetsDatabase';
 import { ToastBanner } from './ToastBanner';
 
@@ -141,23 +145,29 @@ export function ApprovalsView({
 
   const filteredRequests = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const expandedTerms = q
+      ? expandQueryWithEquivalentAccounts(q, getCachedBillingSnapshot(dbConfig))
+      : [];
     return visibleBase.filter((r) => {
       if (activeTab === 'pending' && r.status !== 'Pending') return false;
       if (activeTab === 'mine' && r.requestedBy.trim().toLowerCase() !== myUsernameLower) return false;
       if (activeTab === 'history' && r.status === 'Pending') return false;
       if (typeFilter !== 'ALL' && r.requestType !== typeFilter) return false;
       if (!q) return true;
-      return (
-        r.approvalId.toLowerCase().includes(q) ||
-        r.targetLabel.toLowerCase().includes(q) ||
-        r.targetKey.toLowerCase().includes(q) ||
-        r.summary.toLowerCase().includes(q) ||
-        r.reason.toLowerCase().includes(q) ||
-        r.requestedBy.toLowerCase().includes(q) ||
-        r.requestedByName.toLowerCase().includes(q)
-      );
+      const hay = [
+        r.approvalId,
+        r.targetLabel,
+        r.targetKey,
+        r.summary,
+        r.reason,
+        r.requestedBy,
+        r.requestedByName,
+      ]
+        .join(' ')
+        .toLowerCase();
+      return expandedTerms.some((term) => hay.includes(term));
     });
-  }, [visibleBase, activeTab, typeFilter, search, myUsernameLower]);
+  }, [visibleBase, dbConfig, activeTab, typeFilter, search, myUsernameLower]);
 
   const handleApprove = (req: ApprovalRequestRecord) => {
     const remarks = (remarksById[req.approvalId] || '').trim();

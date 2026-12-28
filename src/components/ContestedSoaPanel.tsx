@@ -9,9 +9,10 @@ import {
   ShieldAlert,
   X,
 } from 'lucide-react';
-import { SoaRecord } from '../types/billing';
+import { BillingWorkspaceSnapshot, SoaRecord } from '../types/billing';
 import {
   formatPesoDisplay,
+  matchesAccountAwareQuery,
   parseMoneyNumber,
   sanitizeExternalUrl,
 } from '../services/billingService';
@@ -128,6 +129,7 @@ export function ContestedSoaDialog({
 
 interface ContestedSoasTabPanelProps {
   contestedSoas: SoaRecord[];
+  snapshot?: BillingWorkspaceSnapshot | null;
   contextLabel: 'RFP Creation' | 'Online Creation';
   canContest?: boolean;
   busySoaId?: string | null;
@@ -137,6 +139,7 @@ interface ContestedSoasTabPanelProps {
 
 export function ContestedSoasTabPanel({
   contestedSoas,
+  snapshot,
   contextLabel,
   canContest = true,
   busySoaId,
@@ -150,23 +153,25 @@ export function ContestedSoasTabPanel({
     return contestedSoas
       .filter((s) => {
         if (!q) return true;
-        return [
-          s.soaId,
+        return matchesAccountAwareQuery(
+          [
+            s.soaId,
+            s.accountNo,
+            s.payee,
+            s.developer,
+            s.site,
+            s.month,
+            s.year,
+            s.contestReason,
+            s.contestedBy,
+          ].join(' '),
           s.accountNo,
-          s.payee,
-          s.developer,
-          s.site,
-          s.month,
-          s.year,
-          s.contestReason,
-          s.contestedBy,
-        ]
-          .join(' ')
-          .toLowerCase()
-          .includes(q);
+          q,
+          snapshot
+        );
       })
       .sort((a, b) => (b.contestedDate || '').localeCompare(a.contestedDate || '') || b.rowIndex - a.rowIndex);
-  }, [contestedSoas, search]);
+  }, [contestedSoas, search, snapshot]);
 
   const totalAmount = useMemo(
     () => filtered.reduce((sum, s) => sum + (parseMoneyNumber(s.totalDue) ?? 0), 0),

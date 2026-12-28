@@ -1,4 +1,4 @@
-# Utility Bills Processing Portal — Complete System Architecture, Workflow & UI/UX Report (`v1.29.2` / `Code.gs v2.17.6`)
+# Utility Bills Processing Portal — Complete System Architecture, Workflow & UI/UX Report (`v1.29.3` / `Code.gs v2.17.7`)
 
 > **Purpose:** Living end-to-end reference documenting how every module works, where every piece of data lives, how data flows between spreadsheets and UI workbenches, all RBAC permissions, Online Payment Desk scopes, Special Rules governance, Phase 2A Lean-Schema & Phase 2B Split Outbound Bridge, Parallel-User Concurrency Protection, and read/write isolation, caching, and audit logging. *(Updated on every feature release per standing workflow rule.)*
 
@@ -6,13 +6,13 @@
 
 ## 1. High-Level System Architecture (7 Isolated Google Spreadsheets + Dual PWA Apps)
 
-All browser traffic — both the **Main Portal** (`index.html`) and the **Standalone Online Payment Desk PWA** (`online-desk.html`) — flows through **one unified Google Apps Script Web App (`Code.gs v2.17.6`, `VITE_APPS_SCRIPT_URL`)**. Strict action-group allowlists (`BILLING_ACTIONS`, `AUDIT_ACTIONS`, `ARCHIVE_ACTIONS`, `DESK_ACTIONS`, plus User DB handler) pin every action to its own spreadsheet ID so one domain can never mutate another.
+All browser traffic — both the **Main Portal** (`index.html`) and the **Standalone Online Payment Desk PWA** (`online-desk.html`) — flows through **one unified Google Apps Script Web App (`Code.gs v2.17.7`, `VITE_APPS_SCRIPT_URL`)**. Strict action-group allowlists (`BILLING_ACTIONS`, `AUDIT_ACTIONS`, `ARCHIVE_ACTIONS`, `DESK_ACTIONS`, plus User DB handler) pin every action to its own spreadsheet ID so one domain can never mutate another.
 
 ```mermaid
 flowchart LR
   UI["Main Portal PWA\n(index.html · React 19 + Vite 8)\n52 Granular RBAC Modules"]
   DESK["Online Payment Desk PWA\n(online-desk.html · Per-PIC No-Login Links)\nDesktop & Mobile · 4 Scopes"]
-  GAS["Unified Apps Script Bridge\nCode.gs v2.17.6 (/exec)\n77 Actions · 25 Lock-Free Reads"]
+  GAS["Unified Apps Script Bridge\nCode.gs v2.17.7 (/exec)\n77 Actions · 25 Lock-Free Reads"]
 
   DB1["1. User & Permissions DB\n(Read/Write)\nUsers · AccessLevelDefaults · Online_Desk_Access"]
   DB2["2. Operational Billing DB\nUtility Bill V2027 (Read/Write · Lean Live)\nFor_Process (Trimmed) · SOA (+Payee/Site/One-Off) · Online_Payment (18-col Lean)\nOnline_Replenishment · GL_Tracker · Online_Borrowed · Approval_Requests\nSpecial_Rules · RFP_Request (18-col Zero-Formula) · CV_OR · LUT_* · PRF_Outbound_Feed · Migrated_Bills_2026"]
@@ -140,6 +140,7 @@ flowchart TD
 
 ### Stage 5 — Performance, Caching, Security & RBAC
 - **O(1) WeakMap Ledger Index (`v1.24.4`):** `getOrBuildLedgerSnapshotIndex()` in `billingService.ts` indexes `migratedAll`, `soaAll`, `rfpAll`, `onlinePaymentRows`, `cvOrAll`, and `rfpAccountCountByRfpNo` once per snapshot (~2–4 ms) — making Quick Ledger Popups, Multi-Account Printable RFPs, Bill Intake, and Reports ~50× faster (`< 1 ms` per account).
+- **Universal Alt-Account & Linked-Account Search (`v1.29.3` / `Code.gs v2.17.7`):** A `WeakMap`-cached search index (`getAccountSearchText`, `matchesAccountAwareQuery`, `matchesAccountAwareTokens`, `expandQueryWithEquivalentAccounts`, and `matchesAccountAltMap` in `billingService.ts`) resolves every account's `AccntID`, primary `AccountNo`, `AccountNoAlt` (CAN), historical/linked account numbers, and punctuation-stripped compact forms (`1234-5678` ↔ `12345678`) across **every** search bar in the Portal — Bill Intake, SOA Directory, Online Pay, Contested & Deferred SOA panels, Create RFP / Active RFPs / Cancelled RFPs / OR Register, RFP Edit & Transfer modals, Reports (Account Ledger, Online Report, CV Report, HART Report, Historical Archive), Data Integrity Modal, Backfill & Advance Modals, Transitory Cutover, Activity Log, Approvals, Accounts & Billers, and both Built-In & Standalone Online Payment Desk (`LUT_Accnts` included in `fetchPortalOnlineDeskWorkspace` and `Code.gs` `deskReadWorkspace`).
 - **Multi-Layer Caching & Write Performance (`v1.28.3` / `Code.gs v2.17.4`):**
   - **Optimistic Post-Write Patching (Zero Blocking 2nd POST):** SOA Intake, Online Payment, Create RFP, CV Receiving, OR Encoding, Cancel RFP, and Online Payment Desk (`Mark Paid`, `Log GL`, `Tag/Revert Replenished`) all patch in-memory state immediately after the write succeeds instead of blocking on a full 6-tab `forceRefresh` reload; Save & Print runs PRF outbound sync non-blocking (with `afterprint` follow-up).
   - **Batched Writes & Trimmed Reads:** Multi-line SOA Intake (primary bill + prior-month arrears + past-due penalty) and Portal Online Desk `Mark Paid + Fee SOAs` commit in a single atomic POST (`opsBatchAppendRows` / `opsMultiWrite`), `linkSheets` only requests `getRichTextValues()` on `For_Process` and `SOA`, and `fetchPortalOnlineDeskWorkspace` reads `Online_Borrowed` once inside `opsReadMultiple`.

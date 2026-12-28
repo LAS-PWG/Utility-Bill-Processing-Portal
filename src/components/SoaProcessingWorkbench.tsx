@@ -49,6 +49,7 @@ import {
   isAutoAdvanceBillingTreatment,
   isOnlinePayMethod,
   lookupRecommendedPayMethod,
+  matchesAccountAwareQuery,
   normalizeAccountKey,
   parseMoneyNumber,
   patchSnapshotAfterAppendSoa,
@@ -652,39 +653,49 @@ export function SoaProcessingWorkbench({
   const filteredForProcess = useMemo(() => {
     const list = snapshot?.forProcessQueue || [];
     if (!q) return list;
-    return list.filter(
-      (item) =>
-        item.accountNo.toLowerCase().includes(q) ||
-        item.compositeAccount.toLowerCase().includes(q) ||
-        item.site.toLowerCase().includes(q) ||
-        item.payee.toLowerCase().includes(q) ||
-        item.developer.toLowerCase().includes(q) ||
-        item.recommendedPayType.toLowerCase().includes(q) ||
-        item.dateSubmitted.toLowerCase().includes(q) ||
-        item.inferredMonth.toLowerCase().includes(q) ||
-        item.inferredYear.toLowerCase().includes(q) ||
-        item.requestId.toLowerCase().includes(q)
+    return list.filter((item) =>
+      matchesAccountAwareQuery(
+        [
+          item.accountNo,
+          item.compositeAccount,
+          item.site,
+          item.payee,
+          item.developer,
+          item.recommendedPayType,
+          item.dateSubmitted,
+          item.inferredMonth,
+          item.inferredYear,
+          item.requestId,
+        ].join(' '),
+        item.accountNo,
+        q,
+        snapshot
+      )
     );
   }, [snapshot, q]);
 
   const filteredDuplicates = useMemo(() => {
     const list = snapshot?.forProcessDuplicates || [];
     if (!q) return list;
-    return list.filter(
-      (item) =>
-        item.accountNo.toLowerCase().includes(q) ||
-        item.payee.toLowerCase().includes(q) ||
-        item.developer.toLowerCase().includes(q) ||
-        item.recommendedPayType.toLowerCase().includes(q) ||
-        item.site.toLowerCase().includes(q) ||
-        item.dateSubmitted.toLowerCase().includes(q) ||
-        item.inferredMonth.toLowerCase().includes(q) ||
-        item.inferredYear.toLowerCase().includes(q) ||
-        item.requestId.toLowerCase().includes(q) ||
-        item.duplicateMatches.some(
-          (m) =>
-            m.source.toLowerCase().includes(q) || m.referenceId.toLowerCase().includes(q)
-        )
+    return list.filter((item) =>
+      matchesAccountAwareQuery(
+        [
+          item.accountNo,
+          item.compositeAccount,
+          item.payee,
+          item.developer,
+          item.recommendedPayType,
+          item.site,
+          item.dateSubmitted,
+          item.inferredMonth,
+          item.inferredYear,
+          item.requestId,
+          ...item.duplicateMatches.map((m) => `${m.source} ${m.referenceId}`),
+        ].join(' '),
+        item.accountNo,
+        q,
+        snapshot
+      )
     );
   }, [snapshot, q]);
 
@@ -693,17 +704,23 @@ export function SoaProcessingWorkbench({
       showCancelledSoa ? true : !r.isCancelled
     );
     if (!q) return base;
-    return base.filter(
-      (r) =>
-        r.accountNo.toLowerCase().includes(q) ||
-        r.payee.toLowerCase().includes(q) ||
-        r.site.toLowerCase().includes(q) ||
-        r.dateSubmitted.toLowerCase().includes(q) ||
-        r.developer.toLowerCase().includes(q) ||
-        r.type.toLowerCase().includes(q) ||
-        r.month.toLowerCase().includes(q) ||
-        r.year.toLowerCase().includes(q) ||
-        r.soaId.toLowerCase().includes(q)
+    return base.filter((r) =>
+      matchesAccountAwareQuery(
+        [
+          r.accountNo,
+          r.payee,
+          r.site,
+          r.dateSubmitted,
+          r.developer,
+          r.type,
+          r.month,
+          r.year,
+          r.soaId,
+        ].join(' '),
+        r.accountNo,
+        q,
+        snapshot
+      )
     );
   }, [snapshot, showCancelledSoa, q]);
 

@@ -58,6 +58,7 @@ import {
   getPreviousBillingPeriod,
   isMovedToChequeStatus,
   isOnlinePaymentRecordPaid,
+  matchesAccountAltMap,
   normalizeAccountKey,
   normalizeMonthName,
   normalizeYearValue,
@@ -491,13 +492,13 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
     const q = search.trim().toLowerCase();
     const filtered = q
       ? entries.filter((entry) =>
-          entry.allRows.some(
-            (r) =>
-              r.accountNo.toLowerCase().includes(q) ||
-              r.payee.toLowerCase().includes(q) ||
-              r.developer.toLowerCase().includes(q) ||
-              r.month.toLowerCase().includes(q) ||
-              r.soaId.toLowerCase().includes(q)
+          entry.allRows.some((r) =>
+            matchesAccountAltMap(
+              [r.accountNo, r.payee, r.developer, r.month, r.year, r.soaId].join(' '),
+              r.accountNo,
+              q,
+              data.accountAltMap
+            )
           )
         )
       : entries;
@@ -618,14 +619,21 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
         const sf = resolveRowSourceFund(r);
         if (sourceFundFilter !== 'ALL' && sf.toLowerCase() !== sourceFundFilter.toLowerCase()) return false;
         if (!q) return true;
-        return (
-          r.accountNo.toLowerCase().includes(q) ||
-          r.payee.toLowerCase().includes(q) ||
-          r.developer.toLowerCase().includes(q) ||
-          r.month.toLowerCase().includes(q) ||
-          sf.toLowerCase().includes(q) ||
-          (r.paidBy || '').toLowerCase().includes(q) ||
-          (r.channelSourceFund || '').toLowerCase().includes(q)
+        return matchesAccountAltMap(
+          [
+            r.accountNo,
+            r.payee,
+            r.developer,
+            r.month,
+            r.year,
+            r.soaId,
+            sf,
+            r.paidBy || '',
+            r.channelSourceFund || '',
+          ].join(' '),
+          r.accountNo,
+          q,
+          data.accountAltMap
         );
       })
       .sort((a, b) => {
@@ -937,13 +945,18 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
         if (latestGlStatus.toLowerCase() !== liqGlStatusFilter.toLowerCase()) return false;
       }
       if (!q) return true;
-      return (
-        g.rfpNo.toLowerCase().includes(q) ||
-        g.developer.toLowerCase().includes(q) ||
-        g.billerSummary.toLowerCase().includes(q) ||
-        sf.toLowerCase().includes(q) ||
-        g.rows.some((r) => r.accountNo.toLowerCase().includes(q)) ||
-        glList.some((gl) => gl.glStatus.toLowerCase().includes(q))
+      return matchesAccountAltMap(
+        [
+          g.rfpNo,
+          g.developer,
+          g.billerSummary,
+          sf,
+          ...g.rows.map((r) => r.accountNo),
+          ...glList.map((gl) => gl.glStatus),
+        ].join(' '),
+        g.rows.map((r) => r.accountNo),
+        q,
+        data.accountAltMap
       );
     }).sort((a, b) => {
       if (liqSortMode === 'date_received_desc') {

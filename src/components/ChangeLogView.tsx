@@ -24,7 +24,11 @@ import {
   pruneChangeLogsNow,
   revertChangeLogEntry,
 } from '../services/auditLogService';
-import { invalidateBillingSnapshotCache } from '../services/billingService';
+import {
+  expandQueryWithEquivalentAccounts,
+  getCachedBillingSnapshot,
+  invalidateBillingSnapshotCache,
+} from '../services/billingService';
 import { DatabaseConfig } from '../services/sheetsDatabase';
 import { ToastBanner } from './ToastBanner';
 import { NumericDateInput } from './NumericDateInput';
@@ -139,6 +143,9 @@ export const ChangeLogView: React.FC<ChangeLogViewProps> = ({
 
   const filteredEntries = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const expandedTerms = q
+      ? expandQueryWithEquivalentAccounts(q, getCachedBillingSnapshot(dbConfig))
+      : [];
     return entries.filter((e) => {
       if (actorFilter !== 'ALL' && e.actorUsername !== actorFilter) return false;
       if (sheetFilter !== 'ALL' && e.sheetName !== sheetFilter) return false;
@@ -147,17 +154,20 @@ export const ChangeLogView: React.FC<ChangeLogViewProps> = ({
         return false;
       }
       if (!q) return true;
-      return (
-        e.logId.toLowerCase().includes(q) ||
-        e.actorUsername.toLowerCase().includes(q) ||
-        e.sheetName.toLowerCase().includes(q) ||
-        e.moduleSource.toLowerCase().includes(q) ||
-        e.recordKey.toLowerCase().includes(q) ||
-        e.summary.toLowerCase().includes(q) ||
-        e.batchId.toLowerCase().includes(q)
-      );
+      const hay = [
+        e.logId,
+        e.actorUsername,
+        e.sheetName,
+        e.moduleSource,
+        e.recordKey,
+        e.summary,
+        e.batchId,
+      ]
+        .join(' ')
+        .toLowerCase();
+      return expandedTerms.some((term) => hay.includes(term));
     });
-  }, [entries, searchQuery, actorFilter, sheetFilter, actionFilter, statusFilter]);
+  }, [entries, dbConfig, searchQuery, actorFilter, sheetFilter, actionFilter, statusFilter]);
 
   const metrics = useMemo(() => {
     let activeCount = 0;

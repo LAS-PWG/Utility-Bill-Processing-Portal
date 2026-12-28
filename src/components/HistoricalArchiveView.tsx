@@ -20,7 +20,9 @@ import {
 } from '../services/archiveService';
 import {
   formatPesoDisplay,
+  matchesAccountAwareTokens,
   normalizeAccountKey,
+  normalizeAccountSearchDigits,
   parseMoneyNumber,
   sanitizeExternalUrl,
 } from '../services/billingService';
@@ -252,13 +254,27 @@ export function HistoricalArchiveView({
         r.status,
         r.migrationStatus,
         r.sourceOrigin,
-      ]
-        .join(' ')
-        .toLowerCase();
-      return tokens.every((tok) => hay.includes(tok));
+      ].join(' ');
+      if (
+        matchesAccountAwareTokens(
+          hay,
+          r.accountNo,
+          tokens.join(' '),
+          snapshot
+        )
+      ) {
+        return true;
+      }
+      const hayLow = hay.toLowerCase();
+      return tokens.every((tok) => {
+        if (hayLow.includes(tok)) return true;
+        const compact = normalizeAccountSearchDigits(tok);
+        return compact.length >= 3 && hayLow.includes(compact);
+      });
     });
   }, [
     loadedRecords,
+    snapshot,
     hidePromotedToLive,
     hideCancelled,
     developerFilter,

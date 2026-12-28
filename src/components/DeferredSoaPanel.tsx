@@ -10,10 +10,11 @@ import {
   Unlock,
   X,
 } from 'lucide-react';
-import { SoaRecord } from '../types/billing';
+import { BillingWorkspaceSnapshot, SoaRecord } from '../types/billing';
 import {
   estimateNextCycleDeferDate,
   formatPesoDisplay,
+  matchesAccountAwareQuery,
   parseMoneyNumber,
   sanitizeExternalUrl,
 } from '../services/billingService';
@@ -168,6 +169,7 @@ export function DeferredSoaDialog({
 
 interface DeferredSoaPanelProps {
   deferredSoas: SoaRecord[];
+  snapshot?: BillingWorkspaceSnapshot | null;
   canDeferManage: boolean;
   canDeferOverride: boolean;
   busySoaKey: string | null;
@@ -177,6 +179,7 @@ interface DeferredSoaPanelProps {
 
 export function DeferredSoaPanel({
   deferredSoas,
+  snapshot,
   canDeferManage,
   canDeferOverride,
   busySoaKey,
@@ -189,14 +192,21 @@ export function DeferredSoaPanel({
     const q = search.trim().toLowerCase();
     const list = !q
       ? deferredSoas
-      : deferredSoas.filter(
-          (s) =>
-            (s.soaId || '').toLowerCase().includes(q) ||
-            (s.accountNo || '').toLowerCase().includes(q) ||
-            (s.payee || '').toLowerCase().includes(q) ||
-            (s.developer || '').toLowerCase().includes(q) ||
-            (s.month || '').toLowerCase().includes(q) ||
-            (s.deferReason || '').toLowerCase().includes(q)
+      : deferredSoas.filter((s) =>
+          matchesAccountAwareQuery(
+            [
+              s.soaId || '',
+              s.accountNo || '',
+              s.payee || '',
+              s.developer || '',
+              s.month || '',
+              s.year || '',
+              s.deferReason || '',
+            ].join(' '),
+            s.accountNo,
+            q,
+            snapshot
+          )
         );
     // Show matured rows first, then soonest maturity date
     return [...list].sort((a, b) => {
@@ -205,7 +215,7 @@ export function DeferredSoaPanel({
       }
       return (a.deferUntilDate || '9999-12-31').localeCompare(b.deferUntilDate || '9999-12-31');
     });
-  }, [deferredSoas, search]);
+  }, [deferredSoas, search, snapshot]);
 
   const totalAmount = useMemo(
     () =>

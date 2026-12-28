@@ -79,6 +79,7 @@ import {
   isOnlinePaymentRecordPaid,
   isPaidOnlineStatus,
   lookupRecommendedPayMethod,
+  matchesAccountAwareQuery,
   moveOnlinePaymentToCheque,
   normalizeAccountKey,
   parseMoneyNumber,
@@ -1117,13 +1118,11 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         if (sourceOriginFilter === 'migrated' && !isMigratedSoaId(soa.soaId)) return false;
         if (sourceOriginFilter === 'fresh' && isMigratedSoaId(soa.soaId)) return false;
         if (!q) return true;
-        return (
-          soa.soaId.toLowerCase().includes(q) ||
-          soa.accountNo.toLowerCase().includes(q) ||
-          soa.payee.toLowerCase().includes(q) ||
-          soa.developer.toLowerCase().includes(q) ||
-          soa.site.toLowerCase().includes(q) ||
-          soa.month.toLowerCase().includes(q)
+        return matchesAccountAwareQuery(
+          [soa.soaId, soa.accountNo, soa.payee, soa.developer, soa.site, soa.month, soa.year].join(' '),
+          soa.accountNo,
+          q,
+          snapshot
         );
       })
       .sort((a, b) =>
@@ -1175,13 +1174,11 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         if (sourceOriginFilter === 'migrated' && !isMigratedSoaId(op.soaId)) return false;
         if (sourceOriginFilter === 'fresh' && isMigratedSoaId(op.soaId)) return false;
         if (!q) return true;
-        return (
-          op.soaId.toLowerCase().includes(q) ||
-          op.accountNo.toLowerCase().includes(q) ||
-          op.payee.toLowerCase().includes(q) ||
-          op.developer.toLowerCase().includes(q) ||
-          op.month.toLowerCase().includes(q) ||
-          op.status.toLowerCase().includes(q)
+        return matchesAccountAwareQuery(
+          [op.soaId, op.accountNo, op.payee, op.developer, op.month, op.year, op.status].join(' '),
+          op.accountNo,
+          q,
+          snapshot
         );
       })
       .sort((a, b) => {
@@ -2391,22 +2388,22 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         return false;
       }
       if (!q) return true;
-      return (
-        g.rfpNo.toLowerCase().includes(q) ||
-        g.developer.toLowerCase().includes(q) ||
-        g.billerSummary.toLowerCase().includes(q) ||
-        g.cvNumber.toLowerCase().includes(q) ||
-        g.expectedEbanking.toLowerCase().includes(q) ||
-        g.rfpDate.toLowerCase().includes(q) ||
-        g.rows.some(
-          (r) =>
-            r.accountNo.toLowerCase().includes(q) ||
-            r.requestId.toLowerCase().includes(q) ||
-            r.site.toLowerCase().includes(q)
-        )
+      return matchesAccountAwareQuery(
+        [
+          g.rfpNo,
+          g.developer,
+          g.billerSummary,
+          g.cvNumber,
+          g.expectedEbanking,
+          g.rfpDate,
+          ...g.rows.map((r) => `${r.accountNo} ${r.requestId} ${r.site}`),
+        ].join(' '),
+        g.rows.map((r) => r.accountNo),
+        q,
+        snapshot
       );
     });
-  }, [activeRfpGroups, stageFilter, rfpSearch, rfpDateFrom, rfpDateTo]);
+  }, [activeRfpGroups, snapshot, stageFilter, rfpSearch, rfpDateFrom, rfpDateTo]);
 
   // Eligible Pending CV / Cheque Released RFPs in Tab 2 for Temporary Force ADV / Zero Bill tool
   const visibleForceEligibleGroups = useMemo(
@@ -2441,24 +2438,23 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         return false;
       }
       if (!q) return true;
-      return (
-        g.rfpNo.toLowerCase().includes(q) ||
-        g.developer.toLowerCase().includes(q) ||
-        g.billerSummary.toLowerCase().includes(q) ||
-        g.cvNumber.toLowerCase().includes(q) ||
-        g.expectedEbanking.toLowerCase().includes(q) ||
-        g.cancelReason.toLowerCase().includes(q) ||
-        g.rfpDate.toLowerCase().includes(q) ||
-        g.rows.some(
-          (r) =>
-            r.accountNo.toLowerCase().includes(q) ||
-            r.requestId.toLowerCase().includes(q) ||
-            r.site.toLowerCase().includes(q) ||
-            r.biller.toLowerCase().includes(q)
-        )
+      return matchesAccountAwareQuery(
+        [
+          g.rfpNo,
+          g.developer,
+          g.billerSummary,
+          g.cvNumber,
+          g.expectedEbanking,
+          g.cancelReason,
+          g.rfpDate,
+          ...g.rows.map((r) => `${r.accountNo} ${r.requestId} ${r.site} ${r.biller}`),
+        ].join(' '),
+        g.rows.map((r) => r.accountNo),
+        q,
+        snapshot
       );
     });
-  }, [cancelledRfpGroups, cancelledSearch, cancelledDateFrom, cancelledDateTo]);
+  }, [cancelledRfpGroups, snapshot, cancelledSearch, cancelledDateFrom, cancelledDateTo]);
 
   // Filtered OR Register (Tab 3)
   const filteredOrRecords = useMemo(() => {
@@ -2466,13 +2462,11 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     const q = orSearch.trim().toLowerCase();
     return snapshot.cvOrAll.filter((r) => {
       if (!q) return true;
-      return (
-        r.developer.toLowerCase().includes(q) ||
-        r.rfpNo.toLowerCase().includes(q) ||
-        r.cvNo.toLowerCase().includes(q) ||
-        r.receiptType.toLowerCase().includes(q) ||
-        r.accountNo.toLowerCase().includes(q) ||
-        r.receiptNo.toLowerCase().includes(q)
+      return matchesAccountAwareQuery(
+        [r.developer, r.rfpNo, r.cvNo, r.receiptType, r.accountNo, r.receiptNo].join(' '),
+        r.accountNo,
+        q,
+        snapshot
       );
     });
   }, [snapshot, orSearch]);
@@ -5910,6 +5904,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
       {activeTab === 'deferred' && (
         <DeferredSoaPanel
           deferredSoas={deferredSoas}
+          snapshot={snapshot}
           canDeferManage={canDefer}
           canDeferOverride={canDeferOverride}
           busySoaKey={deferBusyKey}
@@ -5921,6 +5916,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
       {activeTab === 'contested' && (
         <ContestedSoasTabPanel
           contestedSoas={contestedSoas}
+          snapshot={snapshot}
           contextLabel="RFP Creation"
           canContest={canContest}
           busySoaId={contestBusyKey}

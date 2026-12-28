@@ -20,7 +20,11 @@ import {
   movePendingRfpsToAdvanceProcessing,
   scanPendingAdvanceRfpCandidates,
 } from '../services/advanceRfpMigrationService';
-import { formatPesoDisplay, parseMoneyNumber } from '../services/billingService';
+import {
+  formatPesoDisplay,
+  matchesAccountAwareQuery,
+  parseMoneyNumber,
+} from '../services/billingService';
 import { DatabaseConfig } from '../services/sheetsDatabase';
 import { NumericDateInput } from './NumericDateInput';
 
@@ -125,12 +129,10 @@ export function PendingAdvanceRfpModal({
         c.row.transactionType,
         c.row.rfpStatus,
         c.matchFields.join(' '),
-      ]
-        .join(' ')
-        .toLowerCase();
-      return hay.includes(q);
+      ].join(' ');
+      return matchesAccountAwareQuery(hay, c.row.accountNo, q, snapshot);
     });
-  }, [report.candidates, searchQuery, filterMode]);
+  }, [report.candidates, snapshot, searchQuery, filterMode]);
 
   const visibleSelectedCount = useMemo(
     () => filteredCandidates.filter((c) => selectedIds.has(c.id)).length,

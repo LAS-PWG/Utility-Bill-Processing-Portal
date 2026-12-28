@@ -28,7 +28,11 @@ import {
   runDataIntegrityScan,
   runExternalOutboundIntegrityScan,
 } from '../services/dataIntegrityService';
-import { formatPesoDisplay, syncExternalOutboundFeed } from '../services/billingService';
+import {
+  formatPesoDisplay,
+  matchesAccountAwareQuery,
+  syncExternalOutboundFeed,
+} from '../services/billingService';
 import { DatabaseConfig } from '../services/sheetsDatabase';
 import { exportRowsToCsv } from '../utils/billingUi';
 
@@ -159,15 +163,14 @@ export function DataIntegrityModal({
         return false;
       }
       if (!q) return true;
-      return (
-        it.requestId.toLowerCase().includes(q) ||
-        it.accountNo.toLowerCase().includes(q) ||
-        it.outboundSummary.toLowerCase().includes(q) ||
-        it.expectedSummary.toLowerCase().includes(q) ||
-        it.reason.toLowerCase().includes(q)
+      return matchesAccountAwareQuery(
+        [it.requestId, it.accountNo, it.outboundSummary, it.expectedSummary, it.reason].join(' '),
+        it.accountNo,
+        q,
+        snapshot
       );
     });
-  }, [outboundReport, outboundFilter, q]);
+  }, [outboundReport, snapshot, outboundFilter, q]);
 
   useEffect(() => {
     const next = new Set<string>();
@@ -181,16 +184,21 @@ export function DataIntegrityModal({
     () =>
       report.soaArrearAdvanceBackfills.filter((it) => {
         if (!q) return true;
-        return (
-          it.soaId.toLowerCase().includes(q) ||
-          it.accountNo.toLowerCase().includes(q) ||
-          it.payee.toLowerCase().includes(q) ||
-          it.developer.toLowerCase().includes(q) ||
-          it.period.toLowerCase().includes(q) ||
-          it.disbursementNote.toLowerCase().includes(q)
+        return matchesAccountAwareQuery(
+          [
+            it.soaId,
+            it.accountNo,
+            it.payee,
+            it.developer,
+            it.period,
+            it.disbursementNote,
+          ].join(' '),
+          it.accountNo,
+          q,
+          snapshot
         );
       }),
-    [report.soaArrearAdvanceBackfills, q]
+    [report.soaArrearAdvanceBackfills, snapshot, q]
   );
 
   const selectedArrearItems = useMemo<SoaArrearAdvanceBackfillItem[]>(
@@ -202,85 +210,95 @@ export function DataIntegrityModal({
     () =>
       report.rfpBatchDisparities.filter((it) => {
         if (!q) return true;
-        return (
-          it.rfpNo.toLowerCase().includes(q) ||
-          it.fieldLabel.toLowerCase().includes(q) ||
-          it.affectedAccounts.some((a) => a.toLowerCase().includes(q)) ||
-          it.distinctValues.some((v) => v.value.toLowerCase().includes(q))
+        return matchesAccountAwareQuery(
+          [
+            it.rfpNo,
+            it.fieldLabel,
+            ...it.affectedAccounts,
+            ...it.distinctValues.map((v) => v.value),
+          ].join(' '),
+          it.affectedAccounts,
+          q,
+          snapshot
         );
       }),
-    [report.rfpBatchDisparities, q]
+    [report.rfpBatchDisparities, snapshot, q]
   );
 
   const filteredSoaOnline = useMemo(
     () =>
       report.soaOnlineMismatches.filter((it) => {
         if (!q) return true;
-        return (
-          it.soaId.toLowerCase().includes(q) ||
-          it.accountNo.toLowerCase().includes(q) ||
-          it.period.toLowerCase().includes(q) ||
-          it.diffs.some((d) => d.fieldLabel.toLowerCase().includes(q))
+        return matchesAccountAwareQuery(
+          [it.soaId, it.accountNo, it.period, ...it.diffs.map((d) => d.fieldLabel)].join(' '),
+          it.accountNo,
+          q,
+          snapshot
         );
       }),
-    [report.soaOnlineMismatches, q]
+    [report.soaOnlineMismatches, snapshot, q]
   );
 
   const filteredSoaRfp = useMemo(
     () =>
       report.soaRfpMismatches.filter((it) => {
         if (!q) return true;
-        return (
-          it.soaId.toLowerCase().includes(q) ||
-          (it.rfpNo || '').toLowerCase().includes(q) ||
-          it.accountNo.toLowerCase().includes(q) ||
-          it.period.toLowerCase().includes(q) ||
-          it.diffs.some((d) => d.fieldLabel.toLowerCase().includes(q))
+        return matchesAccountAwareQuery(
+          [
+            it.soaId,
+            it.rfpNo || '',
+            it.accountNo,
+            it.period,
+            ...it.diffs.map((d) => d.fieldLabel),
+          ].join(' '),
+          it.accountNo,
+          q,
+          snapshot
         );
       }),
-    [report.soaRfpMismatches, q]
+    [report.soaRfpMismatches, snapshot, q]
   );
 
   const filteredOrphans = useMemo(
     () =>
       report.orphanedRecords.filter((it) => {
         if (!q) return true;
-        return (
-          it.sheetName.toLowerCase().includes(q) ||
-          it.referenceId.toLowerCase().includes(q) ||
-          it.accountNo.toLowerCase().includes(q) ||
-          it.reason.toLowerCase().includes(q)
+        return matchesAccountAwareQuery(
+          [it.sheetName, it.referenceId, it.accountNo, it.reason].join(' '),
+          it.accountNo,
+          q,
+          snapshot
         );
       }),
-    [report.orphanedRecords, q]
+    [report.orphanedRecords, snapshot, q]
   );
 
   const filteredDups = useMemo(
     () =>
       report.duplicateActiveRecords.filter((it) => {
         if (!q) return true;
-        return (
-          it.sheetName.toLowerCase().includes(q) ||
-          it.accountNo.toLowerCase().includes(q) ||
-          it.period.toLowerCase().includes(q) ||
-          it.references.some((r) => r.toLowerCase().includes(q))
+        return matchesAccountAwareQuery(
+          [it.sheetName, it.accountNo, it.period, ...it.references].join(' '),
+          it.accountNo,
+          q,
+          snapshot
         );
       }),
-    [report.duplicateActiveRecords, q]
+    [report.duplicateActiveRecords, snapshot, q]
   );
 
   const filteredOneOffs = useMemo(
     () =>
       report.unregisteredOneOffAccounts.filter((it) => {
         if (!q) return true;
-        return (
-          it.accountNo.toLowerCase().includes(q) ||
-          it.biller.toLowerCase().includes(q) ||
-          it.site.toLowerCase().includes(q) ||
-          it.developer.toLowerCase().includes(q)
+        return matchesAccountAwareQuery(
+          [it.accountNo, it.biller, it.site, it.developer].join(' '),
+          it.accountNo,
+          q,
+          snapshot
         );
       }),
-    [report.unregisteredOneOffAccounts, q]
+    [report.unregisteredOneOffAccounts, snapshot, q]
   );
 
   const handleUnifyRfpDisparity = (item: RfpBatchDisparityItem) => {

@@ -52,6 +52,7 @@ import {
   getPrfOutboundExcludeMigratedPref,
   isMovedToChequeStatus,
   isOnlinePayMethod,
+  matchesAccountAwareQuery,
   moveOnlinePaymentToCheque,
   normalizeAccountKey,
   parseMoneyNumber,
@@ -796,15 +797,20 @@ export function OnlinePaymentWorkbench({
       }
 
       if (!leftQuery) return true;
-      return (
-        r.accountNo.toLowerCase().includes(leftQuery) ||
-        r.payee.toLowerCase().includes(leftQuery) ||
-        r.developer.toLowerCase().includes(leftQuery) ||
-        r.month.toLowerCase().includes(leftQuery) ||
-        r.year.toLowerCase().includes(leftQuery) ||
-        r.type.toLowerCase().includes(leftQuery) ||
-        r.soaId.toLowerCase().includes(leftQuery) ||
-        pt.toLowerCase().includes(leftQuery)
+      return matchesAccountAwareQuery(
+        [
+          r.accountNo,
+          r.payee,
+          r.developer,
+          r.month,
+          r.year,
+          r.type,
+          r.soaId,
+          pt,
+        ].join(' '),
+        r.accountNo,
+        leftQuery,
+        snapshot
       );
     });
 
@@ -829,7 +835,7 @@ export function OnlinePaymentWorkbench({
       if (dueA !== dueB) return dueA.localeCompare(dueB);
       return compareTextAsc(a.payee, b.payee) || compareTextAsc(a.accountNo, b.accountNo);
     });
-  }, [unRfpActiveSoas, showAlreadyAdded, payTypeFilter, leftQuery, leftSortMode]);
+  }, [unRfpActiveSoas, snapshot, showAlreadyAdded, payTypeFilter, leftQuery, leftSortMode]);
 
   const rowKeyFor = (record: SoaRecord) => `${record.rowIndex}:${record.soaId}`;
 
@@ -1291,8 +1297,13 @@ export function OnlinePaymentWorkbench({
       if (rightQuickFilter === 'urgent' && !rowIsUrgent(row)) return false;
       if (rightQuickFilter === 'overridden' && !rowHasOverride(row)) return false;
       if (!rightQuery) return true;
-      return Object.values(row.cells).some((val) =>
-        (val || '').toLowerCase().includes(rightQuery)
+      return matchesAccountAwareQuery(
+        Object.values(row.cells)
+          .filter(Boolean)
+          .join(' '),
+        row.accountNo,
+        rightQuery,
+        snapshot
       );
     });
   }, [snapshot, originFilter, rightQuickFilter, rightQuery, rowIsUrgent, rowHasOverride]);
@@ -1663,6 +1674,7 @@ export function OnlinePaymentWorkbench({
         <div className="mt-4 flex-1 overflow-y-auto">
           <DeferredSoaPanel
             deferredSoas={deferredSoas}
+            snapshot={snapshot}
             canDeferManage={canQueue}
             canDeferOverride={canDeferOverride}
             busySoaKey={deferBusyKey}
@@ -1674,6 +1686,7 @@ export function OnlinePaymentWorkbench({
         <div className="mt-4 flex-1 overflow-y-auto">
           <ContestedSoasTabPanel
             contestedSoas={contestedSoas}
+            snapshot={snapshot}
             contextLabel="Online Creation"
             canContest={canContest}
             busySoaId={contestBusyKey}

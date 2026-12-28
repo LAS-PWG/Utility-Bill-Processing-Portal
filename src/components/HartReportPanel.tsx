@@ -24,6 +24,7 @@ import {
   extractBaseAccountNo,
   isMovedToChequeStatus,
   isOnlinePaymentRecordPaid,
+  matchesAccountAwareQuery,
   normalizeAccountKey,
   normalizeMonthName,
   normalizeYearValue,
@@ -725,18 +726,23 @@ export function HartReportPanel({ snapshot, dbConfig, isLoading }: HartReportPan
       if (smeTypeFilter !== 'ALL' && r.smeType !== smeTypeFilter) return false;
       if (statusFilter !== 'ALL' && r.accountStatus !== statusFilter) return false;
       if (!q) return true;
-      return (
-        r.serviceIdNo.toLowerCase().includes(q) ||
-        r.can.toLowerCase().includes(q) ||
-        r.companyName.toLowerCase().includes(q) ||
-        r.project.toLowerCase().includes(q) ||
-        r.provider.toLowerCase().includes(q) ||
-        r.blkAndLot.toLowerCase().includes(q) ||
-        r.serviceAddress.toLowerCase().includes(q) ||
-        r.smeType.toLowerCase().includes(q)
+      return matchesAccountAwareQuery(
+        [
+          r.serviceIdNo,
+          r.can,
+          r.companyName,
+          r.project,
+          r.provider,
+          r.blkAndLot,
+          r.serviceAddress,
+          r.smeType,
+        ].join(' '),
+        [r.serviceIdNo, r.can],
+        q,
+        snapshot
       );
     });
-  }, [allRows, typeFilter, developerFilter, providerFilter, smeTypeFilter, statusFilter, searchQuery]);
+  }, [allRows, snapshot, typeFilter, developerFilter, providerFilter, smeTypeFilter, statusFilter, searchQuery]);
 
   const totalPages = Math.max(1, Math.ceil(filteredRows.length / pageSize));
   const safePage = Math.min(page, totalPages);

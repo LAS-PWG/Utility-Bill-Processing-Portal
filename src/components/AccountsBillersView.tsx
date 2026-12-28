@@ -25,6 +25,7 @@ import {
   generateNextBillerId,
   fetchBillingWorkspaceSnapshot,
   invalidateLookupSessionCache,
+  matchesAccountAwareQuery,
   saveBillerRecord,
 } from '../services/billingService';
 import { DatabaseConfig } from '../services/sheetsDatabase';
@@ -210,18 +211,22 @@ export function AccountsBillersView({
         acc.currentAccountNo,
         acc.currentAccountNoAlt,
         ...acc.linkedAccountNos,
+        ...(acc.previousAccountNos || []),
         acc.biller,
         acc.site,
         acc.developer,
         acc.group,
         acc.currentUsedFor,
         acc.modifier,
-      ]
-        .join(' ')
-        .toLowerCase();
-      return haystack.includes(q);
+      ].join(' ');
+      return matchesAccountAwareQuery(
+        haystack,
+        [acc.currentAccountNo, acc.currentAccountNoAlt, ...acc.linkedAccountNos],
+        q,
+        snapshot
+      );
     });
-  }, [masterAccounts, accountSearch, statusFilter, typeFilter, devFilter, renamedOnly]);
+  }, [masterAccounts, snapshot, accountSearch, statusFilter, typeFilter, devFilter, renamedOnly]);
 
   const selectedAccount: MasterAccountRecord | null = useMemo(() => {
     if (selectedAccntId) {

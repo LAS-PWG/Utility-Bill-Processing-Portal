@@ -11,6 +11,7 @@ import {
   buildRfpCompositeKey,
   isMovedToChequeStatus,
   isOnlinePaymentRecordPaid,
+  matchesAccountAwareQuery,
   normalizeAccountKey,
   parseMoneyNumber,
   parseSheetDateToIso,
@@ -532,16 +533,15 @@ export function OnlineReportPanel({
           item.cvNo,
           item.bucketLabel,
           item.remarks,
-        ]
-          .join(' ')
-          .toLowerCase();
-        if (!hay.includes(q)) return false;
+        ].join(' ');
+        if (!matchesAccountAwareQuery(hay, item.row.accountNo, q, snapshot)) return false;
       }
 
       return true;
     });
   }, [
     enrichedRows,
+    snapshot,
     statusFilter,
     varianceFilter,
     sourceFundFilter,

@@ -54,6 +54,7 @@ import {
   getCachedBillingSnapshot,
   isOnlinePayMethod,
   lookupRecommendedPayMethod,
+  matchesAccountAwareQuery,
   normalizeAccountKey,
   parseMoneyNumber,
   parseSheetDateToIso,
@@ -646,23 +647,28 @@ export function SoaDirectoryView({
       }
 
       if (!q) return true;
-      return (
-        r.soaId.toLowerCase().includes(q) ||
-        r.accountNo.toLowerCase().includes(q) ||
-        r.payee.toLowerCase().includes(q) ||
-        r.site.toLowerCase().includes(q) ||
-        r.developer.toLowerCase().includes(q) ||
-        r.month.toLowerCase().includes(q) ||
-        r.year.toLowerCase().includes(q) ||
-        r.type.toLowerCase().includes(q) ||
-        r.recommendedPayType.toLowerCase().includes(q) ||
-        r.dateSubmitted.toLowerCase().includes(q) ||
-        (r.dateCreated || '').toLowerCase().includes(q) ||
-        r.dueDate.toLowerCase().includes(q) ||
-        (r.matchedRfpRef || '').toLowerCase().includes(q) ||
-        (r.matchedCvNo || '').toLowerCase().includes(q) ||
-        (r.lifecycleStatus || '').toLowerCase().includes(q) ||
-        r.totalDue.toLowerCase().includes(q)
+      return matchesAccountAwareQuery(
+        [
+          r.soaId,
+          r.accountNo,
+          r.payee,
+          r.site,
+          r.developer,
+          r.month,
+          r.year,
+          r.type,
+          r.recommendedPayType,
+          r.dateSubmitted,
+          r.dateCreated || '',
+          r.dueDate,
+          r.matchedRfpRef || '',
+          r.matchedCvNo || '',
+          r.lifecycleStatus || '',
+          r.totalDue,
+        ].join(' '),
+        r.accountNo,
+        q,
+        snapshot
       );
     });
 
@@ -676,6 +682,7 @@ export function SoaDirectoryView({
         compareTextAsc(a.accountNo, b.accountNo)
     );
   }, [
+    snapshot,
     soaAll,
     searchQuery,
     statusFilter,

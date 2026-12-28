@@ -21,6 +21,7 @@ import {
 } from '../types/billing';
 import { ArchiveManifestEntry, ArchivedBillRecord } from '../types/archive';
 import {
+  matchesAccountAwareQuery,
   normalizeAccountKey,
   normalizeMonthName,
   normalizeYearValue,
@@ -580,18 +581,23 @@ export function CvReportPanel({ snapshot, dbConfig, isLoading }: CvReportPanelPr
       if (typeFilter !== 'ALL' && r.utilityType !== typeFilter) return false;
       if (statusFilter !== 'ALL' && r.accountStatus !== statusFilter) return false;
       if (!q) return true;
-      return (
-        r.accntId.toLowerCase().includes(q) ||
-        r.accountNo.toLowerCase().includes(q) ||
-        r.accountNoAlt.toLowerCase().includes(q) ||
-        r.companyName.toLowerCase().includes(q) ||
-        r.developerCode.toLowerCase().includes(q) ||
-        r.projectCode.toLowerCase().includes(q) ||
-        r.serviceRate.toLowerCase().includes(q) ||
-        r.accountStatus.toLowerCase().includes(q)
+      return matchesAccountAwareQuery(
+        [
+          r.accntId,
+          r.accountNo,
+          r.accountNoAlt,
+          r.companyName,
+          r.developerCode,
+          r.projectCode,
+          r.serviceRate,
+          r.accountStatus,
+        ].join(' '),
+        [r.accountNo, r.accountNoAlt],
+        q,
+        snapshot
       );
     });
-  }, [allRows, serviceRateFilter, developerFilter, typeFilter, statusFilter, searchQuery]);
+  }, [allRows, snapshot, serviceRateFilter, developerFilter, typeFilter, statusFilter, searchQuery]);
 
   // Period column totals (sum of RFP Amount + count of rows with RFP per period)
   const periodSummaries = useMemo(() => {

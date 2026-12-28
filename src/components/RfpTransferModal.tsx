@@ -29,6 +29,7 @@ import {
   formatPesoDisplay,
   isMovedToChequeStatus,
   isOnlinePaymentRecordPaid,
+  matchesAccountAwareQuery,
   normalizeAccountKey,
   parseMoneyNumber,
   parseSheetDateToIso,
@@ -283,8 +284,8 @@ export const RfpTransferModal: React.FC<RfpTransferModalProps> = ({
         const payee = (op.payee || soa?.payee || '').trim();
         if (targetDev && dev.toLowerCase() !== targetDev) continue;
         if (targetPayee && payee.toLowerCase() !== targetPayee) continue;
-        const hay = `${op.soaId} ${op.accountNo} ${payee} ${op.month} ${op.year}`.toLowerCase();
-        if (q && !hay.includes(q)) continue;
+        const hay = `${op.soaId} ${op.accountNo} ${payee} ${op.month} ${op.year}`;
+        if (q && !matchesAccountAwareQuery(hay, op.accountNo, q, snapshot)) continue;
         out.push({
           key: `op-${op.rowIndex}`,
           label: `${op.accountNo} · ${op.month} ${op.year}`,
@@ -318,8 +319,8 @@ export const RfpTransferModal: React.FC<RfpTransferModalProps> = ({
         if (soa.soaId && existingLineSoaIds.has(soa.soaId.trim().toLowerCase())) continue;
         if (targetDev && soa.developer.trim().toLowerCase() !== targetDev) continue;
         if (targetPayee && soa.payee.trim().toLowerCase() !== targetPayee) continue;
-        const hay = `${soa.soaId} ${soa.accountNo} ${soa.payee} ${soa.site} ${soa.month} ${soa.year}`.toLowerCase();
-        if (q && !hay.includes(q)) continue;
+        const hay = `${soa.soaId} ${soa.accountNo} ${soa.payee} ${soa.site} ${soa.month} ${soa.year}`;
+        if (q && !matchesAccountAwareQuery(hay, soa.accountNo, q, snapshot)) continue;
         out.push({
           key: `soa-${soa.rowIndex}`,
           label: `${soa.accountNo} · ${soa.month} ${soa.year}`,

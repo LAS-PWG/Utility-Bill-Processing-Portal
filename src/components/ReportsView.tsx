@@ -26,7 +26,9 @@ import {
   computeAccountAdvanceSummary,
   extractBaseAccountNo,
   fetchBillingWorkspaceSnapshot,
+  getAccountSearchText,
   normalizeAccountKey,
+  normalizeAccountSearchDigits,
   parseMoneyNumber,
   resolveEbankingLookup,
   sanitizeExternalUrl,
@@ -593,6 +595,9 @@ export function ReportsView({
         .sort((a, b) => Number(b) - Number(a));
       const haystackParts = [
         acc.accountNo,
+        acc.lookup?.accntId || '',
+        acc.lookup?.accountNoAlt || '',
+        getAccountSearchText(acc.accountNo, activeSnap),
         acc.developer,
         resolveDeveloperDisplayName(acc.developer),
         acc.biller,
@@ -638,7 +643,7 @@ export function ReportsView({
     [allAccounts]
   );
 
-  // Smart multi-token search across Account No, Developer, Biller, Site, Used For, RFP No, CV No
+  // Smart multi-token search across Account No, Alt Account No (CAN), AccntID, Developer, Biller, Site, Used For, RFP No, CV No
   const filteredAccounts = useMemo(() => {
     const tokens = accountSearch
       .trim()
@@ -649,7 +654,11 @@ export function ReportsView({
     return allAccounts.filter((acc) => {
       if (accountScope === 'with_history' && acc.historyCount === 0) return false;
       if (tokens.length === 0) return true;
-      return tokens.every((tok) => acc.searchHaystack.includes(tok));
+      return tokens.every((tok) => {
+        if (acc.searchHaystack.includes(tok)) return true;
+        const compact = normalizeAccountSearchDigits(tok);
+        return compact.length >= 3 && acc.searchHaystack.includes(compact);
+      });
     });
   }, [allAccounts, accountSearch, accountScope]);
 
@@ -1201,13 +1210,17 @@ export function ReportsView({
                   if (e.key === 'Enter' && filteredAccounts.length > 0) {
                     e.preventDefault();
                     const qNorm = normalizeAccountKey(accountSearch);
+                    const qCompact = normalizeAccountSearchDigits(accountSearch);
                     const qLower = accountSearch.trim().toLowerCase();
                     const exact = qLower
                       ? filteredAccounts.find(
                           (acc) =>
                             acc.accountNo.trim().toLowerCase() === qLower ||
                             (qNorm && acc.accountKey === qNorm) ||
-                            (acc.lookup?.accntId || '').trim().toLowerCase() === qLower
+                            (acc.lookup?.accntId || '').trim().toLowerCase() === qLower ||
+                            (acc.lookup?.accountNoAlt || '').trim().toLowerCase() === qLower ||
+                            (qCompact &&
+                              normalizeAccountSearchDigits(acc.lookup?.accountNoAlt || '') === qCompact)
                         )
                       : undefined;
                     handleSelectAccount(exact || filteredAccounts[0]);

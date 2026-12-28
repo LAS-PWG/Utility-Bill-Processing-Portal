@@ -25,6 +25,7 @@ import {
   clearTransitorySandbox,
   fetchBillingWorkspaceSnapshot,
   fetchTransitorySandbox,
+  matchesAccountAwareQuery,
   OldDbCloseoutItem,
   parseSheetDateToIso,
   promoteTransitoryToLive,
@@ -173,17 +174,15 @@ export function TransitoryCutoverWorkbench({
           item.liveRfp?.cvNumber || '',
           item.liveStage,
           ...item.changedFields,
-        ]
-          .join(' ')
-          .toLowerCase();
-        return hay.includes(q);
+        ].join(' ');
+        return matchesAccountAwareQuery(hay, m.accountNo, q, snapshot);
       })
       .sort((a, b) => {
         const ra = Number(a.migrated.legacyRow) || a.migrated.rowIndex;
         const rb = Number(b.migrated.legacyRow) || b.migrated.rowIndex;
         return ra - rb;
       });
-  }, [closeoutRows, closeoutFilter, closeoutSearch]);
+  }, [closeoutRows, snapshot, closeoutFilter, closeoutSearch]);
 
   const [isSyncingArchiveDelta, setIsSyncingArchiveDelta] = useState(false);
 
@@ -609,14 +608,14 @@ export function TransitoryCutoverWorkbench({
           r.year,
         ]
           .filter(Boolean)
-          .join(' ')
-          .toLowerCase();
-        if (!hay.includes(q)) return false;
+          .join(' ');
+        if (!matchesAccountAwareQuery(hay, r.accountNo, q, snapshot)) return false;
       }
       return true;
     });
   }, [
     currentBucketItems,
+    snapshot,
     excludeStagedInSandbox,
     stagedMigRowSet,
     developerFilter,

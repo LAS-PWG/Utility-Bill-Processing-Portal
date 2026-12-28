@@ -20,6 +20,7 @@ import {
   addBusinessDaysIso,
   fetchPrfInboundBridge,
   normalizeAccountKey,
+  normalizeAccountSearchDigits,
   normalizeMonthName,
   normalizeYearValue,
   parseMoneyNumber,
@@ -578,6 +579,65 @@ function buildOnlineDeskWorkspaceFromTables(params: {
       }))
     : parseOnlineBorrowedTable(raw.tables?.Online_Borrowed);
 
+  const accountAltMap: Record<string, string> = {};
+  const lutAccntsTable = raw.tables?.LUT_Accnts;
+  if (lutAccntsTable && Array.isArray(lutAccntsTable.rows)) {
+    const lh = makeHeaderIndex(lutAccntsTable.headers || []);
+    const tokenSetsByKey = new Map<string, Set<string>>();
+    const rowsByAccntId = new Map<string, string[]>();
+
+    for (const r of lutAccntsTable.rows) {
+      const accntId = getVal(r, lh, ['AccntID', 'Account ID', 'AcctID']);
+      const acctNo = getVal(r, lh, ['AccountNo', 'Account No', 'Account Number']);
+      const acctAlt = getVal(r, lh, ['AccountNoAlt', 'Account No Alt', 'Alt Account No', 'CAN']);
+      const vals = [accntId, acctNo, acctAlt].filter(Boolean);
+      if (vals.length === 0) continue;
+
+      if (accntId) {
+        const idKey = accntId.trim().toLowerCase();
+        const prev = rowsByAccntId.get(idKey) || [];
+        prev.push(...vals);
+        rowsByAccntId.set(idKey, prev);
+      } else {
+        const groupKey = normalizeAccountKey(acctNo || acctAlt);
+        if (groupKey) {
+          const prev = rowsByAccntId.get(`__no_id_${groupKey}`) || [];
+          prev.push(...vals);
+          rowsByAccntId.set(`__no_id_${groupKey}`, prev);
+        }
+      }
+    }
+
+    for (const vals of rowsByAccntId.values()) {
+      const groupKeys = new Set<string>();
+      const groupTokens = new Set<string>();
+      for (const v of vals) {
+        const trimmed = v.trim();
+        if (!trimmed) continue;
+        groupTokens.add(trimmed.toLowerCase());
+        const compact = normalizeAccountSearchDigits(trimmed);
+        if (compact) {
+          groupTokens.add(compact);
+          groupKeys.add(compact);
+        }
+        const norm = normalizeAccountKey(trimmed);
+        if (norm) groupKeys.add(norm);
+      }
+      for (const k of groupKeys) {
+        let set = tokenSetsByKey.get(k);
+        if (!set) {
+          set = new Set<string>();
+          tokenSetsByKey.set(k, set);
+        }
+        for (const t of groupTokens) set.add(t);
+      }
+    }
+
+    for (const [k, set] of tokenSetsByKey.entries()) {
+      accountAltMap[k] = Array.from(set).join(' ');
+    }
+  }
+
   return {
     loadedAt: raw.loadedAt,
     pic: raw.pic,
@@ -588,6 +648,7 @@ function buildOnlineDeskWorkspaceFromTables(params: {
     borrowedRows,
     soaById,
     activeRfpSoaIds,
+    accountAltMap,
   };
 }
 
@@ -615,7 +676,15 @@ export async function fetchPortalOnlineDeskWorkspace(
   const tables = await postBridgeJson<Record<string, RawSheetTable>>(appsScriptUrl, {
     action: 'opsReadMultiple',
     spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
-    sheetNames: ['Online_Payment', 'Online_Replenishment', 'RFP_Request', 'SOA', 'GL_Tracker', 'Online_Borrowed'],
+    sheetNames: [
+      'Online_Payment',
+      'Online_Replenishment',
+      'RFP_Request',
+      'SOA',
+      'GL_Tracker',
+      'Online_Borrowed',
+      'LUT_Accnts',
+    ],
     linkSheets: ['SOA'],
     bypassCache: true,
   });

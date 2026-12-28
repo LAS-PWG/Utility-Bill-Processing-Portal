@@ -19,6 +19,7 @@ import {
   addSoasToExistingRfp,
   isMovedToChequeStatus,
   isOnlinePaymentRecordPaid,
+  matchesAccountAwareQuery,
   normalizeAccountKey,
   parseMoneyNumber,
   parseSheetDateToIso,
@@ -168,8 +169,8 @@ export function RfpEditModal({
         if (targetDev && dev.toLowerCase() !== targetDev) continue;
         if (targetPayee && payee.toLowerCase() !== targetPayee) continue;
         const smeType = smeTypeByNormAcc.get(normalizeAccountKey(op.accountNo)) || '';
-        const hay = `${op.soaId} ${op.accountNo} ${payee} ${op.month} ${op.year} ${smeType}`.toLowerCase();
-        if (q && !hay.includes(q)) continue;
+        const hay = `${op.soaId} ${op.accountNo} ${payee} ${op.month} ${op.year} ${smeType}`;
+        if (q && !matchesAccountAwareQuery(hay, op.accountNo, q, snapshot)) continue;
 
         list.push({
           key: `op-${op.rowIndex}`,
@@ -203,8 +204,8 @@ export function RfpEditModal({
         if (targetDev && soa.developer.trim().toLowerCase() !== targetDev) continue;
         if (targetPayee && soa.payee.trim().toLowerCase() !== targetPayee) continue;
         const smeType = smeTypeByNormAcc.get(normalizeAccountKey(soa.accountNo)) || '';
-        const hay = `${soa.soaId} ${soa.accountNo} ${soa.payee} ${soa.site} ${soa.month} ${soa.year} ${smeType}`.toLowerCase();
-        if (q && !hay.includes(q)) continue;
+        const hay = `${soa.soaId} ${soa.accountNo} ${soa.payee} ${soa.site} ${soa.month} ${soa.year} ${smeType}`;
+        if (q && !matchesAccountAwareQuery(hay, soa.accountNo, q, snapshot)) continue;
 
         list.push({
           key: `soa-${soa.rowIndex}`,

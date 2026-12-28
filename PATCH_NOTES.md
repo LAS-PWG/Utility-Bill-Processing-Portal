@@ -61,6 +61,23 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
 
 ---
 
+## v1.29.3 — 2026-12-27 *(`Code.gs v2.17.7` — Portal-Wide Alt Account Number / CAN & Linked Account Search)*
+
+### Root Cause
+- Operational rows (`For_Process`, `SOA`, `Online_Payment`, `RFP_Request`, `CV_OR`, `Migrated_Bills_2026`) store only the primary `AccountNo`, whereas `AccountNoAlt` (CAN) lives on `LUT_Accnts`. Previously only `Accounts & Billers`, `CV Report`, and `HART Report` checked `AccountNoAlt`, so typing an Alt Account Number in Bill Intake, SOA Directory, Online Pay, RFP & CV Releasing, Account Ledger, Online Report, Integrity Checker, or Online Payment Desk returned no results.
+
+### What Changed
+1. **O(1) `WeakMap`-Cached Alt-Account Search Index (`src/services/billingService.ts`):**
+   - Added `normalizeAccountSearchDigits`, `getAccountSearchText`, `matchesAccountAwareQuery`, `matchesAccountAwareTokens`, `matchesAccountAltMap`, and `expandQueryWithEquivalentAccounts`.
+   - Builds a per-snapshot index once (`< 1 ms`) linking every account's `AccntID`, primary `AccountNo`, `AccountNoAlt` (CAN), historical/linked account numbers (`linkedAccountNos`, `previousAccountNos`, `snapshots[].accountNoAlt`), and punctuation-stripped compact forms (`1234-5678` ↔ `12345678`).
+2. **Portal-Wide Search Integration (18 Views & Modals):**
+   - **Workbenches & Modals:** `SoaProcessingWorkbench` (For Process, Duplicates, Encoded SOA), `SoaDirectoryView`, `OnlinePaymentWorkbench` (left & right panes), `ContestedSoaPanel`, `DeferredSoaPanel`, `RfpDisbursementWorkbench` (Create RFP From SOA & From Online, Active RFPs, Cancelled RFPs, OR Register), `RfpEditModal`, `RfpTransferModal`, `AccountsBillersView` (punctuation-insensitive enhancement), `TransitoryCutoverWorkbench`.
+   - **Reports & Audit / Governance:** `ReportsView` (Account Ledger directory + Enter-key exact match), `OnlineReportPanel`, `CvReportPanel`, `HartReportPanel`, `HistoricalArchiveView`, `DataIntegrityModal` (all 8 integrity tabs), `OnlinePaymentRfpBackfillModal`, `PendingAdvanceRfpModal`, `ChangeLogView` (Activity Log), and `ApprovalsView`.
+   - **Online Payment Desk (Built-In & Standalone):** Added `accountAltMap` to `OnlineDeskWorkspaceData` (`src/types/billing.ts`), parsed `LUT_Accnts` in `src/services/onlineDeskService.ts` (loaded immediately in Built-In Portal Desk via `opsReadMultiple`), wired all 3 desk tabs (`To Pay`, `For RFP`, `Liquidation & GL`) in `src/online-desk/OnlinePaymentDeskApp.tsx`, and added `'LUT_Accnts'` to `deskReadWorkspace` in `scripts/google-apps-script/Code.gs` (`v2.17.7`) for Standalone `/online-desk`.
+   - **Deployment Note:** All Main Portal views and Built-In Online Payment Desk work immediately with zero Apps Script deployment. Republish `Code.gs v2.17.7` as a New Version only if Standalone `/online-desk` links also need Alt Account Number search.
+
+---
+
 ## v1.29.2 — 2026-12-27 *(`Code.gs v2.17.6` — Outbound 1 Final Sync & Global Update-Only Freeze Mode)*
 
 ### Added — Server-Authoritative Outbound Update-Only Cutover Lock (`Code.gs`, `billing.ts`, `billingService.ts`, `dataIntegrityService.ts`, `DataIntegrityModal.tsx`, `Phase2SchemaOutboundPanel.tsx`)

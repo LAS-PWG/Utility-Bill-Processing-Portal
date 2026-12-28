@@ -225,6 +225,274 @@ export function normalizeAccountKey(rawAccount: string): string {
   return extractBaseAccountNo(rawAccount).replace(/\s+/g, '').toLowerCase();
 }
 
+/**
+ * Compact alphanumeric normalizer for account search so users can type
+ * `1234-5678`, `1234 5678`, or `12345678` interchangeably.
+ */
+export function normalizeAccountSearchDigits(raw: string): string {
+  return (raw || '').replace(/[\s\-_./#]+/g, '').toLowerCase();
+}
+
+const accountSearchIndexCache = new WeakMap<BillingWorkspaceSnapshot, Map<string, string>>();
+
+function buildAccountSearchIndex(snapshot: BillingWorkspaceSnapshot): Map<string, string> {
+  const cached = accountSearchIndexCache.get(snapshot);
+  if (cached) return cached;
+
+  const tokenSetsByKey = new Map<string, Set<string>>();
+
+  const addGroup = (rawValues: Array<string | undefined | null>) => {
+    const cleaned = rawValues.map((v) => (v || '').trim()).filter(Boolean);
+    if (cleaned.length === 0) return;
+
+    const groupKeys = new Set<string>();
+    const groupTokens = new Set<string>();
+
+    const registerRaw = (raw: string) => {
+      const lower = raw.toLowerCase();
+      groupTokens.add(lower);
+      const compact = normalizeAccountSearchDigits(raw);
+      if (compact) groupTokens.add(compact);
+      const norm = normalizeAccountKey(raw);
+      if (norm) {
+        groupKeys.add(norm);
+        const equiv = snapshot.accountEquivalenceMap?.get(norm);
+        if (equiv) {
+          for (const eq of equiv) {
+            groupKeys.add(eq);
+            groupTokens.add(eq);
+            const eqCompact = normalizeAccountSearchDigits(eq);
+            if (eqCompact) groupTokens.add(eqCompact);
+          }
+        }
+      }
+      if (compact) groupKeys.add(compact);
+    };
+
+    for (const val of cleaned) {
+      registerRaw(val);
+    }
+
+    for (const key of groupKeys) {
+      let bucket = tokenSetsByKey.get(key);
+      if (!bucket) {
+        bucket = new Set<string>();
+        tokenSetsByKey.set(key, bucket);
+      }
+      for (const tok of groupTokens) {
+        bucket.add(tok);
+      }
+    }
+  };
+
+  for (const acc of snapshot.masterAccounts || []) {
+    const vals: Array<string | undefined> = [
+      acc.accntId,
+      acc.currentAccountNo,
+      acc.currentAccountNoAlt,
+      ...(acc.linkedAccountNos || []),
+      ...(acc.previousAccountNos || []),
+    ];
+    for (const snap of acc.snapshots || []) {
+      if (snap.accountNo) vals.push(snap.accountNo);
+      if (snap.accountNoAlt) vals.push(snap.accountNoAlt);
+    }
+    addGroup(vals);
+  }
+
+  for (const lookup of Object.values(snapshot.accountLookups || {})) {
+    if (!lookup) continue;
+    addGroup([
+      lookup.accntId,
+      lookup.accountNo,
+      lookup.accountNoAlt,
+      ...(lookup.linkedAccountNos || []),
+    ]);
+  }
+
+  const index = new Map<string, string>();
+  for (const [k, set] of tokenSetsByKey.entries()) {
+    index.set(k, Array.from(set).join(' '));
+  }
+
+  accountSearchIndexCache.set(snapshot, index);
+  return index;
+}
+
+/**
+ * Returns a lowercase space-separated string of all searchable account identifiers
+ * (AccntID, primary AccountNo, AccountNoAlt / CAN, historical & linked account numbers,
+ * plus punctuation-stripped compact forms) associated with `accountNo`.
+ */
+export function getAccountSearchText(
+  accountNo: string | undefined | null,
+  snapshot: BillingWorkspaceSnapshot | null | undefined
+): string {
+  const raw = (accountNo || '').trim();
+  if (!raw) return '';
+  const norm = normalizeAccountKey(raw);
+  const compact = normalizeAccountSearchDigits(raw);
+  if (snapshot) {
+    const index = buildAccountSearchIndex(snapshot);
+    const hit = (norm ? index.get(norm) : undefined) || (compact ? index.get(compact) : undefined);
+    if (hit) return hit;
+  }
+  const lower = raw.toLowerCase();
+  return compact && compact !== lower ? `${lower} ${compact}` : lower;
+}
+
+function collectAccountAliasText(
+  accountNos: string | Array<string | undefined | null> | undefined | null,
+  snapshot: BillingWorkspaceSnapshot | null | undefined
+): string {
+  if (!accountNos) return '';
+  if (typeof accountNos === 'string') {
+    return getAccountSearchText(accountNos, snapshot);
+  }
+  const parts: string[] = [];
+  for (const a of accountNos) {
+    if (!a) continue;
+    const t = getAccountSearchText(a, snapshot);
+    if (t) parts.push(t);
+  }
+  return parts.join(' ');
+}
+
+/**
+ * Substring search helper that checks `baseHaystack` first and then resolves
+ * every referenced account number's Alt Account No (CAN), AccntID, and linked/historical
+ * account aliases from `snapshot` (including punctuation-insensitive matching).
+ */
+export function matchesAccountAwareQuery(
+  baseHaystack: string,
+  accountNos: string | Array<string | undefined | null> | undefined | null,
+  rawQuery: string,
+  snapshot: BillingWorkspaceSnapshot | null | undefined
+): boolean {
+  const q = (rawQuery || '').trim().toLowerCase();
+  if (!q) return true;
+  if (baseHaystack.toLowerCase().includes(q)) return true;
+
+  const accText = collectAccountAliasText(accountNos, snapshot);
+  if (!accText) return false;
+  if (accText.includes(q)) return true;
+
+  const qCompact = normalizeAccountSearchDigits(q);
+  if (qCompact.length >= 3 && accText.includes(qCompact)) return true;
+  return false;
+}
+
+/**
+ * Multi-token (space-separated AND) search helper with alt-account & punctuation-insensitive matching.
+ */
+export function matchesAccountAwareTokens(
+  baseHaystack: string,
+  accountNos: string | Array<string | undefined | null> | undefined | null,
+  rawQuery: string,
+  snapshot: BillingWorkspaceSnapshot | null | undefined
+): boolean {
+  const tokens = (rawQuery || '')
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (tokens.length === 0) return true;
+
+  const baseLow = baseHaystack.toLowerCase();
+  let accText: string | null = null;
+
+  for (const tok of tokens) {
+    if (baseLow.includes(tok)) continue;
+    if (accText === null) {
+      accText = collectAccountAliasText(accountNos, snapshot);
+    }
+    if (accText && accText.includes(tok)) continue;
+    const tokCompact = normalizeAccountSearchDigits(tok);
+    if (accText && tokCompact.length >= 3 && accText.includes(tokCompact)) continue;
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Lightweight alt-account query matcher for workspaces that carry a plain
+ * `Record<string, string>` map (e.g. Online Payment Desk `accountAltMap`)
+ * rather than a full `BillingWorkspaceSnapshot`.
+ */
+export function matchesAccountAltMap(
+  baseHaystack: string,
+  accountNos: string | Array<string | undefined | null> | undefined | null,
+  rawQuery: string,
+  accountAltMap: Record<string, string> | undefined
+): boolean {
+  const q = (rawQuery || '').trim().toLowerCase();
+  if (!q) return true;
+  if (baseHaystack.toLowerCase().includes(q)) return true;
+
+  const list = !accountNos
+    ? []
+    : typeof accountNos === 'string'
+      ? [accountNos]
+      : accountNos.filter((a): a is string => Boolean(a));
+  if (list.length === 0) return false;
+
+  const qCompact = normalizeAccountSearchDigits(q);
+  for (const raw of list) {
+    const norm = normalizeAccountKey(raw);
+    const compact = normalizeAccountSearchDigits(raw);
+    if (qCompact.length >= 3 && compact && compact.includes(qCompact)) return true;
+    const aliasBlob =
+      (accountAltMap && ((norm && accountAltMap[norm]) || (compact && accountAltMap[compact]))) || '';
+    if (!aliasBlob) continue;
+    if (aliasBlob.includes(q)) return true;
+    if (qCompact.length >= 3 && aliasBlob.includes(qCompact)) return true;
+  }
+  return false;
+}
+
+/**
+ * Given a free-text search query (which might be an Alt Account No / CAN, AccntID, or old Account No),
+ * returns all equivalent primary/linked account numbers from `snapshot` so free-text views
+ * (like Activity Log and Approvals) can match records mentioning the primary account number.
+ */
+export function expandQueryWithEquivalentAccounts(
+  rawQuery: string,
+  snapshot: BillingWorkspaceSnapshot | null | undefined
+): string[] {
+  const q = (rawQuery || '').trim().toLowerCase();
+  if (!q) return [];
+  const terms = new Set<string>([q]);
+  if (!snapshot) return [q];
+
+  const qCompact = normalizeAccountSearchDigits(q);
+  if (qCompact.length < 3) return [q];
+
+  for (const acc of snapshot.masterAccounts || []) {
+    const candidates = [
+      acc.accntId,
+      acc.currentAccountNo,
+      acc.currentAccountNoAlt,
+      ...(acc.linkedAccountNos || []),
+      ...(acc.previousAccountNos || []),
+      ...(acc.snapshots || []).flatMap((s) => [s.accountNo, s.accountNoAlt]),
+    ].filter((v): v is string => Boolean(v && v.trim()));
+
+    const hit = candidates.some((c) => {
+      const low = c.trim().toLowerCase();
+      if (low.includes(q)) return true;
+      const comp = normalizeAccountSearchDigits(c);
+      return Boolean(comp && comp.includes(qCompact));
+    });
+    if (hit) {
+      for (const c of candidates) {
+        const low = c.trim().toLowerCase();
+        if (low.length >= 3) terms.add(low);
+      }
+    }
+  }
+  return Array.from(terms);
+}
+
 export function normalizeMonthName(rawMonth: string): string {
   const norm = (rawMonth || '').trim().toLowerCase();
   if (!norm) return '';
