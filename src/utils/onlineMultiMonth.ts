@@ -328,16 +328,19 @@ export function buildConsolidatedOnlineEntry(
 }
 
 /**
- * Consolidates a list of queued unpaid Online_Payment rows by normalized Account No,
- * returning one ConsolidatedOnlineEntry per account anchored on its latest billing month.
+ * Consolidates a list of queued unpaid Online_Payment rows by normalized Account No
+ * (or canonical equivalent account key when provided), returning one ConsolidatedOnlineEntry
+ * per account anchored on its latest billing month.
  */
 export function consolidateOnlineRowsToLatest(
   rows: OnlinePaymentRecord[],
-  getSoaInfo: (row: OnlinePaymentRecord) => MultiMonthSoaInfo | undefined
+  getSoaInfo: (row: OnlinePaymentRecord) => MultiMonthSoaInfo | undefined,
+  getAccountGroupKey?: (row: OnlinePaymentRecord) => string
 ): ConsolidatedOnlineEntry[] {
   const byAccount = new Map<string, OnlinePaymentRecord[]>();
   for (const r of rows) {
-    const k = normalizeAccountKey(r.accountNo) || `row-${r.rowIndex}`;
+    const customKey = getAccountGroupKey ? getAccountGroupKey(r) : '';
+    const k = customKey || normalizeAccountKey(r.accountNo) || `row-${r.rowIndex}`;
     const list = byAccount.get(k) || [];
     list.push(r);
     byAccount.set(k, list);

@@ -61,6 +61,28 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
 
 ---
 
+## v1.29.4 — 2026-12-28 *(`Code.gs v2.17.8` — Whole-Stack Multi-Month Paid Online Tagging & Lifecycle Propagation)*
+
+### Root Causes Fixed
+1. **Older Stacked Months Not Tagged as Paid (`OnlinePaymentDeskApp.tsx`):** When marking a multi-month stacked account Paid Online with consolidation enabled, the latest month received `Paid Online` while older stacked months were written as `Consolidated into <Month Year>` (without `Paid Online`), and filtering by `Developer` before stacking could split older rows away from their account's latest SOA entry.
+2. **Downstream Modules Treated Consolidated Older Months as Unpaid / `Queued Online` (`billingService.ts`, `SoaDirectoryView.tsx`, `SoaLifecycleModal.tsx`, `dataIntegrityService.ts`):** Because `isOnlinePaymentRecordPaid()` intentionally excluded `consolidated into` rows to prevent double-counting in `For RFP` / Liquidation RFPs / KPI totals, older stacked SOAs remained `Queued Online` in `SOA Directory`, showed as `unpaid_soa` in Bill Intake, never inherited `RFP Created` / `Paid & Liquidated` / `RFP Number` / `CV Number` in `Online_Payment`, `SoaLifecycleModal`, or External Outbound `Request_Status_Feed`, and were flagged unpaid in Data Integrity scans.
+3. **Standalone Desk Audit Log Bug (`Code.gs`):** `deskMarkPaidOnline` looped over `batchRes.items` instead of `batchRes._auditItems`, silently skipping audit log entries for standalone Online Payment Desk Mark Paid writes.
+
+### What Changed
+1. **Whole-Stack Grouping & Tagging (`src/online-desk/OnlinePaymentDeskApp.tsx`, `src/utils/onlineMultiMonth.ts`):**
+   - Consolidates all queued `Online_Payment` stacks *before* applying Developer/Search filters and groups across equivalent/renamed account numbers (`accountAltMap` / `LUT_Accnts`).
+   - Maps every row in each stack (`entry.allRows`) in `consolidatedEntryByRowIndex` so Mark Paid from any trigger always resolves the full stack.
+   - Tags every older stacked row as **`Paid Online (Consolidated into <Month Year>)`** (keeping `Actual Amount Paid` blank so `For RFP` / RFP / KPI peso totals never double-count) and patches `cells.Status` & `cells.CoveredPeriods` optimistically.
+2. **Full Portal & Outbound Propagation (`src/services/billingService.ts`, `src/components/SoaDirectoryView.tsx`, `src/components/SoaLifecycleModal.tsx`, `src/services/dataIntegrityService.ts`):**
+   - Added `isConsolidatedOnlinePaymentStatus`, `isOnlinePaymentRecordPaidOrConsolidated`, `parseConsolidatedTargetPeriod`, `parseCoveredPeriodsList`, and `findConsolidatedSiblingOnlineRows`.
+   - Online Liquidation RFP creation (`createRfpBatch`), CV release (`releaseOnlineLiquidationCv`), and RFP cancellation (`cancelRfpBatch` / `previewCancelRfpImpact`) now automatically propagate **`RFP Created (Consolidated into ...)`**, **`Paid & Liquidated (Consolidated into ...)`**, and **`Paid Online (Consolidated into ...)`** across all stacked sibling rows in `Online_Payment` and in-memory snapshots.
+   - `fetchBillingWorkspaceSnapshot`, `SoaDirectoryView`, `SoaLifecycleModal`, `inspectAccountPriorMonths`, `dataIntegrityService`, and `buildExternalOutboundFeedPayload` now recognize both legacy `Consolidated into <Month Year>` and new `Paid Online (Consolidated into ...)` rows (plus parent `CoveredPeriods`) as Paid Online and inherit the parent latest SOA's RFP / CV / `Paid & Liquidated` status without double-counting amounts.
+3. **Apps Script Fix (`scripts/google-apps-script/Code.gs v2.17.8`):**
+   - Fixed `deskMarkPaidOnline` to read `batchRes._auditItems || batchRes.items || []` so standalone Online Desk Mark Paid writes audit entries for every updated row in the stack.
+   - **Deployment Note:** All Main Portal, Built-In Online Desk, and Standalone Online Desk tagging/propagation fixes work immediately on the frontend; republish `Code.gs v2.17.8` as a New Version to enable the standalone `deskMarkPaidOnline` Change Log audit fix (and `v2.17.7` standalone Alt Account Number search if not yet published).
+
+---
+
 ## v1.29.3 — 2026-12-27 *(`Code.gs v2.17.7` — Portal-Wide Alt Account Number / CAN & Linked Account Search)*
 
 ### Root Cause

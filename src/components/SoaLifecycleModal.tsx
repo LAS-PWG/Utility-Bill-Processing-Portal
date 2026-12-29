@@ -26,11 +26,14 @@ import {
 import { AuditLogEntry } from '../types/audit';
 import {
   formatPesoDisplay,
+  isConsolidatedOnlinePaymentStatus,
   isMovedToChequeStatus,
   isOnlinePaymentRecordPaid,
   normalizeAccountKey,
   normalizeMonthName,
   normalizeYearValue,
+  parseConsolidatedTargetPeriod,
+  parseCoveredPeriodsList,
   sanitizeExternalUrl,
 } from '../services/billingService';
 import { computeAuditRowDiff, fetchChangeLogs } from '../services/auditLogService';
@@ -167,12 +170,12 @@ function describeWhereItIsNow(params: {
   }
 
   if (activeOnline) {
-    if ((activeOnline.status || '').toLowerCase().includes('consolidated into')) {
+    if (isConsolidatedOnlinePaymentStatus(activeOnline.status)) {
       return {
-        headline: 'Consolidated into Latest Month',
+        headline: 'Paid Online (Consolidated into Latest Month)',
         location: `Online Pay · ${activeOnline.status}`,
-        nextStep: 'Combined with a newer month for single-transaction online payment.',
-        tone: 'blue',
+        nextStep: `Paid online${activeOnline.paymentDate ? ` on ${formatDisplayDate(activeOnline.paymentDate)}` : ''}${activeOnline.sourceFund ? ` via ${activeOnline.sourceFund}` : ''} together with the latest stacked month. Awaiting Liquidation RFP on the latest month.`,
+        tone: 'amber',
       };
     }
     if (isOnlinePaymentRecordPaid(activeOnline)) {
@@ -261,8 +264,50 @@ export function SoaLifecycleModal({
       matchedOnlineRows[0] ||
       null;
 
+    // Also resolve consolidated parent Online_Payment row if this SOA was stacked into a newer month
+    let consolidatedParentOp: OnlinePaymentRecord | null = null;
+    if (activeOnline && isConsolidatedOnlinePaymentStatus(activeOnline.status)) {
+      const target = parseConsolidatedTargetPeriod(activeOnline.status);
+      if (target) {
+        consolidatedParentOp =
+          (snapshot.onlinePaymentRows || []).find(
+            (op) =>
+              op.rowIndex !== activeOnline.rowIndex &&
+              !isMovedToChequeStatus(op.status) &&
+              !isConsolidatedOnlinePaymentStatus(op.status) &&
+              equivAccs.has(normalizeAccountKey(op.accountNo)) &&
+              normalizeYearValue(op.year) === target.year &&
+              normalizeMonthName(op.month).toLowerCase() === target.month.toLowerCase()
+          ) || null;
+      }
+    }
+    if (!consolidatedParentOp && soaYear && soaMonth) {
+      consolidatedParentOp =
+        (snapshot.onlinePaymentRows || []).find((op) => {
+          if (isMovedToChequeStatus(op.status) || isConsolidatedOnlinePaymentStatus(op.status)) {
+            return false;
+          }
+          if (!equivAccs.has(normalizeAccountKey(op.accountNo))) return false;
+          if (!op.cells?.CoveredPeriods) return false;
+          return parseCoveredPeriodsList(op.cells.CoveredPeriods).some(
+            (p) => p.year === soaYear && p.month.toLowerCase() === soaMonth
+          );
+        }) || null;
+    }
+
     const matchedRfps = (snapshot.rfpAll || [])
-      .filter((r) => matchesSoaIdentity(r.requestId, r.accountNo, r.year, r.month))
+      .filter((r) => {
+        if (matchesSoaIdentity(r.requestId, r.accountNo, r.year, r.month)) return true;
+        if (!consolidatedParentOp) return false;
+        const pIdLow = (consolidatedParentOp.soaId || '').trim().toLowerCase();
+        if (pIdLow && (r.requestId || '').trim().toLowerCase() === pIdLow) return true;
+        return (
+          equivAccs.has(normalizeAccountKey(r.accountNo)) &&
+          normalizeYearValue(r.year) === normalizeYearValue(consolidatedParentOp.year) &&
+          normalizeMonthName(r.month).toLowerCase() ===
+            normalizeMonthName(consolidatedParentOp.month).toLowerCase()
+        );
+      })
       .sort((a, b) => {
         if (a.isCancelled !== b.isCancelled) return a.isCancelled ? 1 : -1;
         return a.rowIndex - b.rowIndex;
@@ -284,7 +329,7 @@ export function SoaLifecycleModal({
 
     const whereNow = describeWhereItIsNow({
       soa,
-      activeOnline,
+      activeOnline: activeOnline || consolidatedParentOp,
       activeRfps,
       matchedOrs,
       matchedReplenishment,

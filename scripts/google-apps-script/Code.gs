@@ -1,5 +1,5 @@
 /**
- * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.17.7)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.17.8)
  *
  * Single Web App deployment serving FIVE writable + TWO strictly read-only Google Spreadsheets:
  *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
@@ -639,7 +639,7 @@ function doGet(e) {
       ok: true,
       data: {
         service: 'Utility Bills Processing Portal Unified Sheets Bridge',
-        version: '2.17.7',
+        version: '2.17.8',
         supportsConcurrencyGuards: true,
         supportsSoftLocks: true,
         supportsDataVersionPoll: true,
@@ -9948,8 +9948,9 @@ function handleOnlineDeskAction_(userSs, billingSs, action, body) {
       invalidateCachedTabPayload_(billingSs.getId(), 'Online_Payment');
       var auditEntries = [];
       var batchId = 'DESK-PAID-' + Date.now();
-      for (var bi = 0; bi < (batchRes.items || []).length; bi++) {
-        var bItem = batchRes.items[bi];
+      var batchAuditItems = batchRes._auditItems || batchRes.items || [];
+      for (var bi = 0; bi < batchAuditItems.length; bi++) {
+        var bItem = batchAuditItems[bi];
         auditEntries.push(
           buildAuditEntry_({
             auditMeta: auditMetaPaid,

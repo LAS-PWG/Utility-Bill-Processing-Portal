@@ -611,6 +611,7 @@ export function isOnlinePaymentRecordPaid(
   if (!row) return false;
   if (isMovedToChequeStatus(row.status)) return false;
   const stLow = (row.status || '').trim().toLowerCase();
+  // Consolidated older stack rows stay false here so For RFP / Create RFP / KPI peso sums never double-count.
   if (stLow.includes('consolidated into') || stLow.includes('cancel')) return false;
 
   const hasPaymentEvidence = Boolean(
@@ -625,6 +626,124 @@ export function isOnlinePaymentRecordPaid(
     return stLow.includes('liquidat') || stLow.includes('rfp created');
   }
   return isPaidOnlineStatus(row.status);
+}
+
+/**
+ * True when an Online_Payment row is an older stacked month consolidated into a newer SOA's payment
+ * (supports both legacy `"Consolidated into Mar 2026"` and explicit `"Paid Online (Consolidated into Mar 2026)"`,
+ * `"RFP Created (Consolidated into Mar 2026)"`, and `"Paid & Liquidated (Consolidated into Mar 2026)"`).
+ */
+export function isConsolidatedOnlinePaymentStatus(status: string | undefined): boolean {
+  return /consolidated\s+into/i.test(status || '');
+}
+
+/**
+ * True when an Online_Payment row is settled via online payment — EITHER as the primary Paid Online row
+ * OR as an older stacked month consolidated into a newer month's online payment.
+ * Use this for lifecycle status, Bill Intake prior-month checks, and integrity checks
+ * (while keeping `isOnlinePaymentRecordPaid` strictly for billable/non-double-counted rows).
+ */
+export function isOnlinePaymentRecordPaidOrConsolidated(
+  row:
+    | Pick<
+        OnlinePaymentRecord,
+        'soaId' | 'status' | 'paymentDate' | 'paidBy' | 'paymentRef' | 'actualAmountPaid'
+      >
+    | undefined
+): boolean {
+  if (!row) return false;
+  if (isMovedToChequeStatus(row.status)) return false;
+  if (isConsolidatedOnlinePaymentStatus(row.status)) return true;
+  return isOnlinePaymentRecordPaid(row);
+}
+
+/**
+ * Extracts the target `{ month, year }` from a consolidated status label such as:
+ *   - "Consolidated into March 2026"
+ *   - "Paid Online (Consolidated into March 2026)"
+ *   - "Paid & Liquidated (Consolidated into Mar 2026)"
+ */
+export function parseConsolidatedTargetPeriod(
+  status: string | undefined
+): { month: string; year: string } | null {
+  const m = /consolidated\s+into\s+([A-Za-z]+)\s+(\d{4})/i.exec(status || '');
+  if (!m) return null;
+  const month = normalizeMonthName(m[1]);
+  const year = normalizeYearValue(m[2]);
+  if (!month || !year) return null;
+  return { month, year };
+}
+
+/**
+ * Parses a comma-separated `CoveredPeriods` cell (e.g. `"January 2026, February 2026, March 2026"`)
+ * into normalized `{ month, year }` pairs.
+ */
+export function parseCoveredPeriodsList(
+  coveredPeriods: string | undefined
+): Array<{ month: string; year: string }> {
+  if (!coveredPeriods || !coveredPeriods.trim()) return [];
+  const out: Array<{ month: string; year: string }> = [];
+  const seen = new Set<string>();
+  for (const part of coveredPeriods.split(/[,;|]+/)) {
+    const m = /([A-Za-z]+)\s+(\d{4})/.exec(part.trim());
+    if (!m) continue;
+    const month = normalizeMonthName(m[1]);
+    const year = normalizeYearValue(m[2]);
+    if (!month || !year) continue;
+    const key = `${year}|${month.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ month, year });
+  }
+  return out;
+}
+
+/**
+ * Finds all older stacked `Online_Payment` sibling rows consolidated into `parentOp`
+ * (matching same or equivalent account number where the child's status says
+ * `Consolidated into <parentOp.month> <parentOp.year>` OR parent's `CoveredPeriods` lists the child period).
+ */
+export function findConsolidatedSiblingOnlineRows(
+  parentOp: OnlinePaymentRecord,
+  allOnlineRows: OnlinePaymentRecord[],
+  accountEquivalenceMap?: Map<string, Set<string>>
+): OnlinePaymentRecord[] {
+  const parentAccNorm = normalizeAccountKey(parentOp.accountNo);
+  if (!parentAccNorm) return [];
+  const equivSet = new Set<string>([parentAccNorm]);
+  const mapped = accountEquivalenceMap?.get(parentAccNorm);
+  if (mapped) {
+    for (const k of mapped) equivSet.add(k);
+  }
+  const parentMonthLow = normalizeMonthName(parentOp.month).toLowerCase();
+  const parentYear = normalizeYearValue(parentOp.year);
+  const coveredSet = new Set(
+    parseCoveredPeriodsList(parentOp.cells?.CoveredPeriods).map(
+      (p) => `${p.year}|${p.month.toLowerCase()}`
+    )
+  );
+
+  return allOnlineRows.filter((cand) => {
+    if (cand.rowIndex === parentOp.rowIndex) return false;
+    if (isMovedToChequeStatus(cand.status)) return false;
+    if (!isConsolidatedOnlinePaymentStatus(cand.status)) return false;
+    const candAccNorm = normalizeAccountKey(cand.accountNo);
+    if (!candAccNorm || !equivSet.has(candAccNorm)) return false;
+
+    const target = parseConsolidatedTargetPeriod(cand.status);
+    if (
+      target &&
+      target.year === parentYear &&
+      target.month.toLowerCase() === parentMonthLow
+    ) {
+      return true;
+    }
+    if (coveredSet.size > 0) {
+      const candKey = `${normalizeYearValue(cand.year)}|${normalizeMonthName(cand.month).toLowerCase()}`;
+      if (coveredSet.has(candKey)) return true;
+    }
+    return false;
+  });
 }
 
 /* ======================= ONLINE RFP PRIOR-STATUS GUARDRAIL STORE ======================= */
@@ -734,16 +853,47 @@ export function previewCancelRfpImpact(
         const reqIds = new Set(
           group.rows.map((r) => r.requestId.trim().toLowerCase()).filter(Boolean)
         );
-        return snapshot.onlinePaymentRows.filter((op) => {
+        const primaryRows = snapshot.onlinePaymentRows.filter((op) => {
           if (isMovedToChequeStatus(op.status)) return false;
           if (!op.soaId || !reqIds.has(op.soaId.trim().toLowerCase())) return false;
           const stLow = (op.status || '').toLowerCase();
           return stLow.includes('rfp') || stLow.includes('liquidat');
         });
+        const seenRowIdx = new Set(primaryRows.map((p) => p.rowIndex));
+        const allRows = [...primaryRows];
+        for (const parent of primaryRows) {
+          const siblings = findConsolidatedSiblingOnlineRows(
+            parent,
+            snapshot.onlinePaymentRows,
+            snapshot.accountEquivalenceMap
+          );
+          for (const sib of siblings) {
+            if (seenRowIdx.has(sib.rowIndex)) continue;
+            const sibStLow = (sib.status || '').toLowerCase();
+            if (sibStLow.includes('rfp') || sibStLow.includes('liquidat')) {
+              seenRowIdx.add(sib.rowIndex);
+              allRows.push(sib);
+            }
+          }
+        }
+        return allRows;
       })()
     : [];
 
   const onlineRestores: OnlineCancelRestoreItem[] = linkedOpRows.map((op) => {
+    if (isConsolidatedOnlinePaymentStatus(op.status)) {
+      const target = parseConsolidatedTargetPeriod(op.status);
+      const restoreStatus = target
+        ? `Paid Online (Consolidated into ${target.month} ${target.year})`
+        : 'Paid Online (Consolidated)';
+      return {
+        op,
+        currentStatus: op.status || 'RFP Created (Consolidated)',
+        restoreStatus,
+        wasUnpaidOverride: false,
+        source: 'fallback_paid',
+      };
+    }
     const keyBySoa = buildOnlinePriorStatusKey(group.rfpNo, op.soaId, op.accountNo);
     const keyByAcct = buildOnlinePriorStatusKey(group.rfpNo, '', op.accountNo);
     const recorded = store[keyBySoa]?.status || store[keyByAcct]?.status || '';
@@ -1176,7 +1326,7 @@ export function inspectAccountPriorMonths(
         matchedSoa.lifecycleStatus === 'Paid Online (For Liquidation)' ||
         matchedSoa.lifecycleStatus === 'Settled via Advance' ||
         matchedSoa.lifecycleStatus === 'Zero Bill' ||
-        Boolean(matchedOp && isOnlinePaymentRecordPaid(matchedOp));
+        Boolean(matchedOp && isOnlinePaymentRecordPaidOrConsolidated(matchedOp));
 
       const dateLabel =
         matchedOp?.paymentDate ||
@@ -1188,9 +1338,12 @@ export function inspectAccountPriorMonths(
         year: pYear,
         month: period.month,
         state: isPaidOrInFlight ? 'paid_or_inflight' : 'unpaid_soa',
-        statusLabel: matchedOp && isOnlinePaymentRecordPaid(matchedOp) && !matchedSoa.hasRfp
-          ? 'Paid Online'
-          : matchedSoa.lifecycleStatus,
+        statusLabel:
+          matchedOp && isConsolidatedOnlinePaymentStatus(matchedOp.status) && !matchedSoa.hasRfp
+            ? 'Paid Online (Consolidated)'
+            : matchedOp && isOnlinePaymentRecordPaid(matchedOp) && !matchedSoa.hasRfp
+            ? 'Paid Online'
+            : matchedSoa.lifecycleStatus,
         amount: matchedOp?.actualAmountPaid || matchedSoa.totalDue || matchedSoa.currentDue || '',
         dateLabel,
         soaId: matchedSoa.soaId,
@@ -3155,6 +3308,57 @@ function buildBillingSnapshotFromTabs(
     }
   }
 
+  // Index Paid/Liquidated primary Online_Payment rows by (equivAccountKey|year|month) so older
+  // stacked/consolidated SOAs automatically inherit Paid Online, RFP Processing, and Paid & Liquidated
+  // status from the latest SOA they were consolidated into.
+  const primaryOnlineByAccPeriod = new Map<string, OnlinePaymentRecord>();
+  const coveredParentOnlineByAccPeriod = new Map<string, OnlinePaymentRecord>();
+  const rfpByAccPeriod = new Map<string, RfpRecord>();
+  for (const r of rfpAll) {
+    if (r.isCancelled) continue;
+    const accN = normalizeAccountKey(r.accountNo);
+    const yrN = normalizeYearValue(r.year);
+    const moN = normalizeMonthName(r.month).toLowerCase();
+    if (!accN || !yrN || !moN) continue;
+    const equivs = accountEquivalenceMap.get(accN) || new Set([accN]);
+    for (const eq of equivs) {
+      const k = `${eq}|${yrN}|${moN}`;
+      if (!rfpByAccPeriod.has(k)) rfpByAccPeriod.set(k, r);
+    }
+  }
+  for (const op of onlinePaymentRows) {
+    if (isMovedToChequeStatus(op.status)) continue;
+    if (isConsolidatedOnlinePaymentStatus(op.status)) continue;
+    const accN = normalizeAccountKey(op.accountNo);
+    const yrN = normalizeYearValue(op.year);
+    const moN = normalizeMonthName(op.month).toLowerCase();
+    if (!accN) continue;
+    const equivs = accountEquivalenceMap.get(accN) || new Set([accN]);
+    const opHasRfp = Boolean(
+      (op.soaId && rfpSoaIdMap.has(op.soaId.trim().toLowerCase())) ||
+        (yrN && moN && rfpByAccPeriod.has(`${accN}|${yrN}|${moN}`))
+    );
+    const opIsPaidOrLinked = isOnlinePaymentRecordPaid(op) || opHasRfp;
+
+    if (yrN && moN) {
+      for (const eq of equivs) {
+        const k = `${eq}|${yrN}|${moN}`;
+        const prev = primaryOnlineByAccPeriod.get(k);
+        if (!prev || opIsPaidOrLinked) {
+          primaryOnlineByAccPeriod.set(k, op);
+        }
+      }
+    }
+    if (opIsPaidOrLinked && op.cells?.CoveredPeriods) {
+      for (const cp of parseCoveredPeriodsList(op.cells.CoveredPeriods)) {
+        const cpKeyPart = `${cp.year}|${cp.month.toLowerCase()}`;
+        for (const eq of equivs) {
+          coveredParentOnlineByAccPeriod.set(`${eq}|${cpKeyPart}`, op);
+        }
+      }
+    }
+  }
+
   if (soaTab && soaTab.rows.length > 0) {
     const hIdx = buildHeaderIndex(soaTab.headers);
     const hasHeaders = hIdx.size > 0;
@@ -3251,8 +3455,68 @@ function buildBillingSnapshotFromTabs(
         (comboKey ? onlinePaymentByCombo.get(comboKey) : undefined) ||
         null;
 
-      const isInOnlinePayment = Boolean(matchedOnlineRec);
-      const onlinePaymentStatus = matchedOnlineRec?.status || '';
+      // Resolve consolidated parent Online_Payment & parent RFP when this SOA is an older month
+      // stacked into a newer month's online payment (either via `Consolidated into <Month Year>`
+      // or via the latest row's `CoveredPeriods` list).
+      const accNormForParent = normalizeAccountKey(accountNo);
+      const soaPeriodKey =
+        accNormForParent && year && month
+          ? `${accNormForParent}|${year}|${month.toLowerCase()}`
+          : '';
+      let consolidatedParentOp: OnlinePaymentRecord | null = null;
+      if (matchedOnlineRec && isConsolidatedOnlinePaymentStatus(matchedOnlineRec.status)) {
+        const target = parseConsolidatedTargetPeriod(matchedOnlineRec.status);
+        if (target && accNormForParent) {
+          consolidatedParentOp =
+            primaryOnlineByAccPeriod.get(
+              `${accNormForParent}|${target.year}|${target.month.toLowerCase()}`
+            ) || null;
+        }
+      }
+      if (!consolidatedParentOp && !matchedRfpRec && soaPeriodKey) {
+        const covParent = coveredParentOnlineByAccPeriod.get(soaPeriodKey) || null;
+        if (
+          covParent &&
+          (!matchedOnlineRec || covParent.rowIndex !== matchedOnlineRec.rowIndex) &&
+          !(
+            normalizeYearValue(covParent.year) === year &&
+            normalizeMonthName(covParent.month).toLowerCase() === month.toLowerCase()
+          )
+        ) {
+          consolidatedParentOp = covParent;
+        }
+      }
+
+      const consolidatedParentRfp: RfpRecord | null = (() => {
+        if (!consolidatedParentOp) return null;
+        const pIdLow = (consolidatedParentOp.soaId || '').trim().toLowerCase();
+        if (pIdLow && rfpSoaIdMap.has(pIdLow)) return rfpSoaIdMap.get(pIdLow) || null;
+        const pAccN = normalizeAccountKey(consolidatedParentOp.accountNo);
+        const pYr = normalizeYearValue(consolidatedParentOp.year);
+        const pMo = normalizeMonthName(consolidatedParentOp.month).toLowerCase();
+        if (pAccN && pYr && pMo) {
+          return rfpByAccPeriod.get(`${pAccN}|${pYr}|${pMo}`) || null;
+        }
+        return null;
+      })();
+
+      const effectiveMatchedRfpRec = matchedRfpRec || consolidatedParentRfp;
+      const effectiveMatchedRfpRef = effectiveMatchedRfpRec
+        ? effectiveMatchedRfpRec.rfpNo ||
+          effectiveMatchedRfpRec.requestId ||
+          `RFP Row #${effectiveMatchedRfpRec.rowIndex}`
+        : matchedRfpRef;
+
+      const isConsolidatedChild = Boolean(
+        (matchedOnlineRec && isConsolidatedOnlinePaymentStatus(matchedOnlineRec.status)) ||
+          consolidatedParentOp
+      );
+      const isInOnlinePayment = Boolean(matchedOnlineRec || consolidatedParentOp);
+      const onlinePaymentStatus =
+        matchedOnlineRec?.status ||
+        (consolidatedParentOp
+          ? `Paid Online (Consolidated into ${normalizeMonthName(consolidatedParentOp.month)} ${normalizeYearValue(consolidatedParentOp.year)})`
+          : '');
 
       // Compute full end-to-end SOA Lifecycle Status (including auto-closed Advance / Credit / Zero Bill)
       let lifecycleStatus: SoaLifecycleStatus = resolveUnlinkedSoaLifecycleStatus(
@@ -3261,21 +3525,22 @@ function buildBillingSnapshotFromTabs(
       );
       if (isCancelled) {
         lifecycleStatus = 'Cancelled';
-      } else if (isContested && !matchedRfpRec) {
+      } else if (isContested && !effectiveMatchedRfpRec) {
         lifecycleStatus = 'Contested';
       } else if (
         isDeferredActive &&
-        !matchedRfpRec &&
-        !(matchedOnlineRec && isOnlinePaymentRecordPaid(matchedOnlineRec))
+        !effectiveMatchedRfpRec &&
+        !(matchedOnlineRec && isOnlinePaymentRecordPaidOrConsolidated(matchedOnlineRec)) &&
+        !consolidatedParentOp
       ) {
         lifecycleStatus = 'Deferred (Next Cycle)';
-      } else if (matchedRfpRec) {
-        const matchedRfpOrs = matchedRfpRec.rfpNo
-          ? getCvOrForRfp(cvOrByRfpNo, matchedRfpRec.developer, matchedRfpRec.rfpNo)
+      } else if (effectiveMatchedRfpRec) {
+        const matchedRfpOrs = effectiveMatchedRfpRec.rfpNo
+          ? getCvOrForRfp(cvOrByRfpNo, effectiveMatchedRfpRec.developer, effectiveMatchedRfpRec.rfpNo)
           : [];
-        const rfpStatusLow = matchedRfpRec.rfpStatus.toLowerCase();
-        if (matchedRfpRec.isOnlineLiquidation) {
-          if (matchedRfpRec.cvNumber || rfpStatusLow.includes('liquidat')) {
+        const rfpStatusLow = effectiveMatchedRfpRec.rfpStatus.toLowerCase();
+        if (effectiveMatchedRfpRec.isOnlineLiquidation) {
+          if (effectiveMatchedRfpRec.cvNumber || rfpStatusLow.includes('liquidat')) {
             lifecycleStatus = 'Paid & Liquidated';
           } else {
             lifecycleStatus = 'RFP Processing';
@@ -3284,11 +3549,11 @@ function buildBillingSnapshotFromTabs(
           matchedRfpOrs.length > 0 ||
           rfpStatusLow === 'paid' ||
           rfpStatusLow.includes('paid') ||
-          (matchedRfpRec.cvNumber && matchedRfpRec.paymentDate)
+          (effectiveMatchedRfpRec.cvNumber && effectiveMatchedRfpRec.paymentDate)
         ) {
           lifecycleStatus = 'Paid';
         } else if (
-          matchedRfpRec.cvNumber ||
+          effectiveMatchedRfpRec.cvNumber ||
           rfpStatusLow.includes('cheque') ||
           rfpStatusLow.includes('check')
         ) {
@@ -3297,9 +3562,11 @@ function buildBillingSnapshotFromTabs(
           lifecycleStatus = 'RFP Processing';
         }
       } else if (isInOnlinePayment) {
-        const opRecMatch = soaId ? onlinePaymentBySoaId.get(soaId.trim().toLowerCase()) : undefined;
-        lifecycleStatus = opRecMatch
-          ? isOnlinePaymentRecordPaid(opRecMatch)
+        const opRecMatch = matchedOnlineRec || (soaId ? onlinePaymentBySoaId.get(soaId.trim().toLowerCase()) : undefined);
+        lifecycleStatus = isConsolidatedChild
+          ? 'Paid Online (For Liquidation)'
+          : opRecMatch
+          ? isOnlinePaymentRecordPaidOrConsolidated(opRecMatch)
             ? 'Paid Online (For Liquidation)'
             : 'Queued Online'
           : isPaidOnlineStatus(onlinePaymentStatus) && !isMigratedSoaId(soaId)
@@ -3392,9 +3659,9 @@ function buildBillingSnapshotFromTabs(
         totalDue,
         recommendedPayType: lookupRecommendedPayMethod(resolvedPayee, recommendedPayMethodMap),
         isCancelled,
-        hasRfp: Boolean(matchedRfpRef),
-        matchedRfpRef,
-        matchedCvNo: matchedRfpRec?.cvNumber || null,
+        hasRfp: Boolean(effectiveMatchedRfpRef),
+        matchedRfpRef: effectiveMatchedRfpRef,
+        matchedCvNo: effectiveMatchedRfpRec?.cvNumber || null,
         isInOnlinePayment,
         onlinePaymentStatus,
         lifecycleStatus,
@@ -6555,6 +6822,30 @@ export async function createRfpBatch(
         patch: buildOnlinePaymentPatchRecord(override, opHeadersWithNative),
         backfilledLabels,
       });
+
+      // Also propagate "RFP Created (Consolidated into <Month Year>)" to any stacked older Online_Payment rows
+      // belonging to this consolidated latest row (keeping their Actual Amount Paid blank so totals never double-count).
+      const consolidatedSiblings = findConsolidatedSiblingOnlineRows(
+        matchedOp,
+        snapshot.onlinePaymentRows,
+        snapshot.accountEquivalenceMap
+      );
+      const parentLabel = `${normalizeMonthName(matchedOp.month)} ${normalizeYearValue(matchedOp.year)}`.trim();
+      for (const sib of consolidatedSiblings) {
+        if (seenOpRowIndices.has(sib.rowIndex)) continue;
+        seenOpRowIndices.add(sib.rowIndex);
+        const sibOverride: OnlinePaymentOverride = {
+          status: parentLabel
+            ? `RFP Created (Consolidated into ${parentLabel})`
+            : 'RFP Created (Consolidated)',
+        };
+        opEntriesToUpdate.push({
+          row: sib,
+          override: sibOverride,
+          patch: buildOnlinePaymentPatchRecord(sibOverride, opHeadersWithNative),
+          backfilledLabels: [],
+        });
+      }
     }
   }
   const opRowsToUpdate: OnlinePaymentRecord[] = opEntriesToUpdate.map((e) => e.row);
@@ -7111,28 +7402,59 @@ export async function releaseOnlineLiquidationCv(
     });
 
     const reqIds = new Set(group.rows.map((r) => r.requestId.trim().toLowerCase()).filter(Boolean));
-    const linkedOpRows = snapshot.onlinePaymentRows.filter(
+    const primaryOpRows = snapshot.onlinePaymentRows.filter(
       (op) =>
         !isMovedToChequeStatus(op.status) &&
         op.soaId &&
         reqIds.has(op.soaId.trim().toLowerCase())
     );
+    const seenOpRowIdx = new Set(primaryOpRows.map((op) => op.rowIndex));
+    const siblingOpEntries: Array<{ op: OnlinePaymentRecord; targetLabel: string }> = [];
+    for (const parent of primaryOpRows) {
+      const parentLabel = `${normalizeMonthName(parent.month)} ${normalizeYearValue(parent.year)}`.trim();
+      const sibs = findConsolidatedSiblingOnlineRows(
+        parent,
+        snapshot.onlinePaymentRows,
+        snapshot.accountEquivalenceMap
+      );
+      for (const sib of sibs) {
+        if (seenOpRowIdx.has(sib.rowIndex)) continue;
+        seenOpRowIdx.add(sib.rowIndex);
+        siblingOpEntries.push({ op: sib, targetLabel: parentLabel });
+      }
+    }
+    const linkedOpRows = [...primaryOpRows, ...siblingOpEntries.map((e) => e.op)];
     const opHeaders =
       snapshot.onlinePaymentHeaders.length > 0
         ? snapshot.onlinePaymentHeaders
         : Array.from(DEFAULT_ONLINE_PAYMENT_HEADERS);
     const opPatch =
-      linkedOpRows.length > 0
+      primaryOpRows.length > 0
         ? buildOnlinePaymentPatchRecord({ status: 'Paid & Liquidated' }, opHeaders)
         : null;
-    const opUpdates = linkedOpRows.map((op) => ({
-      rowIndex: op.rowIndex,
-      record: opPatch,
-      recordKey: op.soaId || op.accountNo,
-      expectedKeyColumn: op.soaId ? 'SOA ID' : '',
-      expectedKeyValue: op.soaId || '',
-      summary: `Marked Online_Payment ${op.soaId || op.accountNo} as Paid & Liquidated (CV ${cvNumber.trim()})`,
-    }));
+    const opUpdates = [
+      ...primaryOpRows.map((op) => ({
+        rowIndex: op.rowIndex,
+        record: opPatch,
+        recordKey: op.soaId || op.accountNo,
+        expectedKeyColumn: op.soaId ? 'SOA ID' : '',
+        expectedKeyValue: op.soaId || '',
+        summary: `Marked Online_Payment ${op.soaId || op.accountNo} as Paid & Liquidated (CV ${cvNumber.trim()})`,
+      })),
+      ...siblingOpEntries.map(({ op, targetLabel }) => {
+        const sibStatus = targetLabel
+          ? `Paid & Liquidated (Consolidated into ${targetLabel})`
+          : 'Paid & Liquidated (Consolidated)';
+        return {
+          rowIndex: op.rowIndex,
+          record: buildOnlinePaymentPatchRecord({ status: sibStatus }, opHeaders),
+          recordKey: op.soaId || op.accountNo,
+          expectedKeyColumn: op.soaId ? 'SOA ID' : '',
+          expectedKeyValue: op.soaId || '',
+          summary: `Marked stacked Online_Payment ${op.soaId || op.accountNo} as ${sibStatus} (CV ${cvNumber.trim()})`,
+        };
+      }),
+    ];
     const opAuditMeta = buildAuditMeta({
       actorUsername,
       moduleSource: 'RFP & CV Disbursement',
@@ -7706,10 +8028,22 @@ export function patchSnapshotAfterCreateRfp(
     });
   }
 
-  // Tag matched SOAs as having an active RFP
+  // Tag matched SOAs (plus any consolidated stacked older SOAs whose Online_Payment row was updated) as having an active RFP
   const matchedSoaIds = new Set(
     rfpRecords.map((r) => r.requestId.trim().toLowerCase()).filter(Boolean)
   );
+  const updatedOpStatusBySoaId = new Map<string, string>();
+  if (isOnlineLiq && artifacts.opUpdates.length > 0) {
+    const updatedRowSet = new Set(artifacts.opUpdates.map((u) => u.rowIndex));
+    for (const op of onlinePaymentRows) {
+      if (!updatedRowSet.has(op.rowIndex)) continue;
+      if (op.soaId) {
+        const low = op.soaId.trim().toLowerCase();
+        matchedSoaIds.add(low);
+        updatedOpStatusBySoaId.set(low, op.status || 'RFP Created');
+      }
+    }
+  }
   const matchedCombos = new Set(
     rfpRecords
       .map((r) => buildDuplicateKey(r.accountNo, r.year, r.month, r.transactionType))
@@ -7718,7 +8052,8 @@ export function patchSnapshotAfterCreateRfp(
   const nextLifecycle: SoaLifecycleStatus = 'RFP Processing';
   const soaAll = working.soaAll.map((rec) => {
     if (rec.isCancelled) return rec;
-    const idMatch = rec.soaId && matchedSoaIds.has(rec.soaId.trim().toLowerCase());
+    const idLow = rec.soaId ? rec.soaId.trim().toLowerCase() : '';
+    const idMatch = Boolean(idLow && matchedSoaIds.has(idLow));
     const ck = buildDuplicateKey(rec.accountNo, rec.year, rec.month, rec.type);
     const comboMatch = Boolean(ck && matchedCombos.has(ck));
     if (!idMatch && !comboMatch) return rec;
@@ -7727,7 +8062,12 @@ export function patchSnapshotAfterCreateRfp(
       hasRfp: true,
       matchedRfpRef: rfpNoClean,
       lifecycleStatus: nextLifecycle,
-      ...(isOnlineLiq ? { isInOnlinePayment: true, onlinePaymentStatus: 'RFP Created' } : {}),
+      ...(isOnlineLiq
+        ? {
+            isInOnlinePayment: true,
+            onlinePaymentStatus: (idLow && updatedOpStatusBySoaId.get(idLow)) || 'RFP Created',
+          }
+        : {}),
     };
   });
   const soaWithoutRfp = soaAll.filter((r) => !r.hasRfp).sort(sortByPayeeThenDeveloper);
@@ -7828,27 +8168,58 @@ export function patchSnapshotAfterCvRelease(
   );
 
   let onlinePaymentRows = snapshot.onlinePaymentRows;
+  const siblingSoaStatusById = new Map<string, string>();
   if (params.isOnlineLiquidation && targetReqIds.size > 0) {
     const effectiveOpHeaders =
       snapshot.onlinePaymentHeaders.length > 0
         ? snapshot.onlinePaymentHeaders
         : Array.from(DEFAULT_ONLINE_PAYMENT_HEADERS);
     const opHeaderIdx = buildHeaderIndex(effectiveOpHeaders);
+    const siblingTargetByRow = new Map<number, string>();
+    for (const op of snapshot.onlinePaymentRows) {
+      if (isMovedToChequeStatus(op.status)) continue;
+      if (!op.soaId || !targetReqIds.has(op.soaId.trim().toLowerCase())) continue;
+      const parentLabel = `${normalizeMonthName(op.month)} ${normalizeYearValue(op.year)}`.trim();
+      const sibs = findConsolidatedSiblingOnlineRows(
+        op,
+        snapshot.onlinePaymentRows,
+        snapshot.accountEquivalenceMap
+      );
+      for (const sib of sibs) {
+        const sibSt = parentLabel
+          ? `Paid & Liquidated (Consolidated into ${parentLabel})`
+          : 'Paid & Liquidated (Consolidated)';
+        siblingTargetByRow.set(sib.rowIndex, sibSt);
+        if (sib.soaId) siblingSoaStatusById.set(sib.soaId.trim().toLowerCase(), sibSt);
+      }
+    }
     onlinePaymentRows = snapshot.onlinePaymentRows.map((op) => {
       if (isMovedToChequeStatus(op.status)) return op;
-      if (!op.soaId || !targetReqIds.has(op.soaId.trim().toLowerCase())) return op;
-      return applyOnlinePaymentCellPatch(
-        op,
-        { status: 'Paid & Liquidated' },
-        effectiveOpHeaders,
-        opHeaderIdx
-      );
+      if (op.soaId && targetReqIds.has(op.soaId.trim().toLowerCase())) {
+        return applyOnlinePaymentCellPatch(
+          op,
+          { status: 'Paid & Liquidated' },
+          effectiveOpHeaders,
+          opHeaderIdx
+        );
+      }
+      const sibSt = siblingTargetByRow.get(op.rowIndex);
+      if (sibSt) {
+        return applyOnlinePaymentCellPatch(
+          op,
+          { status: sibSt },
+          effectiveOpHeaders,
+          opHeaderIdx
+        );
+      }
+      return op;
     });
   }
 
   const soaAll = snapshot.soaAll.map((rec) => {
     if (rec.isCancelled) return rec;
-    const idMatch = rec.soaId && targetReqIds.has(rec.soaId.trim().toLowerCase());
+    const idLow = rec.soaId ? rec.soaId.trim().toLowerCase() : '';
+    const idMatch = Boolean(idLow && (targetReqIds.has(idLow) || siblingSoaStatusById.has(idLow)));
     const ck = buildDuplicateKey(rec.accountNo, rec.year, rec.month, rec.type);
     const comboMatch =
       Boolean(ck && targetCombos.has(ck)) &&
@@ -7860,7 +8231,12 @@ export function patchSnapshotAfterCvRelease(
       matchedRfpRef: rec.matchedRfpRef || group.rfpNo,
       matchedCvNo: trimmedCv,
       lifecycleStatus: nextLifecycle,
-      ...(params.isOnlineLiquidation ? { onlinePaymentStatus: 'Paid & Liquidated' } : {}),
+      ...(params.isOnlineLiquidation
+        ? {
+            onlinePaymentStatus:
+              (idLow && siblingSoaStatusById.get(idLow)) || 'Paid & Liquidated',
+          }
+        : {}),
     };
   });
   const soaWithoutRfp = soaAll.filter((r) => !r.hasRfp).sort(sortByPayeeThenDeveloper);
@@ -8026,12 +8402,22 @@ export function patchSnapshotAfterCancelRfp(
     if (idLow) activeOpBySoaId.set(idLow, op);
   }
 
+  const restoredSoaIds = new Set<string>();
+  if (onlineRestores.length > 0) {
+    const restoredRowSet = new Set(onlineRestores.map((r) => r.rowIndex));
+    for (const op of onlinePaymentRows) {
+      if (restoredRowSet.has(op.rowIndex) && op.soaId) {
+        restoredSoaIds.add(op.soaId.trim().toLowerCase());
+      }
+    }
+  }
+
   const soaAll = snapshot.soaAll.map((rec) => {
     if (rec.isCancelled) return rec;
     const idLow = rec.soaId.trim().toLowerCase();
     const ck = buildDuplicateKey(rec.accountNo, rec.year, rec.month, rec.type);
     const wasInCancelled =
-      (idLow && targetReqIds.has(idLow)) ||
+      (idLow && (targetReqIds.has(idLow) || restoredSoaIds.has(idLow))) ||
       (Boolean(ck && targetCombos.has(ck)) &&
         (rec.matchedRfpRef || '').trim().toLowerCase() === group.rfpNo.trim().toLowerCase());
     if (!wasInCancelled) return rec;
@@ -8055,7 +8441,7 @@ export function patchSnapshotAfterCancelRfp(
         matchedCvNo: '',
         isInOnlinePayment: true,
         onlinePaymentStatus: opMatch.status,
-        lifecycleStatus: isOnlinePaymentRecordPaid(opMatch)
+        lifecycleStatus: isOnlinePaymentRecordPaidOrConsolidated(opMatch)
           ? ('Paid Online (For Liquidation)' as SoaLifecycleStatus)
           : ('Queued Online' as SoaLifecycleStatus),
       };
@@ -12102,6 +12488,40 @@ export function buildExternalOutboundFeedPayload(
     });
   }
 
+  // Index active RFPs by SOA ID and by (equivAccount|year|month) so consolidated older Online_Payment
+  // rows inherit the parent latest row's RFP Number, RFP Date, CV Number, CV Date, Pay Date, and status!
+  const activeRfpBySoaIdOut = new Map<string, RfpRecord>();
+  const activeRfpByAccPeriodOut = new Map<string, RfpRecord>();
+  for (const rfp of orderedRfps) {
+    if (rfp.isCancelled) continue;
+    const idLow = (rfp.requestId || '').trim().toLowerCase();
+    if (idLow && !activeRfpBySoaIdOut.has(idLow)) activeRfpBySoaIdOut.set(idLow, rfp);
+    const accN = normalizeAccountKey(rfp.accountNo);
+    const yrN = normalizeYearValue(rfp.year);
+    const moN = normalizeMonthName(rfp.month).toLowerCase();
+    if (accN && yrN && moN) {
+      const equivs = snapshot.accountEquivalenceMap?.get(accN) || new Set([accN]);
+      for (const eq of equivs) {
+        const k = `${eq}|${yrN}|${moN}`;
+        if (!activeRfpByAccPeriodOut.has(k)) activeRfpByAccPeriodOut.set(k, rfp);
+      }
+    }
+  }
+  const primaryOnlineByAccPeriodOut = new Map<string, OnlinePaymentRecord>();
+  for (const op of snapshot.onlinePaymentRows || []) {
+    if (isMovedToChequeStatus(op.status) || isConsolidatedOnlinePaymentStatus(op.status)) continue;
+    const accN = normalizeAccountKey(op.accountNo);
+    const yrN = normalizeYearValue(op.year);
+    const moN = normalizeMonthName(op.month).toLowerCase();
+    if (!accN || !yrN || !moN) continue;
+    const equivs = snapshot.accountEquivalenceMap?.get(accN) || new Set([accN]);
+    for (const eq of equivs) {
+      const k = `${eq}|${yrN}|${moN}`;
+      const prev = primaryOnlineByAccPeriodOut.get(k);
+      if (!prev || isOnlinePaymentRecordPaid(op)) primaryOnlineByAccPeriodOut.set(k, op);
+    }
+  }
+
   // 2. Emit Online_Payment rows that do NOT yet have an RFP (so Online Pay Date & status update immediately!)
   for (const op of snapshot.onlinePaymentRows || []) {
     if (isMovedToChequeStatus(op.status)) continue;
@@ -12123,11 +12543,30 @@ export function buildExternalOutboundFeedPayload(
     if (reqIdLow) emittedSoaIds.add(reqIdLow);
     if (helper) emittedHelperTypes.add(helperTypeKey);
 
-    const isPaid = isOnlinePaymentRecordPaid(op);
+    const isConsolidated = isConsolidatedOnlinePaymentStatus(op.status);
+    let parentRfp: RfpRecord | undefined;
+    let parentOp: OnlinePaymentRecord | undefined;
+    if (isConsolidated) {
+      const target = parseConsolidatedTargetPeriod(op.status);
+      const accN = normalizeAccountKey(accNo);
+      if (target && accN) {
+        const pk = `${accN}|${target.year}|${target.month.toLowerCase()}`;
+        parentOp = primaryOnlineByAccPeriodOut.get(pk);
+        parentRfp =
+          (parentOp?.soaId ? activeRfpBySoaIdOut.get(parentOp.soaId.trim().toLowerCase()) : undefined) ||
+          activeRfpByAccPeriodOut.get(pk);
+      }
+    }
+
+    const isPaid = isOnlinePaymentRecordPaidOrConsolidated(op);
     const statusLabel = soa?.isContested
       ? 'Contested'
       : soa?.isDeferredActive && !isPaid
       ? 'Deferred (Next Cycle)'
+      : parentRfp
+      ? parentRfp.cvNumber
+        ? 'Paid & Liquidated'
+        : 'RFP Processing'
       : isPaid
       ? 'Paid Online (For RFP)'
       : op.status || 'Queued Online';
@@ -12139,12 +12578,12 @@ export function buildExternalOutboundFeedPayload(
       Month: month,
       Helper: helper,
       'Transaction Type': txType,
-      'RFP Number': '',
-      'RFP Date': '',
-      'CV Number': '',
-      'CV Date': '',
+      'RFP Number': (parentRfp?.rfpNo || '').trim(),
+      'RFP Date': formatIsoDateForSheet(parentRfp?.rfpDate || ''),
+      'CV Number': (parentRfp?.cvNumber || '').trim(),
+      'CV Date': formatIsoDateForSheet(parentRfp?.cvDate || ''),
       'Pay Type': 'Online',
-      'Pay Date': formatIsoDateForSheet(op.paymentDate || ''),
+      'Pay Date': formatIsoDateForSheet(op.paymentDate || parentOp?.paymentDate || ''),
       Status: statusLabel,
       'Last Updated': nowStamp,
     });

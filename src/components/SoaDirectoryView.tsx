@@ -46,6 +46,7 @@ import {
   computeSoaMathCheck,
   fetchBillingWorkspaceSnapshot,
   isAutoAdvanceBillingTreatment,
+  isConsolidatedOnlinePaymentStatus,
   isMigratedSoaId,
   findDuplicatesForForm,
   formatPesoDisplay,
@@ -1251,9 +1252,13 @@ export function SoaDirectoryView({
       );
     }
     if (status === 'Paid Online (For Liquidation)') {
+      const isConsol = isConsolidatedOnlinePaymentStatus(record.onlinePaymentStatus);
       return (
-        <span className="inline-flex items-center rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 whitespace-nowrap">
-          Paid Online (For Liquidation)
+        <span
+          title={isConsol ? record.onlinePaymentStatus : undefined}
+          className="inline-flex items-center rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 whitespace-nowrap"
+        >
+          {isConsol ? 'Paid Online (Consolidated)' : 'Paid Online (For Liquidation)'}
         </span>
       );
     }
@@ -1330,13 +1335,13 @@ export function SoaDirectoryView({
       );
     }
     if (record.isInOnlinePayment || status === 'Queued Online') {
-      if ((record.onlinePaymentStatus || '').toLowerCase().includes('consolidated into')) {
+      if (isConsolidatedOnlinePaymentStatus(record.onlinePaymentStatus)) {
         return (
           <span
             title={record.onlinePaymentStatus}
-            className="inline-flex items-center rounded border border-violet-200 bg-violet-50 px-2 py-0.5 text-[11px] font-medium text-violet-800 whitespace-nowrap"
+            className="inline-flex items-center rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 whitespace-nowrap"
           >
-            Consolidated
+            Paid Online (Consolidated)
           </span>
         );
       }

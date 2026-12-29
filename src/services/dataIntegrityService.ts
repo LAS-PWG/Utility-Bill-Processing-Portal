@@ -16,7 +16,7 @@ import {
   fetchExternalOutboundRows,
   inspectAccountPriorMonths,
   isMovedToChequeStatus,
-  isOnlinePaymentRecordPaid,
+  isOnlinePaymentRecordPaidOrConsolidated,
   normalizeAccountKey,
   normalizeMonthName,
   normalizeYearValue,
@@ -261,7 +261,7 @@ export function runDataIntegrityScan(snapshot: BillingWorkspaceSnapshot): DataIn
     const linkedRfpNo = linkedRfp?.rfpNo?.trim() || '';
     const linkedRfpAmount = linkedRfp ? parseMoneyNumber(linkedRfp.rfpAmount) : null;
     const linkedOp = soaKey ? activeOnlineBySoaId.get(soaKey) : undefined;
-    const isPaidOnline = linkedOp ? isOnlinePaymentRecordPaid(linkedOp) : false;
+    const isPaidOnline = linkedOp ? isOnlinePaymentRecordPaidOrConsolidated(linkedOp) : false;
     const linkedOpPaidAmount =
       linkedOp && isPaidOnline
         ? parseMoneyNumber(linkedOp.actualAmountPaid) ?? parseMoneyNumber(linkedOp.totalDue)

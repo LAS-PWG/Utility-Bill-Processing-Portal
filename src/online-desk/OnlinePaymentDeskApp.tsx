@@ -464,9 +464,27 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
     ? !isReadOnly && portalPerms.canTagBorrowed
     : !effectiveReadOnly && canTab4;
 
-  // Derived Tab 1 consolidated entries (1 entry per account anchored on latest month,
-  // with prior-month arrears backtracking so totals never double-count encoded arrears)
-  const toPayConsolidatedEntries = useMemo<ConsolidatedOnlineEntry[]>(() => {
+  // Resolve canonical account grouping key using LUT_Accnts alt/equivalent account map
+  // so accounts renamed across billing cycles still stack together into the same entry.
+  const resolveCanonicalStackKey = useCallback(
+    (accountNo: string): string => {
+      const norm = normalizeAccountKey(accountNo);
+      if (!norm) return '';
+      const altTokens = data?.accountAltMap?.[norm];
+      if (!altTokens) return norm;
+      const tokens = altTokens
+        .split(/\s+/)
+        .map((t) => t.trim())
+        .filter(Boolean)
+        .sort();
+      return tokens.length > 0 ? `eq:${tokens[0]}` : norm;
+    },
+    [data?.accountAltMap]
+  );
+
+  // Build ALL Tab 1 consolidated stacks BEFORE devFilter/search so filtering by Developer
+  // never splits an older month away from its account's latest SOA stack.
+  const allToPayConsolidatedEntries = useMemo<ConsolidatedOnlineEntry[]>(() => {
     if (!data) return [];
     const queued = data.onlinePaymentRows.filter((r) => {
       if (!isRowQueuedToPay(r)) return false;
@@ -481,17 +499,29 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
         return false;
       }
       if (r.soaId && data.activeRfpSoaIds.has(r.soaId.toLowerCase())) return false;
-      if (devFilter !== 'ALL' && (r.developer || '').toUpperCase() !== devFilter) return false;
       return true;
     });
 
-    const entries = consolidateOnlineRowsToLatest(queued, (r) =>
-      r.soaId ? data.soaById[r.soaId.toLowerCase()] : undefined
+    return consolidateOnlineRowsToLatest(
+      queued,
+      (r) => (r.soaId ? data.soaById[r.soaId.toLowerCase()] : undefined),
+      (r) => resolveCanonicalStackKey(r.accountNo)
     );
+  }, [data, resolveCanonicalStackKey]);
+
+  // Derived Tab 1 consolidated entries filtered by Developer + Search
+  const toPayConsolidatedEntries = useMemo<ConsolidatedOnlineEntry[]>(() => {
+    if (!data) return [];
+    const byDev =
+      devFilter !== 'ALL'
+        ? allToPayConsolidatedEntries.filter((entry) =>
+            entry.allRows.some((r) => (r.developer || '').toUpperCase() === devFilter)
+          )
+        : allToPayConsolidatedEntries;
 
     const q = search.trim().toLowerCase();
     const filtered = q
-      ? entries.filter((entry) =>
+      ? byDev.filter((entry) =>
           entry.allRows.some((r) =>
             matchesAccountAltMap(
               [r.accountNo, r.payee, r.developer, r.month, r.year, r.soaId].join(' '),
@@ -501,23 +531,25 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
             )
           )
         )
-      : entries;
+      : byDev;
 
-    return filtered.sort((a, b) => {
+    return [...filtered].sort((a, b) => {
       const da = getEffectivePayByDate(a.latestRow).effectiveDue || '9999-99-99';
       const db = getEffectivePayByDate(b.latestRow).effectiveDue || '9999-99-99';
       if (da !== db) return da.localeCompare(db);
       return (a.latestRow.payee || '').localeCompare(b.latestRow.payee || '');
     });
-  }, [data, search, devFilter]);
+  }, [data, allToPayConsolidatedEntries, search, devFilter]);
 
   const consolidatedEntryByRowIndex = useMemo(() => {
     const map = new Map<number, ConsolidatedOnlineEntry>();
-    for (const entry of toPayConsolidatedEntries) {
-      map.set(entry.latestRow.rowIndex, entry);
+    for (const entry of allToPayConsolidatedEntries) {
+      for (const row of entry.allRows) {
+        map.set(row.rowIndex, entry);
+      }
     }
     return map;
-  }, [toPayConsolidatedEntries]);
+  }, [allToPayConsolidatedEntries]);
 
   const toPayRows = useMemo(
     () => toPayConsolidatedEntries.map((e) => e.latestRow),
@@ -1158,10 +1190,13 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
       if (existingEntry) {
         entriesByKey.set(existingEntry.key, existingEntry);
       } else {
+        const stackKey = resolveCanonicalStackKey(r.accountNo);
         const normKey = normalizeAccountKey(r.accountNo);
-        const matchedByAcct = normKey
-          ? toPayConsolidatedEntries.find((e) => e.key === normKey)
-          : undefined;
+        const matchedByAcct = allToPayConsolidatedEntries.find(
+          (e) =>
+            (stackKey && resolveCanonicalStackKey(e.latestRow.accountNo) === stackKey) ||
+            (normKey && e.key === normKey)
+        );
         if (matchedByAcct) {
           entriesByKey.set(matchedByAcct.key, matchedByAcct);
         } else {
@@ -1265,14 +1300,15 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
             summary: `Consolidated ${entry.allRows.length} months (${entry.coveredPeriodsStr}) & Marked Paid Online`,
           });
 
-          // 2. Older months receive "Consolidated into <Latest>" with blank Actual Amount Paid
-          //    so they exit To Pay, stay excluded from For RFP/KPI totals, and never double-count
+          // 2. Older months in the stack receive "Paid Online (Consolidated into <Latest>)"
+          //    with blank Actual Amount Paid so the whole stack is clearly tagged Paid Online
+          //    while staying excluded from For RFP / KPI totals to prevent double-counting.
           for (const oldRow of entry.olderRows) {
             payload.push({
               rowIndex: oldRow.rowIndex,
               soaId: oldRow.soaId,
               accountNo: oldRow.accountNo,
-              status: `Consolidated into ${latestLabel}`,
+              status: `Paid Online (Consolidated into ${latestLabel})`,
               paymentDate: payDate,
               actualAmountPaid: '',
               transactionFee: '',
@@ -1282,7 +1318,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
               paymentRef: paymentRef.trim(),
               paymentRemarks: discrepancyReason.trim(),
               coveredPeriods: '',
-              summary: `Consolidated into ${latestLabel} (${latest.soaId || latest.accountNo})`,
+              summary: `Marked Paid Online (Consolidated into ${latestLabel} · ${latest.soaId || latest.accountNo})`,
             });
           }
         } else {
@@ -1323,9 +1359,9 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
         : 0;
       setToast({
         tone: 'success',
-        text: `Saved ${res.updatedCount} row(s)${
+        text: `Saved ${res.updatedCount} row(s) Paid Online${
           consolidatedOlderCount > 0
-            ? ` (${consolidatedOlderCount} older month${consolidatedOlderCount === 1 ? '' : 's'} tagged Consolidated)`
+            ? ` (incl. ${consolidatedOlderCount} stacked older month${consolidatedOlderCount === 1 ? '' : 's'} tagged Paid Online · Consolidated)`
             : ''
         } (${resolvedSourceFund} · ${res.picName})${
           res.createdFeeSoas ? ` + auto-created ${res.createdFeeSoas} separate Add-On Fee SOA(s)` : ''
@@ -1341,9 +1377,15 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
           onlinePaymentRows: prev.onlinePaymentRows.map((row) => {
             const p = patchByRow.get(row.rowIndex);
             if (!p) return row;
+            const nextStatus = p.status || 'Paid Online';
+            const nextCells = {
+              ...(row.cells || {}),
+              Status: nextStatus,
+              ...(p.coveredPeriods ? { CoveredPeriods: p.coveredPeriods } : {}),
+            };
             return {
               ...row,
-              status: p.status || 'Paid Online',
+              status: nextStatus,
               paymentDate: p.paymentDate || row.paymentDate,
               actualAmountPaid: p.actualAmountPaid ?? row.actualAmountPaid,
               transactionFee: p.transactionFee ?? row.transactionFee,
@@ -1353,7 +1395,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
               paymentRef: p.paymentRef ?? row.paymentRef,
               paidBy: res.picName || row.paidBy,
               paymentRemarks: p.paymentRemarks ?? row.paymentRemarks,
-              ...(p.coveredPeriods ? { coveredPeriods: p.coveredPeriods } : {}),
+              cells: nextCells,
             };
           }),
         };
@@ -4249,9 +4291,9 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                     </div>
                     <div className="mt-0.5 text-[11px] opacity-85">
                       Tags latest month as <strong>Paid Online</strong> with <code>CoveredPeriods</code>{' '}
-                      and marks {markPaidOlderRowCount} older month
+                      and tags {markPaidOlderRowCount} older stacked month
                       {markPaidOlderRowCount === 1 ? '' : 's'} as{' '}
-                      <strong>Consolidated</strong> (blank paid amount so totals never double-count).
+                      <strong>Paid Online (Consolidated)</strong> (blank paid amount so totals never double-count).
                     </div>
                   </div>
                 </label>
