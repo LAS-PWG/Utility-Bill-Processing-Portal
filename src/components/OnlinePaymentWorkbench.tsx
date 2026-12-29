@@ -16,6 +16,7 @@ import {
   Download,
   ExternalLink,
   Eye,
+  Layers,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
@@ -85,6 +86,7 @@ import {
 } from './AccountLedgerPopupModal';
 import { ScannedBillViewer } from './ScannedBillViewer';
 import { ToastBanner } from './ToastBanner';
+import { OnlinePaymentRfpBackfillModal } from './OnlinePaymentRfpBackfillModal';
 
 interface OnlinePaymentWorkbenchProps {
   currentUser: PortalUser;
@@ -269,6 +271,7 @@ export function OnlinePaymentWorkbench({
     status: 'Pending',
   });
   const [editOnlineError, setEditOnlineError] = useState<string | null>(null);
+  const [showStackedBackfill, setShowStackedBackfill] = useState(false);
 
   // Right pane search, quick filter, temporary sorter & collapsible left pane
   const [rightSearch, setRightSearch] = useState('');
@@ -1551,6 +1554,17 @@ export function OnlinePaymentWorkbench({
             >
               <Download className="h-3.5 w-3.5" />
               Export CSV
+            </button>
+          )}
+          {canQueue && snapshot && (
+            <button
+              type="button"
+              onClick={() => setShowStackedBackfill(true)}
+              title="Backfill older stacked/consolidated Online_Payment rows or missing RFP payment details"
+              className="inline-flex items-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-900 transition-colors hover:bg-amber-100 whitespace-nowrap shrink-0"
+            >
+              <Layers className="h-3.5 w-3.5" />
+              Backfill Stacked
             </button>
           )}
           <button
@@ -3917,6 +3931,22 @@ export function OnlinePaymentWorkbench({
         onClose={() => setDeferTargetSoa(null)}
         onConfirm={handleConfirmDeferSoa}
       />
+
+      {showStackedBackfill && snapshot && (
+        <OnlinePaymentRfpBackfillModal
+          snapshot={snapshot}
+          dbConfig={dbConfig}
+          currentUser={currentUser}
+          canApply={canQueue}
+          initialTab="stacked_online"
+          onRequestConfirm={onRequestConfirm}
+          onRefreshSnapshot={async () => {
+            await loadWorkspace(true);
+          }}
+          onAppliedNotice={(msg) => setStatusNotice(msg)}
+          onClose={() => setShowStackedBackfill(false)}
+        />
+      )}
 
       <ToastBanner message={statusNotice} onDismiss={() => setStatusNotice(null)} />
     </main>

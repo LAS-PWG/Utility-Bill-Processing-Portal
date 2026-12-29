@@ -5636,6 +5636,8 @@ const ONLINE_PAYMENT_TX_FEE_ALIASES = ['Transaction Fee', 'Tx Fee'];
 const ONLINE_PAYMENT_TR_FEE_ALIASES = ['Transfer Fee', 'Bank Transfer Fee'];
 const ONLINE_PAYMENT_REF_ALIASES = ['Payment Ref / OR', 'Payment Ref', 'OR Number', 'Ref No'];
 const ONLINE_PAYMENT_PAID_BY_ALIASES = ['Paid By', 'Payer'];
+const ONLINE_PAYMENT_SOURCE_FUND_ALIASES = ['Source Fund', 'Channel / Source Fund', 'Payment Channel'];
+const ONLINE_PAYMENT_COVERED_PERIODS_ALIASES = ['CoveredPeriods', 'Covered Periods'];
 
 export function mergeOnlinePaymentHeadersWithNative(liveHeaders: string[]): string[] {
   const base =
@@ -5849,11 +5851,20 @@ export function buildOnlinePaymentPatchRecord(
       formatOptionalNumericForSheet(updates.transferFee)
     );
   }
+  if (updates.sourceFund !== undefined) {
+    assignField(ONLINE_PAYMENT_SOURCE_FUND_ALIASES, updates.sourceFund.trim());
+  }
   if (updates.paymentRef !== undefined) {
     assignField(ONLINE_PAYMENT_REF_ALIASES, updates.paymentRef.trim());
   }
   if (updates.paidBy !== undefined) {
     assignField(ONLINE_PAYMENT_PAID_BY_ALIASES, updates.paidBy.trim());
+  }
+  if (updates.coveredPeriods !== undefined) {
+    assignField(
+      ONLINE_PAYMENT_COVERED_PERIODS_ALIASES,
+      updates.coveredPeriods.filter((p) => p.trim()).join(', ')
+    );
   }
 
   return patchRecord;

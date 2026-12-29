@@ -38,7 +38,7 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
 1. **Account & Biller Migration Wizard (`LUT_*`):** `src/components/AccountMigrationPanel.tsx` + `billingService.ts` account migration methods + `Code.gs` (`inspectAccountMigration_`, `stageAccountMigration_`, `commitAccountMigration_`, `clearAccountMigrationStage_`).
 2. **2026 Cutover Transitory Workbench (`_Transitory_*` & `Migrated_Bills_2026`):** `src/components/TransitoryCutoverWorkbench.tsx` + TopBar `2026 Cutover` route + `billingService.ts` transitory methods + `Code.gs` (`readTransitorySandbox_`, `stageTransitorySandbox_`, `clearTransitorySandbox_`, `promoteTransitoryToLive_`, `rollbackPromotedMigrated_`).
 3. **Pre-Cutover Formula-Safe Operational Test Data Wipe (`WIPE TEST DATA`):** `billingService.ts` + `Code.gs` (`wipeOperationalTestDataSafe_`).
-4. **Temporary Backfill Online RFPs Tool (`Backfill Online RFPs` button next to Integrity Checker):** `src/services/onlinePaymentBackfillService.ts` + `src/components/OnlinePaymentRfpBackfillModal.tsx` + toolbar buttons in `src/components/RfpDisbursementWorkbench.tsx` & `src/components/SoaDirectoryView.tsx`.
+4. **Temporary Backfill Online RFPs & Stacked Online Tool (`Backfill Online RFPs` / `Backfill Stacked`):** `src/services/onlinePaymentBackfillService.ts` + `src/components/OnlinePaymentRfpBackfillModal.tsx` + toolbar buttons in `src/components/RfpDisbursementWorkbench.tsx`, `src/components/SoaDirectoryView.tsx`, & `src/components/OnlinePaymentWorkbench.tsx`.
 5. **Temporary Pending CV/OR Advance RFP Check & Migration Tool (`Advance RFPs` button next to Backfill Online RFPs):** `src/services/advanceRfpMigrationService.ts` + `src/components/PendingAdvanceRfpModal.tsx` + toolbar button & modal wiring in `src/components/RfpDisbursementWorkbench.tsx`.
 6. **Temporary Force Selected RFP to Advance / Zero Bill Tool (`Force ADV / Zero Bill [TEMP]` button, row checkboxes & dedicated RBAC mod `rfp_force_adv_zero`):** `src/components/ForceRfpAdvOrZeroModal.tsx` + `buildPendingAdvanceCandidatesFromGroups` / `forceRfpsToZeroBill` in `src/services/advanceRfpMigrationService.ts` + checkbox selection & action bar in `src/components/RfpDisbursementWorkbench.tsx` + temporary `ModuleKey.RfpForceAdvZero` (`rfp_force_adv_zero`) wiring in `src/types/portal.ts`, `src/config/modules.ts`, `src/App.tsx`, `src/experimental/types.ts`, `src/experimental/ExperimentalPortalShell.tsx`, and `src/components/OperationsOverview.tsx`.
 7. **Duplicate Lockfile (`bun.lock`):** Kept alongside `package-lock.json` for AI Studio compatibility; remove once confirmed unneeded.
@@ -58,6 +58,23 @@ These non-primary-flow migration & cutover tools are intentionally kept for now 
     FILTER(allData, INDEX(allData, 0, 1) <> "")
   )
   ```
+
+---
+
+## v1.29.5 — 2026-12-28 *(No `Code.gs` Changes — Historical Stacked / Consolidated Online Payment Backfill)*
+
+### What Changed
+1. **Stacked / Consolidated Online Payment Backfill Scanner & Batch Applier (`src/services/onlinePaymentBackfillService.ts`, `src/types/billing.ts`, `src/services/billingService.ts`):**
+   - Added `scanStackedOnlineBackfillCandidates(snapshot)` and `applyStackedOnlineBackfill(...)` to scan historical `Online_Payment` rows across primary and equivalent/alt account numbers (`accountEquivalenceMap`) and detect three backfill cases:
+     - **High Confidence — `CoveredPeriods` Match (`covered_periods_untagged`, auto-selected):** Older unpaid/queued `Online_Payment` row whose `(month, year)` is explicitly listed in a newer paid/RFP/liquidated parent row's `CoveredPeriods`.
+     - **High Confidence — Consolidated Upgrade (`legacy_consolidated_upgrade`, auto-selected):** Older row already tagged legacy `"Consolidated into ..."` or `"Paid Online (Consolidated into ...)"` whose status lags behind its parent's current tier (`Paid Online` / `RFP Created` / `Paid & Liquidated`) or is missing blank `Payment Date`, `Source Fund`, `Payment Ref / OR`, or `Paid By`.
+     - **Manual Review — Older Pending Under Paid Latest (`older_pending_under_paid_latest`, unchecked by default):** Older unpaid/queued row sitting under a newer paid parent where `CoveredPeriods` was never recorded, complete with Arrear/Paid match diagnostics (`Arrear Match`, `Paid Match`, `Has Arrear`) and a 1-click **`+ Arrear Matched`** selector.
+   - Added `sourceFund` and `coveredPeriods` support to `OnlinePaymentOverride` & `buildOnlinePaymentPatchRecord` so batch writes can fill blank `Source Fund` on child rows and optionally sync missing months onto the parent row's `CoveredPeriods` column.
+   - **Zero Double-Counting Guarantee:** Never writes `Actual Amount Paid`, `Transaction Fee`, or `Transfer Fee` on consolidated older child rows, and never consolidates any row that has its own direct active RFP. Uses existing `opsBatchUpdateRows` in 75-row chunks with `SOA ID` concurrency guard and `Audit_Change_Log` logging — **zero `Code.gs` changes required**.
+2. **2-Tab Backfill Modal & Online Pay Quick Launcher (`src/components/OnlinePaymentRfpBackfillModal.tsx`, `src/components/OnlinePaymentWorkbench.tsx`):**
+   - Added a **`Stacked / Consolidated Online`** tab alongside the existing **`RFP Payment Details`** tab inside `OnlinePaymentRfpBackfillModal` (auto-focuses the Stacked tab when RFP Details has 0 candidates and Stacked has > 0).
+   - Added a **`Backfill Stacked`** button right in **Online Pay** (`OnlinePaymentWorkbench.tsx`) opening directly to the Stacked tab, in addition to the existing **`Backfill Online RFPs`** buttons in **SOA Directory** and **RFP & CV Releasing**.
+   - Automatically triggers a silent `PRF_Outbound_Feed` / `Request_Status_Feed` refresh after applying a backfill so downstream trackers update immediately.
 
 ---
 

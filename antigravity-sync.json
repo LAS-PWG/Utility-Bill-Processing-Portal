@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.8.0",
   "project": "Utility Bills Processing Portal",
-  "version": "1.29.4",
+  "version": "1.29.5",
   "syncedFrom": "AI Studio",
   "lastUpdated": "2026-12-28",
-  "status": "online_desk_whole_stack_paid_tagging_v1_29_4",
+  "status": "stacked_online_payment_backfill_v1_29_5",
   "branding": {
     "favicon": "public/favicon.svg",
     "pwaIcons": [

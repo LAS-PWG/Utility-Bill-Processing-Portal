@@ -440,6 +440,7 @@ export interface OnlinePaymentOverride {
   actualAmountPaid?: string;
   transactionFee?: string;
   transferFee?: string;
+  sourceFund?: string;
   paymentRef?: string;
   paidBy?: string;
 }
