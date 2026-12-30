@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BarChart3,
   BookOpen,
   Building2,
   CreditCard,
@@ -473,6 +474,7 @@ export function ExpGlobalSearchBar({
           continue;
         }
         count++;
+        const singleRow = grp.rows.length === 1 ? grp.rows[0] : null;
         items.push({
           id: `rfp-${grp.groupKey}`,
           category: 'rfp',
@@ -487,6 +489,17 @@ export function ExpGlobalSearchBar({
             search: grp.rfpNo,
             rfpTab: grp.isCancelled ? 'cancelled_history' : 'releasing',
           },
+          ledgerTarget:
+            singleRow && singleRow.accountNo
+              ? {
+                  accountNo: singleRow.accountNo,
+                  developer: grp.developer,
+                  biller: singleRow.biller || grp.billerSummary,
+                  year: singleRow.year || undefined,
+                  highlightMonth: singleRow.month || undefined,
+                  highlightRfpNo: grp.rfpNo || undefined,
+                }
+              : undefined,
         });
       }
     }
@@ -789,12 +802,28 @@ export function ExpGlobalSearchBar({
                               setOpen(false);
                               setLedgerTarget(item.ledgerTarget!);
                             }}
-                            title="Open Account Ledger Popup"
+                            title="Quick Account Ledger Popup"
                             className="rounded border border-blue-200 bg-blue-50 p-1 text-blue-700 hover:bg-blue-100"
                           >
                             <BookOpen className="h-3.5 w-3.5" />
                           </button>
                         )}
+                        {item.ledgerTarget &&
+                          permissions.canViewAccountLedgerReport &&
+                          onOpenAccountLedger && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setOpen(false);
+                                onOpenAccountLedger(item.ledgerTarget!.accountNo);
+                              }}
+                              title="Open full Account Ledger in Reports"
+                              className="rounded border border-emerald-200 bg-emerald-50 p-1 text-emerald-700 hover:bg-emerald-100"
+                            >
+                              <BarChart3 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
                       </div>
                     </div>
                   );
