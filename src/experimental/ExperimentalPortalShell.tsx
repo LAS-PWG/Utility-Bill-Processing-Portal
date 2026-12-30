@@ -18,7 +18,9 @@ import {
   Landmark,
   LayoutDashboard,
   LogOut,
+  Maximize2,
   Menu,
+  Minimize2,
   Moon,
   Search,
   ShieldCheck,
@@ -84,6 +86,11 @@ interface ExperimentalPortalShellProps {
     approvals?: number;
   };
   autoResumeRfpLockToken: number;
+  externalNavRequest?: {
+    intent: ExpRouteIntent;
+    accountNo?: string;
+    token: number;
+  } | null;
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
   onSnapshotLoaded?: (snapshot: BillingWorkspaceSnapshot) => void;
   approvalsSlot?: ReactNode;
@@ -97,6 +104,7 @@ interface ExperimentalPortalShellProps {
 
 const EXP_SIDEBAR_STORAGE_KEY = 'ubpp_exp_sidebar_collapsed_v1';
 const EXP_ROUTE_STORAGE_KEY = 'ubpp_exp_route_v1';
+const EXP_FULL_WIDTH_STORAGE_KEY = 'ubpp_exp_full_width_v1';
 
 function getUserInitials(user: PortalUser): string {
   const src = (user.fullName || user.username || '?').trim();
@@ -125,6 +133,7 @@ export function ExperimentalPortalShell({
   onToggleTheme,
   queueBadges,
   autoResumeRfpLockToken,
+  externalNavRequest,
   onRequestConfirm,
   onSnapshotLoaded,
   approvalsSlot,
@@ -143,9 +152,18 @@ export function ExperimentalPortalShell({
     }
   });
   const [sidebarHovered, setSidebarHovered] = useState(false);
+  const [fullWidthLayout, setFullWidthLayout] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem(EXP_FULL_WIDTH_STORAGE_KEY);
+      return saved !== '0';
+    } catch {
+      return true;
+    }
+  });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [reportsSubmenuOpen, setReportsSubmenuOpen] = useState(false);
   const [reportDrawerOpen, setReportDrawerOpen] = useState(false);
+  const [reportFocusAccountNo, setReportFocusAccountNo] = useState<string | undefined>(undefined);
 
   const [activeRoute, setActiveRoute] = useState<ExpRoute>(() => {
     try {
@@ -202,6 +220,26 @@ export function ExperimentalPortalShell({
       // ignore
     }
   }, [activeRoute]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(EXP_FULL_WIDTH_STORAGE_KEY, fullWidthLayout ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  }, [fullWidthLayout]);
+
+  useEffect(() => {
+    if (!externalNavRequest) return;
+    if (externalNavRequest.accountNo !== undefined) {
+      setReportFocusAccountNo(externalNavRequest.accountNo);
+    }
+    setActiveRoute(externalNavRequest.intent.route);
+    setRouteIntent(externalNavRequest.intent);
+    if (externalNavRequest.intent.reportTab) {
+      setActiveReportTab(externalNavRequest.intent.reportTab);
+    }
+  }, [externalNavRequest]);
 
   const navItems = useMemo(
     () =>
@@ -714,7 +752,9 @@ export function ExperimentalPortalShell({
   };
 
   return (
-    <div className="exp-v2-root flex min-h-screen w-full">
+    <div
+      className={`exp-v2-root flex min-h-screen w-full ${fullWidthLayout ? 'exp-full-width' : ''}`}
+    >
       {/* Desktop Collapsible Sidebar (expands as overlay on hover when collapsed) */}
       <div
         className={`relative z-40 hidden shrink-0 transition-[width] duration-150 md:block ${
@@ -807,6 +847,25 @@ export function ExperimentalPortalShell({
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
+            {/* Temporary scaling fallback toggle: Full Width (100% fluid) vs Standard Centered (1600px) */}
+            <button
+              type="button"
+              onClick={() => setFullWidthLayout((prev) => !prev)}
+              title={
+                fullWidthLayout
+                  ? 'Full Width active — click to revert to Standard Centered (1600px) fallback'
+                  : 'Standard Centered (1600px) fallback — click to maximize to Full Width'
+              }
+              className="hidden items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 lg:inline-flex"
+            >
+              {fullWidthLayout ? (
+                <Minimize2 className="h-3.5 w-3.5" />
+              ) : (
+                <Maximize2 className="h-3.5 w-3.5" />
+              )}
+              {fullWidthLayout ? 'Full' : 'Boxed'}
+            </button>
+
             <button
               type="button"
               onClick={onExitExperimental}
@@ -855,7 +914,13 @@ export function ExperimentalPortalShell({
         </header>
 
         {/* Main Workspace Canvas */}
-        <main className="mx-auto w-full max-w-[1600px] flex-1 p-4 sm:p-5">
+        <main
+          className={
+            fullWidthLayout
+              ? 'w-full max-w-none flex-1 p-2.5 sm:p-3'
+              : 'mx-auto w-full max-w-[1600px] flex-1 p-4 sm:p-5'
+          }
+        >
           <Suspense fallback={<ExpModuleFallback />}>
             {/* 1. Operations Overview */}
             {resolvedRoute === 'overview' && (
@@ -1068,6 +1133,7 @@ export function ExperimentalPortalShell({
                     <ReportsView
                       currentUser={currentUser}
                       dbConfig={dbConfig}
+                      initialAccountNo={reportFocusAccountNo}
                       initialReport={activeReportTab}
                       onReportChange={setActiveReportTab}
                       canViewAccountLedger={permissions.canViewAccountLedgerReport}
@@ -1075,6 +1141,7 @@ export function ExperimentalPortalShell({
                       canViewHartReport={permissions.canViewHartReport}
                       canViewOnlineReport={permissions.canViewOnlineReport}
                       canViewHistoricalArchive={permissions.canViewHistoricalArchive}
+                      experimentalMode
                     />
                   </div>
 

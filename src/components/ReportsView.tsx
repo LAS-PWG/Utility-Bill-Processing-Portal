@@ -63,6 +63,7 @@ interface ReportsViewProps {
   canViewHartReport?: boolean;
   canViewOnlineReport?: boolean;
   canViewHistoricalArchive?: boolean;
+  experimentalMode?: boolean;
 }
 
 interface AccountDirectoryItem {
@@ -246,6 +247,7 @@ export function ReportsView({
   canViewHartReport = true,
   canViewOnlineReport = true,
   canViewHistoricalArchive = true,
+  experimentalMode = false,
 }: ReportsViewProps) {
   const [activeReport, setActiveReport] = useState<ReportTabKey>(() => {
     if (initialReport === 'historical_archive' && canViewHistoricalArchive) {
@@ -1069,12 +1071,41 @@ export function ReportsView({
   return (
     <main className="mx-auto max-w-[1680px] px-4 py-5 sm:px-6 lg:px-8">
       {/* ==================== PAGE HEADER & REPORT SWITCHER (SCREEN ONLY) ==================== */}
-      <div className="rfp-print-hide mb-4 flex flex-col justify-between gap-3 border-b border-slate-200 pb-4 sm:flex-row sm:items-end">
+      <div
+        className={`rfp-print-hide mb-4 flex flex-col justify-between gap-3 border-b border-slate-200 pb-3 sm:flex-row ${
+          experimentalMode ? 'sm:items-center' : 'pb-4 sm:items-end'
+        }`}
+      >
         <div>
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-            <span>Reports</span>
-            <span aria-hidden="true">·</span>
-            <span>
+            {!experimentalMode && (
+              <>
+                <span>Reports</span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  {resolvedReport === 'historical_archive'
+                    ? 'Historical Archive'
+                    : resolvedReport === 'online_report'
+                    ? 'Online Payment Report'
+                    : resolvedReport === 'hart_report'
+                    ? 'HART Report'
+                    : resolvedReport === 'cv_report'
+                    ? 'CV Report'
+                    : 'Account Historical Ledger'}
+                </span>
+                <span aria-hidden="true">·</span>
+              </>
+            )}
+            <span className="tabular-nums">{allAccounts.length} registered accounts</span>
+            {snapshot?.loadedAt && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>Synced {new Date(snapshot.loadedAt).toLocaleTimeString()}</span>
+              </>
+            )}
+          </div>
+          {!experimentalMode && (
+            <h1 className="mt-1 text-xl font-semibold tracking-tight text-slate-900">
               {resolvedReport === 'historical_archive'
                 ? 'Historical Archive'
                 : resolvedReport === 'online_report'
@@ -1084,27 +1115,8 @@ export function ReportsView({
                 : resolvedReport === 'cv_report'
                 ? 'CV Report'
                 : 'Account Historical Ledger'}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span className="tabular-nums">{allAccounts.length} registered accounts</span>
-            {snapshot?.loadedAt && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span>Synced {new Date(snapshot.loadedAt).toLocaleTimeString()}</span>
-              </>
-            )}
-          </div>
-          <h1 className="mt-1 text-xl font-semibold tracking-tight text-slate-900">
-            {resolvedReport === 'historical_archive'
-              ? 'Historical Archive'
-              : resolvedReport === 'online_report'
-              ? 'Online Payment Report'
-              : resolvedReport === 'hart_report'
-              ? 'HART Report'
-              : resolvedReport === 'cv_report'
-              ? 'CV Report'
-              : 'Account Historical Ledger'}
-          </h1>
+            </h1>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">

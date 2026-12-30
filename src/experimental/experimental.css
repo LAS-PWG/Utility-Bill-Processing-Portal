@@ -220,6 +220,17 @@ html.theme-warm.dark .exp-v2-root .exp-sidebar .exp-return-btn:hover {
   padding-top: 0.75rem !important;
 }
 
+/* Maximized Full-Width Mode: eliminate double-nested horizontal/top padding across all embedded workbenches */
+.exp-v2-root.exp-full-width .exp-workbench-host > div,
+.exp-v2-root.exp-full-width .exp-workbench-host > main,
+.exp-v2-root.exp-full-width .exp-workbench-host > section {
+  max-width: none !important;
+  width: 100% !important;
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+  padding-top: 0 !important;
+}
+
 .exp-workbench-host table th {
   font-weight: 600;
   letter-spacing: 0.02em;

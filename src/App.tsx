@@ -350,13 +350,35 @@ export default function App() {
   }, []);
 
   const [isExperimentalUi, setIsExperimentalUi] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
+    if (typeof window === 'undefined') return true;
     try {
-      return window.localStorage.getItem(PORTAL_EXP_UI_STORAGE_KEY) === '1';
+      const saved = window.localStorage.getItem(PORTAL_EXP_UI_STORAGE_KEY);
+      // Default to Experimental UI unless the user explicitly opted into Original View ('0')
+      return saved !== '0';
     } catch {
-      return false;
+      return true;
     }
   });
+
+  const [expExternalNav, setExpExternalNav] = useState<{
+    intent: import('./experimental/types').ExpRouteIntent;
+    accountNo?: string;
+    token: number;
+  } | null>(null);
+
+  const navigateInsideExperimental = useCallback(
+    (route: import('./experimental/types').ExpRoute, extra?: { reportTab?: import('./experimental/types').ExpReportTab; accountNo?: string }) => {
+      setExpExternalNav({
+        intent: {
+          route,
+          ...(extra?.reportTab ? { reportTab: extra.reportTab } : {}),
+        },
+        accountNo: extra?.accountNo,
+        token: Date.now(),
+      });
+    },
+    []
+  );
 
   const toggleExperimentalUi = useCallback((next: boolean) => {
     setIsExperimentalUi(next);
@@ -945,6 +967,7 @@ export default function App() {
             onToggleTheme={toggleTheme}
             queueBadges={queueBadges}
             autoResumeRfpLockToken={autoResumeRfpLockToken}
+            externalNavRequest={expExternalNav}
             onRequestConfirm={setConfirmDialog}
             onSnapshotLoaded={handleOverviewSnapshotLoaded}
             approvalsSlot={
@@ -970,12 +993,13 @@ export default function App() {
                   onOpenAccountLedger={(accountNo) => {
                     setReportFocusAccountNo(accountNo);
                     setActiveReportTab('account_ledger');
-                    toggleExperimentalUi(false);
-                    setActiveRoute('reports');
+                    navigateInsideExperimental('reports', {
+                      reportTab: 'account_ledger',
+                      accountNo,
+                    });
                   }}
                   onOpenAdminMigration={() => {
-                    toggleExperimentalUi(false);
-                    setActiveRoute('admin');
+                    navigateInsideExperimental('admin');
                   }}
                   onRequestConfirm={setConfirmDialog}
                 />
@@ -1020,8 +1044,21 @@ export default function App() {
                   onConnectGoogleReadOnly={handleConnectGoogleReadOnly}
                   onRefresh={() => loadDirectoryData(dbConfig)}
                   onNavigate={(r) => {
-                    toggleExperimentalUi(false);
-                    setActiveRoute(r);
+                    const routeMap: Record<string, import('./experimental/types').ExpRoute> = {
+                      overview: 'overview',
+                      soa: 'bill_intake',
+                      soa_directory: 'soa_directory',
+                      online_payment: 'online_pay',
+                      online_desk: 'online_desk',
+                      rfp: 'create_rfp',
+                      reports: 'reports',
+                      approvals: 'approvals',
+                      accounts: 'accounts',
+                      legacy_cutover: 'legacy_cutover',
+                      change_log: 'change_log',
+                      admin: 'admin',
+                    };
+                    navigateInsideExperimental(routeMap[r] || 'overview');
                   }}
                   onRequestConfirm={setConfirmDialog}
                   onCreateUser={handleCreateUser}

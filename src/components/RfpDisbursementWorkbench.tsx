@@ -1259,19 +1259,27 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     [snapshot]
   );
 
-  // Strict Same-Developer & Same-Payee lock derived from the first selected account
+  // Strict Same-Developer, Same-Payee & Same-SME-Type lock derived from the first selected account
   const lockedDeveloper = selectedLines.length > 0 ? selectedLines[0].developer.trim() : '';
   const lockedPayee = selectedLines.length > 0 ? selectedLines[0].biller.trim() : '';
+  const lockedSmeType =
+    selectedLines.length > 0
+      ? (smeTypeByNormAcc.get(normalizeAccountKey(selectedLines[0].accountNo)) || '').trim()
+      : '';
 
   const matchesLockedGroup = useCallback(
-    (developer: string, payee: string): boolean => {
+    (developer: string, payee: string, accountNo?: string): boolean => {
       if (selectedLines.length === 0) return true;
-      return (
-        normGroupVal(developer) === normGroupVal(lockedDeveloper) &&
-        normGroupVal(payee) === normGroupVal(lockedPayee)
-      );
+      const devMatch = normGroupVal(developer) === normGroupVal(lockedDeveloper);
+      const payeeMatch = normGroupVal(payee) === normGroupVal(lockedPayee);
+      if (!devMatch || !payeeMatch) return false;
+      if (accountNo !== undefined && lockedSmeType) {
+        const candidateSme = (smeTypeByNormAcc.get(normalizeAccountKey(accountNo)) || '').trim();
+        if (normGroupVal(candidateSme) !== normGroupVal(lockedSmeType)) return false;
+      }
+      return true;
     },
-    [selectedLines.length, lockedDeveloper, lockedPayee]
+    [selectedLines.length, lockedDeveloper, lockedPayee, lockedSmeType, smeTypeByNormAcc]
   );
 
   const syncPendingLockWithLines = useCallback(
@@ -1537,7 +1545,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
       : [];
 
     if (pendingPrintedDraft) {
-      const sameGroup = matchesLockedGroup(soa.developer, soa.payee);
+      const sameGroup = matchesLockedGroup(soa.developer, soa.payee, soa.accountNo);
       if (!sameGroup) {
         onRequestConfirm({
           title: 'Confirm Creating a New RFP? Official RFP # Still Pending',
@@ -1588,9 +1596,9 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
       return;
     }
 
-    if (!matchesLockedGroup(soa.developer, soa.payee)) {
+    if (!matchesLockedGroup(soa.developer, soa.payee, soa.accountNo)) {
       setError(
-        `Each RFP must belong to the same Developer (${lockedDeveloper || '—'}) and same Payee (${lockedPayee || '—'}). Clear selection to switch.`
+        `Each RFP must belong to the same Developer (${lockedDeveloper || '—'}), Payee (${lockedPayee || '—'})${lockedSmeType ? `, and SME Type (${lockedSmeType})` : ''}. Clear selection to switch.`
       );
       return;
     }
@@ -1753,7 +1761,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     };
 
     if (pendingPrintedDraft) {
-      const sameGroup = matchesLockedGroup(resolvedDev, resolvedPayee);
+      const sameGroup = matchesLockedGroup(resolvedDev, resolvedPayee, op.accountNo);
       if (!sameGroup) {
         onRequestConfirm({
           title: 'Confirm Creating a New RFP? Official RFP # Still Pending',
@@ -1782,9 +1790,9 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
       return;
     }
 
-    if (!matchesLockedGroup(resolvedDev, resolvedPayee)) {
+    if (!matchesLockedGroup(resolvedDev, resolvedPayee, op.accountNo)) {
       setError(
-        `Each RFP must belong to the same Developer (${lockedDeveloper || '—'}) and same Payee (${lockedPayee || '—'}). Clear selection to switch.`
+        `Each RFP must belong to the same Developer (${lockedDeveloper || '—'}), Payee (${lockedPayee || '—'})${lockedSmeType ? `, and SME Type (${lockedSmeType})` : ''}. Clear selection to switch.`
       );
       return;
     }
@@ -2764,7 +2772,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
             !autoAdvanced &&
             treatmentInfo.requiresDisbursement &&
             createSource === 'soa_regular' &&
-            matchesLockedGroup(manualSoaForm.developer, manualSoaForm.payee)
+            matchesLockedGroup(manualSoaForm.developer, manualSoaForm.payee, manualSoaForm.accountNo)
           ) {
             addedToCurrentRfp = true;
             const inferredFormatId = inferPreferredRfpFormatId(
@@ -3962,63 +3970,86 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         </div>
       )}
 
-      {/* Pipeline KPI Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
-        <div className="rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
-          <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-            SOA Ready (Cheque)
+      {/* Pipeline KPI Strip (compact inline pills in Experimental layout) */}
+      {experimentalMode ? (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {[
+            { label: 'SOA Ready (Cheque)', val: kpis.readyRegular, cls: 'text-slate-900' },
+            { label: 'Online Queue', val: kpis.readyOnline, cls: 'text-blue-700' },
+            { label: 'Pending CV', val: kpis.pendingCv, cls: 'text-amber-700' },
+            { label: 'Cheque Released', val: kpis.chequeReleased, cls: 'text-blue-700' },
+            { label: 'Paid (OR)', val: kpis.paidRegular, cls: 'text-emerald-700' },
+            { label: 'Paid & Liquidated', val: kpis.paidLiquidated, cls: 'text-emerald-700' },
+          ].map((k) => (
+            <div
+              key={k.label}
+              className="inline-flex items-center gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs"
+            >
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 whitespace-nowrap">
+                {k.label}
+              </span>
+              <span className={`font-mono text-sm font-bold tabular-nums ${k.cls}`}>{k.val}</span>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+          <div className="rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+              SOA Ready (Cheque)
+            </div>
+            <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
+              {kpis.readyRegular}
+            </div>
           </div>
-          <div className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
-            {kpis.readyRegular}
+          <div className="rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+              Online Liquidation Queue
+            </div>
+            <div className="text-lg font-bold text-blue-700 tabular-nums mt-0.5">
+              {kpis.readyOnline}
+            </div>
+          </div>
+          <div className="rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+              RFPs Pending CV
+            </div>
+            <div className="text-lg font-bold text-amber-700 tabular-nums mt-0.5">
+              {kpis.pendingCv}
+            </div>
+          </div>
+          <div className="rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+              Cheque Released (For OR)
+            </div>
+            <div className="text-lg font-bold text-blue-700 tabular-nums mt-0.5">
+              {kpis.chequeReleased}
+            </div>
+          </div>
+          <div className="rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+              Paid (OR Encoded)
+            </div>
+            <div className="text-lg font-bold text-emerald-700 tabular-nums mt-0.5">
+              {kpis.paidRegular}
+            </div>
+          </div>
+          <div className="rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+              Paid &amp; Liquidated
+            </div>
+            <div className="text-lg font-bold text-emerald-700 tabular-nums mt-0.5">
+              {kpis.paidLiquidated}
+            </div>
           </div>
         </div>
-        <div className="rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
-          <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-            Online Liquidation Queue
-          </div>
-          <div className="text-lg font-bold text-blue-700 tabular-nums mt-0.5">
-            {kpis.readyOnline}
-          </div>
-        </div>
-        <div className="rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
-          <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-            RFPs Pending CV
-          </div>
-          <div className="text-lg font-bold text-amber-700 tabular-nums mt-0.5">
-            {kpis.pendingCv}
-          </div>
-        </div>
-        <div className="rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
-          <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-            Cheque Released (For OR)
-          </div>
-          <div className="text-lg font-bold text-blue-700 tabular-nums mt-0.5">
-            {kpis.chequeReleased}
-          </div>
-        </div>
-        <div className="rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
-          <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-            Paid (OR Encoded)
-          </div>
-          <div className="text-lg font-bold text-emerald-700 tabular-nums mt-0.5">
-            {kpis.paidRegular}
-          </div>
-        </div>
-        <div className="rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
-          <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-            Paid &amp; Liquidated
-          </div>
-          <div className="text-lg font-bold text-emerald-700 tabular-nums mt-0.5">
-            {kpis.paidLiquidated}
-          </div>
-        </div>
-      </div>
+      )}
 
       {/* ==================== TAB 1: CREATE RFP ==================== */}
       {activeTab === 'create' && (
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-          {/* Left 7 cols: Source Picker (SOA Regular vs Online Payment Liquidation) */}
-          <div className="xl:col-span-7 rounded-xl border border-slate-200 bg-white overflow-hidden">
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+          {/* Left 5 cols: Source Picker (SOA Regular vs Online Payment Liquidation) */}
+          <div className="xl:col-span-5 rounded-xl border border-slate-200 bg-white overflow-hidden">
             <div className="p-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2.5 bg-slate-50/70">
               <div className="inline-flex rounded-md border border-slate-200 bg-white p-0.5 text-xs">
                 <button
@@ -4130,7 +4161,13 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                   <Lock className="w-3.5 h-3.5 text-blue-700 shrink-0" />
                   <span className="truncate">
                     Locked to Developer: <strong>{lockedDeveloper || '—'}</strong> · Payee:{' '}
-                    <strong>{lockedPayee || '—'}</strong> — only matching SOAs can be added.
+                    <strong>{lockedPayee || '—'}</strong>
+                    {lockedSmeType ? (
+                      <>
+                        {' '}· SME: <strong>{lockedSmeType}</strong>
+                      </>
+                    ) : null}{' '}
+                    — matching SOAs pushed to top.
                   </span>
                 </div>
                 <button
@@ -4167,7 +4204,22 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                         </td>
                       </tr>
                     ) : (
-                      eligibleRegularSoas.map((soa) => {
+                      (selectedLines.length > 0
+                        ? [...eligibleRegularSoas].sort((a, b) => {
+                            const kA = `${a.soaId.toLowerCase()}|${normalizeAccountKey(a.accountNo)}`;
+                            const kB = `${b.soaId.toLowerCase()}|${normalizeAccountKey(b.accountNo)}`;
+                            const rank = (soa: SoaRecord, key: string) => {
+                              if (selectedKeySet.has(key) || attachedExistingFeeSoaKeySet.has(key)) return 0;
+                              const fLock = soa.soaId
+                                ? getForeignLock(softLocksByKey, buildRfpSoaLockKey(soa.soaId), currentUser.username)
+                                : null;
+                              if (!fLock && matchesLockedGroup(soa.developer, soa.payee, soa.accountNo)) return 1;
+                              return 2;
+                            };
+                            return rank(a, kA) - rank(b, kB);
+                          })
+                        : eligibleRegularSoas
+                      ).map((soa) => {
                         const key = `${soa.soaId.toLowerCase()}|${normalizeAccountKey(soa.accountNo)}`;
                         const isAttachedFee = attachedExistingFeeSoaKeySet.has(key);
                         const checked = selectedKeySet.has(key) || isAttachedFee;
@@ -4179,7 +4231,8 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                             )
                           : null;
                         const compatible =
-                          !foreignLock && (checked || matchesLockedGroup(soa.developer, soa.payee));
+                          !foreignLock &&
+                          (checked || matchesLockedGroup(soa.developer, soa.payee, soa.accountNo));
                         const isFeeRow = isNonBillConnectedSoaType(soa.type);
                         const connectedFees = !isFeeRow
                           ? findConnectedNonBillSoas(soa.accountNo, soa.year, soa.month, soa.soaId)
@@ -4194,7 +4247,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                                 ? 'Included as a connected non-bill fee under its parent bill. Click to manage connected fees.'
                                 : compatible
                                 ? undefined
-                                : `Locked to ${lockedDeveloper || '—'} · ${lockedPayee || '—'}. Each RFP must share the same Developer and Payee.`
+                                : `Locked to ${lockedDeveloper || '—'} · ${lockedPayee || '—'}${lockedSmeType ? ` · ${lockedSmeType}` : ''}. Each RFP must share the same Developer, Payee, and SME Type.`
                             }
                             className={`transition-colors ${
                               isAttachedFee
@@ -4362,7 +4415,24 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                         </td>
                       </tr>
                     ) : (
-                      eligibleOnlinePayments.map((op) => {
+                      (selectedLines.length > 0
+                        ? [...eligibleOnlinePayments].sort((a, b) => {
+                            const rank = (op: OnlinePaymentRecord) => {
+                              const k = `${op.soaId.toLowerCase()}|${normalizeAccountKey(op.accountNo)}`;
+                              if (selectedKeySet.has(k)) return 0;
+                              const mSoa = op.soaId ? soaByIdMap.get(op.soaId.trim().toLowerCase()) : undefined;
+                              const dev = op.developer || mSoa?.developer || '';
+                              const pay = op.payee || mSoa?.payee || '';
+                              const fLock = op.soaId
+                                ? getForeignLock(softLocksByKey, buildRfpSoaLockKey(op.soaId), currentUser.username)
+                                : null;
+                              if (!fLock && matchesLockedGroup(dev, pay, op.accountNo)) return 1;
+                              return 2;
+                            };
+                            return rank(a) - rank(b);
+                          })
+                        : eligibleOnlinePayments
+                      ).map((op) => {
                         const key = `${op.soaId.toLowerCase()}|${normalizeAccountKey(op.accountNo)}`;
                         const checked = selectedKeySet.has(key);
                         const paidReady = isOnlinePaymentRecordPaid(op);
@@ -4379,7 +4449,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                             )
                           : null;
                         const compatible =
-                          !foreignLock && (checked || matchesLockedGroup(rowDev, rowPayee));
+                          !foreignLock && (checked || matchesLockedGroup(rowDev, rowPayee, op.accountNo));
                         const smeType = smeTypeByNormAcc.get(normalizeAccountKey(op.accountNo)) || '';
                         return (
                           <tr
@@ -4388,7 +4458,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                             title={
                               compatible
                                 ? undefined
-                                : `Locked to ${lockedDeveloper || '—'} · ${lockedPayee || '—'}. Each RFP must share the same Developer and Payee.`
+                                : `Locked to ${lockedDeveloper || '—'} · ${lockedPayee || '—'}${lockedSmeType ? ` · ${lockedSmeType}` : ''}. Each RFP must share the same Developer, Payee, and SME Type.`
                             }
                             className={`transition-colors ${
                               checked
@@ -4513,8 +4583,8 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
             </div>
           </div>
 
-          {/* Right 5 cols: Multi-Account RFP Builder */}
-          <div className="xl:col-span-5 rounded-xl border border-slate-200 bg-white p-5 space-y-4">
+          {/* Right 7 cols: Multi-Account RFP Builder (wider than SOA Selector) */}
+          <div className="xl:col-span-7 rounded-xl border border-slate-200 bg-white p-5 space-y-4">
             <div className="flex items-center justify-between gap-2 border-b border-slate-200 pb-3">
               <div>
                 <h2 className="text-sm font-bold text-slate-900">
