@@ -277,6 +277,7 @@ export function OnlinePaymentWorkbench({
   // Right pane search, quick filter, temporary sorter & collapsible left pane
   const [rightSearch, setRightSearch] = useState('');
   const [rightQuickFilter, setRightQuickFilter] = useState<'all' | 'urgent' | 'overridden'>('all');
+  const [showInactiveOnlineRows, setShowInactiveOnlineRows] = useState(false);
   const [isLeftPaneCollapsed, setIsLeftPaneCollapsed] = useState(false);
   const [tempSortKey, setTempSortKey] = useState<string>('');
   const [tempSortDir, setTempSortDir] = useState<'asc' | 'desc'>('asc');
@@ -296,7 +297,9 @@ export function OnlinePaymentWorkbench({
       totalDue: autoTotalDue,
       dueDate: parseSheetDateToIso(record.dueDate) || record.dueDate,
       amountBeforeDue: record.amountBeforeDue,
-      payType: record.recommendedPayType || 'Online',
+      payType: isOnlinePayMethod(record.recommendedPayType)
+        ? record.recommendedPayType.trim()
+        : 'Online',
       status: 'Pending',
     });
     setInspectTargetMonth(record.month || '');
@@ -914,7 +917,7 @@ export function OnlinePaymentWorkbench({
     recordsToAdd: SoaRecord[],
     overridesByRowIndex?: Record<number, OnlinePaymentOverride>
   ) => {
-    if (recordsToAdd.length === 0) return;
+    if (!canQueue || recordsToAdd.length === 0) return;
 
     // Auto-resolve Before Due vs. After Due for records without explicit overrides
     const effectiveOverridesByRowIndex: Record<number, OnlinePaymentOverride> = {
@@ -950,13 +953,16 @@ export function OnlinePaymentWorkbench({
         totalDue: r.totalDue,
         dueDate: ov?.dueDate ?? r.dueDate,
       });
+      const defaultOnlinePayType = isOnlinePayMethod(r.recommendedPayType)
+        ? r.recommendedPayType.trim()
+        : 'Online';
       return {
         totalDue: ov?.totalDue !== undefined ? ov.totalDue : r.totalDue,
         dueDate: ov?.dueDate !== undefined ? ov.dueDate : r.dueDate,
         payType:
           ov?.payType !== undefined && ov.payType.trim()
             ? ov.payType.trim()
-            : r.recommendedPayType || 'Online',
+            : defaultOnlinePayType,
         ba,
         isAutoBeforeDue: autoBeforeDueRowSet.has(r.rowIndex),
         autoSavings: autoBeforeDueDiffByRow.get(r.rowIndex) ?? 0,
@@ -965,7 +971,7 @@ export function OnlinePaymentWorkbench({
             (moneyDiffers(ov.totalDue, r.totalDue) ||
               dateDiffers(ov.dueDate, r.dueDate) ||
               moneyDiffers(ov.amountBeforeDue, r.amountBeforeDue) ||
-              (ov.payType && ov.payType.trim() !== (r.recommendedPayType || 'Online')))
+              (ov.payType && ov.payType.trim() !== defaultOnlinePayType))
         ),
       };
     };
@@ -1017,7 +1023,15 @@ export function OnlinePaymentWorkbench({
       if (!rAcct || !rYm) continue;
       for (const cand of snapshot?.soaWithoutRfp || []) {
         if (addingRowSet.has(cand.rowIndex) || seenOlderRow.has(cand.rowIndex)) continue;
-        if (cand.isCancelled || !cand.requiresDisbursement) continue;
+        if (
+          cand.isCancelled ||
+          !cand.requiresDisbursement ||
+          cand.isInOnlinePayment ||
+          cand.isContested ||
+          cand.isDeferredActive
+        ) {
+          continue;
+        }
         if (normalizeAccountKey(cand.accountNo) !== rAcct) continue;
         const cYm = toYmNum(cand.year, cand.month);
         if (cYm > 0 && cYm < rYm) {
@@ -1097,7 +1111,13 @@ export function OnlinePaymentWorkbench({
             username: currentUser.username,
             role: currentUser.accessLevel,
           });
-          setSelectedRowKeys(new Set());
+          setSelectedRowKeys((prev) => {
+            const next = new Set(prev);
+            for (const r of recordsToAdd) {
+              next.delete(rowKeyFor(r));
+            }
+            return next;
+          });
           setInspectedSoa((prev) => {
             if (!prev) return null;
             const wasAdded = recordsToAdd.some((r) => r.rowIndex === prev.rowIndex);
@@ -1136,7 +1156,11 @@ export function OnlinePaymentWorkbench({
       amountBeforeDue: inspectOverrides.amountBeforeDue.trim()
         ? parseMoneyString(inspectOverrides.amountBeforeDue)
         : '',
-      payType: inspectOverrides.payType.trim() || inspectedSoa.recommendedPayType || 'Online',
+      payType:
+        inspectOverrides.payType.trim() ||
+        (isOnlinePayMethod(inspectedSoa.recommendedPayType)
+          ? inspectedSoa.recommendedPayType.trim()
+          : 'Online'),
       targetMonth: inspectTargetMonth.trim() || inspectedSoa.month,
       targetYear: inspectTargetYear.trim() || inspectedSoa.year,
       coveredPeriods: inspectCoveredPeriods
@@ -1305,20 +1329,33 @@ export function OnlinePaymentWorkbench({
     return isUrgentDueDate(row.dueDate);
   }, []);
 
+  const isInactiveOnlineRow = useCallback((row: OnlinePaymentRecord): boolean => {
+    if (isMovedToChequeStatus(row.status)) return true;
+    return /\bcancel/i.test(row.status || '');
+  }, []);
+
   const rightFilterCounts = useMemo(() => {
     const rows = snapshot?.onlinePaymentRows || [];
+    let total = 0;
+    let inactive = 0;
     let urgent = 0;
     let overridden = 0;
     for (const r of rows) {
+      if (isInactiveOnlineRow(r)) {
+        inactive += 1;
+        if (!showInactiveOnlineRows) continue;
+      }
+      total += 1;
       if (rowIsUrgent(r)) urgent += 1;
       if (rowHasOverride(r)) overridden += 1;
     }
-    return { total: rows.length, urgent, overridden };
-  }, [snapshot, rowIsUrgent, rowHasOverride]);
+    return { total, inactive, urgent, overridden };
+  }, [snapshot, isInactiveOnlineRow, showInactiveOnlineRows, rowIsUrgent, rowHasOverride]);
 
   const filteredOnlineRows = useMemo(() => {
     const rows = snapshot?.onlinePaymentRows || [];
     return rows.filter((row) => {
+      if (!showInactiveOnlineRows && isInactiveOnlineRow(row)) return false;
       if (originFilter === 'migrated' && !isMigratedSoaId(row.soaId)) return false;
       if (originFilter === 'fresh' && isMigratedSoaId(row.soaId)) return false;
       if (rightQuickFilter === 'urgent' && !rowIsUrgent(row)) return false;
@@ -1361,7 +1398,7 @@ export function OnlinePaymentWorkbench({
         }
       );
     });
-  }, [snapshot, originFilter, rightQuickFilter, rightQuery, rowIsUrgent, rowHasOverride]);
+  }, [snapshot, showInactiveOnlineRows, isInactiveOnlineRow, originFilter, rightQuickFilter, rightQuery, rowIsUrgent, rowHasOverride]);
 
   const onlineListTotalAmount = useMemo(() => {
     return filteredOnlineRows.reduce((sum, row) => {
@@ -1938,7 +1975,7 @@ export function OnlinePaymentWorkbench({
               <input
                 type="checkbox"
                 checked={allVisibleSelected}
-                disabled={selectableVisibleSoas.length === 0}
+                disabled={!canQueue || selectableVisibleSoas.length === 0}
                 onChange={toggleSelectAllVisible}
                 className="h-3.5 w-3.5 rounded border-slate-300 accent-blue-700 disabled:opacity-40"
               />
@@ -2011,15 +2048,17 @@ export function OnlinePaymentWorkbench({
                     <input
                       type="checkbox"
                       checked={isChecked}
-                      disabled={record.isInOnlinePayment}
+                      disabled={!canQueue || record.isInOnlinePayment}
                       onChange={() => toggleRowSelection(record)}
                       aria-label={`Select ${record.accountNo} ${record.month} ${record.year}`}
                       className="mt-0.5 h-3.5 w-3.5 shrink-0 rounded border-slate-300 accent-blue-700 disabled:opacity-40"
                     />
 
                     <div
-                      className="min-w-0 flex-1 cursor-pointer"
-                      onClick={() => toggleRowSelection(record)}
+                      className={`min-w-0 flex-1 ${canQueue ? 'cursor-pointer' : ''}`}
+                      onClick={() => {
+                        if (canQueue) toggleRowSelection(record);
+                      }}
                     >
                       <div className="flex items-baseline justify-between gap-2">
                         <div className="flex items-baseline gap-1.5 min-w-0">
@@ -2176,7 +2215,7 @@ export function OnlinePaymentWorkbench({
                             <span className="font-medium text-emerald-700 whitespace-nowrap shrink-0">
                               In Online List
                             </span>
-                          ) : (
+                          ) : canQueue ? (
                             <button
                               type="button"
                               onClick={(e) => {
@@ -2188,7 +2227,7 @@ export function OnlinePaymentWorkbench({
                               <Plus className="h-3 w-3" />
                               Add
                             </button>
-                          )}
+                          ) : null}
                         </div>
                       </div>
                     </div>
@@ -2350,6 +2389,20 @@ export function OnlinePaymentWorkbench({
                 >
                   Overridden ({rightFilterCounts.overridden})
                 </button>
+                {rightFilterCounts.inactive > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowInactiveOnlineRows((v) => !v)}
+                    title="Show or hide rows already Moved to Cheque or Cancelled"
+                    className={`rounded border px-2 py-0.5 text-[11px] font-medium transition-colors tabular-nums whitespace-nowrap ${
+                      showInactiveOnlineRows
+                        ? 'border-amber-600 bg-amber-50 text-amber-800'
+                        : 'border-slate-300 bg-white text-slate-500 hover:bg-slate-100'
+                    }`}
+                  >
+                    {showInactiveOnlineRows ? 'Hide' : 'Show'} Moved/Cancelled ({rightFilterCounts.inactive})
+                  </button>
+                )}
                 <span className="mx-0.5 h-3.5 w-px bg-slate-300" aria-hidden="true" />
                 {(
                   [
@@ -3504,7 +3557,7 @@ export function OnlinePaymentWorkbench({
                     <CheckCircle2 className="h-3.5 w-3.5" />
                     Already in Online_Payment
                   </span>
-                ) : (
+                ) : canQueue ? (
                   <button
                     type="button"
                     onClick={handleConfirmAddFromInspect}
@@ -3513,7 +3566,7 @@ export function OnlinePaymentWorkbench({
                     <Plus className="h-3.5 w-3.5" />
                     Add to Online Payment
                   </button>
-                )}
+                ) : null}
               </div>
             </div>
           </div>

@@ -53,9 +53,12 @@ import {
   submitPortalTagReplenished,
 } from '../services/onlineDeskService';
 import {
+  autoSyncPrfOutboundFeedSilent,
   classifyBeforeAfterDueMode,
+  fetchBillingWorkspaceSnapshot,
   formatPesoDisplay,
   getPreviousBillingPeriod,
+  invalidateBillingSnapshotCache,
   isMovedToChequeStatus,
   isOnlinePaymentRecordPaid,
   matchesAccountAltMap,
@@ -65,6 +68,7 @@ import {
   parseMoneyNumber,
   parseSheetDateToIso,
 } from '../services/billingService';
+import { DEFAULT_OPERATIONAL_SPREADSHEET_ID } from '../services/sheetsDatabase';
 import {
   exportRowsToCsv,
   formatDisplayDate,
@@ -1462,6 +1466,27 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
         };
       });
       setSelectedRowIndices(new Set());
+      if (portalMode) {
+        invalidateBillingSnapshotCache();
+        const syncDbConfig = {
+          mode: 'apps_script' as const,
+          appsScriptUrl,
+          spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+          usersSheetName: 'Users',
+        };
+        void fetchBillingWorkspaceSnapshot(syncDbConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID, {
+          forceRefresh: true,
+        })
+          .then((freshSnap) => {
+            autoSyncPrfOutboundFeedSilent(syncDbConfig, freshSnap, {
+              username: portalMode.actorUsername,
+              role: 'Online Payment Desk',
+            });
+          })
+          .catch(() => {
+            // Non-blocking background sync
+          });
+      }
     } catch (err) {
       setToast({
         tone: 'error',
@@ -1579,6 +1604,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
             : `Milestone "${statusText}" (${glMilestoneDate}) is already logged for ${targetGlGroupKey}.`,
       });
       if (res.appended > 0) {
+        if (portalMode) invalidateBillingSnapshotCache();
         const actorLabel = portalMode?.currentUserName || data?.pic.picName || 'Online Desk';
         setData((prev) => {
           if (!prev) return prev;
@@ -1697,6 +1723,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
         };
       });
       setSelectedRfpKeys(new Set());
+      if (portalMode) invalidateBillingSnapshotCache();
     } catch (err) {
       setToast({
         tone: 'error',
@@ -1746,6 +1773,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
           ),
         };
       });
+      if (portalMode) invalidateBillingSnapshotCache();
     } catch (err) {
       setToast({
         tone: 'error',

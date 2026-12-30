@@ -913,7 +913,6 @@ const ONLINE_PAYMENT_NATIVE_EXTRA_HEADERS = [
   'Transaction Fee',
   'Transfer Fee',
   'Source Fund',
-  'Channel / Source Fund',
   'Payment Ref / OR',
   'Paid By',
   'Payment Remarks',
@@ -927,14 +926,14 @@ export async function submitPortalMarkPaidOnline(
   addOnFees?: Parameters<typeof submitDeskMarkPaidOnline>[3]
 ): Promise<{ updatedCount: number; createdFeeSoas?: number; picName: string }> {
   const updates = items.map((it) => {
+    const unifiedSourceFund = (it.sourceFund || it.channelSourceFund || '').trim();
     const record: Record<string, string> = {
       Status: (it.status || 'Paid Online').trim() || 'Paid Online',
       'Payment Date': formatIsoToSheetDate(it.paymentDate),
       'Actual Amount Paid': it.actualAmountPaid || '',
       'Transaction Fee': it.transactionFee || '',
       'Transfer Fee': it.transferFee || '',
-      'Source Fund': it.sourceFund || '',
-      'Channel / Source Fund': it.channelSourceFund || '',
+      'Source Fund': unifiedSourceFund,
       'Payment Ref / OR': it.paymentRef || '',
       'Paid By': actor.picName,
       'Payment Remarks': it.paymentRemarks || '',

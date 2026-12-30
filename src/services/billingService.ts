@@ -2796,6 +2796,8 @@ function buildBillingSnapshotFromTabs(
   const onlinePaymentCombos = new Set<string>();
   const onlinePaymentBySoaId = new Map<string, OnlinePaymentRecord>();
   const onlinePaymentByCombo = new Map<string, OnlinePaymentRecord>();
+  const movedToChequeSoaIds = new Set<string>();
+  const movedToChequeCombos = new Set<string>();
 
   if (onlinePaymentTab && !onlinePaymentTab.missing && onlinePaymentTab.rows.length > 0) {
     const hIdx = buildHeaderIndex(onlinePaymentTab.headers);
@@ -2900,7 +2902,15 @@ function buildBillingSnapshotFromTabs(
       onlinePaymentRows.push(opRec);
 
       const movedToCheque = isMovedToChequeStatus(status);
-      if (!movedToCheque) {
+      if (movedToCheque) {
+        if (soaId) {
+          movedToChequeSoaIds.add(soaId.trim().toLowerCase());
+        }
+        const combo = buildDuplicateKey(accountNo, year, month, type || 'Bills');
+        if (combo) {
+          movedToChequeCombos.add(combo);
+        }
+      } else {
         if (soaId) {
           const lowId = soaId.trim().toLowerCase();
           onlinePaymentSoaIds.add(lowId);
@@ -3521,15 +3531,25 @@ function buildBillingSnapshotFromTabs(
           `RFP Row #${effectiveMatchedRfpRec.rowIndex}`
         : matchedRfpRef;
 
+      const isOnlineDeskFeeSoa = /^soa-fee-/i.test((soaId || '').trim());
+      const feeParentOp: OnlinePaymentRecord | null =
+        isOnlineDeskFeeSoa && !matchedOnlineRec && !consolidatedParentOp && soaPeriodKey
+          ? primaryOnlineByAccPeriod.get(soaPeriodKey) || null
+          : null;
+
       const isConsolidatedChild = Boolean(
         (matchedOnlineRec && isConsolidatedOnlinePaymentStatus(matchedOnlineRec.status)) ||
           consolidatedParentOp
       );
-      const isInOnlinePayment = Boolean(matchedOnlineRec || consolidatedParentOp);
+      const isInOnlinePayment = Boolean(
+        matchedOnlineRec || consolidatedParentOp || isOnlineDeskFeeSoa
+      );
       const onlinePaymentStatus =
         matchedOnlineRec?.status ||
         (consolidatedParentOp
           ? `Paid Online (Consolidated into ${normalizeMonthName(consolidatedParentOp.month)} ${normalizeYearValue(consolidatedParentOp.year)})`
+          : isOnlineDeskFeeSoa
+          ? feeParentOp?.status || 'Paid Online (Add-On Fee)'
           : '');
 
       // Compute full end-to-end SOA Lifecycle Status (including auto-closed Advance / Credit / Zero Bill)
@@ -3649,6 +3669,13 @@ function buildBillingSnapshotFromTabs(
         resolvedDateSubmitted ||
         idExtractedIso;
 
+      const wasMovedToCheque =
+        !isInOnlinePayment &&
+        Boolean(
+          (soaId && movedToChequeSoaIds.has(soaId.trim().toLowerCase())) ||
+            (comboKey && movedToChequeCombos.has(comboKey))
+        );
+
       const record: SoaRecord = {
         rowIndex: row.rowIndex,
         soaId,
@@ -3671,7 +3698,9 @@ function buildBillingSnapshotFromTabs(
         currentDue,
         amountBeforeDue,
         totalDue,
-        recommendedPayType: lookupRecommendedPayMethod(resolvedPayee, recommendedPayMethodMap),
+        recommendedPayType: wasMovedToCheque
+          ? 'Cheque'
+          : lookupRecommendedPayMethod(resolvedPayee, recommendedPayMethodMap),
         isCancelled,
         hasRfp: Boolean(effectiveMatchedRfpRef),
         matchedRfpRef: effectiveMatchedRfpRef,
@@ -5704,7 +5733,9 @@ function buildOnlinePaymentRecordPayload(
   const effectivePayType =
     override?.payType !== undefined && override.payType.trim()
       ? override.payType.trim()
-      : soa.recommendedPayType || 'Online';
+      : isOnlinePayMethod(soa.recommendedPayType)
+      ? soa.recommendedPayType.trim()
+      : 'Online';
   const effectiveStatus =
     override?.status !== undefined && override.status.trim()
       ? override.status.trim()
@@ -6289,7 +6320,9 @@ export function patchSnapshotAfterAppendOnlinePayments(
     const effectivePayType =
       override?.payType !== undefined && override.payType.trim()
         ? override.payType.trim()
-        : soa.recommendedPayType || 'Online';
+        : isOnlinePayMethod(soa.recommendedPayType)
+        ? soa.recommendedPayType.trim()
+        : 'Online';
     const effectiveStatus =
       override?.status !== undefined && override.status.trim()
         ? override.status.trim()
@@ -6442,6 +6475,7 @@ export function patchSnapshotAfterUpdateOnlinePayment(
         });
         return {
           ...rec,
+          recommendedPayType: 'Cheque',
           isInOnlinePayment: false,
           onlinePaymentStatus: '',
           lifecycleStatus: rec.hasRfp
