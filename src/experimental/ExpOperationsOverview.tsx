@@ -29,6 +29,7 @@ import { DatabaseConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID } from '../services/
 import { BillingWorkspaceSnapshot } from '../types/billing';
 import { PortalUser } from '../types/portal';
 import { formatDisplayDate } from '../utils/billingUi';
+import { buildRfpAgingDashboardSummary } from '../utils/rfpAging';
 import { subscribeBillingSnapshotUpdates } from '../utils/snapshotBus';
 import { ExpPermissions, ExpRouteIntent } from './types';
 
@@ -279,6 +280,8 @@ export function ExpOperationsOverview({
       if (recentEvents.length >= 6) break;
     }
 
+    const rfpAging = buildRfpAgingDashboardSummary(snapshot.rfpGroups || []);
+
     return {
       pendingIntakeCount: pendingIntake.length,
       intakeOldestIso,
@@ -295,6 +298,7 @@ export function ExpOperationsOverview({
       replOldestIso,
       activeRfpCount: rfpList.length,
       completedRfpCount: completedRfps.length,
+      rfpAging,
       recentEvents,
     };
   }, [snapshot]);
@@ -724,6 +728,155 @@ export function ExpOperationsOverview({
           </div>
         </section>
       </div>
+
+      {/* 2.5 RFP Aging Breakdown & Oldest Open RFPs */}
+      {permissions.canAccessCvReleases && metrics && (
+        <section className="exp-card p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Clock className="h-4 w-4 text-blue-700 dark:text-blue-400" />
+              <div>
+                <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  RFP Aging
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Open RFPs by age — Pending CV (since RFP Date) &amp; Cheque Released (since CV Received / Date)
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate({ route: 'cv_releases', rfpTab: 'releasing' })}
+              className="text-xs font-semibold text-blue-700 hover:underline dark:text-blue-400"
+            >
+              Open RFP Directory →
+            </button>
+          </div>
+
+          <div className="mt-3.5 grid grid-cols-1 gap-3.5 lg:grid-cols-12">
+            {/* Stage Aging Breakdowns (Pending CV + Awaiting OR) */}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:col-span-7">
+              {[
+                {
+                  title: 'Pending CV',
+                  subtitle: 'Days since RFP Date',
+                  data: metrics.rfpAging.pendingCv,
+                },
+                {
+                  title: 'Cheque Released · Awaiting OR',
+                  subtitle: 'Days since CV Received / Date',
+                  data: metrics.rfpAging.awaitingOr,
+                },
+              ].map((panel) => (
+                <div key={panel.title} className="exp-card-subtle p-3.5 flex flex-col justify-between gap-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                        {panel.title}
+                      </div>
+                      <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                        {panel.subtitle}
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <div className="font-mono text-sm font-bold text-slate-900 tabular-nums dark:text-slate-100">
+                        {panel.data.totalCount} RFP{panel.data.totalCount === 1 ? '' : 's'}
+                      </div>
+                      <div className="font-mono text-[10.5px] text-slate-500 tabular-nums dark:text-slate-400">
+                        {formatPesoDisplay(panel.data.totalAmount.toFixed(2))}
+                        {panel.data.totalCount > 0 ? ` · max ${panel.data.oldestDays}d` : ''}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Stacked Proportion Bar */}
+                  <div className="flex h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700/70">
+                    {panel.data.totalCount > 0 &&
+                      panel.data.buckets.map((b) =>
+                        b.count > 0 ? (
+                          <div
+                            key={b.key}
+                            style={{ width: `${(b.count / panel.data.totalCount) * 100}%` }}
+                            className={b.barClass}
+                            title={`${b.label}: ${b.count} RFP(s) · ${formatPesoDisplay(b.amount.toFixed(2))}`}
+                          />
+                        ) : null
+                      )}
+                  </div>
+
+                  {/* 4 Buckets Grid */}
+                  <div className="grid grid-cols-4 gap-1.5 text-center">
+                    {panel.data.buckets.map((b) => (
+                      <div
+                        key={b.key}
+                        className="rounded border border-slate-200/80 bg-white/80 px-1.5 py-1 dark:border-slate-700/70 dark:bg-slate-900/40"
+                      >
+                        <div className={`text-[10px] font-bold ${b.textClass}`}>{b.label}</div>
+                        <div className="font-mono text-xs font-bold text-slate-900 tabular-nums dark:text-slate-100">
+                          {b.count}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Oldest Open RFPs List */}
+            <div className="exp-card-subtle lg:col-span-5 flex flex-col">
+              <div className="flex items-center justify-between border-b border-slate-200/80 px-3 py-2 dark:border-slate-700/70">
+                <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                  Oldest Open RFPs
+                </span>
+                <span className="font-mono text-[10px] text-slate-500 tabular-nums dark:text-slate-400">
+                  {metrics.rfpAging.allOpen.totalCount} open · max {metrics.rfpAging.allOpen.oldestDays}d
+                </span>
+              </div>
+              <div className="divide-y divide-slate-200/70 p-1.5 dark:divide-slate-800">
+                {metrics.rfpAging.oldestOpen.length === 0 ? (
+                  <div className="px-3 py-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                    All active RFPs are settled.
+                  </div>
+                ) : (
+                  metrics.rfpAging.oldestOpen.map(({ group, aging }) => (
+                    <button
+                      key={group.groupKey}
+                      type="button"
+                      onClick={() =>
+                        onNavigate({
+                          route: 'cv_releases',
+                          search: group.rfpNo,
+                          rfpTab: 'releasing',
+                        })
+                      }
+                      className="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-slate-100/80 dark:hover:bg-slate-800/60"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`rounded border px-1.5 py-0.2 font-mono text-[10px] font-bold tabular-nums ${aging.badgeClass}`}
+                          >
+                            {aging.label}
+                          </span>
+                          <span className="truncate font-mono text-xs font-semibold text-slate-900 dark:text-slate-100">
+                            {group.rfpNo}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 truncate text-[10.5px] text-slate-500 dark:text-slate-400">
+                          {group.developer} · {group.billerSummary} · {group.stage}
+                        </div>
+                      </div>
+                      <span className="shrink-0 font-mono text-[11px] font-semibold tabular-nums text-slate-800 dark:text-slate-200">
+                        {formatPesoDisplay(String(group.totalAmount))}
+                      </span>
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* 3. Processing Lifecycle + Recent Operational Activity */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">

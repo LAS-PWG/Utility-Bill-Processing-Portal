@@ -10,6 +10,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Clock,
   CreditCard,
   Download,
   FastForward,
@@ -105,6 +106,10 @@ import {
 import { DatabaseConfig } from '../services/sheetsDatabase';
 import { formatDisplayDate, matchesIsoDateRange } from '../utils/billingUi';
 import { normalizeSmartSearchPaste, SMART_SEARCH_TOOLTIP } from '../utils/smartSearch';
+import {
+  computeRfpGroupAging,
+  RfpAgingBucketKey,
+} from '../utils/rfpAging';
 import { resolveRfpPrintAccountDisplay } from '../utils/specialRulesEngine';
 import { NumericDateInput } from './NumericDateInput';
 import { OnlineReplenishmentPanel } from './OnlineReplenishmentPanel';
@@ -506,6 +511,8 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
 
   // --- TAB 2: RFP & CV RELEASING STATE ---
   const [stageFilter, setStageFilter] = useState<StageFilter>('ALL');
+  const [agingFilter, setAgingFilter] = useState<RfpAgingBucketKey>('all');
+  const [sortOldestFirst, setSortOldestFirst] = useState(false);
   const [rfpSearch, setRfpSearch] = useState('');
   const [rfpDateFrom, setRfpDateFrom] = useState('');
   const [rfpDateTo, setRfpDateTo] = useState('');
@@ -2424,10 +2431,30 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     [snapshot]
   );
 
+  // Pre-computed RFP Aging map + bucket counts for Tab 2 (RFP Directory)
+  const rfpAgingByKey = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof computeRfpGroupAging>>();
+    for (const g of activeRfpGroups) {
+      map.set(g.groupKey, computeRfpGroupAging(g));
+    }
+    return map;
+  }, [activeRfpGroups]);
+
+  const rfpAgingCounts = useMemo(() => {
+    const counts = { open: 0, '0-3d': 0, '4-7d': 0, '8-14d': 0, '15d+': 0 };
+    for (const g of activeRfpGroups) {
+      const ag = rfpAgingByKey.get(g.groupKey);
+      if (!ag || ag.isSettled || !ag.bucket) continue;
+      counts.open += 1;
+      counts[ag.bucket] += 1;
+    }
+    return counts;
+  }, [activeRfpGroups, rfpAgingByKey]);
+
   // Filtered Active RFP Groups (Tab 2)
   const filteredRfpGroups = useMemo(() => {
     const q = rfpSearch.trim().toLowerCase();
-    return activeRfpGroups.filter((g) => {
+    const list = activeRfpGroups.filter((g) => {
       if (stageFilter === 'ONLINE' && !g.isOnlineLiquidation) return false;
       if (stageFilter === 'REGULAR' && g.isOnlineLiquidation) return false;
       if (
@@ -2437,6 +2464,10 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         g.stage !== stageFilter
       ) {
         return false;
+      }
+      if (agingFilter !== 'all') {
+        const ag = rfpAgingByKey.get(g.groupKey);
+        if (!ag || ag.isSettled || ag.bucket !== agingFilter) return false;
       }
       if ((rfpDateFrom || rfpDateTo) && !matchesIsoDateRange(g.rfpDate, rfpDateFrom, rfpDateTo)) {
         return false;
@@ -2477,7 +2508,27 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         }
       );
     });
-  }, [activeRfpGroups, snapshot, stageFilter, rfpSearch, rfpDateFrom, rfpDateTo]);
+
+    if (!sortOldestFirst) return list;
+    return [...list].sort((a, b) => {
+      const agA = rfpAgingByKey.get(a.groupKey);
+      const agB = rfpAgingByKey.get(b.groupKey);
+      const settledA = agA?.isSettled ? 1 : 0;
+      const settledB = agB?.isSettled ? 1 : 0;
+      if (settledA !== settledB) return settledA - settledB;
+      return (agB?.days ?? -1) - (agA?.days ?? -1) || (b.totalAmount || 0) - (a.totalAmount || 0);
+    });
+  }, [
+    activeRfpGroups,
+    snapshot,
+    stageFilter,
+    agingFilter,
+    sortOldestFirst,
+    rfpAgingByKey,
+    rfpSearch,
+    rfpDateFrom,
+    rfpDateTo,
+  ]);
 
   // Eligible Pending CV / Cheque Released RFPs in Tab 2 for Temporary Force ADV / Zero Bill tool
   const visibleForceEligibleGroups = useMemo(
@@ -5326,6 +5377,61 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                   {label}
                 </button>
               ))}
+
+              <span className="mx-1 h-4 w-px bg-slate-200 hidden sm:inline-block" aria-hidden="true" />
+
+              {/* Inline RFP Aging Filters + Oldest First Sort */}
+              <span className="text-[11px] font-semibold text-slate-500 whitespace-nowrap">
+                Aging:
+              </span>
+              {(
+                [
+                  ['all', `All (${rfpAgingCounts.open})`],
+                  ['0-3d', `0–3d (${rfpAgingCounts['0-3d']})`],
+                  ['4-7d', `4–7d (${rfpAgingCounts['4-7d']})`],
+                  ['8-14d', `8–14d (${rfpAgingCounts['8-14d']})`],
+                  ['15d+', `15d+ (${rfpAgingCounts['15d+']})`],
+                ] as Array<[RfpAgingBucketKey, string]>
+              ).map(([bKey, bLabel]) => {
+                const isActive = agingFilter === bKey;
+                const activeTone =
+                  bKey === '15d+'
+                    ? 'bg-rose-600 text-white border-rose-600'
+                    : bKey === '8-14d'
+                    ? 'bg-orange-600 text-white border-orange-600'
+                    : bKey === '4-7d'
+                    ? 'bg-amber-600 text-white border-amber-600'
+                    : bKey === '0-3d'
+                    ? 'bg-emerald-600 text-white border-emerald-600'
+                    : 'bg-slate-900 text-white border-slate-900';
+                return (
+                  <button
+                    key={bKey}
+                    type="button"
+                    onClick={() => setAgingFilter(bKey)}
+                    className={`rounded border px-2 py-1 text-[11px] font-semibold tabular-nums transition-colors whitespace-nowrap ${
+                      isActive
+                        ? activeTone
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    {bLabel}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                onClick={() => setSortOldestFirst((v) => !v)}
+                title="Sort open RFPs from oldest to newest"
+                className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  sortOldestFirst
+                    ? 'border-blue-600 bg-blue-50 text-blue-800'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                <Clock className="h-3 w-3" />
+                Oldest First
+              </button>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -5605,6 +5711,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                     <th className="px-3 py-2.5 whitespace-nowrap">CV / Cheque</th>
                     <th className="px-3 py-2.5 whitespace-nowrap">ORs</th>
                     <th className="px-3 py-2.5 whitespace-nowrap">Stage</th>
+                    <th className="px-3 py-2.5 whitespace-nowrap">Aging</th>
                     <th className="px-3 py-2.5 text-right whitespace-nowrap">Actions</th>
                   </tr>
                 </thead>
@@ -5612,7 +5719,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                   {filteredRfpGroups.length === 0 ? (
                     <tr>
                       <td
-                        colSpan={canUseForceAdvOrZero ? 10 : 9}
+                        colSpan={canUseForceAdvOrZero ? 11 : 10}
                         className="px-4 py-10 text-center text-slate-500"
                       >
                         No RFP batches match your current filter.
@@ -5774,6 +5881,30 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                             <td className="px-3 py-2.5 whitespace-nowrap">
                               <span className={getStageTextTone(group.stage)}>{group.stage}</span>
                             </td>
+                            <td className="px-3 py-2.5 whitespace-nowrap">
+                              {(() => {
+                                const ag = rfpAgingByKey.get(group.groupKey) || computeRfpGroupAging(group);
+                                return (
+                                  <div className="inline-flex flex-col items-start gap-0.5">
+                                    <span
+                                      title={
+                                        ag.isSettled
+                                          ? ag.label
+                                          : `${ag.label} ${ag.anchorLabel}${ag.anchorDateIso ? ` (${formatDisplayDate(ag.anchorDateIso)})` : ''}`
+                                      }
+                                      className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10.5px] font-bold tabular-nums ${ag.badgeClass}`}
+                                    >
+                                      {ag.label}
+                                    </span>
+                                    {!ag.isSettled && ag.days !== null && (
+                                      <span className="text-[9.5px] text-slate-500">
+                                        {ag.anchorLabel}
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              })()}
+                            </td>
                             <td className="px-3 py-2.5 text-right whitespace-nowrap">
                               <div className="inline-flex items-center gap-1.5">
                                 {/* Open Print Window */}
@@ -5870,7 +6001,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                           {/* Expanded Account Breakdown */}
                           {isExpanded && (
                             <tr className="bg-slate-50/70">
-                              <td colSpan={canUseForceAdvOrZero ? 10 : 9} className="px-6 py-3">
+                              <td colSpan={canUseForceAdvOrZero ? 11 : 10} className="px-6 py-3">
                                 <div className="space-y-2">
                                   <div className="text-[11px] font-semibold text-slate-700">
                                     Accounts Included in {group.rfpNo} ({group.rows.length})
