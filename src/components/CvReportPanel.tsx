@@ -39,6 +39,7 @@ import {
   formatPeso,
   resolveDeveloperDisplayName,
 } from '../utils/billingUi';
+import { normalizeSmartSearchPaste, SMART_SEARCH_TOOLTIP } from '../utils/smartSearch';
 
 interface CvReportPanelProps {
   snapshot: BillingWorkspaceSnapshot | null;
@@ -594,7 +595,19 @@ export function CvReportPanel({ snapshot, dbConfig, isLoading }: CvReportPanelPr
         ].join(' '),
         [r.accountNo, r.accountNoAlt],
         q,
-        snapshot
+        snapshot,
+        {
+          fields: {
+            acc: `${r.accountNo} ${r.accountNoAlt}`,
+            dev: `${r.companyName} ${r.developerCode}`,
+            site: r.projectCode,
+            status: r.accountStatus,
+            type: r.utilityType,
+          },
+          flags: {
+            can: Boolean((r.accountNoAlt || '').trim()),
+          },
+        }
       );
     });
   }, [allRows, snapshot, serviceRateFilter, developerFilter, typeFilter, statusFilter, searchQuery]);
@@ -922,7 +935,15 @@ export function CvReportPanel({ snapshot, dbConfig, isLoading }: CvReportPanelPr
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search ID, account, site..."
+                    onPaste={(e) => {
+                      const normalized = normalizeSmartSearchPaste(e.clipboardData.getData('text'));
+                      if (normalized) {
+                        e.preventDefault();
+                        setSearchQuery(normalized);
+                      }
+                    }}
+                    title={SMART_SEARCH_TOOLTIP}
+                    placeholder="Search ID, account, site (smart search)..."
                     className="w-52 rounded-md border border-slate-300 bg-white pl-8 pr-7 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none"
                   />
                   {searchQuery && (

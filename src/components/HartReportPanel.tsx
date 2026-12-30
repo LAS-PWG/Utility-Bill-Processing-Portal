@@ -43,6 +43,7 @@ import {
   formatPeso,
   resolveDeveloperDisplayName,
 } from '../utils/billingUi';
+import { normalizeSmartSearchPaste, SMART_SEARCH_TOOLTIP } from '../utils/smartSearch';
 
 interface HartReportPanelProps {
   snapshot: BillingWorkspaceSnapshot | null;
@@ -739,7 +740,21 @@ export function HartReportPanel({ snapshot, dbConfig, isLoading }: HartReportPan
         ].join(' '),
         [r.serviceIdNo, r.can],
         q,
-        snapshot
+        snapshot,
+        {
+          fields: {
+            acc: `${r.serviceIdNo} ${r.can}`,
+            dev: r.companyName,
+            site: r.project,
+            biller: r.provider,
+            sme: r.smeType,
+            status: r.accountStatus,
+            type: r.type,
+          },
+          flags: {
+            can: Boolean((r.can || '').trim()),
+          },
+        }
       );
     });
   }, [allRows, snapshot, typeFilter, developerFilter, providerFilter, smeTypeFilter, statusFilter, searchQuery]);
@@ -976,7 +991,16 @@ export function HartReportPanel({ snapshot, dbConfig, isLoading }: HartReportPan
                     setSearchQuery(e.target.value);
                     setPage(1);
                   }}
-                  placeholder="Search Service ID, CAN, Company, Project, Provider, Blk & Lot..."
+                  onPaste={(e) => {
+                    const normalized = normalizeSmartSearchPaste(e.clipboardData.getData('text'));
+                    if (normalized) {
+                      e.preventDefault();
+                      setSearchQuery(normalized);
+                      setPage(1);
+                    }
+                  }}
+                  title={SMART_SEARCH_TOOLTIP}
+                  placeholder="Search Service ID, CAN, Company, Project, Provider (smart search: comma, -word, HAS can)..."
                   className="w-full rounded-md border border-slate-300 bg-white py-1.5 pl-8 pr-7 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
                 />
                 {searchQuery && (

@@ -70,6 +70,7 @@ import {
   updateOnlinePaymentRecord,
 } from '../services/billingService';
 import { DatabaseConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID } from '../services/sheetsDatabase';
+import { normalizeSmartSearchPaste, SMART_SEARCH_TOOLTIP } from '../utils/smartSearch';
 import {
   exportRowsToCsv,
   formatDisplayDate,
@@ -805,6 +806,7 @@ export function OnlinePaymentWorkbench({
           r.accountNo,
           r.payee,
           r.developer,
+          r.site,
           r.month,
           r.year,
           r.type,
@@ -813,7 +815,29 @@ export function OnlinePaymentWorkbench({
         ].join(' '),
         r.accountNo,
         leftQuery,
-        snapshot
+        snapshot,
+        {
+          fields: {
+            acc: r.accountNo,
+            soa: r.soaId,
+            biller: r.payee,
+            dev: r.developer,
+            site: r.site,
+            month: r.month,
+            year: r.year,
+            type: r.type,
+            status: r.lifecycleStatus,
+          },
+          flags: {
+            link: Boolean((r.link || '').trim()),
+            arrear: (parseMoneyNumber(r.arrear) ?? 0) > 0,
+            online: Boolean(r.isInOnlinePayment),
+            deferred: Boolean(r.isDeferredActive),
+            contested: Boolean(r.isContested),
+          },
+          amount: parseMoneyNumber(r.totalDue),
+          dueDateIso: parseSheetDateToIso(r.dueDate),
+        }
       );
     });
 
@@ -1300,13 +1324,41 @@ export function OnlinePaymentWorkbench({
       if (rightQuickFilter === 'urgent' && !rowIsUrgent(row)) return false;
       if (rightQuickFilter === 'overridden' && !rowHasOverride(row)) return false;
       if (!rightQuery) return true;
+      const stLow = (row.status || '').toLowerCase();
+      const isPaid = stLow.includes('paid') || Boolean((row.paymentDate || '').trim());
       return matchesAccountAwareQuery(
         Object.values(row.cells)
           .filter(Boolean)
           .join(' '),
         row.accountNo,
         rightQuery,
-        snapshot
+        snapshot,
+        {
+          fields: {
+            acc: row.accountNo,
+            soa: row.soaId,
+            biller: row.payee,
+            dev: row.developer,
+            month: row.month,
+            year: row.year,
+            status: row.status,
+            fund: row.sourceFund,
+            ref: row.paymentRef,
+          },
+          flags: {
+            rfp: /rfp created|liquidat/i.test(row.status || ''),
+            online: true,
+            paid: isPaid,
+            fee:
+              (parseMoneyNumber(row.transactionFee) ?? 0) +
+                (parseMoneyNumber(row.transferFee) ?? 0) >
+              0,
+            link: Boolean((row.link || '').trim()),
+          },
+          amount: parseMoneyNumber(row.actualAmountPaid || row.totalDue),
+          dueDateIso: parseSheetDateToIso(row.dueDate),
+          isSettledOrClosed: isPaid,
+        }
       );
     });
   }, [snapshot, originFilter, rightQuickFilter, rightQuery, rowIsUrgent, rowHasOverride]);
@@ -1763,7 +1815,15 @@ export function OnlinePaymentWorkbench({
                 type="text"
                 value={leftSearch}
                 onChange={(e) => setLeftSearch(e.target.value)}
-                placeholder="Search payee, developer, account, pay type..."
+                onPaste={(e) => {
+                  const normalized = normalizeSmartSearchPaste(e.clipboardData.getData('text'));
+                  if (normalized) {
+                    e.preventDefault();
+                    setLeftSearch(normalized);
+                  }
+                }}
+                title={SMART_SEARCH_TOOLTIP}
+                placeholder="Search payee, developer, account, or smart query (<100, overdue, a, b)..."
                 aria-label="Search un-RFP'd SOAs"
                 className="w-full rounded-md border border-slate-300 bg-white py-1.5 pr-8 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
               />
@@ -2415,7 +2475,15 @@ export function OnlinePaymentWorkbench({
                     type="text"
                     value={rightSearch}
                     onChange={(e) => setRightSearch(e.target.value)}
-                    placeholder="Filter Online_Payment rows..."
+                    onPaste={(e) => {
+                      const normalized = normalizeSmartSearchPaste(e.clipboardData.getData('text'));
+                      if (normalized) {
+                        e.preventDefault();
+                        setRightSearch(normalized);
+                      }
+                    }}
+                    title={SMART_SEARCH_TOOLTIP}
+                    placeholder="Filter Online_Payment rows (smart search)..."
                     aria-label="Filter Online_Payment rows"
                     className="w-full rounded-md border border-slate-300 bg-white py-1 pr-8 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
                   />

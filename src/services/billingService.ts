@@ -72,6 +72,11 @@ import { buildAuditMeta } from './auditLogService';
 import { emitBillingSnapshotUpdate } from '../utils/snapshotBus';
 import { DatabaseConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID } from './sheetsDatabase';
 import { parseSpecialRulesFromRawTab } from './specialRulesService';
+import {
+  compileSmartSearchCached,
+  matchesSmartSearch,
+  SmartSearchTarget,
+} from '../utils/smartSearch';
 
 /**
  * Canonical composite key for an RFP batch: (Developer + RFP No).
@@ -358,64 +363,59 @@ function collectAccountAliasText(
   return parts.join(' ');
 }
 
+export type SmartSearchMeta = Omit<SmartSearchTarget, 'haystack'>;
+
 /**
- * Substring search helper that checks `baseHaystack` first and then resolves
- * every referenced account number's Alt Account No (CAN), AccntID, and linked/historical
- * account aliases from `snapshot` (including punctuation-insensitive matching).
+ * Smart search helper that checks `baseHaystack` plus every referenced account number's
+ * Alt Account No (CAN), AccntID, and linked/historical account aliases from `snapshot`
+ * (including punctuation-insensitive matching, AND/OR/NOT, comma multi-account,
+ * HAS/NO flags, amount comparisons, due-date urgency, and field prefixes).
  */
 export function matchesAccountAwareQuery(
   baseHaystack: string,
   accountNos: string | Array<string | undefined | null> | undefined | null,
   rawQuery: string,
-  snapshot: BillingWorkspaceSnapshot | null | undefined
+  snapshot: BillingWorkspaceSnapshot | null | undefined,
+  smartMeta?: SmartSearchMeta
 ): boolean {
-  const q = (rawQuery || '').trim().toLowerCase();
-  if (!q) return true;
-  if (baseHaystack.toLowerCase().includes(q)) return true;
+  const compiled = compileSmartSearchCached(rawQuery);
+  if (compiled.isEmpty) return true;
 
   const accText = collectAccountAliasText(accountNos, snapshot);
-  if (!accText) return false;
-  if (accText.includes(q)) return true;
-
-  const qCompact = normalizeAccountSearchDigits(q);
-  if (qCompact.length >= 3 && accText.includes(qCompact)) return true;
-  return false;
+  const combinedHaystack = accText ? `${baseHaystack} ${accText}` : baseHaystack;
+  if (smartMeta) {
+    return matchesSmartSearch(compiled, {
+      ...smartMeta,
+      haystack: combinedHaystack,
+      fields: accText
+        ? {
+            ...smartMeta.fields,
+            acc: smartMeta.fields?.acc ? `${smartMeta.fields.acc} ${accText}` : accText,
+          }
+        : smartMeta.fields,
+    });
+  }
+  return matchesSmartSearch(compiled, {
+    haystack: combinedHaystack,
+    fields: accText ? { acc: accText } : undefined,
+  });
 }
 
 /**
- * Multi-token (space-separated AND) search helper with alt-account & punctuation-insensitive matching.
+ * Multi-token Smart Search helper with alt-account & punctuation-insensitive matching.
  */
 export function matchesAccountAwareTokens(
   baseHaystack: string,
   accountNos: string | Array<string | undefined | null> | undefined | null,
   rawQuery: string,
-  snapshot: BillingWorkspaceSnapshot | null | undefined
+  snapshot: BillingWorkspaceSnapshot | null | undefined,
+  smartMeta?: SmartSearchMeta
 ): boolean {
-  const tokens = (rawQuery || '')
-    .trim()
-    .toLowerCase()
-    .split(/\s+/)
-    .filter(Boolean);
-  if (tokens.length === 0) return true;
-
-  const baseLow = baseHaystack.toLowerCase();
-  let accText: string | null = null;
-
-  for (const tok of tokens) {
-    if (baseLow.includes(tok)) continue;
-    if (accText === null) {
-      accText = collectAccountAliasText(accountNos, snapshot);
-    }
-    if (accText && accText.includes(tok)) continue;
-    const tokCompact = normalizeAccountSearchDigits(tok);
-    if (accText && tokCompact.length >= 3 && accText.includes(tokCompact)) continue;
-    return false;
-  }
-  return true;
+  return matchesAccountAwareQuery(baseHaystack, accountNos, rawQuery, snapshot, smartMeta);
 }
 
 /**
- * Lightweight alt-account query matcher for workspaces that carry a plain
+ * Lightweight alt-account Smart Search matcher for workspaces that carry a plain
  * `Record<string, string>` map (e.g. Online Payment Desk `accountAltMap`)
  * rather than a full `BillingWorkspaceSnapshot`.
  */
@@ -423,31 +423,45 @@ export function matchesAccountAltMap(
   baseHaystack: string,
   accountNos: string | Array<string | undefined | null> | undefined | null,
   rawQuery: string,
-  accountAltMap: Record<string, string> | undefined
+  accountAltMap: Record<string, string> | undefined,
+  smartMeta?: SmartSearchMeta
 ): boolean {
-  const q = (rawQuery || '').trim().toLowerCase();
-  if (!q) return true;
-  if (baseHaystack.toLowerCase().includes(q)) return true;
+  const compiled = compileSmartSearchCached(rawQuery);
+  if (compiled.isEmpty) return true;
 
   const list = !accountNos
     ? []
     : typeof accountNos === 'string'
       ? [accountNos]
       : accountNos.filter((a): a is string => Boolean(a));
-  if (list.length === 0) return false;
 
-  const qCompact = normalizeAccountSearchDigits(q);
+  const extraParts: string[] = [];
   for (const raw of list) {
     const norm = normalizeAccountKey(raw);
     const compact = normalizeAccountSearchDigits(raw);
-    if (qCompact.length >= 3 && compact && compact.includes(qCompact)) return true;
+    if (compact) extraParts.push(compact);
     const aliasBlob =
       (accountAltMap && ((norm && accountAltMap[norm]) || (compact && accountAltMap[compact]))) || '';
-    if (!aliasBlob) continue;
-    if (aliasBlob.includes(q)) return true;
-    if (qCompact.length >= 3 && aliasBlob.includes(qCompact)) return true;
+    if (aliasBlob) extraParts.push(aliasBlob);
   }
-  return false;
+  const accText = extraParts.join(' ');
+  const combinedHaystack = accText ? `${baseHaystack} ${accText}` : baseHaystack;
+  if (smartMeta) {
+    return matchesSmartSearch(compiled, {
+      ...smartMeta,
+      haystack: combinedHaystack,
+      fields: accText
+        ? {
+            ...smartMeta.fields,
+            acc: smartMeta.fields?.acc ? `${smartMeta.fields.acc} ${accText}` : accText,
+          }
+        : smartMeta.fields,
+    });
+  }
+  return matchesSmartSearch(compiled, {
+    haystack: combinedHaystack,
+    fields: accText ? { acc: accText } : undefined,
+  });
 }
 
 /**

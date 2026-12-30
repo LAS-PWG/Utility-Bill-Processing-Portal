@@ -67,6 +67,7 @@ import {
   updateSoaRecord,
 } from '../services/billingService';
 import { DatabaseConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID } from '../services/sheetsDatabase';
+import { normalizeSmartSearchPaste, SMART_SEARCH_TOOLTIP } from '../utils/smartSearch';
 import {
   exportRowsToCsv,
   formatDisplayDate,
@@ -648,6 +649,13 @@ export function SoaDirectoryView({
       }
 
       if (!q) return true;
+      const isClosed =
+        r.lifecycleStatus === 'Paid' ||
+        r.lifecycleStatus === 'Paid & Liquidated' ||
+        r.lifecycleStatus === 'Settled via Advance' ||
+        r.lifecycleStatus === 'Zero Bill' ||
+        r.lifecycleStatus === 'Credit Carryover' ||
+        r.lifecycleStatus === 'Cancelled';
       return matchesAccountAwareQuery(
         [
           r.soaId,
@@ -669,7 +677,36 @@ export function SoaDirectoryView({
         ].join(' '),
         r.accountNo,
         q,
-        snapshot
+        snapshot,
+        {
+          fields: {
+            soa: r.soaId,
+            acc: r.accountNo,
+            biller: r.payee,
+            site: r.site,
+            dev: r.developer,
+            month: r.month,
+            year: r.year,
+            type: r.type,
+            rfp: r.matchedRfpRef,
+            cv: r.matchedCvNo,
+            status: r.lifecycleStatus,
+          },
+          flags: {
+            rfp: Boolean(r.hasRfp || r.matchedRfpRef),
+            cv: Boolean(r.matchedCvNo),
+            or: r.lifecycleStatus === 'Paid' || r.lifecycleStatus === 'Paid & Liquidated',
+            link: Boolean((r.link || '').trim()),
+            arrear: (parseMoneyNumber(r.arrear) ?? 0) > 0,
+            online: Boolean(r.isInOnlinePayment),
+            paid: r.lifecycleStatus === 'Paid' || r.lifecycleStatus === 'Paid & Liquidated',
+            deferred: Boolean(r.isDeferredActive),
+            contested: Boolean(r.isContested),
+          },
+          amount: parseMoneyNumber(r.totalDue),
+          dueDateIso: parseSheetDateToIso(r.dueDate),
+          isSettledOrClosed: isClosed,
+        }
       );
     });
 
@@ -1520,7 +1557,15 @@ export function SoaDirectoryView({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search SOA ID, account no, payee, developer, period, RFP..."
+              onPaste={(e) => {
+                const normalized = normalizeSmartSearchPaste(e.clipboardData.getData('text'));
+                if (normalized) {
+                  e.preventDefault();
+                  setSearchQuery(normalized);
+                }
+              }}
+              title={SMART_SEARCH_TOOLTIP}
+              placeholder="Search SOA ID, account, payee, or smart query (e.g. HAS rfp NO cv, <100, overdue)..."
               aria-label="Search SOA records"
               className="w-full rounded-md border border-slate-300 bg-white py-1.5 pr-8 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-700"
             />

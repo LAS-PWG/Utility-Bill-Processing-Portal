@@ -1,4 +1,4 @@
-import { FormEvent, ReactNode, Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import { ReactNode, Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import {
   Archive,
   ArrowLeft,
@@ -22,7 +22,6 @@ import {
   Menu,
   Minimize2,
   Moon,
-  Search,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
@@ -38,6 +37,7 @@ import { BillingWorkspaceSnapshot } from '../types/billing';
 import { ConfirmDialogState, PortalUser } from '../types/portal';
 import { PortalLogo } from '../components/PortalLogo';
 import { ExpOperationsOverview } from './ExpOperationsOverview';
+import { ExpGlobalSearchBar } from './ExpGlobalSearchBar';
 import { ExpPermissions, ExpReportTab, ExpRoute, ExpRouteIntent } from './types';
 import './experimental.css';
 
@@ -203,7 +203,6 @@ export function ExperimentalPortalShell({
     if (permissions.canViewOnlineReport) return 'online_report';
     return 'historical_archive';
   });
-  const [globalSearch, setGlobalSearch] = useState('');
 
   useEffect(() => {
     try {
@@ -414,17 +413,6 @@ export function ExperimentalPortalShell({
     if (intent.reportTab) setActiveReportTab(intent.reportTab);
     setActiveRoute(intent.route);
     setMobileMenuOpen(false);
-  };
-
-  const handleGlobalSearchSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    const q = globalSearch.trim();
-    if (!q) return;
-    if (permissions.canAccessSoaDirectory) {
-      handleNavigate({ route: 'soa_directory', search: q });
-    } else if (permissions.canAccessCvReleases) {
-      handleNavigate({ route: 'cv_releases', search: q, rfpTab: 'releasing' });
-    }
   };
 
   const roleLabel = ACCESS_LEVEL_BY_KEY[currentUser.accessLevel]?.label || currentUser.accessLevel;
@@ -819,31 +807,16 @@ export function ExperimentalPortalShell({
               </span>
             </div>
 
-            {/* Global Quick Search (Desktop) */}
-            <form
-              onSubmit={handleGlobalSearchSubmit}
-              className="relative hidden w-full max-w-md md:block"
-            >
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-              <input
-                type="text"
-                value={globalSearch}
-                onChange={(e) => setGlobalSearch(e.target.value)}
-                placeholder="Search account, SOA ID, or RFP number… (Enter)"
-                className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pl-9 pr-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:focus:border-blue-500"
-              />
-              {globalSearch && (
-                <button
-                  type="button"
-                  onClick={() => setGlobalSearch('')}
-                  aria-label="Clear global search"
-                  title="Clear search"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-slate-700 dark:hover:text-slate-200"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </form>
+            {/* File-Explorer Site-Wide Smart Record Search (RBAC-Filtered, Ctrl+K) */}
+            <ExpGlobalSearchBar
+              dbConfig={dbConfig}
+              permissions={permissions}
+              onNavigate={handleNavigate}
+              onOpenAccountLedger={(accountNo) => {
+                setReportFocusAccountNo(accountNo);
+                handleNavigate({ route: 'reports', reportTab: 'account_ledger' });
+              }}
+            />
           </div>
 
           <div className="flex shrink-0 items-center gap-2">

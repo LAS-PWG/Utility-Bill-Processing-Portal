@@ -71,6 +71,7 @@ import {
   getTodayIsoDate,
   isUrgentDueDate,
 } from '../utils/billingUi';
+import { normalizeSmartSearchPaste, SMART_SEARCH_TOOLTIP } from '../utils/smartSearch';
 import {
   ConsolidatedOnlineEntry,
   buildConsolidatedOnlineEntry,
@@ -524,10 +525,28 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
       ? byDev.filter((entry) =>
           entry.allRows.some((r) =>
             matchesAccountAltMap(
-              [r.accountNo, r.payee, r.developer, r.month, r.year, r.soaId].join(' '),
+              [r.accountNo, r.payee, r.developer, r.month, r.year, r.soaId, r.status].join(' '),
               r.accountNo,
               q,
-              data.accountAltMap
+              data.accountAltMap,
+              {
+                fields: {
+                  acc: r.accountNo,
+                  soa: r.soaId,
+                  biller: r.payee,
+                  dev: r.developer,
+                  month: r.month,
+                  year: r.year,
+                  status: r.status,
+                },
+                flags: {
+                  online: true,
+                  paid: false,
+                  link: Boolean((r.link || '').trim()),
+                },
+                amount: parseMoneyNumber(r.totalDue),
+                dueDateIso: parseSheetDateToIso(r.dueDate),
+              }
             )
           )
         )
@@ -665,7 +684,33 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
           ].join(' '),
           r.accountNo,
           q,
-          data.accountAltMap
+          data.accountAltMap,
+          {
+            fields: {
+              acc: r.accountNo,
+              soa: r.soaId,
+              biller: r.payee,
+              dev: r.developer,
+              month: r.month,
+              year: r.year,
+              fund: sf,
+              ref: r.paymentRef,
+              status: r.status,
+            },
+            flags: {
+              online: true,
+              paid: true,
+              rfp: false,
+              fee:
+                (parseMoneyNumber(r.transactionFee) ?? 0) +
+                  (parseMoneyNumber(r.transferFee) ?? 0) >
+                0,
+              link: Boolean((r.link || '').trim()),
+            },
+            amount: parseMoneyNumber(r.actualAmountPaid || r.totalDue),
+            dueDateIso: parseSheetDateToIso(r.dueDate),
+            isSettledOrClosed: true,
+          }
         );
       })
       .sort((a, b) => {
@@ -988,7 +1033,23 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
         ].join(' '),
         g.rows.map((r) => r.accountNo),
         q,
-        data.accountAltMap
+        data.accountAltMap,
+        {
+          fields: {
+            rfp: g.rfpNo,
+            dev: g.developer,
+            biller: g.billerSummary,
+            fund: sf,
+            status: latestGlStatus || g.stage,
+          },
+          flags: {
+            rfp: true,
+            cv: Boolean((g.cvNumber || '').trim()),
+            online: true,
+            paid: true,
+          },
+          amount: g.totalAmount,
+        }
       );
     }).sort((a, b) => {
       if (liqSortMode === 'date_received_desc') {
@@ -2582,7 +2643,15 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search account, payee, RFP No, fund, GL…"
+                onPaste={(e) => {
+                  const normalized = normalizeSmartSearchPaste(e.clipboardData.getData('text'));
+                  if (normalized) {
+                    e.preventDefault();
+                    setSearch(normalized);
+                  }
+                }}
+                title={SMART_SEARCH_TOOLTIP}
+                placeholder="Search account, payee, RFP, or smart query (<100, overdue)…"
                 className="w-60 rounded-md border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-7 text-xs text-slate-900 focus:border-indigo-400 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
               />
               {search && (

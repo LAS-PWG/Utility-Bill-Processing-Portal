@@ -83,6 +83,7 @@ import {
   moveOnlinePaymentToCheque,
   normalizeAccountKey,
   parseMoneyNumber,
+  parseSheetDateToIso,
   patchSnapshotAfterAppendSoa,
   patchSnapshotAfterAutoAdvance,
   patchSnapshotAfterCancelRfp,
@@ -103,6 +104,7 @@ import {
 } from '../services/billingService';
 import { DatabaseConfig } from '../services/sheetsDatabase';
 import { formatDisplayDate, matchesIsoDateRange } from '../utils/billingUi';
+import { normalizeSmartSearchPaste, SMART_SEARCH_TOOLTIP } from '../utils/smartSearch';
 import { resolveRfpPrintAccountDisplay } from '../utils/specialRulesEngine';
 import { NumericDateInput } from './NumericDateInput';
 import { OnlineReplenishmentPanel } from './OnlineReplenishmentPanel';
@@ -1122,7 +1124,25 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           [soa.soaId, soa.accountNo, soa.payee, soa.developer, soa.site, soa.month, soa.year].join(' '),
           soa.accountNo,
           q,
-          snapshot
+          snapshot,
+          {
+            fields: {
+              soa: soa.soaId,
+              acc: soa.accountNo,
+              biller: soa.payee,
+              dev: soa.developer,
+              site: soa.site,
+              month: soa.month,
+              year: soa.year,
+              type: soa.type,
+            },
+            flags: {
+              link: Boolean((soa.link || '').trim()),
+              arrear: (parseMoneyNumber(soa.arrear) ?? 0) > 0,
+            },
+            amount: parseMoneyNumber(soa.totalDue),
+            dueDateIso: parseSheetDateToIso(soa.dueDate),
+          }
         );
       })
       .sort((a, b) =>
@@ -1174,11 +1194,37 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         if (sourceOriginFilter === 'migrated' && !isMigratedSoaId(op.soaId)) return false;
         if (sourceOriginFilter === 'fresh' && isMigratedSoaId(op.soaId)) return false;
         if (!q) return true;
+        const isPaidOp = isOnlinePaymentRecordPaid(op);
         return matchesAccountAwareQuery(
-          [op.soaId, op.accountNo, op.payee, op.developer, op.month, op.year, op.status].join(' '),
+          [op.soaId, op.accountNo, op.payee, op.developer, op.month, op.year, op.status, op.sourceFund || '', op.paymentRef || ''].join(' '),
           op.accountNo,
           q,
-          snapshot
+          snapshot,
+          {
+            fields: {
+              soa: op.soaId,
+              acc: op.accountNo,
+              biller: op.payee,
+              dev: op.developer,
+              month: op.month,
+              year: op.year,
+              status: op.status,
+              fund: op.sourceFund,
+              ref: op.paymentRef,
+            },
+            flags: {
+              online: true,
+              paid: isPaidOp,
+              fee:
+                (parseMoneyNumber(op.transactionFee) ?? 0) +
+                  (parseMoneyNumber(op.transferFee) ?? 0) >
+                0,
+              link: Boolean((op.link || '').trim()),
+            },
+            amount: parseMoneyNumber(op.actualAmountPaid || op.totalDue),
+            dueDateIso: parseSheetDateToIso(op.dueDate),
+            isSettledOrClosed: isPaidOp,
+          }
         );
       })
       .sort((a, b) => {
@@ -2404,11 +2450,31 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           g.cvNumber,
           g.expectedEbanking,
           g.rfpDate,
+          g.stage,
           ...g.rows.map((r) => `${r.accountNo} ${r.requestId} ${r.site}`),
         ].join(' '),
         g.rows.map((r) => r.accountNo),
         q,
-        snapshot
+        snapshot,
+        {
+          fields: {
+            rfp: g.rfpNo,
+            cv: g.cvNumber,
+            dev: g.developer,
+            biller: g.billerSummary,
+            status: g.stage,
+            site: g.rows.map((r) => r.site).filter(Boolean).join(' '),
+            type: g.payType,
+          },
+          flags: {
+            rfp: true,
+            cv: Boolean((g.cvNumber || '').trim()),
+            or: g.orReceipts.length > 0,
+            online: Boolean(g.isOnlineLiquidation),
+            paid: g.stage === 'Paid' || g.stage === 'Paid & Liquidated',
+          },
+          amount: g.totalAmount,
+        }
       );
     });
   }, [activeRfpGroups, snapshot, stageFilter, rfpSearch, rfpDateFrom, rfpDateTo]);
@@ -4131,10 +4197,18 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                   type="text"
                   value={sourceSearch}
                   onChange={(e) => setSourceSearch(e.target.value)}
+                  onPaste={(e) => {
+                    const normalized = normalizeSmartSearchPaste(e.clipboardData.getData('text'));
+                    if (normalized) {
+                      e.preventDefault();
+                      setSourceSearch(normalized);
+                    }
+                  }}
+                  title={SMART_SEARCH_TOOLTIP}
                   placeholder={
                     createSource === 'soa_regular'
-                      ? 'Filter SOAs by Developer, Payee, Account No, Site, Month...'
-                      : 'Filter Online Payments by Developer, Payee, Account No, Status...'
+                      ? 'Filter SOAs (smart search: comma = multi-account, -word, <500, overdue)...'
+                      : 'Filter Online Payments (smart search: comma = multi-account, -word, >1000)...'
                   }
                   className="w-full pl-8 pr-7 py-1.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-600"
                 />
@@ -5318,7 +5392,15 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                   type="text"
                   value={rfpSearch}
                   onChange={(e) => setRfpSearch(e.target.value)}
-                  placeholder="Search RFP No, CV No, Account, Biller..."
+                  onPaste={(e) => {
+                    const normalized = normalizeSmartSearchPaste(e.clipboardData.getData('text'));
+                    if (normalized) {
+                      e.preventDefault();
+                      setRfpSearch(normalized);
+                    }
+                  }}
+                  title={SMART_SEARCH_TOOLTIP}
+                  placeholder="Search RFP, CV, Account, or NO cv / >10000..."
                   className="w-full pl-8 pr-7 py-1.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-600"
                 />
                   {rfpSearch && (
@@ -5882,6 +5964,14 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                 type="text"
                 value={orSearch}
                 onChange={(e) => setOrSearch(e.target.value)}
+                onPaste={(e) => {
+                  const normalized = normalizeSmartSearchPaste(e.clipboardData.getData('text'));
+                  if (normalized) {
+                    e.preventDefault();
+                    setOrSearch(normalized);
+                  }
+                }}
+                title={SMART_SEARCH_TOOLTIP}
                 placeholder="Search CV_OR by Developer, RFP No, CV No, Receipt Type, Account..."
                 className="w-full pl-8 pr-7 py-1.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-600"
               />
@@ -6084,6 +6174,14 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                   type="text"
                   value={cancelledSearch}
                   onChange={(e) => setCancelledSearch(e.target.value)}
+                  onPaste={(e) => {
+                    const normalized = normalizeSmartSearchPaste(e.clipboardData.getData('text'));
+                    if (normalized) {
+                      e.preventDefault();
+                      setCancelledSearch(normalized);
+                    }
+                  }}
+                  title={SMART_SEARCH_TOOLTIP}
                   placeholder="Search RFP No, Account, Reason, Payee..."
                   className="w-full pl-8 pr-7 py-1.5 text-xs rounded-md border border-slate-300 focus:outline-none focus:border-blue-600"
                 />

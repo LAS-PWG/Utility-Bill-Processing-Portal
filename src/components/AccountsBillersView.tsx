@@ -36,6 +36,7 @@ import {
 } from '../types/billing';
 import { ConfirmDialogState, PortalUser } from '../types/portal';
 import { formatDisplayDate } from '../utils/billingUi';
+import { normalizeSmartSearchPaste, SMART_SEARCH_TOOLTIP } from '../utils/smartSearch';
 import { NumericDateInput } from './NumericDateInput';
 import { ToastBanner } from './ToastBanner';
 
@@ -223,7 +224,21 @@ export function AccountsBillersView({
         haystack,
         [acc.currentAccountNo, acc.currentAccountNoAlt, ...acc.linkedAccountNos],
         q,
-        snapshot
+        snapshot,
+        {
+          fields: {
+            acc: [acc.currentAccountNo, acc.currentAccountNoAlt, ...acc.linkedAccountNos].filter(Boolean).join(' '),
+            biller: acc.biller,
+            site: acc.site,
+            dev: acc.developer,
+            sme: acc.smeType,
+            status: acc.currentStatus,
+            type: acc.utilityType,
+          },
+          flags: {
+            can: Boolean((acc.currentAccountNoAlt || '').trim()),
+          },
+        }
       );
     });
   }, [masterAccounts, snapshot, accountSearch, statusFilter, typeFilter, devFilter, renamedOnly]);
@@ -628,7 +643,15 @@ export function AccountsBillersView({
                     type="text"
                     value={accountSearch}
                     onChange={(e) => setAccountSearch(e.target.value)}
-                    placeholder="Search AccntID, current or old Account No., CAN, Biller, Site, Used For..."
+                    onPaste={(e) => {
+                      const normalized = normalizeSmartSearchPaste(e.clipboardData.getData('text'));
+                      if (normalized) {
+                        e.preventDefault();
+                        setAccountSearch(normalized);
+                      }
+                    }}
+                    title={SMART_SEARCH_TOOLTIP}
+                    placeholder="Search AccntID, Account No., CAN, Biller, Site (smart search: HAS can, dev:TNADC, a, b)..."
                     className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-8 text-xs text-slate-900"
                   />
                   {accountSearch && (
