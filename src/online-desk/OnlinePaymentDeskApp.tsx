@@ -724,13 +724,93 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
       });
   }, [data, search, devFilter, sourceFundFilter]);
 
+  // Pre-index auto-created Online Desk Add-On Fee SOAs (`SOA-FEE-...`) by primary paid rowIndex
+  // so Penalties, Surcharges, Reconnection Fees, etc. are included in Fees & Total Paid without
+  // double-counting Transaction Fee / Transfer Fee already stored on Online_Payment.
+  const rowFeeBreakdownByRowIndex = useMemo(() => {
+    const map = new Map<
+      number,
+      { txFee: number; trFee: number; otherFees: number; totalFees: number; otherFeeDetails: string[] }
+    >();
+    if (!data) return map;
+
+    const deskFeeSoasByPeriodAcct = new Map<string, Array<(typeof data.soaById)[string]>>();
+    const opSoaIdSet = new Set<string>(
+      (data.onlinePaymentRows || [])
+        .map((r) => (r.soaId || '').trim().toLowerCase())
+        .filter(Boolean)
+    );
+    for (const [k, s] of Object.entries(data.soaById || {})) {
+      if (!k.startsWith('soa-fee-')) continue;
+      const pk = `${normalizeAccountKey(s.accountNo)}|${normalizeYearValue(s.year)}|${normalizeMonthName(s.month).toLowerCase()}`;
+      if (!pk) continue;
+      const list = deskFeeSoasByPeriodAcct.get(pk) || [];
+      list.push(s);
+      deskFeeSoasByPeriodAcct.set(pk, list);
+    }
+
+    const consumedFeeIds = new Set<string>();
+    for (const r of data.onlinePaymentRows || []) {
+      let txFee = parseMoneyNumber(r.transactionFee) ?? 0;
+      let trFee = parseMoneyNumber(r.transferFee) ?? 0;
+      let otherFees = 0;
+      const otherFeeDetails: string[] = [];
+
+      if (isRowPaidOnline(r)) {
+        const pk = `${normalizeAccountKey(r.accountNo)}|${normalizeYearValue(r.year)}|${normalizeMonthName(r.month).toLowerCase()}`;
+        const linked = pk ? deskFeeSoasByPeriodAcct.get(pk) || [] : [];
+        for (const feeSoa of linked) {
+          const feeIdLow = (feeSoa.soaId || '').trim().toLowerCase();
+          if (!feeIdLow || opSoaIdSet.has(feeIdLow) || consumedFeeIds.has(feeIdLow)) continue;
+          const feeAmt = parseMoneyNumber(feeSoa.totalDue) ?? parseMoneyNumber(feeSoa.currentDue) ?? 0;
+          if (feeAmt <= 0) continue;
+          const feeType = (feeSoa.type || '').trim();
+          const feeTypeLow = feeType.toLowerCase();
+          consumedFeeIds.add(feeIdLow);
+          if (feeTypeLow === 'transaction fee') {
+            if (txFee <= 0) txFee = feeAmt;
+          } else if (feeTypeLow === 'transfer fee') {
+            if (trFee <= 0) trFee = feeAmt;
+          } else {
+            otherFees = Number((otherFees + feeAmt).toFixed(2));
+            otherFeeDetails.push(`${feeType || 'Other Fee'}: ${formatPesoDisplay(feeAmt)}`);
+          }
+        }
+      }
+
+      map.set(r.rowIndex, {
+        txFee,
+        trFee,
+        otherFees,
+        totalFees: Number((txFee + trFee + otherFees).toFixed(2)),
+        otherFeeDetails,
+      });
+    }
+    return map;
+  }, [data]);
+
+  const getRowFeeBreakdown = useCallback(
+    (r: OnlinePaymentRecord) => {
+      const hit = rowFeeBreakdownByRowIndex.get(r.rowIndex);
+      if (hit) return hit;
+      const txFee = parseMoneyNumber(r.transactionFee) ?? 0;
+      const trFee = parseMoneyNumber(r.transferFee) ?? 0;
+      return {
+        txFee,
+        trFee,
+        otherFees: 0,
+        totalFees: Number((txFee + trFee).toFixed(2)),
+        otherFeeDetails: [] as string[],
+      };
+    },
+    [rowFeeBreakdownByRowIndex]
+  );
+
   // Flexible grouping for Tab 2 (Date Paid, Payee, Both, or Flat)
   const forRfpGroups = useMemo<FlexibleGroup<OnlinePaymentRecord>[]>(() => {
     if (!forRfpGroupPaid && !forRfpGroupPayee) return [];
     const rowTotal = (x: OnlinePaymentRecord) =>
-      getEffectivePaidPrincipal(x) +
-      (parseMoneyNumber(x.transactionFee) ?? 0) +
-      (parseMoneyNumber(x.transferFee) ?? 0);
+      getEffectivePaidPrincipal(x) + getRowFeeBreakdown(x).totalFees;
 
     if (forRfpGroupPaid && forRfpGroupPayee) {
       const byPaid = new Map<string, Map<string, OnlinePaymentRecord[]>>();
@@ -922,11 +1002,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
 
   const tab3Metrics = useMemo(() => {
     const paidNoRfpTotal = forRfpRows.reduce(
-      (sum, r) =>
-        sum +
-        getEffectivePaidPrincipal(r) +
-        (parseMoneyNumber(r.transactionFee) ?? 0) +
-        (parseMoneyNumber(r.transferFee) ?? 0),
+      (sum, r) => sum + getEffectivePaidPrincipal(r) + getRowFeeBreakdown(r).totalFees,
       0
     );
     let rfpAwaitingTotal = 0;
@@ -1148,10 +1224,10 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
     let fees = 0;
     for (const r of forRfpRows) {
       principal += getEffectivePaidPrincipal(r);
-      fees += (parseMoneyNumber(r.transactionFee) ?? 0) + (parseMoneyNumber(r.transferFee) ?? 0);
+      fees += getRowFeeBreakdown(r).totalFees;
     }
     return { principal, fees, grandTotal: principal + fees };
-  }, [forRfpRows]);
+  }, [forRfpRows, getRowFeeBreakdown]);
 
   const tab3SelectionTotals = useMemo(() => {
     let filteredTotal = 0;
@@ -1432,13 +1508,41 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
           res.createdFeeSoas ? ` + auto-created ${res.createdFeeSoas} separate Add-On Fee SOA(s)` : ''
         }.`,
       });
-      // Optimistically patch Online_Payment rows in memory instead of blocking on a full 6-tab reload
+      // Optimistically patch Online_Payment rows (and newly-created Add-On Fee SOAs) in memory
       const patchByRow = new Map(payload.map((p) => [p.rowIndex, p]));
+      const optFeeTs = new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14);
       setData((prev) => {
         if (!prev) return prev;
+        const nextSoaById = { ...(prev.soaById || {}) };
+        addOnFees.forEach((fee, idx) => {
+          const id = `SOA-FEE-${optFeeTs}-${idx + 1}`;
+          nextSoaById[id.toLowerCase()] = {
+            soaId: id,
+            type: fee.type,
+            accountNo: fee.accountNo,
+            payee: fee.payee || '',
+            site: '',
+            developer: fee.developer || '',
+            year: fee.year || '',
+            month: fee.month || '',
+            dueDate: fee.dueDate || payDate,
+            gracePeriod: '',
+            arrear: '',
+            currentDue: fee.amount.toFixed(2),
+            amountBeforeDue: '',
+            totalDue: fee.amount.toFixed(2),
+            link: fee.link || '',
+            consumption: '',
+            dateFrom: '',
+            dateTo: '',
+            isContested: false,
+            contestReason: '',
+          };
+        });
         return {
           ...prev,
           loadedAt: new Date().toISOString(),
+          soaById: nextSoaById,
           onlinePaymentRows: prev.onlinePaymentRows.map((row) => {
             const p = patchByRow.get(row.rowIndex);
             if (!p) return row;
@@ -1965,6 +2069,8 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
       'Actual Paid',
       'Tx Fee',
       'Transfer Fee',
+      'Other Fees / Penalties',
+      'Other Fee Breakdown',
       'Total Paid',
       'Days Awaiting RFP',
       'Source Fund',
@@ -1975,8 +2081,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
     const rows = forRfpRows.map((r) => {
       const encoded = parseMoneyNumber(r.totalDue) ?? 0;
       const actual = getEffectivePaidPrincipal(r);
-      const tx = parseMoneyNumber(r.transactionFee) ?? 0;
-      const tr = parseMoneyNumber(r.transferFee) ?? 0;
+      const fb = getRowFeeBreakdown(r);
       const days = daysBetweenIso(r.paymentDate || '', todayIso);
       return [
         r.paymentDate || '',
@@ -1986,9 +2091,11 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
         r.developer,
         encoded.toFixed(2),
         actual.toFixed(2),
-        tx.toFixed(2),
-        tr.toFixed(2),
-        (actual + tx + tr).toFixed(2),
+        fb.txFee.toFixed(2),
+        fb.trFee.toFixed(2),
+        fb.otherFees > 0 ? fb.otherFees.toFixed(2) : '',
+        fb.otherFeeDetails.join('; '),
+        (actual + fb.totalFees).toFixed(2),
         days !== null ? String(days) : '',
         resolveRowSourceFund(r),
         r.paymentRef || '',
@@ -2179,7 +2286,8 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
     const encoded = parseMoneyNumber(r.totalDue) ?? 0;
     const actual = getEffectivePaidPrincipal(r);
     const hasDiff = Math.abs(actual - encoded) > 0.009;
-    const fees = (parseMoneyNumber(r.transactionFee) ?? 0) + (parseMoneyNumber(r.transferFee) ?? 0);
+    const fb = getRowFeeBreakdown(r);
+    const fees = fb.totalFees;
     const age = daysBetweenIso(r.paymentDate || '', todayIso);
     const sf = resolveRowSourceFund(r);
 
@@ -2204,8 +2312,30 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
             </div>
           )}
         </td>
-        <td className="px-3 py-2.5 text-right font-mono text-slate-600 dark:text-slate-400">
-          {fees > 0 ? formatPesoDisplay(fees) : '—'}
+        <td
+          className="px-3 py-2.5 text-right font-mono text-slate-600 dark:text-slate-400"
+          title={
+            [
+              fb.txFee > 0 ? `Tx Fee: ${formatPesoDisplay(fb.txFee)}` : '',
+              fb.trFee > 0 ? `Transfer Fee: ${formatPesoDisplay(fb.trFee)}` : '',
+              ...fb.otherFeeDetails,
+            ]
+              .filter(Boolean)
+              .join(' · ') || undefined
+          }
+        >
+          {fees > 0 ? (
+            <>
+              <div>{formatPesoDisplay(fees)}</div>
+              {fb.otherFees > 0 && (
+                <div className="font-sans text-[10px] text-amber-700 dark:text-amber-300">
+                  incl. {fb.otherFeeDetails.join(', ')}
+                </div>
+              )}
+            </>
+          ) : (
+            '—'
+          )}
         </td>
         <td className="px-3 py-2.5 text-right font-mono font-bold">
           {formatPesoDisplay(actual + fees)}
@@ -2587,6 +2717,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
             forRfpRows={forRfpRows}
             forRfpGroups={forRfpGroups}
             forRfpTotals={forRfpTotals}
+            getRowFeeBreakdown={getRowFeeBreakdown}
             getEffectivePaidPrincipal={getEffectivePaidPrincipal}
             resolveRowSourceFund={resolveRowSourceFund}
             daysBetweenIso={daysBetweenIso}

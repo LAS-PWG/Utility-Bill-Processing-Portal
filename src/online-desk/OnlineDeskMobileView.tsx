@@ -112,6 +112,13 @@ export interface OnlineDeskMobileViewProps {
   forRfpRows: OnlinePaymentRecord[];
   forRfpGroups: MobileDeskFlexibleGroup<OnlinePaymentRecord>[];
   forRfpTotals: { principal: number; fees: number; grandTotal: number };
+  getRowFeeBreakdown?: (row: OnlinePaymentRecord) => {
+    txFee: number;
+    trFee: number;
+    otherFees: number;
+    totalFees: number;
+    otherFeeDetails: string[];
+  };
   getEffectivePaidPrincipal: (row: OnlinePaymentRecord) => number;
   resolveRowSourceFund: (row: OnlinePaymentRecord) => string;
   daysBetweenIso: (fromIso: string, toIso: string) => number | null;
@@ -219,6 +226,7 @@ export function OnlineDeskMobileView({
   forRfpRows,
   forRfpGroups,
   forRfpTotals,
+  getRowFeeBreakdown,
   getEffectivePaidPrincipal,
   resolveRowSourceFund,
   daysBetweenIso,
@@ -537,9 +545,17 @@ export function OnlineDeskMobileView({
     const encoded = parseMoneyNumber(r.totalDue) ?? 0;
     const actual = getEffectivePaidPrincipal(r);
     const hasDiff = Math.abs(actual - encoded) > 0.009;
-    const txFee = parseMoneyNumber(r.transactionFee) ?? 0;
-    const trFee = parseMoneyNumber(r.transferFee) ?? 0;
-    const fees = txFee + trFee;
+    const fb = getRowFeeBreakdown
+      ? getRowFeeBreakdown(r)
+      : {
+          txFee: parseMoneyNumber(r.transactionFee) ?? 0,
+          trFee: parseMoneyNumber(r.transferFee) ?? 0,
+          otherFees: 0,
+          totalFees:
+            (parseMoneyNumber(r.transactionFee) ?? 0) + (parseMoneyNumber(r.transferFee) ?? 0),
+          otherFeeDetails: [] as string[],
+        };
+    const fees = fb.totalFees;
     const age = daysBetweenIso(r.paymentDate || '', todayIso);
     const sf = resolveRowSourceFund(r);
 
@@ -578,6 +594,7 @@ export function OnlineDeskMobileView({
               <span aria-hidden="true">·</span>
               <span className="font-mono text-slate-700 dark:text-slate-300">
                 Fees {formatPesoDisplay(fees)}
+                {fb.otherFees > 0 ? ` (${fb.otherFeeDetails.join(', ')})` : ''}
               </span>
             </>
           )}

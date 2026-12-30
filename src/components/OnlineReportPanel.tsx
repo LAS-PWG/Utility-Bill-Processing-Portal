@@ -102,6 +102,8 @@ interface EnrichedOnlineReportRow {
   actualPaid: number;
   txFee: number;
   trFee: number;
+  otherFees: number;
+  otherFeeDetails: string[];
   totalPaid: number;
   matchedBeforeDue: boolean;
   // Stage 3: What is in RFP
@@ -196,17 +198,22 @@ export function OnlineReportPanel({
 
     const soaById = new Map<string, (typeof snapshot.soaAll)[number]>();
     const soaByPeriodAcct = new Map<string, (typeof snapshot.soaAll)[number]>();
+    const deskFeeSoasByPeriodAcct = new Map<string, Array<(typeof snapshot.soaAll)[number]>>();
     for (const s of snapshot.soaAll || []) {
-      if (s.soaId) soaById.set(s.soaId.trim().toLowerCase(), s);
-      if (!s.isCancelled && !isNonBillFeeType(s.type)) {
-        const pk = `${normalizeAccountKey(s.accountNo)}|${(s.year || '').trim()}|${(s.month || '')
-          .trim()
-          .toLowerCase()}`;
-        if (pk && !soaByPeriodAcct.has(pk)) {
-          soaByPeriodAcct.set(pk, s);
-        }
+      const sIdLow = (s.soaId || '').trim().toLowerCase();
+      if (sIdLow) soaById.set(sIdLow, s);
+      const pk = `${normalizeAccountKey(s.accountNo)}|${(s.year || '').trim()}|${(s.month || '')
+        .trim()
+        .toLowerCase()}`;
+      if (!s.isCancelled && sIdLow.startsWith('soa-fee-') && pk) {
+        const list = deskFeeSoasByPeriodAcct.get(pk) || [];
+        list.push(s);
+        deskFeeSoasByPeriodAcct.set(pk, list);
+      } else if (!s.isCancelled && !isNonBillFeeType(s.type) && pk && !soaByPeriodAcct.has(pk)) {
+        soaByPeriodAcct.set(pk, s);
       }
     }
+    const consumedDeskFeeSoaIds = new Set<string>();
 
     const opSoaIdSet = new Set<string>(
       (snapshot.onlinePaymentRows || [])
@@ -312,16 +319,41 @@ export function OnlineReportPanel({
       const hasOnlineQueueOverride =
         soaTotalDue !== null && Math.abs(encodedDue - soaTotalDue) >= EPSILON;
 
-      // Stage 2: Actual Paid
+      // Stage 2: Actual Paid (+ Transaction Fee, Transfer Fee, and Online Desk Other Fees / Penalties)
       const actualPaidRaw = parseMoneyNumber(op.actualAmountPaid);
       const actualPaid = isPaid
         ? actualPaidRaw !== null && actualPaidRaw > 0
           ? actualPaidRaw
           : encodedDue
         : 0;
-      const txFee = isPaid ? parseMoneyNumber(op.transactionFee) ?? 0 : 0;
-      const trFee = isPaid ? parseMoneyNumber(op.transferFee) ?? 0 : 0;
-      const totalPaid = actualPaid + txFee + trFee;
+      let txFee = isPaid ? parseMoneyNumber(op.transactionFee) ?? 0 : 0;
+      let trFee = isPaid ? parseMoneyNumber(op.transferFee) ?? 0 : 0;
+      let otherFees = 0;
+      const otherFeeDetails: string[] = [];
+
+      if (isPaid && pk) {
+        const linkedDeskFees = deskFeeSoasByPeriodAcct.get(pk) || [];
+        for (const feeSoa of linkedDeskFees) {
+          const feeIdLow = (feeSoa.soaId || '').trim().toLowerCase();
+          if (!feeIdLow || opSoaIdSet.has(feeIdLow) || consumedDeskFeeSoaIds.has(feeIdLow)) {
+            continue;
+          }
+          const feeAmt = parseMoneyNumber(feeSoa.totalDue) ?? parseMoneyNumber(feeSoa.currentDue) ?? 0;
+          if (feeAmt <= 0) continue;
+          const feeType = (feeSoa.type || '').trim();
+          const feeTypeLow = feeType.toLowerCase();
+          consumedDeskFeeSoaIds.add(feeIdLow);
+          if (feeTypeLow === 'transaction fee') {
+            if (txFee <= 0) txFee = feeAmt;
+          } else if (feeTypeLow === 'transfer fee') {
+            if (trFee <= 0) trFee = feeAmt;
+          } else {
+            otherFees = Number((otherFees + feeAmt).toFixed(2));
+            otherFeeDetails.push(`${feeType || 'Other Fee'}: ${formatNum(feeAmt)}`);
+          }
+        }
+      }
+      const totalPaid = Number((actualPaid + txFee + trFee + otherFees).toFixed(2));
 
       const matchedBeforeDue = Boolean(
         isPaid &&
@@ -380,7 +412,7 @@ export function OnlineReportPanel({
         diffRfpVsSoa !== null && Math.abs(diffRfpVsSoa) >= EPSILON && !rfpMatchedBeforeDue
       );
       const hasAnyVariance = hasSoaPaidVariance || hasPaidRfpVariance || hasSoaRfpVariance;
-      const feesTotal = Number((txFee + trFee).toFixed(2));
+      const feesTotal = Number((txFee + trFee + otherFees).toFixed(2));
       const hasFeeDoubleCount = Boolean(
         isPaid &&
           feesTotal > 0 &&
@@ -426,6 +458,8 @@ export function OnlineReportPanel({
         actualPaid,
         txFee,
         trFee,
+        otherFees,
+        otherFeeDetails,
         totalPaid,
         matchedBeforeDue,
         hasRfp,
@@ -576,7 +610,7 @@ export function OnlineReportPanel({
       originalSoaTotal += r.soaTotalDue ?? r.encodedDue;
       encodedTotal += r.encodedDue;
       paidPrincipal += r.actualPaid;
-      totalFees += r.txFee + r.trFee;
+      totalFees += r.txFee + r.trFee + r.otherFees;
       grandTotalPaid += r.totalPaid;
       if (r.hasRfp) {
         rfpTotal += r.rfpTotalAmount;
@@ -639,6 +673,8 @@ export function OnlineReportPanel({
       'Actual Paid',
       'Transaction Fee',
       'Transfer Fee',
+      'Other Fees / Penalties',
+      'Other Fee Breakdown',
       'Total Paid',
       'RFP Bill Amount',
       'RFP Fee Amount',
@@ -674,6 +710,8 @@ export function OnlineReportPanel({
       r.isPaid ? r.actualPaid.toFixed(2) : '',
       r.txFee > 0 ? r.txFee.toFixed(2) : '',
       r.trFee > 0 ? r.trFee.toFixed(2) : '',
+      r.otherFees > 0 ? r.otherFees.toFixed(2) : '',
+      r.otherFeeDetails.join('; '),
       r.isPaid ? r.totalPaid.toFixed(2) : '',
       r.hasRfp ? r.rfpBillAmount.toFixed(2) : '',
       r.hasRfp && r.rfpFeeAmount > 0 ? r.rfpFeeAmount.toFixed(2) : '',
@@ -1213,9 +1251,31 @@ export function OnlineReportPanel({
                     )}
                   </td>
 
-                  {/* Fees */}
-                  <td className="whitespace-nowrap px-3 py-2 text-right font-mono tabular-nums text-slate-600">
-                    {r.txFee + r.trFee > 0 ? formatNum(r.txFee + r.trFee) : '—'}
+                  {/* Fees (Tx + Transfer + Other Fees / Penalties) */}
+                  <td
+                    className="whitespace-nowrap px-3 py-2 text-right font-mono tabular-nums text-slate-600"
+                    title={
+                      [
+                        r.txFee > 0 ? `Tx Fee: ${formatNum(r.txFee)}` : '',
+                        r.trFee > 0 ? `Transfer Fee: ${formatNum(r.trFee)}` : '',
+                        ...r.otherFeeDetails,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ') || undefined
+                    }
+                  >
+                    {r.txFee + r.trFee + r.otherFees > 0 ? (
+                      <>
+                        <div>{formatNum(r.txFee + r.trFee + r.otherFees)}</div>
+                        {r.otherFees > 0 && (
+                          <div className="font-sans text-[10px] text-amber-700">
+                            incl. {r.otherFeeDetails.join(', ')}
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      '—'
+                    )}
                   </td>
 
                   {/* Total Paid */}
