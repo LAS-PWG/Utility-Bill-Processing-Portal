@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  Bell,
   Check,
+  Clock,
   Copy,
   Download,
   ExternalLink,
   KeyRound,
+  Play,
   Plus,
   RefreshCw,
   RotateCw,
@@ -29,6 +32,12 @@ import {
   updateOnlineDeskAccess,
 } from '../services/onlineDeskService';
 import { fetchBillingWorkspaceSnapshot } from '../services/billingService';
+import {
+  fetchNotificationConfig,
+  NotificationScheduleConfig,
+  runDailyDeskNotificationsNow,
+  saveNotificationConfig,
+} from '../services/notificationService';
 
 interface OnlineDeskAccessPanelProps {
   currentUser: PortalUser;
@@ -58,6 +67,11 @@ const SCOPE_LABELS: Record<OnlineDeskRoleScope, { label: string; badge: string; 
     badge: 'bg-emerald-50 text-emerald-800 border-emerald-200',
     desc: 'Full Online Payment Desk access across Tabs 1, 2, and 3.',
   },
+  desk_approvals_gcash: {
+    label: 'Executive Desk (Online + Approvals + GCash View)',
+    badge: 'bg-indigo-50 text-indigo-800 border-indigo-200',
+    desc: 'Mobile Hub launcher with Full Online Desk, Approvals Queue (Approve/Reject), GCash (View Only · Pending), and Real-Time + Daily Notifications.',
+  },
 };
 
 export function OnlineDeskAccessPanel({
@@ -84,6 +98,73 @@ export function OnlineDeskAccessPanel({
   const [importPreview, setImportPreview] = useState<PrfScheduleImportPreview | null>(null);
   const [importBusy, setImportBusy] = useState(false);
   const [importNotice, setImportNotice] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
+
+  // Adjustable Daily Notification Schedule (PHT)
+  const [notifConfig, setNotifConfig] = useState<NotificationScheduleConfig>({
+    digestEnabled: true,
+    digestTimePht: '07:00',
+    lastDigestDatePht: '',
+    lastDigestCount: 0,
+    pushRelayUrl: '',
+  });
+  const [notifBusy, setNotifBusy] = useState(false);
+  const [notifNotice, setNotifNotice] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!dbConfig.appsScriptUrl) return;
+    fetchNotificationConfig(dbConfig.appsScriptUrl)
+      .then((cfg) => setNotifConfig(cfg))
+      .catch(() => {});
+  }, [dbConfig.appsScriptUrl]);
+
+  const handleSaveNotifSchedule = async () => {
+    if (!dbConfig.appsScriptUrl) return;
+    setNotifBusy(true);
+    setNotifNotice(null);
+    try {
+      const saved = await saveNotificationConfig(dbConfig.appsScriptUrl, {
+        digestEnabled: notifConfig.digestEnabled,
+        digestTimePht: notifConfig.digestTimePht,
+      });
+      setNotifConfig(saved);
+      setNotifNotice({
+        tone: 'success',
+        text: `Daily Desk alert schedule saved (${saved.digestEnabled ? `${saved.digestTimePht} PHT` : 'Paused'}).`,
+      });
+    } catch (err) {
+      setNotifNotice({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Unable to save notification schedule.',
+      });
+    } finally {
+      setNotifBusy(false);
+    }
+  };
+
+  const handleRunDailyAlertsNow = async () => {
+    if (!dbConfig.appsScriptUrl) return;
+    setNotifBusy(true);
+    setNotifNotice(null);
+    try {
+      const res = await runDailyDeskNotificationsNow(dbConfig.appsScriptUrl, currentUser.username, true);
+      setNotifConfig((prev) => ({
+        ...prev,
+        lastDigestDatePht: res.datePht,
+        lastDigestCount: res.createdCount,
+      }));
+      setNotifNotice({
+        tone: 'success',
+        text: `Generated ${res.createdCount} separate alert${res.createdCount === 1 ? '' : 's'} for ${res.datePht} (excluding Accounting View).`,
+      });
+    } catch (err) {
+      setNotifNotice({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Unable to run daily alerts.',
+      });
+    } finally {
+      setNotifBusy(false);
+    }
+  };
 
   const loadList = useCallback(async () => {
     setLoading(true);
@@ -143,6 +224,34 @@ export function OnlineDeskAccessPanel({
       window.setTimeout(() => setCopiedId((prev) => (prev === rec.accessId ? null : prev)), 2000);
     } catch {
       window.prompt('Copy this private Online Payment Desk link:', url);
+    }
+  };
+
+  const handleChangeScope = async (
+    rec: OnlineDeskAccessRecord,
+    nextScope: OnlineDeskRoleScope
+  ) => {
+    if (nextScope === rec.roleScope) return;
+    setBusyId(rec.accessId);
+    setNotice(null);
+    try {
+      const updated = await updateOnlineDeskAccess(dbConfig, {
+        accessId: rec.accessId,
+        roleScope: nextScope,
+        actorUsername: currentUser.username,
+      });
+      setRecords((prev) => prev.map((r) => (r.accessId === rec.accessId ? updated : r)));
+      setNotice({
+        tone: 'success',
+        text: `Updated ${rec.picName}'s scope to ${SCOPE_LABELS[updated.roleScope]?.label || updated.roleScope}.`,
+      });
+    } catch (err) {
+      setNotice({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Unable to update PIC scope.',
+      });
+    } finally {
+      setBusyId(null);
     }
   };
 
@@ -319,6 +428,78 @@ export function OnlineDeskAccessPanel({
 
         {/* Create New PIC Form */}
         {isFullAdmin && (
+          <div className="mt-4 rounded-lg border border-blue-200 bg-blue-50/40 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2">
+                <Bell className="h-4 w-4 text-blue-700" />
+                <div>
+                  <div className="text-xs font-bold text-slate-900">
+                    Daily Desk Notification Schedule (Excludes Accounting View)
+                  </div>
+                  <div className="text-[11px] text-slate-600">
+                    Sends separate alerts for Past Due, Due Today, Next Due, For RFP, Liquidation, and Critical GL · Real-time Approvals always active.
+                  </div>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={notifConfig.digestEnabled}
+                    onChange={(e) =>
+                      setNotifConfig((prev) => ({ ...prev, digestEnabled: e.target.checked }))
+                    }
+                    className="h-3.5 w-3.5 rounded accent-blue-700"
+                  />
+                  Enabled
+                </label>
+                <label className="inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700">
+                  <Clock className="h-3.5 w-3.5 text-slate-400" />
+                  <span>PHT Time</span>
+                  <input
+                    type="time"
+                    value={notifConfig.digestTimePht}
+                    onChange={(e) =>
+                      setNotifConfig((prev) => ({ ...prev, digestTimePht: e.target.value }))
+                    }
+                    className="font-mono text-xs text-slate-900 focus:outline-none"
+                  />
+                </label>
+                <button
+                  type="button"
+                  disabled={notifBusy}
+                  onClick={() => void handleSaveNotifSchedule()}
+                  className="rounded-md bg-blue-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
+                >
+                  Save Time
+                </button>
+                <button
+                  type="button"
+                  disabled={notifBusy}
+                  onClick={() => void handleRunDailyAlertsNow()}
+                  title="Generate today's 6 separate Desk alerts immediately"
+                  className="inline-flex items-center gap-1 rounded-md border border-blue-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-blue-800 hover:bg-blue-50 disabled:opacity-50"
+                >
+                  <Play className="h-3 w-3" />
+                  Run Alerts Now
+                </button>
+              </div>
+            </div>
+            {notifNotice && (
+              <div
+                className={`mt-2 rounded px-2.5 py-1.5 text-[11px] font-medium ${
+                  notifNotice.tone === 'success'
+                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                    : 'bg-rose-50 text-rose-800 border border-rose-200'
+                }`}
+              >
+                {notifNotice.text}
+              </div>
+            )}
+          </div>
+        )}
+
+        {isFullAdmin && (
           <form
             onSubmit={handleCreate}
             className="mt-4 grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 sm:grid-cols-12"
@@ -349,6 +530,7 @@ export function OnlineDeskAccessPanel({
                 <option value="liquidation_gl">Liquidation &amp; GL (Tab 3 + Awaiting RFP View)</option>
                 <option value="accounting_view">Accounting View (Liquidation Only · View GL)</option>
                 <option value="all">All 3 Tabs (Full PIC Access)</option>
+                <option value="desk_approvals_gcash">Executive Desk (Online + Approvals + GCash View)</option>
               </select>
             </div>
             <div className="sm:col-span-2">
@@ -411,11 +593,31 @@ export function OnlineDeskAccessPanel({
                         </div>
                       </td>
                       <td className="px-3 py-2.5">
-                        <span
-                          className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-medium ${scopeInfo.badge}`}
-                        >
-                          {scopeInfo.label}
-                        </span>
+                        {isFullAdmin ? (
+                          <select
+                            aria-label={`Scope for ${rec.picName}`}
+                            value={rec.roleScope}
+                            disabled={busyId === rec.accessId}
+                            onChange={(e) =>
+                              void handleChangeScope(rec, e.target.value as OnlineDeskRoleScope)
+                            }
+                            className={`rounded-md border px-2 py-0.5 text-[11px] font-medium focus:outline-none ${scopeInfo.badge}`}
+                          >
+                            <option value="online_payer">Online Payer (Tabs 1–2)</option>
+                            <option value="liquidation_gl">Liquidation &amp; GL (Tab 3)</option>
+                            <option value="accounting_view">Accounting View (View Only)</option>
+                            <option value="all">All 3 Tabs (Full PIC)</option>
+                            <option value="desk_approvals_gcash">
+                              Executive Desk (Online + Approvals + GCash)
+                            </option>
+                          </select>
+                        ) : (
+                          <span
+                            className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-medium ${scopeInfo.badge}`}
+                          >
+                            {scopeInfo.label}
+                          </span>
+                        )}
                       </td>
                       <td className="px-3 py-2.5">
                         {rec.status === 'active' ? (

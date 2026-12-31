@@ -38,6 +38,7 @@ import { ConfirmDialogState, PortalUser } from '../types/portal';
 import { PortalLogo } from '../components/PortalLogo';
 import { ExpOperationsOverview } from './ExpOperationsOverview';
 import { ExpGlobalSearchBar } from './ExpGlobalSearchBar';
+import { NotificationBellDropdown } from '../components/NotificationBellDropdown';
 import { ExpPermissions, ExpReportTab, ExpRoute, ExpRouteIntent } from './types';
 import './experimental.css';
 
@@ -847,6 +848,31 @@ export function ExperimentalPortalShell({
               <ArrowLeft className="h-3.5 w-3.5" />
               Original View
             </button>
+
+            {dbConfig.appsScriptUrl && (
+              <NotificationBellDropdown
+                appsScriptUrl={dbConfig.appsScriptUrl}
+                identity={{
+                  mode: 'portal',
+                  username: currentUser.username,
+                  canApprove: permissions.canAccessApprovals,
+                  canToPay: permissions.canViewDeskToPay || permissions.canAccessOnlinePayment,
+                  canLiquidation: permissions.canViewDeskLiquidation || permissions.canViewReplenishment,
+                }}
+                onOpenDeepLink={(deepLink) => {
+                  const dl = (deepLink || '').trim().toLowerCase();
+                  if (dl.startsWith('approvals') && permissions.canAccessApprovals) {
+                    handleNavigate({ route: 'approvals' });
+                  } else if (dl.includes('for_rfp') && permissions.canAccessOnlineDesk) {
+                    handleNavigate({ route: 'online_desk', deskTab: 'for_rfp' });
+                  } else if (dl.includes('liquidation_gl') && permissions.canAccessOnlineDesk) {
+                    handleNavigate({ route: 'online_desk', deskTab: 'liquidation_gl' });
+                  } else if (dl.includes('to_pay') && permissions.canAccessOnlineDesk) {
+                    handleNavigate({ route: 'online_desk', deskTab: 'to_pay' });
+                  }
+                }}
+              />
+            )}
 
             <button
               type="button"

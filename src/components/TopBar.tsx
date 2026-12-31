@@ -28,8 +28,10 @@ import { PortalRoute } from '../types/navigation';
 import { PortalUser } from '../types/portal';
 import { PortalLogo } from './PortalLogo';
 import { PWAInstallButton } from './PWAInstallButton';
+import { NotificationBellDropdown } from './NotificationBellDropdown';
 
 interface TopBarProps {
+  appsScriptUrl?: string;
   currentUser: PortalUser;
   activeRoute: PortalRoute;
   canAccessSoa: boolean;
@@ -95,6 +97,7 @@ function getShortName(user: PortalUser): string {
 }
 
 export function TopBar({
+  appsScriptUrl,
   currentUser,
   activeRoute,
   canAccessSoa,
@@ -620,8 +623,32 @@ export function TopBar({
           )}
         </nav>
 
-        {/* Zone 3: Install App + Dedicated Appearance Selector + Compact Account Menu + Mobile Hamburger */}
+        {/* Zone 3: Install App + Notifications + Dedicated Appearance Selector + Compact Account Menu + Mobile Hamburger */}
         <div className="flex items-center gap-2 shrink-0">
+          {appsScriptUrl && (
+            <NotificationBellDropdown
+              appsScriptUrl={appsScriptUrl}
+              identity={{
+                mode: 'portal',
+                username: currentUser.username,
+                canApprove: Boolean(canAccessApprovals),
+                canToPay: Boolean(canViewDeskToPay || canAccessOnlinePayment),
+                canLiquidation: Boolean(canViewDeskLiquidation),
+              }}
+              onOpenDeepLink={(deepLink) => {
+                const dl = (deepLink || '').trim().toLowerCase();
+                if (dl.startsWith('approvals') && canAccessApprovals) {
+                  onNavigate('approvals');
+                } else if (dl.includes('for_rfp') && canAccessOnlineDesk && onSelectDeskTab) {
+                  onSelectDeskTab('for_rfp');
+                } else if (dl.includes('liquidation_gl') && canAccessOnlineDesk && onSelectDeskTab) {
+                  onSelectDeskTab('liquidation_gl');
+                } else if (dl.includes('to_pay') && canAccessOnlineDesk && onSelectDeskTab) {
+                  onSelectDeskTab('to_pay');
+                }
+              }}
+            />
+          )}
           <div className="hidden sm:flex">
             <PWAInstallButton compact />
           </div>

@@ -11,6 +11,7 @@ import {
   Eye,
   HandCoins,
   History,
+  Home,
   Landmark,
   Lock,
   Monitor,
@@ -82,6 +83,7 @@ import {
   consolidateOnlineRowsToLatest,
 } from '../utils/onlineMultiMonth';
 import { ConfirmModal } from '../components/ConfirmModal';
+import { NotificationBellDropdown } from '../components/NotificationBellDropdown';
 import { NumericDateInput } from '../components/NumericDateInput';
 import { PortalLogo } from '../components/PortalLogo';
 import { PWAInstallButton } from '../components/PWAInstallButton';
@@ -93,6 +95,7 @@ import {
 } from './HistoricalGlEntriesModal';
 import { OnlineDeskMobileView } from './OnlineDeskMobileView';
 import { OnlineBorrowedPanel } from './OnlineBorrowedPanel';
+import { ExecutiveDeskHub, ExecutiveHubView } from './ExecutiveDeskHub';
 
 const ONLINE_DESK_TOKEN_STORAGE_KEY = 'ubpp_online_desk_token_v1';
 const ONLINE_DESK_LAYOUT_STORAGE_KEY = 'ubpp_online_desk_layout_v2';
@@ -443,11 +446,15 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
 
   const effectiveScope = data?.pic.roleScope || portalMode?.roleScope;
   const isAccountingView = effectiveScope === 'accounting_view';
+  const isExecutiveHub = !isEmbedded && effectiveScope === 'desk_approvals_gcash';
+  const [execView, setExecView] = useState<ExecutiveHubView>('hub');
   const effectiveReadOnly = isReadOnly || isAccountingView;
   const portalPerms = portalMode?.permissions;
   const canTab1 = portalPerms
     ? portalPerms.canViewToPay
-    : effectiveScope === 'online_payer' || effectiveScope === 'all';
+    : effectiveScope === 'online_payer' ||
+      effectiveScope === 'all' ||
+      effectiveScope === 'desk_approvals_gcash';
   const canTagToPay = portalPerms
     ? !isReadOnly && portalPerms.canTagToPay
     : !effectiveReadOnly && canTab1;
@@ -458,7 +465,8 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
     ? portalPerms.canViewLiquidation
     : effectiveScope === 'liquidation_gl' ||
       effectiveScope === 'accounting_view' ||
-      effectiveScope === 'all';
+      effectiveScope === 'all' ||
+      effectiveScope === 'desk_approvals_gcash';
   const canTagLiquidation = portalPerms
     ? !isReadOnly && portalPerms.canTagLiquidation
     : !effectiveReadOnly && canTab3;
@@ -2404,6 +2412,54 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
   const inspectSoa = inspectRow?.soaId ? data?.soaById[inspectRow.soaId.toLowerCase()] : undefined;
   const inspectCutoff = inspectRow ? getEffectivePayByDate(inspectRow) : null;
 
+  const handleNotifDeepLink = useCallback(
+    (deepLink: string) => {
+      const dl = (deepLink || '').trim().toLowerCase();
+      if (dl.startsWith('approvals') && isExecutiveHub) {
+        setExecView('approvals');
+        return;
+      }
+      if (dl.startsWith('gcash') && isExecutiveHub) {
+        setExecView('gcash');
+        return;
+      }
+      if (isExecutiveHub) {
+        setExecView('desk');
+      }
+      if (dl.includes('for_rfp') && canTab2) {
+        setActiveTab('for_rfp');
+      } else if (dl.includes('liquidation_gl') && canTab3) {
+        setActiveTab('liquidation_gl');
+        if (dl.includes('critical')) {
+          setLiqGlStatusFilter('__CRITICAL__');
+        }
+      } else if (dl.includes('to_pay') && canTab1) {
+        setActiveTab('to_pay');
+      }
+    },
+    [isExecutiveHub, canTab1, canTab2, canTab3]
+  );
+
+  if (isExecutiveHub && data && execView !== 'desk') {
+    return (
+      <ExecutiveDeskHub
+        appsScriptUrl={appsScriptUrl}
+        token={token}
+        picName={data.pic.picName}
+        view={execView}
+        onSelectView={setExecView}
+        onOpenDeepLink={(dl) => handleNotifDeepLink(dl)}
+        showMobileView={showMobileView}
+        onSetLayoutMode={handleSetLayoutMode}
+        deskBadges={{
+          toPayCount: toPayRows.length,
+          forRfpCount: forRfpRows.length,
+          liqPendingCount: tab3Metrics.rfpAwaitingCount,
+        }}
+      />
+    );
+  }
+
   return (
     <div
       className={
@@ -2435,6 +2491,8 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                       ? 'Accounting View'
                       : isReadOnly
                       ? 'View Only'
+                      : data.pic.roleScope === 'desk_approvals_gcash'
+                      ? 'Executive'
                       : data.pic.roleScope === 'online_payer'
                       ? 'Payer'
                       : data.pic.roleScope === 'liquidation_gl'
@@ -2446,7 +2504,26 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5">
+              {!isEmbedded && !isAccountingView && token && (
+                <NotificationBellDropdown
+                  appsScriptUrl={appsScriptUrl}
+                  identity={{ mode: 'desk', token }}
+                  onOpenDeepLink={(dl) => handleNotifDeepLink(dl)}
+                  compact
+                />
+              )}
               {!isEmbedded && <PWAInstallButton compact />}
+              {isExecutiveHub && (
+                <button
+                  type="button"
+                  onClick={() => setExecView('hub')}
+                  aria-label="Back to Executive Hub"
+                  title="Back to Executive Hub"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-blue-200 bg-blue-50 text-blue-700 active:scale-95 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300"
+                >
+                  <Home className="h-3.5 w-3.5" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => void loadWorkspace()}
@@ -2500,7 +2577,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                 <div className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
                   <span>{isEmbedded ? 'User' : 'PIC'}: {data.pic.picName}</span>
                   <span className="text-[10px] font-normal opacity-75">
-                    ({isAccountingView ? 'Accounting View' : isReadOnly ? 'View Only' : data.pic.roleScope === 'online_payer' ? 'Payer' : data.pic.roleScope === 'liquidation_gl' ? 'Liquidation/GL' : 'Full'})
+                    ({isAccountingView ? 'Accounting View' : isReadOnly ? 'View Only' : data.pic.roleScope === 'desk_approvals_gcash' ? 'Executive' : data.pic.roleScope === 'online_payer' ? 'Payer' : data.pic.roleScope === 'liquidation_gl' ? 'Liquidation/GL' : 'Full'})
                   </span>
                 </div>
               )}
@@ -2536,7 +2613,25 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                   <span>Mobile</span>
                 </button>
               </div>
+              {!isEmbedded && !isAccountingView && token && (
+                <NotificationBellDropdown
+                  appsScriptUrl={appsScriptUrl}
+                  identity={{ mode: 'desk', token }}
+                  onOpenDeepLink={(dl) => handleNotifDeepLink(dl)}
+                />
+              )}
               {!isEmbedded && <PWAInstallButton compact />}
+              {isExecutiveHub && (
+                <button
+                  type="button"
+                  onClick={() => setExecView('hub')}
+                  aria-label="Back to Executive Hub"
+                  title="Back to Executive Hub"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300"
+                >
+                  <Home className="h-3.5 w-3.5" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => void loadWorkspace()}
@@ -2671,6 +2766,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
             data={data}
             todayIso={todayIso}
             onRefresh={() => void loadWorkspace()}
+            onBackToHub={isExecutiveHub ? () => setExecView('hub') : undefined}
             search={search}
             onSearchChange={setSearch}
             devFilter={devFilter}

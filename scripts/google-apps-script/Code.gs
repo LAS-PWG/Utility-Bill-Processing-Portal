@@ -1,5 +1,5 @@
 /**
- * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.17.9)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.18.0)
  *
  * Single Web App deployment serving FIVE writable + TWO strictly read-only Google Spreadsheets:
  *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
@@ -466,6 +466,9 @@ var READ_ONLY_ACTIONS = {
   archiveAuditCloseout2026: true,
   deskAccessList: true,
   deskReadWorkspace: true,
+  deskReadApprovals: true,
+  notifRead: true,
+  notifGetConfig: true,
   opsReadOnlineBorrowed: true,
   opsReadApprovalRequests: true,
   opsInspectPhase2Schema: true,
@@ -475,11 +478,21 @@ var READ_ONLY_ACTIONS = {
 
 var DESK_ACTIONS = {
   deskReadWorkspace: true,
+  deskReadApprovals: true,
   deskMarkPaidOnline: true,
   deskLogGlStatus: true,
   deskTagReplenished: true,
   deskSaveBorrowed: true,
   deskDeleteBorrowed: true
+};
+
+var NOTIF_ACTIONS = {
+  notifRead: true,
+  notifMarkRead: true,
+  notifGetConfig: true,
+  notifSaveConfig: true,
+  notifRunDailyDigest: true,
+  notifSavePushSub: true
 };
 
 var BILLING_ACTIONS = {
@@ -712,6 +725,10 @@ function doPost(e) {
       var deskUserSs = openSpreadsheetFast_(USER_DB_SPREADSHEET_ID);
       var deskBillingSs = openSpreadsheetFast_(BILLING_DB_SPREADSHEET_ID);
       response = handleOnlineDeskAction_(deskUserSs, deskBillingSs, action, body);
+    } else if (NOTIF_ACTIONS[action]) {
+      var notifUserSs = openSpreadsheetFast_(USER_DB_SPREADSHEET_ID);
+      var notifBillingSs = openSpreadsheetFast_(BILLING_DB_SPREADSHEET_ID);
+      response = handleNotifAction_(notifUserSs, notifBillingSs, action, body);
     } else if (ARCHIVE_ACTIONS[action]) {
       var archiveId = String(body.archiveSpreadsheetId || body.spreadsheetId || HISTORICAL_ARCHIVE_SPREADSHEET_ID);
       if (archiveId !== HISTORICAL_ARCHIVE_SPREADSHEET_ID) {
@@ -9381,7 +9398,8 @@ function createOnlineDeskAccess_(userSs, body, auditMeta) {
     roleScope !== 'online_payer' &&
     roleScope !== 'liquidation_gl' &&
     roleScope !== 'accounting_view' &&
-    roleScope !== 'all'
+    roleScope !== 'all' &&
+    roleScope !== 'desk_approvals_gcash'
   ) {
     roleScope = 'all';
   }
@@ -9440,7 +9458,8 @@ function updateOnlineDeskAccess_(userSs, body, auditMeta) {
     nextScope !== 'online_payer' &&
     nextScope !== 'liquidation_gl' &&
     nextScope !== 'accounting_view' &&
-    nextScope !== 'all'
+    nextScope !== 'all' &&
+    nextScope !== 'desk_approvals_gcash'
   ) {
     nextScope = target.roleScope;
   }
@@ -9882,8 +9901,21 @@ function handleOnlineDeskAction_(userSs, billingSs, action, body) {
       });
     }
 
+    case 'deskReadApprovals': {
+      var apprPic = validateOnlineDeskToken_(userSs, token, ['desk_approvals_gcash']);
+      var apprData = readApprovalRequests_(billingSs);
+      return jsonResponse_({
+        ok: true,
+        data: {
+          pic: { accessId: apprPic.accessId, picName: apprPic.picName, roleScope: apprPic.roleScope },
+          headers: apprData.headers,
+          rows: apprData.rows
+        }
+      });
+    }
+
     case 'deskMarkPaidOnline': {
-      var payer = validateOnlineDeskToken_(userSs, token, ['online_payer', 'all']);
+      var payer = validateOnlineDeskToken_(userSs, token, ['online_payer', 'all', 'desk_approvals_gcash']);
       var items = Array.isArray(body.items) ? body.items : [];
       if (items.length === 0) throw new Error('Select at least one Online Payment row to mark paid.');
 
@@ -10027,7 +10059,7 @@ function handleOnlineDeskAction_(userSs, billingSs, action, body) {
     }
 
     case 'deskLogGlStatus': {
-      var glPic = validateOnlineDeskToken_(userSs, token, ['liquidation_gl', 'all']);
+      var glPic = validateOnlineDeskToken_(userSs, token, ['liquidation_gl', 'all', 'desk_approvals_gcash']);
       var rfpKey = String(body.rfpKey || '').trim();
       var glStatus = String(body.glStatus || '').trim();
       if (!rfpKey || !glStatus) throw new Error('RFP Key and GL Status are required.');
@@ -10047,7 +10079,7 @@ function handleOnlineDeskAction_(userSs, billingSs, action, body) {
     }
 
     case 'deskTagReplenished': {
-      var liqPic = validateOnlineDeskToken_(userSs, token, ['liquidation_gl', 'all']);
+      var liqPic = validateOnlineDeskToken_(userSs, token, ['liquidation_gl', 'all', 'desk_approvals_gcash']);
       var rawList = Array.isArray(body.records)
         ? body.records
         : [body.record || body];
@@ -10097,7 +10129,7 @@ function handleOnlineDeskAction_(userSs, billingSs, action, body) {
     }
 
     case 'deskSaveBorrowed': {
-      var brwPic = validateOnlineDeskToken_(userSs, token, ['online_payer', 'liquidation_gl', 'all']);
+      var brwPic = validateOnlineDeskToken_(userSs, token, ['online_payer', 'liquidation_gl', 'all', 'desk_approvals_gcash']);
       var brwRes = saveOnlineBorrowedRow_(billingSs, body.record || body, {
         actorUsername: 'PIC:' + brwPic.picName,
         moduleSource: 'Online Payment Desk (Borrowed)',
@@ -10107,7 +10139,7 @@ function handleOnlineDeskAction_(userSs, billingSs, action, body) {
     }
 
     case 'deskDeleteBorrowed': {
-      var delPic = validateOnlineDeskToken_(userSs, token, ['online_payer', 'liquidation_gl', 'all']);
+      var delPic = validateOnlineDeskToken_(userSs, token, ['online_payer', 'liquidation_gl', 'all', 'desk_approvals_gcash']);
       var delRes = deleteOnlineBorrowedRow_(
         billingSs,
         Number(body.rowIndex || 0),
@@ -10259,6 +10291,19 @@ function createApprovalRequest_(billingSs, req, auditMeta) {
     });
   } catch (e) {}
 
+  try {
+    var notifUserSsForAppr = openSpreadsheetFast_(USER_DB_SPREADSHEET_ID);
+    appendNotificationSafe_(notifUserSsForAppr, {
+      category: 'APPROVAL',
+      eventKey: 'APR_NEW_' + approvalId,
+      targetScope: 'approvers',
+      targetUser: '',
+      title: 'Approval Requested · ' + requestType,
+      body: (requestedByName || requestedBy) + ' requested ' + requestType + ' for ' + targetLabel + (reason ? ' — ' + reason : ''),
+      deepLink: 'approvals:' + approvalId
+    });
+  } catch (e) {}
+
   return {
     rowIndex: targetRow,
     approvalId: approvalId,
@@ -10304,6 +10349,9 @@ function resolveApprovalRequest_(billingSs, body, auditMeta) {
   var idxRevBy = headers.indexOf('Reviewed By');
   var idxRevAt = headers.indexOf('Reviewed At');
   var idxRemarks = headers.indexOf('Reviewer Remarks');
+  var idxReqBy = headers.indexOf('Requested By');
+  var idxTargetLabel = headers.indexOf('Target Label');
+  var idxReqType = headers.indexOf('Request Type');
 
   var foundRow = -1;
   var currentRowVals = null;
@@ -10348,6 +10396,26 @@ function resolveApprovalRequest_(billingSs, body, auditMeta) {
       }
     });
   } catch (e) {}
+
+  if (newStatus === 'Approved' || newStatus === 'Rejected') {
+    try {
+      var origReqBy = idxReqBy >= 0 ? String(currentRowVals[idxReqBy] || '').trim() : '';
+      var origTarget = idxTargetLabel >= 0 ? String(currentRowVals[idxTargetLabel] || '').trim() : approvalId;
+      var origType = idxReqType >= 0 ? String(currentRowVals[idxReqType] || '').trim() : 'Request';
+      if (origReqBy) {
+        var notifUserSsForDec = openSpreadsheetFast_(USER_DB_SPREADSHEET_ID);
+        appendNotificationSafe_(notifUserSsForDec, {
+          category: 'APPROVAL_DECISION',
+          eventKey: 'APR_DEC_' + approvalId + '_' + newStatus,
+          targetScope: 'user',
+          targetUser: origReqBy,
+          title: origType + ' ' + newStatus + ' · ' + origTarget,
+          body: reviewedBy + ' ' + newStatus.toLowerCase() + ' your request' + (reviewerRemarks ? ' — ' + reviewerRemarks : ''),
+          deepLink: 'approvals:' + approvalId
+        });
+      }
+    } catch (e) {}
+  }
 
   return {
     rowIndex: foundRow,
@@ -10836,6 +10904,650 @@ function forceReleaseSoftLocks_(body, auditMeta) {
     locks: softLocksMapToArray_(map),
     dataVersions: readOperationalDataVersions_()
   };
+}
+
+/* ==================== NOTIFICATIONS ENGINE & DAILY DIGEST (v2.18.0) ==================== */
+
+var NOTIFICATIONS_LOG_SHEET = 'Notifications_Log';
+var NOTIFICATIONS_LOG_HEADERS = [
+  'NotifID',
+  'CreatedAt',
+  'Category',
+  'EventKey',
+  'TargetScope',
+  'TargetUser',
+  'Title',
+  'Body',
+  'DeepLink',
+  'ReadBy',
+  'ExpiresAt'
+];
+
+var PUSH_SUBSCRIPTIONS_SHEET = 'Push_Subscriptions';
+var PUSH_SUBSCRIPTIONS_HEADERS = [
+  'SubID',
+  'OwnerType',
+  'OwnerKey',
+  'RoleScope',
+  'Endpoint',
+  'P256dh',
+  'Auth',
+  'DigestTimePHT',
+  'DeviceLabel',
+  'UpdatedAt'
+];
+
+var NOTIF_CONFIG_PROP_KEY = 'UBPP_NOTIF_CONFIG_V1';
+
+function getNotifConfig_() {
+  var def = {
+    digestEnabled: true,
+    digestTimePht: '07:00',
+    lastDigestDatePht: '',
+    lastDigestCount: 0,
+    pushRelayUrl: ''
+  };
+  try {
+    var raw = PropertiesService.getScriptProperties().getProperty(NOTIF_CONFIG_PROP_KEY);
+    if (!raw) return def;
+    var parsed = JSON.parse(raw);
+    return {
+      digestEnabled: parsed.digestEnabled !== false,
+      digestTimePht: /^\d{2}:\d{2}$/.test(String(parsed.digestTimePht || '')) ? String(parsed.digestTimePht) : '07:00',
+      lastDigestDatePht: String(parsed.lastDigestDatePht || ''),
+      lastDigestCount: Number(parsed.lastDigestCount || 0),
+      pushRelayUrl: String(parsed.pushRelayUrl || '').trim()
+    };
+  } catch (_) {
+    return def;
+  }
+}
+
+function saveNotifConfig_(partial) {
+  var cur = getNotifConfig_();
+  var next = {
+    digestEnabled: partial.digestEnabled !== undefined ? Boolean(partial.digestEnabled) : cur.digestEnabled,
+    digestTimePht: /^\d{2}:\d{2}$/.test(String(partial.digestTimePht || '')) ? String(partial.digestTimePht) : cur.digestTimePht,
+    lastDigestDatePht: partial.lastDigestDatePht !== undefined ? String(partial.lastDigestDatePht) : cur.lastDigestDatePht,
+    lastDigestCount: partial.lastDigestCount !== undefined ? Number(partial.lastDigestCount || 0) : cur.lastDigestCount,
+    pushRelayUrl: partial.pushRelayUrl !== undefined ? String(partial.pushRelayUrl || '').trim() : cur.pushRelayUrl
+  };
+  PropertiesService.getScriptProperties().setProperty(NOTIF_CONFIG_PROP_KEY, JSON.stringify(next));
+  return next;
+}
+
+function ensureNotificationsLogSheet_(userSs) {
+  var sheet = userSs.getSheetByName(NOTIFICATIONS_LOG_SHEET);
+  if (!sheet) {
+    sheet = userSs.insertSheet(NOTIFICATIONS_LOG_SHEET);
+    sheet.getRange(1, 1, 1, NOTIFICATIONS_LOG_HEADERS.length).setValues([NOTIFICATIONS_LOG_HEADERS]);
+    sheet.getRange(1, 1, 1, NOTIFICATIONS_LOG_HEADERS.length).setFontWeight('bold');
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+
+function ensurePushSubscriptionsSheet_(userSs) {
+  var sheet = userSs.getSheetByName(PUSH_SUBSCRIPTIONS_SHEET);
+  if (!sheet) {
+    sheet = userSs.insertSheet(PUSH_SUBSCRIPTIONS_SHEET);
+    sheet.getRange(1, 1, 1, PUSH_SUBSCRIPTIONS_HEADERS.length).setValues([PUSH_SUBSCRIPTIONS_HEADERS]);
+    sheet.getRange(1, 1, 1, PUSH_SUBSCRIPTIONS_HEADERS.length).setFontWeight('bold');
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+
+function appendNotificationSafe_(userSs, item) {
+  try {
+    var sheet = ensureNotificationsLogSheet_(userSs);
+    var now = new Date();
+    var nowIso = now.toISOString();
+    var expIso = new Date(now.getTime() + 14 * 86400000).toISOString();
+    var notifId = 'NTF-' + Utilities.formatDate(now, 'Asia/Manila', 'yyyyMMddHHmmss') + '-' + Math.floor(100 + Math.random() * 900);
+    var row = [
+      notifId,
+      nowIso,
+      String(item.category || 'SYSTEM'),
+      String(item.eventKey || ''),
+      String(item.targetScope || 'all_non_accounting'),
+      String(item.targetUser || ''),
+      String(item.title || ''),
+      String(item.body || ''),
+      String(item.deepLink || ''),
+      '',
+      expIso
+    ];
+    sheet.appendRow(row);
+
+    // Optional Phase 2 Web Push Relay dispatch (non-blocking if configured in Script Properties)
+    var cfg = getNotifConfig_();
+    var relaySecret = '';
+    try { relaySecret = String(PropertiesService.getScriptProperties().getProperty('UBPP_PUSH_RELAY_SECRET') || '').trim(); } catch (_) {}
+    if (cfg.pushRelayUrl) {
+      try {
+        UrlFetchApp.fetch(cfg.pushRelayUrl, {
+          method: 'post',
+          contentType: 'application/json',
+          muteHttpExceptions: true,
+          headers: relaySecret ? { 'X-Relay-Secret': relaySecret } : {},
+          payload: JSON.stringify({
+            notifId: notifId,
+            category: row[2],
+            targetScope: row[4],
+            targetUser: row[5],
+            title: row[6],
+            body: row[7],
+            deepLink: row[8]
+          })
+        });
+      } catch (_) {}
+    }
+    return notifId;
+  } catch (err) {
+    return '';
+  }
+}
+
+function pruneExpiredNotifications_(userSs) {
+  try {
+    var sheet = userSs.getSheetByName(NOTIFICATIONS_LOG_SHEET);
+    if (!sheet || sheet.getLastRow() < 2) return;
+    var lastRow = sheet.getLastRow();
+    var vals = sheet.getRange(2, 1, lastRow - 1, NOTIFICATIONS_LOG_HEADERS.length).getDisplayValues();
+    var nowIso = new Date().toISOString();
+    var keep = [];
+    var removed = 0;
+    for (var i = 0; i < vals.length; i++) {
+      var exp = String(vals[i][10] || '').trim();
+      if (exp && exp < nowIso) {
+        removed++;
+      } else {
+        keep.push(vals[i]);
+      }
+    }
+    if (removed > 0) {
+      sheet.getRange(2, 1, lastRow - 1, NOTIFICATIONS_LOG_HEADERS.length).clearContent();
+      if (keep.length > 0) {
+        sheet.getRange(2, 1, keep.length, NOTIFICATIONS_LOG_HEADERS.length).setValues(keep);
+      }
+    }
+  } catch (_) {}
+}
+
+function formatPesoSimple_(num) {
+  var n = Number(num || 0);
+  if (!isFinite(n)) n = 0;
+  return '₱' + n.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+function parseMoneySimple_(val) {
+  var s = String(val === undefined || val === null ? '' : val).replace(/[₱,\s]/g, '');
+  if (!s) return 0;
+  var n = Number(s);
+  return isFinite(n) ? n : 0;
+}
+
+function parseDateIsoSimple_(val) {
+  var s = String(val || '').trim();
+  if (!s) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  var m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(s);
+  if (m) {
+    return m[3] + '-' + ('0' + m[1]).slice(-2) + '-' + ('0' + m[2]).slice(-2);
+  }
+  var d = new Date(s);
+  if (!isNaN(d.getTime())) {
+    return Utilities.formatDate(d, 'Asia/Manila', 'yyyy-MM-dd');
+  }
+  return '';
+}
+
+/**
+ * Generates up to 6 SEPARATE daily Desk notifications (only for non-zero buckets):
+ *  1. To Pay: Past Due (count + total)
+ *  2. To Pay: Due Today (count + total)
+ *  3. To Pay: Next Due (single next upcoming due date, matching group-by due date)
+ *  4. For RFP (Paid Online awaiting RFP: count + total)
+ *  5. Liquidation (Awaiting Replenishment: count + total)
+ *  6. Critical GL (count + total)
+ */
+function generateDailyDeskNotifications_(userSs, billingSs, opts) {
+  opts = opts || {};
+  var now = new Date();
+  var todayPht = Utilities.formatDate(now, 'Asia/Manila', 'yyyy-MM-dd');
+  var cfg = getNotifConfig_();
+  if (!opts.force && cfg.lastDigestDatePht === todayPht) {
+    return { skipped: true, reason: 'Already sent for ' + todayPht, createdCount: 0, datePht: todayPht };
+  }
+
+  pruneExpiredNotifications_(userSs);
+
+  var opData = readOperationalSheet_(billingSs, 'Online_Payment', 1, 0, 0, false);
+  var rfpData = readOperationalSheet_(billingSs, 'RFP_Request', 1, 0, 0, false);
+  var replData = readOperationalSheet_(billingSs, 'Online_Replenishment', 1, 0, 0, false);
+  var glData = readOperationalSheet_(billingSs, 'GL_Tracker', 1, 0, 0, false);
+
+  var findCol = function (headers, aliases) {
+    return findHeaderColIndex_(headers || [], aliases);
+  };
+
+  // Active RFP SOA IDs & Online Liquidation RFP groups
+  var activeRfpSoaIds = {};
+  var onlineRfpGroups = {};
+  var rh = rfpData.headers || [];
+  var rReq = findCol(rh, ['Request ID', 'SOA ID']);
+  var rNo = findCol(rh, ['RFP No', 'RFP Number']);
+  var rDev = findCol(rh, ['Developer', 'Dev']);
+  var rPay = findCol(rh, ['Pay Type', 'Payment Type', 'Mode']);
+  var rAmt = findCol(rh, ['RFP Amount', 'Amount']);
+  var rCan = findCol(rh, ['RFP Cancel']);
+  var rSt = findCol(rh, ['RFP Status', 'Status']);
+  var rRows = rfpData.rows || [];
+  for (var ri = 0; ri < rRows.length; ri++) {
+    var rv = rRows[ri].values || [];
+    var canV = rCan >= 0 ? String(rv[rCan] || '').trim() : '';
+    var stV = rSt >= 0 ? String(rv[rSt] || '').trim() : '';
+    if (/cancel|void/i.test(canV) || /cancel|void/i.test(stV)) continue;
+    var reqId = rReq >= 0 ? String(rv[rReq] || '').trim().toLowerCase() : '';
+    if (reqId) activeRfpSoaIds[reqId] = true;
+    var payV = rPay >= 0 ? String(rv[rPay] || '').trim().toLowerCase() : '';
+    var isOnlLiq = payV.indexOf('online') >= 0 || payV.indexOf('prf') >= 0 || payV.indexOf('e-bank') >= 0 || stV.toLowerCase().indexOf('liquidat') >= 0;
+    var rfpNum = rNo >= 0 ? String(rv[rNo] || '').trim() : '';
+    var devV = rDev >= 0 ? String(rv[rDev] || '').trim() : '';
+    if (isOnlLiq && rfpNum) {
+      var gk = (devV + '-' + rfpNum).toLowerCase().replace(/\s+/g, '');
+      if (!onlineRfpGroups[gk]) {
+        onlineRfpGroups[gk] = { key: gk, rfpNo: rfpNum, amount: 0 };
+      }
+      onlineRfpGroups[gk].amount += parseMoneySimple_(rAmt >= 0 ? rv[rAmt] : 0);
+    }
+  }
+
+  // Replenished keys
+  var replenishedKeys = {};
+  var reph = replData.headers || [];
+  var repK = findCol(reph, ['RFP Key', 'RfpKey']);
+  var repSt = findCol(reph, ['ReplenishmentStatus', 'Status']);
+  var repDt = findCol(reph, ['DateReplenished', 'Date Replenished']);
+  var repRows = replData.rows || [];
+  for (var pi = 0; pi < repRows.length; pi++) {
+    var pv = repRows[pi].values || [];
+    var rk = repK >= 0 ? String(pv[repK] || '').trim().toLowerCase().replace(/\s+/g, '') : '';
+    var rs = repSt >= 0 ? String(pv[repSt] || '').trim() : '';
+    var rd = repDt >= 0 ? String(pv[repDt] || '').trim() : '';
+    if (rk && (rd || /replenished/i.test(rs))) {
+      replenishedKeys[rk] = true;
+    }
+  }
+
+  // Latest GL status per RFP key
+  var latestGlByKey = {};
+  var glh = glData.headers || [];
+  var glK = findCol(glh, ['RFP Key', 'RfpKey']);
+  var glSt = findCol(glh, ['GL Status', 'Status', 'GL Accounting Status']);
+  var glRows = glData.rows || [];
+  for (var gi = 0; gi < glRows.length; gi++) {
+    var gv = glRows[gi].values || [];
+    var gk2 = glK >= 0 ? String(gv[glK] || '').trim().toLowerCase().replace(/\s+/g, '') : '';
+    var gs = glSt >= 0 ? String(gv[glSt] || '').trim() : '';
+    if (gk2 && gs) latestGlByKey[gk2] = gs;
+  }
+
+  // Analyze Online_Payment rows
+  var oh = opData.headers || [];
+  var oSoa = findCol(oh, ['SOA ID', 'Request ID']);
+  var oDue = findCol(oh, ['Due Date']);
+  var oTot = findCol(oh, ['Total Due', 'Total Amount', 'Amount']);
+  var oSt = findCol(oh, ['Status', 'Payment Status']);
+  var oPaidDt = findCol(oh, ['Payment Date', 'Date Paid']);
+  var oAct = findCol(oh, ['Actual Amount Paid', 'Actual Paid']);
+  var oTx = findCol(oh, ['Transaction Fee', 'Tx Fee']);
+  var oTr = findCol(oh, ['Transfer Fee']);
+  var oRows = opData.rows || [];
+
+  var pastDueCount = 0, pastDueTotal = 0;
+  var dueTodayCount = 0, dueTodayTotal = 0;
+  var futureByDueDate = {};
+  var forRfpCount = 0, forRfpTotal = 0;
+
+  for (var oi = 0; oi < oRows.length; oi++) {
+    var ov = oRows[oi].values || [];
+    var st = oSt >= 0 ? String(ov[oSt] || '').trim() : '';
+    var stLow = st.toLowerCase();
+    if (/moved to che|cancel|zero bill|consolidated into|contested/i.test(stLow)) continue;
+    var sid = oSoa >= 0 ? String(ov[oSoa] || '').trim().toLowerCase() : '';
+    var paidDt = oPaidDt >= 0 ? String(ov[oPaidDt] || '').trim() : '';
+    var actAmt = parseMoneySimple_(oAct >= 0 ? ov[oAct] : 0);
+    var totDue = parseMoneySimple_(oTot >= 0 ? ov[oTot] : 0);
+    var txAmt = parseMoneySimple_(oTx >= 0 ? ov[oTx] : 0);
+    var trAmt = parseMoneySimple_(oTr >= 0 ? ov[oTr] : 0);
+    var isPaid = Boolean(paidDt || actAmt > 0 || (stLow.indexOf('paid') >= 0 && sid.indexOf('mig-') !== 0));
+
+    if (isPaid) {
+      if (stLow.indexOf('rfp created') >= 0 || stLow.indexOf('liquidat') >= 0) continue;
+      if (sid && activeRfpSoaIds[sid]) continue;
+      forRfpCount += 1;
+      forRfpTotal += (actAmt > 0 ? actAmt : totDue) + txAmt + trAmt;
+    } else {
+      if (stLow.indexOf('rfp created') >= 0 || stLow.indexOf('liquidat') >= 0) continue;
+      var dueIso = parseDateIsoSimple_(oDue >= 0 ? ov[oDue] : '');
+      if (!dueIso) continue;
+      if (dueIso < todayPht) {
+        pastDueCount += 1;
+        pastDueTotal += totDue;
+      } else if (dueIso === todayPht) {
+        dueTodayCount += 1;
+        dueTodayTotal += totDue;
+      } else {
+        if (!futureByDueDate[dueIso]) futureByDueDate[dueIso] = { count: 0, total: 0 };
+        futureByDueDate[dueIso].count += 1;
+        futureByDueDate[dueIso].total += totDue;
+      }
+    }
+  }
+
+  // Single next upcoming due date (in line with Group by Due Date)
+  var futureDates = Object.keys(futureByDueDate).sort();
+  var nextDueIso = futureDates.length > 0 ? futureDates[0] : '';
+  var nextDueCount = nextDueIso ? futureByDueDate[nextDueIso].count : 0;
+  var nextDueTotal = nextDueIso ? futureByDueDate[nextDueIso].total : 0;
+
+  // Liquidation & Critical GL
+  var liqCount = 0, liqTotal = 0;
+  var critCount = 0, critTotal = 0;
+  var gKeys = Object.keys(onlineRfpGroups);
+  for (var ki = 0; ki < gKeys.length; ki++) {
+    var grp = onlineRfpGroups[gKeys[ki]];
+    if (replenishedKeys[grp.key]) continue;
+    liqCount += 1;
+    liqTotal += grp.amount;
+    var gStat = String(latestGlByKey[grp.key] || '').trim().toLowerCase();
+    var isCrit = !gStat || gStat.indexOf('return') >= 0 || gStat.indexOf('cancel') >= 0 || gStat.indexOf('not submit') >= 0;
+    if (isCrit) {
+      critCount += 1;
+      critTotal += grp.amount;
+    }
+  }
+
+  // Emit SEPARATE notifications (one each, only when count > 0)
+  var emitted = [];
+  var emit = function (cat, key, scope, title, bodyText, link) {
+    var id = appendNotificationSafe_(userSs, {
+      category: cat,
+      eventKey: key + '_' + todayPht,
+      targetScope: scope,
+      targetUser: '',
+      title: title,
+      body: bodyText,
+      deepLink: link
+    });
+    if (id) emitted.push({ id: id, category: cat, title: title });
+  };
+
+  if (pastDueCount > 0) {
+    emit(
+      'DESK_PAST_DUE',
+      'PAST_DUE',
+      'desk_to_pay',
+      'To Pay · Past Due (' + pastDueCount + ')',
+      pastDueCount + ' past-due online bill' + (pastDueCount === 1 ? '' : 's') + ' totaling ' + formatPesoSimple_(pastDueTotal),
+      'desk:to_pay'
+    );
+  }
+  if (dueTodayCount > 0) {
+    emit(
+      'DESK_DUE_TODAY',
+      'DUE_TODAY',
+      'desk_to_pay',
+      'To Pay · Due Today (' + dueTodayCount + ')',
+      dueTodayCount + ' online bill' + (dueTodayCount === 1 ? '' : 's') + ' due today totaling ' + formatPesoSimple_(dueTodayTotal),
+      'desk:to_pay'
+    );
+  }
+  if (nextDueCount > 0 && nextDueIso) {
+    emit(
+      'DESK_NEXT_DUE',
+      'NEXT_DUE',
+      'desk_to_pay',
+      'To Pay · Next Due ' + nextDueIso + ' (' + nextDueCount + ')',
+      nextDueCount + ' online bill' + (nextDueCount === 1 ? '' : 's') + ' on next due date (' + nextDueIso + ') totaling ' + formatPesoSimple_(nextDueTotal),
+      'desk:to_pay'
+    );
+  }
+  if (forRfpCount > 0) {
+    emit(
+      'DESK_FOR_RFP',
+      'FOR_RFP',
+      'desk_to_pay',
+      'For RFP · Paid Online (' + forRfpCount + ')',
+      forRfpCount + ' paid online bill' + (forRfpCount === 1 ? '' : 's') + ' awaiting RFP totaling ' + formatPesoSimple_(forRfpTotal),
+      'desk:for_rfp'
+    );
+  }
+  if (liqCount > 0) {
+    emit(
+      'DESK_LIQUIDATION',
+      'LIQUIDATION',
+      'desk_liquidation',
+      'Liquidation · Awaiting Replenishment (' + liqCount + ')',
+      liqCount + ' online RFP' + (liqCount === 1 ? '' : 's') + ' awaiting replenishment totaling ' + formatPesoSimple_(liqTotal),
+      'desk:liquidation_gl'
+    );
+  }
+  if (critCount > 0) {
+    emit(
+      'DESK_CRITICAL_GL',
+      'CRITICAL_GL',
+      'desk_liquidation',
+      'Critical GL · Needs Attention (' + critCount + ')',
+      critCount + ' liquidation RFP' + (critCount === 1 ? '' : 's') + ' flagged Critical GL totaling ' + formatPesoSimple_(critTotal),
+      'desk:liquidation_gl:critical'
+    );
+  }
+
+  saveNotifConfig_({
+    lastDigestDatePht: todayPht,
+    lastDigestCount: emitted.length
+  });
+
+  return {
+    skipped: false,
+    datePht: todayPht,
+    createdCount: emitted.length,
+    notifications: emitted
+  };
+}
+
+/**
+ * Public entry point for Apps Script Time-Driven Trigger (attach every 15 minutes).
+ * Automatically runs generateDailyDeskNotifications_ once per day once current PHT time >= digestTimePht.
+ */
+function runScheduledDeskNotifications() {
+  var cfg = getNotifConfig_();
+  if (!cfg.digestEnabled) return;
+  var now = new Date();
+  var todayPht = Utilities.formatDate(now, 'Asia/Manila', 'yyyy-MM-dd');
+  if (cfg.lastDigestDatePht === todayPht) return;
+  var curHhMm = Utilities.formatDate(now, 'Asia/Manila', 'HH:mm');
+  if (curHhMm < cfg.digestTimePht) return;
+
+  var userSs = openSpreadsheetFast_(USER_DB_SPREADSHEET_ID);
+  var billingSs = openSpreadsheetFast_(BILLING_DB_SPREADSHEET_ID);
+  generateDailyDeskNotifications_(userSs, billingSs, { force: false, actor: 'TRIGGER' });
+}
+
+function isNotifVisibleToReader_(rowScope, rowTargetUser, ctx) {
+  var ts = String(rowScope || '').trim().toLowerCase();
+  var tu = String(rowTargetUser || '').trim().toLowerCase();
+  if (ctx.isAccounting) return false;
+  if (ts === 'user') {
+    return Boolean(ctx.username && tu && ctx.username.toLowerCase() === tu);
+  }
+  if (ts === 'approvers') {
+    return Boolean(ctx.canApprove);
+  }
+  if (ts === 'desk_to_pay') {
+    return Boolean(ctx.canToPay);
+  }
+  if (ts === 'desk_liquidation') {
+    return Boolean(ctx.canLiquidation);
+  }
+  return Boolean(ctx.canToPay || ctx.canLiquidation || ctx.canApprove);
+}
+
+function handleNotifAction_(userSs, billingSs, action, body) {
+  switch (action) {
+    case 'notifGetConfig': {
+      return jsonResponse_({ ok: true, data: getNotifConfig_() });
+    }
+
+    case 'notifSaveConfig': {
+      var saved = saveNotifConfig_(body || {});
+      return jsonResponse_({ ok: true, data: saved });
+    }
+
+    case 'notifRunDailyDigest': {
+      var resDigest = generateDailyDeskNotifications_(userSs, billingSs, {
+        force: body.force !== false,
+        actor: String(body.actorUsername || 'Admin')
+      });
+      return jsonResponse_({ ok: true, data: resDigest });
+    }
+
+    case 'notifRead': {
+      var readerKey = '';
+      var ctx = {
+        isAccounting: false,
+        canToPay: false,
+        canLiquidation: false,
+        canApprove: false,
+        username: ''
+      };
+      if (body.token) {
+        var pic = validateOnlineDeskToken_(userSs, body.token, null);
+        readerKey = 'pic:' + pic.accessId;
+        if (pic.roleScope === 'accounting_view') {
+          ctx.isAccounting = true;
+        } else {
+          ctx.canToPay = pic.roleScope === 'online_payer' || pic.roleScope === 'all' || pic.roleScope === 'desk_approvals_gcash';
+          ctx.canLiquidation = pic.roleScope === 'liquidation_gl' || pic.roleScope === 'all' || pic.roleScope === 'desk_approvals_gcash';
+          ctx.canApprove = pic.roleScope === 'desk_approvals_gcash';
+        }
+      } else {
+        var uname = String(body.username || '').trim();
+        readerKey = 'user:' + uname.toLowerCase();
+        ctx.username = uname;
+        ctx.canApprove = Boolean(body.canApprove);
+        ctx.canToPay = Boolean(body.canToPay);
+        ctx.canLiquidation = Boolean(body.canLiquidation);
+      }
+
+      if (ctx.isAccounting) {
+        return jsonResponse_({ ok: true, data: { items: [], unreadCount: 0, config: getNotifConfig_() } });
+      }
+
+      var nSheet = ensureNotificationsLogSheet_(userSs);
+      var lastRow = nSheet.getLastRow();
+      var items = [];
+      var unreadCount = 0;
+      if (lastRow >= 2) {
+        var vals = nSheet.getRange(2, 1, lastRow - 1, NOTIFICATIONS_LOG_HEADERS.length).getDisplayValues();
+        var nowIso = new Date().toISOString();
+        for (var i = vals.length - 1; i >= 0; i--) {
+          var v = vals[i];
+          var exp = String(v[10] || '').trim();
+          if (exp && exp < nowIso) continue;
+          if (!isNotifVisibleToReader_(v[4], v[5], ctx)) continue;
+          var readByStr = String(v[9] || '');
+          var readList = readByStr ? readByStr.split(',').map(function (s) { return s.trim().toLowerCase(); }) : [];
+          var isRead = readerKey ? readList.indexOf(readerKey.toLowerCase()) >= 0 : false;
+          if (!isRead) unreadCount += 1;
+          items.push({
+            notifId: v[0],
+            createdAt: v[1],
+            category: v[2],
+            eventKey: v[3],
+            targetScope: v[4],
+            targetUser: v[5],
+            title: v[6],
+            body: v[7],
+            deepLink: v[8],
+            isRead: isRead
+          });
+          if (items.length >= 60) break;
+        }
+      }
+      return jsonResponse_({
+        ok: true,
+        data: { items: items, unreadCount: unreadCount, config: getNotifConfig_() }
+      });
+    }
+
+    case 'notifMarkRead': {
+      var rkMark = '';
+      if (body.token) {
+        var picM = validateOnlineDeskToken_(userSs, body.token, null);
+        rkMark = 'pic:' + picM.accessId;
+      } else {
+        rkMark = 'user:' + String(body.username || '').trim().toLowerCase();
+      }
+      if (!rkMark) throw new Error('Reader identity is required.');
+      var mSheet = ensureNotificationsLogSheet_(userSs);
+      var mLast = mSheet.getLastRow();
+      var targetIds = Array.isArray(body.notifIds)
+        ? body.notifIds.map(function (x) { return String(x || '').trim(); })
+        : (body.notifId ? [String(body.notifId).trim()] : []);
+      var markAll = Boolean(body.markAll);
+      var updated = 0;
+      if (mLast >= 2) {
+        var mVals = mSheet.getRange(2, 1, mLast - 1, NOTIFICATIONS_LOG_HEADERS.length).getDisplayValues();
+        for (var mi = 0; mi < mVals.length; mi++) {
+          var nid = String(mVals[mi][0] || '').trim();
+          if (!markAll && targetIds.indexOf(nid) === -1) continue;
+          var curRead = String(mVals[mi][9] || '').trim();
+          var parts = curRead ? curRead.split(',').map(function (s) { return s.trim(); }).filter(Boolean) : [];
+          var hasAlready = parts.some(function (p) { return p.toLowerCase() === rkMark.toLowerCase(); });
+          if (!hasAlready) {
+            parts.push(rkMark);
+            mSheet.getRange(mi + 2, 10).setValue(parts.join(', '));
+            updated += 1;
+          }
+        }
+      }
+      return jsonResponse_({ ok: true, data: { updated: updated } });
+    }
+
+    case 'notifSavePushSub': {
+      var subSheet = ensurePushSubscriptionsSheet_(userSs);
+      var ownerType = body.token ? 'DESK' : 'PORTAL';
+      var ownerKey = '';
+      var roleScope = '';
+      if (body.token) {
+        var picSub = validateOnlineDeskToken_(userSs, body.token, null);
+        if (picSub.roleScope === 'accounting_view') {
+          throw new Error('Notifications are disabled for Accounting View links.');
+        }
+        ownerKey = picSub.accessId;
+        roleScope = picSub.roleScope;
+      } else {
+        ownerKey = String(body.username || '').trim();
+        roleScope = String(body.roleScope || 'portal').trim();
+      }
+      var endpoint = String(body.endpoint || '').trim();
+      var p256dh = String(body.p256dh || '').trim();
+      var authKey = String(body.auth || '').trim();
+      var digestTime = /^\d{2}:\d{2}$/.test(String(body.digestTimePht || '')) ? String(body.digestTimePht) : getNotifConfig_().digestTimePht;
+      var deviceLabel = String(body.deviceLabel || '').trim();
+      var nowSub = new Date().toISOString();
+      var subId = 'SUB-' + Date.now();
+      subSheet.appendRow([subId, ownerType, ownerKey, roleScope, endpoint, p256dh, authKey, digestTime, deviceLabel, nowSub]);
+      return jsonResponse_({ ok: true, data: { subId: subId, saved: true } });
+    }
+
+    default:
+      throw new Error('Unsupported notification action: ' + action);
+  }
 }
 
 function jsonResponse_(payload) {

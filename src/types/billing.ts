@@ -1313,7 +1313,12 @@ export interface PrfInboundBridgeSnapshot {
 
 /* ==================== ONLINE PAYMENT DESK & GL_TRACKER (v1.22.0) ==================== */
 
-export type OnlineDeskRoleScope = 'online_payer' | 'liquidation_gl' | 'accounting_view' | 'all';
+export type OnlineDeskRoleScope =
+  | 'online_payer'
+  | 'liquidation_gl'
+  | 'accounting_view'
+  | 'all'
+  | 'desk_approvals_gcash';
 
 export interface OnlineDeskAccessRecord {
   rowIndex: number;

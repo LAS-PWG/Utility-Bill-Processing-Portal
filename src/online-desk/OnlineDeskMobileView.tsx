@@ -14,6 +14,7 @@ import {
   Eye,
   HandCoins,
   History,
+  Home,
   Landmark,
   Plus,
   RefreshCw,
@@ -74,6 +75,7 @@ export interface OnlineDeskMobileViewProps {
   data: OnlineDeskWorkspaceData | null;
   todayIso: string;
   onRefresh: () => void;
+  onBackToHub?: () => void;
   // Shared filters
   search: string;
   onSearchChange: (val: string) => void;
@@ -196,6 +198,7 @@ export function OnlineDeskMobileView({
   data,
   todayIso,
   onRefresh,
+  onBackToHub,
   search,
   onSearchChange,
   devFilter,
@@ -946,15 +949,28 @@ export function OnlineDeskMobileView({
               {data ? `${isEmbedded ? 'User' : 'PIC'}: ${data.pic.picName}` : 'Mobile Preview'}
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onRefresh}
-            disabled={loading}
-            aria-label="Refresh workspace"
-            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-          >
-            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {onBackToHub && (
+              <button
+                type="button"
+                onClick={onBackToHub}
+                aria-label="Back to Executive Hub"
+                title="Back to Executive Hub"
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300"
+              >
+                <Home className="h-4 w-4" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onRefresh}
+              disabled={loading}
+              aria-label="Refresh workspace"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            >
+              <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
         </div>
       )}
 
