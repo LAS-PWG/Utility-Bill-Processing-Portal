@@ -230,7 +230,7 @@ export function OnlineReportPanel({
       const pk = `${normalizeAccountKey(s.accountNo)}|${(s.year || '').trim()}|${(s.month || '')
         .trim()
         .toLowerCase()}`;
-      if (!s.isCancelled && sIdLow.startsWith('soa-fee-') && pk) {
+      if (!s.isCancelled && !s.isLoss && sIdLow.startsWith('soa-fee-') && pk) {
         const list = deskFeeSoasByPeriodAcct.get(pk) || [];
         list.push(s);
         deskFeeSoasByPeriodAcct.set(pk, list);

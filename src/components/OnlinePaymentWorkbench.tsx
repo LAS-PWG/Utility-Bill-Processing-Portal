@@ -56,6 +56,8 @@ import {
   matchesAccountAwareQuery,
   moveOnlinePaymentToCheque,
   normalizeAccountKey,
+  normalizeMonthName,
+  normalizeYearValue,
   parseMoneyNumber,
   parseMoneyString,
   parseSheetDateToIso,
@@ -1520,6 +1522,22 @@ export function OnlinePaymentWorkbench({
     tempSortKey === SORT_DATE_ADDED ||
     (Boolean(tempSortKey) && isDateAddedColumnHeader(tempSortKey));
 
+  const deskFeeSoasByPeriodAcct = useMemo(() => {
+    const map = new Map<string, Array<{ soaId: string; type: string; amount: number }>>();
+    for (const s of snapshot?.soaAll || []) {
+      if (s.isCancelled || s.isLoss) continue;
+      if (!/^soa-fee-/i.test((s.soaId || '').trim())) continue;
+      const pk = `${normalizeAccountKey(s.accountNo)}|${normalizeYearValue(s.year)}|${normalizeMonthName(s.month).toLowerCase()}`;
+      if (!pk) continue;
+      const amt = parseMoneyNumber(s.totalDue) ?? parseMoneyNumber(s.currentDue) ?? 0;
+      if (amt <= 0) continue;
+      const list = map.get(pk) || [];
+      list.push({ soaId: s.soaId, type: s.type || 'Fee', amount: amt });
+      map.set(pk, list);
+    }
+    return map;
+  }, [snapshot?.soaAll]);
+
   const sortedOnlineRows = useMemo(() => {
     if (!tempSortKey) return filteredOnlineRows;
     const isDateAddedSort =
@@ -2777,6 +2795,8 @@ export function OnlinePaymentWorkbench({
                     );
                     const isPastDueAtBeforeDue =
                       rowIsUnpaidOnline && isQueuedAtBeforeDue && rowBaInfo.isPastDue;
+                    const rowFeePk = `${normalizeAccountKey(row.accountNo)}|${normalizeYearValue(row.year)}|${normalizeMonthName(row.month).toLowerCase()}`;
+                    const matchedDeskFees = deskFeeSoasByPeriodAcct.get(rowFeePk) || [];
 
                     return (
                       <tr key={`op-${row.rowIndex}-${idx}`} className="group hover:bg-slate-50">
@@ -2854,6 +2874,7 @@ export function OnlinePaymentWorkbench({
                               }`}
                             >
                               {isFirstAccountCol ? (
+                                <div className="space-y-1">
                                 <div className="flex items-center gap-1.5">
                                   <span>{rawVal || '—'}</span>
                                   {isMigratedSoaId(row.soaId) && (
@@ -2886,6 +2907,20 @@ export function OnlinePaymentWorkbench({
                                       Overridden
                                     </span>
                                   ) : null}
+                                </div>
+                                {matchedDeskFees.length > 0 && (
+                                  <div className="flex flex-wrap gap-1">
+                                    {matchedDeskFees.map((f) => (
+                                      <span
+                                        key={f.soaId}
+                                        title={`Paid Online Add-On Charge (${f.soaId}) — taggable as Loss in Losses tab`}
+                                        className="rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 font-sans text-[9.5px] font-semibold text-sky-800"
+                                      >
+                                        +{f.type}: {formatPesoDisplay(f.amount)}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
                                 </div>
                               ) : isDueCol && urgency ? (
                                 <div className="inline-flex items-center gap-1.5">

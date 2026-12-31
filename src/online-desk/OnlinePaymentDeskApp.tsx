@@ -490,7 +490,9 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
   const canTabLosses =
     !isAccountingView &&
     (isEmbedded || effectiveScope === 'all' || effectiveScope === 'desk_approvals_gcash');
-  const canManageLosses = !effectiveReadOnly && canTabLosses;
+  // Standalone PIC links are strictly View-Only on Losses (segregation of duties);
+  // tagging, adding, and reversing Losses happens in the Main Portal.
+  const canManageLosses = isEmbedded && !effectiveReadOnly && canTabLosses;
 
   // Resolve canonical account grouping key using LUT_Accnts alt/equivalent account map
   // so accounts renamed across billing cycles still stack together into the same entry.
@@ -774,7 +776,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
         .filter(Boolean)
     );
     for (const [k, s] of Object.entries(data.soaById || {})) {
-      if (!k.startsWith('soa-fee-')) continue;
+      if (!k.startsWith('soa-fee-') || s.isLoss) continue;
       const pk = `${normalizeAccountKey(s.accountNo)}|${normalizeYearValue(s.year)}|${normalizeMonthName(s.month).toLowerCase()}`;
       if (!pk) continue;
       const list = deskFeeSoasByPeriodAcct.get(pk) || [];

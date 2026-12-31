@@ -1118,6 +1118,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           soa.isCancelled ||
           soa.isContested ||
           soa.isDeferredActive ||
+          soa.isLoss ||
           soa.hasRfp ||
           soa.isInOnlinePayment ||
           !soa.requiresDisbursement
