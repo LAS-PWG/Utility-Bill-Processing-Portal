@@ -1,5 +1,5 @@
 /**
- * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.18.0)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.18.1)
  *
  * Single Web App deployment serving FIVE writable + TWO strictly read-only Google Spreadsheets:
  *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
@@ -133,7 +133,8 @@ var ONLINE_PAYMENT_NATIVE_EXTRA_HEADERS = [
   'Payment Ref / OR',
   'Paid By',
   'Payment Remarks',
-  'CoveredPeriods'
+  'CoveredPeriods',
+  'Partial Payments JSON'
 ];
 
 var EXTERNAL_OUTBOUND_HEADERS = [
@@ -467,9 +468,11 @@ var READ_ONLY_ACTIONS = {
   deskAccessList: true,
   deskReadWorkspace: true,
   deskReadApprovals: true,
+  deskReadGcashLedger: true,
   notifRead: true,
   notifGetConfig: true,
   opsReadOnlineBorrowed: true,
+  opsReadGcashLedger: true,
   opsReadApprovalRequests: true,
   opsInspectPhase2Schema: true,
   opsReadExternalOutbound: true,
@@ -479,6 +482,7 @@ var READ_ONLY_ACTIONS = {
 var DESK_ACTIONS = {
   deskReadWorkspace: true,
   deskReadApprovals: true,
+  deskReadGcashLedger: true,
   deskMarkPaidOnline: true,
   deskLogGlStatus: true,
   deskTagReplenished: true,
@@ -492,6 +496,7 @@ var NOTIF_ACTIONS = {
   notifGetConfig: true,
   notifSaveConfig: true,
   notifRunDailyDigest: true,
+  notifPushGcashSnapshot: true,
   notifSavePushSub: true
 };
 
@@ -533,6 +538,10 @@ var BILLING_ACTIONS = {
   opsReadOnlineBorrowed: true,
   opsSaveOnlineBorrowed: true,
   opsDeleteOnlineBorrowed: true,
+  opsReadGcashLedger: true,
+  opsAppendGcashLedger: true,
+  opsDeleteGcashLedger: true,
+  opsSaveGcashConfig: true,
   opsReadApprovalRequests: true,
   opsCreateApprovalRequest: true,
   opsResolveApprovalRequest: true,
@@ -1591,6 +1600,25 @@ function handleBillingAction_(ss, action, body) {
 
     case 'opsReadOnlineBorrowed': {
       return jsonResponse_({ ok: true, data: readOnlineBorrowedRows_(ss) });
+    }
+
+    case 'opsReadGcashLedger': {
+      return jsonResponse_({ ok: true, data: readGcashLedgerWorkspace_(ss) });
+    }
+
+    case 'opsAppendGcashLedger': {
+      return jsonResponse_({ ok: true, data: appendGcashLedgerRow_(ss, body.record || body, auditMeta) });
+    }
+
+    case 'opsDeleteGcashLedger': {
+      return jsonResponse_({
+        ok: true,
+        data: deleteGcashLedgerRow_(ss, Number(body.rowIndex || 0), String(body.entryId || ''), auditMeta)
+      });
+    }
+
+    case 'opsSaveGcashConfig': {
+      return jsonResponse_({ ok: true, data: saveGcashConfig_(body || {}, auditMeta) });
     }
 
     case 'opsSaveOnlineBorrowed': {
@@ -9914,6 +9942,13 @@ function handleOnlineDeskAction_(userSs, billingSs, action, body) {
       });
     }
 
+    case 'deskReadGcashLedger': {
+      var gcashPic = validateOnlineDeskToken_(userSs, token, ['desk_approvals_gcash', 'all']);
+      var gcashData = readGcashLedgerWorkspace_(billingSs);
+      gcashData.pic = { accessId: gcashPic.accessId, picName: gcashPic.picName, roleScope: gcashPic.roleScope };
+      return jsonResponse_({ ok: true, data: gcashData });
+    }
+
     case 'deskMarkPaidOnline': {
       var payer = validateOnlineDeskToken_(userSs, token, ['online_payer', 'all', 'desk_approvals_gcash']);
       var items = Array.isArray(body.items) ? body.items : [];
@@ -9958,6 +9993,9 @@ function handleOnlineDeskAction_(userSs, billingSs, action, body) {
         }
         if (it.coveredPeriods) {
           rowRec['CoveredPeriods'] = String(it.coveredPeriods).trim();
+        }
+        if (it.partialPaymentsJson !== undefined) {
+          rowRec['Partial Payments JSON'] = String(it.partialPaymentsJson || '').trim();
         }
         updates.push({
           rowIndex: rowIndex,
@@ -11393,6 +11431,9 @@ function isNotifVisibleToReader_(rowScope, rowTargetUser, ctx) {
   if (ts === 'desk_liquidation') {
     return Boolean(ctx.canLiquidation);
   }
+  if (ts === 'gcash') {
+    return Boolean(ctx.canGcash);
+  }
   return Boolean(ctx.canToPay || ctx.canLiquidation || ctx.canApprove);
 }
 
@@ -11415,6 +11456,25 @@ function handleNotifAction_(userSs, billingSs, action, body) {
       return jsonResponse_({ ok: true, data: resDigest });
     }
 
+    case 'notifPushGcashSnapshot': {
+      var gTitle = String(body.title || 'GCash Balance Update').trim();
+      var gBody = String(body.body || '').trim();
+      if (!gBody) throw new Error('GCash notification body is required.');
+      var gNotifId = appendNotificationSafe_(userSs, {
+        category: 'GCASH',
+        eventKey: 'GCASH_MANUAL_' + Date.now(),
+        targetScope: 'gcash',
+        targetUser: '',
+        title: gTitle,
+        body: gBody,
+        deepLink: 'gcash'
+      });
+      return jsonResponse_({
+        ok: true,
+        data: { notifId: gNotifId, title: gTitle, body: gBody }
+      });
+    }
+
     case 'notifRead': {
       var readerKey = '';
       var ctx = {
@@ -11422,6 +11482,7 @@ function handleNotifAction_(userSs, billingSs, action, body) {
         canToPay: false,
         canLiquidation: false,
         canApprove: false,
+        canGcash: false,
         username: ''
       };
       if (body.token) {
@@ -11433,6 +11494,7 @@ function handleNotifAction_(userSs, billingSs, action, body) {
           ctx.canToPay = pic.roleScope === 'online_payer' || pic.roleScope === 'all' || pic.roleScope === 'desk_approvals_gcash';
           ctx.canLiquidation = pic.roleScope === 'liquidation_gl' || pic.roleScope === 'all' || pic.roleScope === 'desk_approvals_gcash';
           ctx.canApprove = pic.roleScope === 'desk_approvals_gcash';
+          ctx.canGcash = pic.roleScope === 'desk_approvals_gcash' || pic.roleScope === 'all';
         }
       } else {
         var uname = String(body.username || '').trim();
@@ -11441,6 +11503,7 @@ function handleNotifAction_(userSs, billingSs, action, body) {
         ctx.canApprove = Boolean(body.canApprove);
         ctx.canToPay = Boolean(body.canToPay);
         ctx.canLiquidation = Boolean(body.canLiquidation);
+        ctx.canGcash = Boolean(body.canGcash);
       }
 
       if (ctx.isAccounting) {
@@ -11548,6 +11611,210 @@ function handleNotifAction_(userSs, billingSs, action, body) {
     default:
       throw new Error('Unsupported notification action: ' + action);
   }
+}
+
+/* ==================== GCASH RUNNING BALANCE LEDGER (v2.18.1) ==================== */
+
+var GCASH_LEDGER_SHEET = 'GCash_Ledger';
+var GCASH_LEDGER_HEADERS = [
+  'EntryID',
+  'Date',
+  'Type',
+  'Amount',
+  'Payee / Source',
+  'Account / Ref No',
+  'Remarks',
+  'SourceFund',
+  'ScreenshotLink',
+  'EncodedBy',
+  'CreatedAt'
+];
+var GCASH_CONFIG_PROP_KEY = 'UBPP_GCASH_CONFIG_V1';
+
+function getGcashConfig_() {
+  var def = {
+    cutoffDateIso: '2026-12-30',
+    trackedSourceFunds: ['GCash', 'Rej GCash'],
+    openingBalance: 0
+  };
+  try {
+    var raw = PropertiesService.getScriptProperties().getProperty(GCASH_CONFIG_PROP_KEY);
+    if (!raw) return def;
+    var parsed = JSON.parse(raw);
+    var funds = Array.isArray(parsed.trackedSourceFunds)
+      ? parsed.trackedSourceFunds.map(function (s) { return String(s || '').trim(); }).filter(Boolean)
+      : def.trackedSourceFunds;
+    return {
+      cutoffDateIso: /^\d{4}-\d{2}-\d{2}$/.test(String(parsed.cutoffDateIso || ''))
+        ? String(parsed.cutoffDateIso)
+        : def.cutoffDateIso,
+      trackedSourceFunds: funds.length > 0 ? funds : def.trackedSourceFunds,
+      openingBalance: Number(parsed.openingBalance || 0) || 0
+    };
+  } catch (_) {
+    return def;
+  }
+}
+
+function saveGcashConfig_(partial, auditMeta) {
+  var before = getGcashConfig_();
+  var funds = Array.isArray(partial.trackedSourceFunds)
+    ? partial.trackedSourceFunds.map(function (s) { return String(s || '').trim(); }).filter(Boolean)
+    : before.trackedSourceFunds;
+  var next = {
+    cutoffDateIso: /^\d{4}-\d{2}-\d{2}$/.test(String(partial.cutoffDateIso || ''))
+      ? String(partial.cutoffDateIso)
+      : before.cutoffDateIso,
+    trackedSourceFunds: funds.length > 0 ? funds : before.trackedSourceFunds,
+    openingBalance: partial.openingBalance !== undefined ? (Number(partial.openingBalance) || 0) : before.openingBalance
+  };
+  PropertiesService.getScriptProperties().setProperty(GCASH_CONFIG_PROP_KEY, JSON.stringify(next));
+  try {
+    appendAuditLogsSafe_([
+      buildAuditEntry_({
+        auditMeta: auditMeta || { actorUsername: 'Admin', moduleSource: 'GCash Ledger' },
+        dbScope: 'billing_db',
+        sheetName: GCASH_LEDGER_SHEET,
+        actionType: 'UPDATE',
+        recordKey: 'GCASH_CONFIG',
+        targetRowIndex: 0,
+        summary: 'Updated GCash Ledger config (Cutoff: ' + next.cutoffDateIso + ', Funds: ' + next.trackedSourceFunds.join(', ') + ')',
+        beforeObj: before,
+        afterObj: next
+      })
+    ]);
+  } catch (_) {}
+  return next;
+}
+
+function ensureGcashLedgerSheet_(billingSs) {
+  var sheet = billingSs.getSheetByName(GCASH_LEDGER_SHEET);
+  if (!sheet) {
+    sheet = billingSs.insertSheet(GCASH_LEDGER_SHEET);
+    sheet.getRange(1, 1, 1, GCASH_LEDGER_HEADERS.length).setValues([GCASH_LEDGER_HEADERS]);
+    sheet.getRange(1, 1, 1, GCASH_LEDGER_HEADERS.length).setFontWeight('bold');
+    sheet.setFrozenRows(1);
+    return sheet;
+  }
+  if (sheet.getLastRow() === 0 || sheet.getLastColumn() === 0) {
+    sheet.getRange(1, 1, 1, GCASH_LEDGER_HEADERS.length).setValues([GCASH_LEDGER_HEADERS]);
+    sheet.getRange(1, 1, 1, GCASH_LEDGER_HEADERS.length).setFontWeight('bold');
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+
+function readGcashLedgerWorkspace_(billingSs) {
+  var sheet = ensureGcashLedgerSheet_(billingSs);
+  var lastRow = sheet.getLastRow();
+  var lastCol = Math.max(sheet.getLastColumn(), GCASH_LEDGER_HEADERS.length);
+  var headers = lastRow >= 1
+    ? sheet.getRange(1, 1, 1, lastCol).getDisplayValues()[0]
+    : GCASH_LEDGER_HEADERS;
+  var rows = [];
+  if (lastRow >= 2) {
+    var vals = sheet.getRange(2, 1, lastRow - 1, lastCol).getDisplayValues();
+    for (var i = 0; i < vals.length; i++) {
+      var hasAny = vals[i].some(function (c) { return String(c || '').trim() !== ''; });
+      if (!hasAny) continue;
+      rows.push({ rowIndex: i + 2, values: vals[i] });
+    }
+  }
+  var opData = readOperationalSheet_(billingSs, 'Online_Payment', 1, 0, 0, false);
+  var soaData = readOperationalSheet_(billingSs, 'SOA', 1, 0, 0, false);
+  return {
+    config: getGcashConfig_(),
+    ledger: { headers: headers, rows: rows },
+    onlinePayment: { headers: opData.headers || [], rows: opData.rows || [] },
+    soa: { headers: soaData.headers || [], rows: soaData.rows || [] }
+  };
+}
+
+function appendGcashLedgerRow_(billingSs, rec, auditMeta) {
+  var sheet = ensureGcashLedgerSheet_(billingSs);
+  var dateStr = String(rec.date || '').trim();
+  var typeStr = String(rec.type || 'CREDIT').trim().toUpperCase();
+  if (typeStr !== 'CREDIT' && typeStr !== 'DEBIT' && typeStr !== 'OPENING') {
+    typeStr = 'CREDIT';
+  }
+  var amountNum = parseMoneySimple_(rec.amount);
+  if (!(amountNum > 0) && typeStr !== 'OPENING') {
+    throw new Error('Amount must be greater than zero.');
+  }
+  var now = new Date();
+  var entryId = String(rec.entryId || '').trim() ||
+    ('GCL-' + Utilities.formatDate(now, 'Asia/Manila', 'yyyyMMddHHmmss') + '-' + Math.floor(100 + Math.random() * 900));
+  var actor = String((auditMeta && auditMeta.actorUsername) || rec.encodedBy || 'User').trim();
+  var rowVals = [
+    entryId,
+    dateStr || Utilities.formatDate(now, 'Asia/Manila', 'yyyy-MM-dd'),
+    typeStr,
+    Number(amountNum.toFixed(2)),
+    String(rec.payeeOrSource || '').trim(),
+    String(rec.accountOrRef || '').trim(),
+    String(rec.remarks || '').trim(),
+    String(rec.sourceFund || 'GCash').trim(),
+    String(rec.screenshotLink || '').trim(),
+    actor,
+    now.toISOString()
+  ];
+  sheet.appendRow(rowVals);
+  var rowIndex = sheet.getLastRow();
+  try {
+    appendAuditLogsSafe_([
+      buildAuditEntry_({
+        auditMeta: auditMeta || { actorUsername: actor, moduleSource: 'GCash Ledger' },
+        dbScope: 'billing_db',
+        sheetName: GCASH_LEDGER_SHEET,
+        actionType: 'CREATE',
+        recordKey: entryId,
+        targetRowIndex: rowIndex,
+        summary: 'Added GCash ' + typeStr + ' ' + formatPesoSimple_(amountNum) + (rec.payeeOrSource ? ' (' + rec.payeeOrSource + ')' : ''),
+        beforeObj: null,
+        afterObj: {
+          EntryID: entryId,
+          Date: rowVals[1],
+          Type: typeStr,
+          Amount: rowVals[3],
+          'Payee / Source': rowVals[4],
+          Remarks: rowVals[6],
+          SourceFund: rowVals[7]
+        }
+      })
+    ]);
+  } catch (_) {}
+  return { rowIndex: rowIndex, entryId: entryId, values: rowVals };
+}
+
+function deleteGcashLedgerRow_(billingSs, rowIndex, entryId, auditMeta) {
+  var sheet = ensureGcashLedgerSheet_(billingSs);
+  var lastRow = sheet.getLastRow();
+  if (rowIndex < 2 || rowIndex > lastRow) {
+    throw new Error('GCash ledger row #' + rowIndex + ' not found.');
+  }
+  var lastCol = Math.max(sheet.getLastColumn(), GCASH_LEDGER_HEADERS.length);
+  var current = sheet.getRange(rowIndex, 1, 1, lastCol).getDisplayValues()[0];
+  var curId = String(current[0] || '').trim();
+  if (entryId && curId && curId !== entryId) {
+    throw new Error('Row mismatch on GCash_Ledger (expected ' + entryId + ', found ' + curId + '). Please refresh.');
+  }
+  sheet.deleteRow(rowIndex);
+  try {
+    appendAuditLogsSafe_([
+      buildAuditEntry_({
+        auditMeta: auditMeta || { actorUsername: 'User', moduleSource: 'GCash Ledger' },
+        dbScope: 'billing_db',
+        sheetName: GCASH_LEDGER_SHEET,
+        actionType: 'DELETE',
+        recordKey: curId || ('Row #' + rowIndex),
+        targetRowIndex: rowIndex,
+        summary: 'Deleted GCash Ledger entry ' + (curId || ('Row #' + rowIndex)) + ' (' + current[2] + ' ' + current[3] + ')',
+        beforeObj: { EntryID: curId, Date: current[1], Type: current[2], Amount: current[3], Remarks: current[6] },
+        afterObj: null
+      })
+    ]);
+  } catch (_) {}
+  return { deleted: true, entryId: curId || entryId };
 }
 
 function jsonResponse_(payload) {

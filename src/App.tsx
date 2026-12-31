@@ -75,6 +75,11 @@ const OnlinePaymentWorkbench = lazy(() =>
     default: m.OnlinePaymentWorkbench,
   }))
 );
+const GcashLedgerView = lazy(() =>
+  import('./components/GcashLedgerView').then((m) => ({
+    default: m.GcashLedgerView,
+  }))
+);
 const OnlinePaymentDeskApp = lazy(() =>
   import('./online-desk/OnlinePaymentDeskApp').then((m) => ({
     default: m.OnlinePaymentDeskApp,
@@ -235,6 +240,7 @@ const ROUTE_AUDIT_LABELS: Record<PortalRoute, string> = {
   soa_directory: 'SOA Directory',
   online_payment: 'Online Payment',
   online_desk: 'Online Payment Desk',
+  gcash_ledger: 'GCash Ledger',
   rfp_disbursement: 'RFP & CV Disbursement',
   legacy_cutover: 'Legacy Cutover (Transitory)',
   reports: 'Reports',
@@ -291,7 +297,7 @@ export default function App() {
     'account_ledger' | 'cv_report' | 'hart_report' | 'online_report' | 'historical_archive'
   >('account_ledger');
   const [activeDeskTab, setActiveDeskTab] = useState<
-    'to_pay' | 'for_rfp' | 'liquidation_gl' | 'borrowed'
+    'to_pay' | 'for_rfp' | 'liquidation_gl' | 'borrowed' | 'gcash'
   >('to_pay');
 
   useEffect(() => {
@@ -486,7 +492,7 @@ export default function App() {
   );
 
   const handleSelectDeskTabGuarded = useCallback(
-    (tab: 'to_pay' | 'for_rfp' | 'liquidation_gl' | 'borrowed') => {
+    (tab: 'to_pay' | 'for_rfp' | 'liquidation_gl' | 'borrowed' | 'gcash') => {
       if (pendingRfpLock) {
         setLockoutModalState({
           reason: 'navigation',
@@ -879,6 +885,10 @@ export default function App() {
       : 'liquidation_gl';
   const deskReadOnly =
     isViewer || (!canTagDeskToPay && !canTagDeskLiquidation && !canTagDeskBorrowed);
+  const canManageGcash =
+    !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.GcashManage);
+  const canAccessGcash =
+    userHasModule(activeUser, defaultsMap, ModuleKey.GcashView) || canManageGcash;
 
   // Guard module routes strictly by effective module access
   const resolvedRoute: PortalRoute =
@@ -887,6 +897,7 @@ export default function App() {
     (activeRoute === 'soa_directory' && !canAccessSoaDirectory) ||
     (activeRoute === 'online_payment' && !canAccessOnlinePayment) ||
     (activeRoute === 'online_desk' && !canAccessOnlineDesk) ||
+    (activeRoute === 'gcash_ledger' && !canAccessGcash) ||
     (activeRoute === 'rfp_disbursement' && !canAccessRfp) ||
     (activeRoute === 'legacy_cutover' && !canAccessLegacyCutover) ||
     (activeRoute === 'reports' && !canAccessReports) ||
@@ -922,6 +933,8 @@ export default function App() {
               canTagDeskLiquidation,
               canViewDeskBorrowed,
               canTagDeskBorrowed,
+              canAccessGcash,
+              canManageGcash,
               deskRoleScope,
               deskReadOnly,
               canAccessCreateRfp: canViewCreateRfp || canCreateRfp,
@@ -1105,6 +1118,7 @@ export default function App() {
         canAccessSoaDirectory={canAccessSoaDirectory}
         canAccessOnlinePayment={canAccessOnlinePayment}
         canAccessOnlineDesk={canAccessOnlineDesk}
+        canAccessGcash={canAccessGcash}
         canViewDeskToPay={canViewDeskToPay}
         canViewDeskForRfp={canViewDeskForRfp}
         canViewDeskLiquidation={canViewDeskLiquidation}
@@ -1187,6 +1201,17 @@ export default function App() {
           initialSearch={routeIntent?.route === 'online_payment' ? routeIntent.search : undefined}
           onRequestConfirm={setConfirmDialog}
         />
+      )}
+
+      {resolvedRoute === 'gcash_ledger' && canAccessGcash && (
+        <main className="mx-auto max-w-[1600px] px-4 py-5 sm:px-6">
+          <GcashLedgerView
+            appsScriptUrl={dbConfig.appsScriptUrl}
+            mode="portal"
+            actorUsername={activeUser.username}
+            canManage={canManageGcash}
+          />
+        </main>
       )}
 
       {resolvedRoute === 'online_desk' && canAccessOnlineDesk && (

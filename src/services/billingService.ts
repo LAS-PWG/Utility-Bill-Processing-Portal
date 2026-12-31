@@ -31,6 +31,7 @@ import {
   OnlinePaymentRecord,
   OnlineReplenishmentRecord,
   OutboundFreezeInfo,
+  PartialPaymentTranche,
   PayMethodLookupEntry,
   Phase2SchemaInspection,
   PrfInboundBridgeSnapshot,
@@ -627,6 +628,8 @@ export function isOnlinePaymentRecordPaid(
   const stLow = (row.status || '').trim().toLowerCase();
   // Consolidated older stack rows stay false here so For RFP / Create RFP / KPI peso sums never double-count.
   if (stLow.includes('consolidated into') || stLow.includes('cancel')) return false;
+  // Partially Paid Online rows stay in To Pay until the final tranche settles the bill.
+  if (stLow.includes('partially paid')) return false;
 
   const hasPaymentEvidence = Boolean(
     (row.paymentDate && row.paymentDate.trim() !== '') ||
@@ -657,6 +660,88 @@ export function isConsolidatedOnlinePaymentStatus(status: string | undefined): b
  * Use this for lifecycle status, Bill Intake prior-month checks, and integrity checks
  * (while keeping `isOnlinePaymentRecordPaid` strictly for billable/non-double-counted rows).
  */
+export function isPartiallyPaidOnlineStatus(status: string | undefined): boolean {
+  return (status || '').trim().toLowerCase().includes('partially paid');
+}
+
+export function parsePartialPaymentTranches(rawJson?: string): PartialPaymentTranche[] {
+  const s = (rawJson || '').trim();
+  if (!s) return [];
+  try {
+    const parsed = JSON.parse(s);
+    if (!Array.isArray(parsed)) return [];
+    const out: PartialPaymentTranche[] = [];
+    for (let i = 0; i < parsed.length; i++) {
+      const it = parsed[i] || {};
+      const amount = Number(it.amount ?? 0);
+      if (!(amount > 0)) continue;
+      out.push({
+        id: String(it.id || `TR-${i + 1}`),
+        paymentDate: String(it.paymentDate || '').trim(),
+        amount: Math.round(amount * 100) / 100,
+        transactionFee: Math.round(Math.max(0, Number(it.transactionFee ?? 0)) * 100) / 100,
+        transferFee: Math.round(Math.max(0, Number(it.transferFee ?? 0)) * 100) / 100,
+        sourceFund: String(it.sourceFund || '').trim(),
+        paymentRef: String(it.paymentRef || '').trim(),
+        paidBy: String(it.paidBy || '').trim(),
+        remarks: String(it.remarks || '').trim(),
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function getPartialPaymentSummary(
+  row: Pick<
+    OnlinePaymentRecord,
+    'status' | 'actualAmountPaid' | 'transactionFee' | 'transferFee' | 'partialPaymentsJson' | 'cells'
+  >,
+  payableAmount: number
+): {
+  tranches: PartialPaymentTranche[];
+  paidSoFar: number;
+  remainingBalance: number;
+  txFeesSoFar: number;
+  trFeesSoFar: number;
+  isPartial: boolean;
+} {
+  const rawJson =
+    row.partialPaymentsJson ||
+    row.cells?.['Partial Payments JSON'] ||
+    row.cells?.['PartialPaymentsJSON'] ||
+    '';
+  const tranches = parsePartialPaymentTranches(rawJson);
+  const isPartialStatus = isPartiallyPaidOnlineStatus(row.status);
+  let paidSoFar = 0;
+  let txFeesSoFar = 0;
+  let trFeesSoFar = 0;
+  if (tranches.length > 0) {
+    for (const t of tranches) {
+      paidSoFar += t.amount;
+      txFeesSoFar += t.transactionFee;
+      trFeesSoFar += t.transferFee;
+    }
+  } else if (isPartialStatus) {
+    paidSoFar = parseMoneyNumber(row.actualAmountPaid || '') ?? 0;
+    txFeesSoFar = parseMoneyNumber(row.transactionFee || '') ?? 0;
+    trFeesSoFar = parseMoneyNumber(row.transferFee || '') ?? 0;
+  }
+  paidSoFar = Math.round(paidSoFar * 100) / 100;
+  txFeesSoFar = Math.round(txFeesSoFar * 100) / 100;
+  trFeesSoFar = Math.round(trFeesSoFar * 100) / 100;
+  const remainingBalance = Math.max(0, Math.round((payableAmount - paidSoFar) * 100) / 100);
+  return {
+    tranches,
+    paidSoFar,
+    remainingBalance,
+    txFeesSoFar,
+    trFeesSoFar,
+    isPartial: isPartialStatus || (tranches.length > 0 && remainingBalance > 0.009),
+  };
+}
+
 export function isOnlinePaymentRecordPaidOrConsolidated(
   row:
     | Pick<

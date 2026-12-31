@@ -38,6 +38,7 @@ interface TopBarProps {
   canAccessSoaDirectory: boolean;
   canAccessOnlinePayment: boolean;
   canAccessOnlineDesk?: boolean;
+  canAccessGcash?: boolean;
   canViewDeskToPay?: boolean;
   canViewDeskForRfp?: boolean;
   canViewDeskLiquidation?: boolean;
@@ -105,6 +106,7 @@ export function TopBar({
   canAccessSoaDirectory,
   canAccessOnlinePayment,
   canAccessOnlineDesk = false,
+  canAccessGcash = false,
   canViewDeskToPay = false,
   canViewDeskForRfp = false,
   canViewDeskLiquidation = false,
@@ -470,6 +472,29 @@ export function TopBar({
             </div>
           )}
 
+          {canAccessGcash && (
+            <button
+              type="button"
+              onClick={() => {
+                setOpenMenu(null);
+                onNavigate('gcash_ledger');
+              }}
+              className={`relative flex h-14 items-center px-2.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                activeRoute === 'gcash_ledger'
+                  ? 'font-semibold text-blue-700'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              GCash
+              {activeRoute === 'gcash_ledger' && (
+                <span
+                  className="absolute right-0 bottom-0 left-0 h-0.5 bg-blue-700"
+                  aria-hidden="true"
+                />
+              )}
+            </button>
+          )}
+
           {/* Reports Dropdown */}
           {canAccessReports && reportItems.length > 0 && (
             <div className="relative">
@@ -628,7 +653,7 @@ export function TopBar({
         {/* Zone 3: Install App + Notifications + Dedicated Appearance Selector + Compact Account Menu + Mobile Hamburger */}
         <div className="flex items-center gap-2 shrink-0">
           {appsScriptUrl &&
-            (canApproveRequests || canAccessApprovals || canAccessOnlineDesk) && (
+            (canApproveRequests || canAccessApprovals || canAccessOnlineDesk || canAccessGcash) && (
             <NotificationBellDropdown
               appsScriptUrl={appsScriptUrl}
               identity={{
@@ -639,10 +664,13 @@ export function TopBar({
                   canAccessOnlineDesk && (canViewDeskToPay || canViewDeskForRfp)
                 ),
                 canLiquidation: Boolean(canAccessOnlineDesk && canViewDeskLiquidation),
+                canGcash: Boolean(canAccessGcash),
               }}
               onOpenDeepLink={(deepLink) => {
                 const dl = (deepLink || '').trim().toLowerCase();
-                if (dl.startsWith('approvals') && canAccessApprovals) {
+                if (dl.startsWith('gcash') && canAccessGcash) {
+                  onNavigate('gcash_ledger');
+                } else if (dl.startsWith('approvals') && canAccessApprovals) {
                   onNavigate('approvals');
                 } else if (dl.includes('for_rfp') && canAccessOnlineDesk && onSelectDeskTab) {
                   onSelectDeskTab('for_rfp');

@@ -24,6 +24,7 @@ import {
   PortalNotificationItem,
 } from '../services/notificationService';
 import { NotificationBellDropdown } from '../components/NotificationBellDropdown';
+import { GcashLedgerView } from '../components/GcashLedgerView';
 
 export type ExecutiveHubView = 'hub' | 'desk' | 'approvals' | 'gcash';
 
@@ -155,19 +156,34 @@ export function ExecutiveDeskHub({
   const isMobilePreviewFrame =
     showMobileView && typeof window !== 'undefined' && window.innerWidth >= 768;
 
+  const [previewScale, setPreviewScale] = useState(1);
+  useEffect(() => {
+    if (!isMobilePreviewFrame) {
+      setPreviewScale(1);
+      return;
+    }
+    const recompute = () => {
+      const availH = Math.max(480, window.innerHeight - 96);
+      setPreviewScale(Math.min(1, Number((availH / 856).toFixed(3))));
+    };
+    recompute();
+    window.addEventListener('resize', recompute);
+    return () => window.removeEventListener('resize', recompute);
+  }, [isMobilePreviewFrame]);
+
   const content = (
     <div
       className={
         isMobilePreviewFrame
-          ? 'relative flex min-h-[760px] flex-col bg-slate-50 text-slate-900 dark:bg-[#14171C] dark:text-slate-100'
-          : 'min-h-screen bg-slate-50 text-slate-900 dark:bg-[#14171C] dark:text-slate-100'
+          ? 'relative flex h-[844px] w-[390px] flex-col overflow-hidden bg-slate-50 text-slate-900 dark:bg-[#14171C] dark:text-slate-100'
+          : 'flex min-h-[100dvh] flex-col overflow-x-hidden bg-slate-50 text-slate-900 dark:bg-[#14171C] dark:text-slate-100'
       }
     >
       {/* Shared Top Bar */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur dark:border-slate-800 dark:bg-[#1C222A]/95">
+      <header className="sticky top-0 z-30 shrink-0 border-b border-slate-200 bg-white/95 backdrop-blur dark:border-slate-800 dark:bg-[#1C222A]/95">
         <div
           className={`mx-auto flex items-center justify-between gap-2 px-3 py-2.5 ${
-            showMobileView ? 'max-w-md' : 'max-w-4xl px-4 py-3'
+            showMobileView ? 'max-w-md' : view === 'gcash' ? 'max-w-7xl px-4 py-3' : 'max-w-4xl px-4 py-3'
           }`}
         >
           <div className="flex min-w-0 items-center gap-2">
@@ -256,12 +272,18 @@ export function ExecutiveDeskHub({
       </header>
 
       <main
-        className={`mx-auto w-full flex-1 ${
-          showMobileView ? 'max-w-md px-3 py-4 pb-20' : 'max-w-4xl px-4 py-5'
+        className={`mx-auto w-full min-h-0 flex-1 overflow-x-hidden [scrollbar-width:thin] ${
+          isMobilePreviewFrame
+            ? 'max-w-md overflow-y-auto px-3 py-3'
+            : showMobileView
+            ? 'max-w-md px-3 py-3 pb-24'
+            : view === 'gcash'
+            ? 'max-w-7xl px-4 py-5'
+            : 'max-w-4xl px-4 py-5'
         }`}
       >
         {view === 'hub' && (
-          <div className="space-y-4">
+          <div className={showMobileView ? 'space-y-3' : 'space-y-4'}>
             <div>
               <h1 className="text-base font-bold">Select Workspace</h1>
               <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -269,12 +291,14 @@ export function ExecutiveDeskHub({
               </p>
             </div>
 
-            <div className={`grid gap-3 ${showMobileView ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-3'}`}>
+            <div className={`grid ${showMobileView ? 'grid-cols-1 gap-2.5' : 'grid-cols-1 gap-3 sm:grid-cols-3'}`}>
               {/* Card 1: Online Payment Desk */}
               <button
                 type="button"
                 onClick={() => onSelectView('desk')}
-                className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-xs transition-all hover:border-blue-400 hover:shadow-md active:scale-[0.99] dark:border-slate-700 dark:bg-[#222932]"
+                className={`flex flex-col justify-between rounded-2xl border border-slate-200 bg-white text-left shadow-xs transition-all hover:border-blue-400 hover:shadow-md active:scale-[0.99] dark:border-slate-700 dark:bg-[#222932] ${
+                  showMobileView ? 'gap-2.5 p-3.5' : 'gap-4 p-4'
+                }`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
@@ -303,7 +327,9 @@ export function ExecutiveDeskHub({
                   onSelectView('approvals');
                   void loadApprovals();
                 }}
-                className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-xs transition-all hover:border-indigo-400 hover:shadow-md active:scale-[0.99] dark:border-slate-700 dark:bg-[#222932]"
+                className={`flex flex-col justify-between rounded-2xl border border-slate-200 bg-white text-left shadow-xs transition-all hover:border-indigo-400 hover:shadow-md active:scale-[0.99] dark:border-slate-700 dark:bg-[#222932] ${
+                  showMobileView ? 'gap-2.5 p-3.5' : 'gap-4 p-4'
+                }`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
@@ -327,26 +353,28 @@ export function ExecutiveDeskHub({
                 </div>
               </button>
 
-              {/* Card 3: GCash (View Only · Pending) */}
+              {/* Card 3: GCash (View Only) */}
               <button
                 type="button"
                 onClick={() => onSelectView('gcash')}
-                className="flex flex-col justify-between gap-4 rounded-2xl border border-dashed border-sky-300 bg-sky-50/40 p-4 text-left transition-all hover:border-sky-500 active:scale-[0.99] dark:border-sky-700/70 dark:bg-sky-950/20"
+                className={`flex flex-col justify-between rounded-2xl border border-sky-200 bg-white text-left shadow-xs transition-all hover:border-sky-400 hover:shadow-md active:scale-[0.99] dark:border-sky-800/70 dark:bg-[#222932] ${
+                  showMobileView ? 'gap-2.5 p-3.5' : 'gap-4 p-4'
+                }`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-sky-100 text-sky-700 dark:bg-sky-950/70 dark:text-sky-300">
                     <Wallet className="h-5 w-5" />
                   </span>
-                  <span className="rounded-full border border-sky-300 bg-white px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-sky-700 dark:border-sky-700 dark:bg-slate-900 dark:text-sky-300">
-                    Pending
+                  <span className="rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-sky-700 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-300">
+                    View Only
                   </span>
                 </div>
                 <div>
                   <div className="text-sm font-bold text-slate-900 dark:text-white">
-                    GCash <span className="text-xs font-medium text-sky-700 dark:text-sky-400">(View Only)</span>
+                    GCash Ledger
                   </div>
                   <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                    GCash balance &amp; transaction view — feature pending specification.
+                    Live running balance, inward credits, and auto-extracted Online Desk debits.
                   </p>
                 </div>
               </button>
@@ -513,25 +541,13 @@ export function ExecutiveDeskHub({
         )}
 
         {view === 'gcash' && (
-          <div className="rounded-2xl border border-dashed border-sky-300 bg-white p-8 text-center dark:border-sky-700/70 dark:bg-[#222932]">
-            <span className="mx-auto inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-sky-100 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300">
-              <Wallet className="h-6 w-6" />
-            </span>
-            <h2 className="mt-3 text-base font-bold">GCash (View Only)</h2>
-            <p className="mx-auto mt-1 max-w-md text-xs text-slate-500 dark:text-slate-400">
-              This view-only GCash module is reserved for your Executive Desk PIC link. Once the
-              Main Portal GCash input schema and alerts are finalized, balances and logs will appear
-              here automatically.
-            </p>
-            <button
-              type="button"
-              onClick={() => onSelectView('hub')}
-              className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              Back to Hub
-            </button>
-          </div>
+          <GcashLedgerView
+            appsScriptUrl={appsScriptUrl}
+            mode="desk"
+            deskToken={token}
+            canManage={false}
+            forceMobileLayout={showMobileView}
+          />
         )}
       </main>
 
@@ -540,7 +556,9 @@ export function ExecutiveDeskHub({
         <nav
           aria-label="Executive Hub mobile navigation"
           className={`${
-            isMobilePreviewFrame ? 'sticky bottom-0' : 'fixed inset-x-0 bottom-0'
+            isMobilePreviewFrame
+              ? 'shrink-0'
+              : 'fixed inset-x-0 bottom-0 pb-[env(safe-area-inset-bottom)]'
           } z-30 border-t border-slate-200 bg-white/95 backdrop-blur dark:border-slate-800 dark:bg-[#1C222A]/95`}
         >
           <div className="mx-auto grid max-w-md grid-cols-4 gap-1 px-2 py-1.5">
@@ -585,11 +603,13 @@ export function ExecutiveDeskHub({
   );
 
   if (isMobilePreviewFrame) {
+    const scaledWidth = Math.round(402 * previewScale);
+    const scaledHeight = Math.round(856 * previewScale);
     return (
-      <div className="min-h-screen bg-slate-200/70 px-4 py-4 dark:bg-slate-950">
-        <div className="mx-auto mb-3 flex max-w-[430px] items-center justify-between">
+      <div className="min-h-screen bg-slate-200/70 px-4 py-3 dark:bg-slate-950">
+        <div className="mx-auto mb-2.5 flex max-w-[402px] items-center justify-between gap-2">
           <span className="text-xs font-semibold text-slate-600 dark:text-slate-400">
-            Mobile Preview (Executive Hub)
+            Mobile Preview · 390×844 (9:19.5)
           </span>
           <button
             type="button"
@@ -600,8 +620,20 @@ export function ExecutiveDeskHub({
             Switch to Desktop
           </button>
         </div>
-        <div className="mx-auto max-w-[430px] overflow-hidden rounded-[28px] border-[6px] border-slate-800 bg-white shadow-2xl dark:border-slate-700">
-          {content}
+        <div
+          className="mx-auto"
+          style={{ width: `${scaledWidth}px`, height: `${scaledHeight}px` }}
+        >
+          <div
+            className="origin-top-left overflow-hidden rounded-[36px] border-[6px] border-slate-800 bg-white shadow-2xl dark:border-slate-700"
+            style={{
+              width: '402px',
+              height: '856px',
+              transform: `scale(${previewScale})`,
+            }}
+          >
+            {content}
+          </div>
         </div>
       </div>
     );

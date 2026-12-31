@@ -398,6 +398,18 @@ export interface SoaRecord {
   isOneOff?: boolean;
 }
 
+export interface PartialPaymentTranche {
+  id: string;
+  paymentDate: string; // YYYY-MM-DD
+  amount: number;
+  transactionFee: number;
+  transferFee: number;
+  sourceFund: string;
+  paymentRef: string;
+  paidBy: string;
+  remarks: string;
+}
+
 export interface OnlinePaymentRecord {
   rowIndex: number;
   soaId: string;
@@ -424,6 +436,7 @@ export interface OnlinePaymentRecord {
   paymentRef?: string;
   paidBy?: string;
   paymentRemarks?: string;
+  partialPaymentsJson?: string;
   cells: Record<string, string>;
 }
 

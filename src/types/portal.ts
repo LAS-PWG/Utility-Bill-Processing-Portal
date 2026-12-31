@@ -28,6 +28,9 @@ export enum ModuleKey {
   OnlineDeskLiqTag = 'online_desk_liq_tag',
   OnlineDeskBorrowedView = 'online_desk_borrowed_view',
   OnlineDeskBorrowedTag = 'online_desk_borrowed_tag',
+  // 2c. GCash Ledger
+  GcashView = 'gcash_view',
+  GcashManage = 'gcash_manage',
   // 3. RFP & CV
   InvoiceApproval = 'invoice_approval',
   RfpCreate = 'rfp_create',

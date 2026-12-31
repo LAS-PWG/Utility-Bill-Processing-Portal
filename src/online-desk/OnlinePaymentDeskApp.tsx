@@ -58,6 +58,7 @@ import {
   classifyBeforeAfterDueMode,
   fetchBillingWorkspaceSnapshot,
   formatPesoDisplay,
+  getPartialPaymentSummary,
   getPreviousBillingPeriod,
   invalidateBillingSnapshotCache,
   isMovedToChequeStatus,
@@ -96,6 +97,7 @@ import {
 import { OnlineDeskMobileView } from './OnlineDeskMobileView';
 import { OnlineBorrowedPanel } from './OnlineBorrowedPanel';
 import { ExecutiveDeskHub, ExecutiveHubView } from './ExecutiveDeskHub';
+import { GcashLedgerView } from '../components/GcashLedgerView';
 
 const ONLINE_DESK_TOKEN_STORAGE_KEY = 'ubpp_online_desk_token_v1';
 const ONLINE_DESK_LAYOUT_STORAGE_KEY = 'ubpp_online_desk_layout_v2';
@@ -272,6 +274,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
   const [selectedRowIndices, setSelectedRowIndices] = useState<Set<number>>(new Set());
   const [markPaidEntries, setMarkPaidEntries] = useState<ConsolidatedOnlineEntry[] | null>(null);
   const [consolidateMultiMonth, setConsolidateMultiMonth] = useState(true);
+  const [markPaidMode, setMarkPaidMode] = useState<'full' | 'partial'>('full');
   const [actualAmountsByRow, setActualAmountsByRow] = useState<Record<number, string>>({});
   const [payDate, setPayDate] = useState<string>(getTodayIsoDate());
   const [sourceFundPreset, setSourceFundPreset] = useState<string>(SOURCE_FUND_PRESETS[0]);
@@ -476,6 +479,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
   const canTagBorrowed = portalPerms
     ? !isReadOnly && portalPerms.canTagBorrowed
     : !effectiveReadOnly && canTab4;
+  const canTabGcash = !isEmbedded && effectiveScope === 'all';
 
   // Resolve canonical account grouping key using LUT_Accnts alt/equivalent account map
   // so accounts renamed across billing cycles still stack together into the same entry.
@@ -594,6 +598,14 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
       return parseMoneyNumber(row.totalDue) ?? 0;
     },
     [consolidatedEntryByRowIndex]
+  );
+
+  const getToPayRemainingAmount = useCallback(
+    (row: OnlinePaymentRecord): number => {
+      const payable = getToPayDisplayAmount(row);
+      return getPartialPaymentSummary(row, payable).remainingBalance;
+    },
+    [getToPayDisplayAmount]
   );
 
   // Flexible grouping for Tab 1 (Due Date, Payee, Both, or Flat) using consolidated amounts
@@ -1217,7 +1229,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
     let selectedTotal = 0;
     let selectedCount = 0;
     for (const r of toPayRows) {
-      const amt = getToPayDisplayAmount(r);
+      const amt = getToPayRemainingAmount(r);
       visibleTotal += amt;
       if (selectedRowIndices.has(r.rowIndex)) {
         selectedTotal += amt;
@@ -1225,7 +1237,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
       }
     }
     return { visibleTotal, selectedTotal, selectedCount };
-  }, [toPayRows, selectedRowIndices, getToPayDisplayAmount]);
+  }, [toPayRows, selectedRowIndices, getToPayRemainingAmount]);
 
   const forRfpTotals = useMemo(() => {
     let principal = 0;
@@ -1312,12 +1324,25 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
     [markPaidEntries]
   );
 
+  const isSinglePartialCapable = Boolean(markPaidEntries && markPaidEntries.length === 1);
+  const singlePartialTarget = isSinglePartialCapable && markPaidEntries ? markPaidEntries[0] : null;
+  const singlePartialSummary = useMemo(() => {
+    if (!singlePartialTarget) return null;
+    return getPartialPaymentSummary(
+      singlePartialTarget.latestRow,
+      singlePartialTarget.consolidatedTotal
+    );
+  }, [singlePartialTarget]);
+
   // Check unexplained discrepancy (Actual Paid != Expected Encoded/Consolidated SOA)
   const hasUnexplainedDiscrepancy = useMemo(() => {
     if (!markPaidEntries || markPaidEntries.length === 0) return false;
+    if (isSinglePartialCapable && markPaidMode === 'partial') return false;
     if (consolidateMultiMonth) {
       return markPaidEntries.some((entry) => {
         const act = parseMoneyNumber(actualAmountsByRow[entry.latestRow.rowIndex] || '') ?? 0;
+        const partial = getPartialPaymentSummary(entry.latestRow, entry.consolidatedTotal);
+        if (partial.paidSoFar > 0 && Math.abs(act - partial.remainingBalance) <= 0.01) return false;
         const matchesConsolidated = Math.abs(act - entry.consolidatedTotal) <= 0.01;
         const matchesLatestRaw = Math.abs(act - entry.latestTotalDue) <= 0.01;
         const sumRaw = entry.allRows.reduce((s, r) => s + (parseMoneyNumber(r.totalDue) ?? 0), 0);
@@ -1327,10 +1352,19 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
     }
     return markPaidFlatRows.some((r) => {
       const enc = parseMoneyNumber(r.totalDue) ?? 0;
+      const partial = getPartialPaymentSummary(r, enc);
       const act = parseMoneyNumber(actualAmountsByRow[r.rowIndex] || '') ?? 0;
+      if (partial.paidSoFar > 0 && Math.abs(act - partial.remainingBalance) <= 0.01) return false;
       return Math.abs(act - enc) > 0.01;
     });
-  }, [markPaidEntries, markPaidFlatRows, consolidateMultiMonth, actualAmountsByRow]);
+  }, [
+    markPaidEntries,
+    markPaidFlatRows,
+    consolidateMultiMonth,
+    actualAmountsByRow,
+    isSinglePartialCapable,
+    markPaidMode,
+  ]);
 
   const openMarkPaidModal = (rows: OnlinePaymentRecord[]) => {
     const entriesByKey = new Map<string, ConsolidatedOnlineEntry>();
@@ -1362,12 +1396,14 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
 
     setMarkPaidEntries(entries);
     setConsolidateMultiMonth(true);
+    setMarkPaidMode('full');
 
     const initAmounts: Record<number, string> = {};
     for (const entry of entries) {
-      // Prefill latestRow with consolidatedTotal (backtracked latest SOA total / unencoded sum)
-      initAmounts[entry.latestRow.rowIndex] =
-        entry.consolidatedTotal > 0 ? entry.consolidatedTotal.toFixed(2) : '';
+      // Prefill latestRow with remaining balance (if already partially paid) or consolidatedTotal
+      const partial = getPartialPaymentSummary(entry.latestRow, entry.consolidatedTotal);
+      const targetAmt = partial.paidSoFar > 0 ? partial.remainingBalance : entry.consolidatedTotal;
+      initAmounts[entry.latestRow.rowIndex] = targetAmt > 0 ? targetAmt.toFixed(2) : '';
       // Also prefill older rows in case the user toggles consolidation off
       for (const oldRow of entry.olderRows) {
         const num = parseMoneyNumber(oldRow.totalDue) ?? 0;
@@ -1390,7 +1426,8 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
   const executeMarkPaidOnline = async (
     entriesToMark: ConsolidatedOnlineEntry[],
     shouldConsolidate: boolean,
-    resolvedSourceFund: string
+    resolvedSourceFund: string,
+    isPartialMode = false
   ) => {
     setSubmitting(true);
     setToast(null);
@@ -1422,8 +1459,109 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
 
       const payload: Parameters<typeof submitDeskMarkPaidOnline>[2] = [];
       let appliedFeesOnFirst = false;
+      const actorLabel = portalMode?.currentUserName || data?.pic.picName || 'PIC';
 
       for (const entry of entriesToMark) {
+        const latest = entry.latestRow;
+        const existingPartial = getPartialPaymentSummary(latest, entry.consolidatedTotal);
+        const useTrancheFlow =
+          entriesToMark.length === 1 &&
+          (isPartialMode || existingPartial.tranches.length > 0 || existingPartial.paidSoFar > 0);
+
+        if (useTrancheFlow) {
+          const trancheAmt = parseMoneyNumber(actualAmountsByRow[latest.rowIndex] || '') ?? 0;
+          const baseTranches =
+            existingPartial.tranches.length > 0
+              ? [...existingPartial.tranches]
+              : existingPartial.paidSoFar > 0
+                ? [
+                    {
+                      id: `TR-PREV-1`,
+                      paymentDate: latest.paymentDate || payDate,
+                      amount: existingPartial.paidSoFar,
+                      transactionFee: existingPartial.txFeesSoFar,
+                      transferFee: existingPartial.trFeesSoFar,
+                      sourceFund: latest.sourceFund || resolvedSourceFund,
+                      paymentRef: latest.paymentRef || '',
+                      paidBy: latest.paidBy || actorLabel,
+                      remarks: latest.paymentRemarks || '',
+                    },
+                  ]
+                : [];
+          const nextTranche = {
+            id: `TR-${Date.now()}-${baseTranches.length + 1}`,
+            paymentDate: payDate,
+            amount: Math.round(trancheAmt * 100) / 100,
+            transactionFee: Math.round(txFeeNum * 100) / 100,
+            transferFee: Math.round(trFeeNum * 100) / 100,
+            sourceFund: resolvedSourceFund,
+            paymentRef: paymentRef.trim(),
+            paidBy: actorLabel,
+            remarks: discrepancyReason.trim(),
+          };
+          const allTranches = [...baseTranches, nextTranche];
+          const cumPrincipal =
+            Math.round(allTranches.reduce((s, t) => s + t.amount, 0) * 100) / 100;
+          const cumTxFee =
+            Math.round(allTranches.reduce((s, t) => s + t.transactionFee, 0) * 100) / 100;
+          const cumTrFee =
+            Math.round(allTranches.reduce((s, t) => s + t.transferFee, 0) * 100) / 100;
+          const remainingAfter = Math.max(
+            0,
+            Math.round((entry.consolidatedTotal - cumPrincipal) * 100) / 100
+          );
+          const nextStatus =
+            isPartialMode && remainingAfter > 0.009 ? 'Partially Paid Online' : 'Paid Online';
+          const joinedRefs = Array.from(
+            new Set(allTranches.map((t) => t.paymentRef).filter(Boolean))
+          ).join(', ');
+          const latestLabel = `${latest.month} ${latest.year}`.trim();
+
+          payload.push({
+            rowIndex: latest.rowIndex,
+            soaId: latest.soaId,
+            accountNo: latest.accountNo,
+            status: nextStatus,
+            paymentDate: payDate,
+            actualAmountPaid: cumPrincipal > 0 ? cumPrincipal.toFixed(2) : '',
+            transactionFee: cumTxFee > 0 ? cumTxFee.toFixed(2) : '',
+            transferFee: cumTrFee > 0 ? cumTrFee.toFixed(2) : '',
+            sourceFund: resolvedSourceFund,
+            channelSourceFund: combinedChannelSource,
+            paymentRef: joinedRefs,
+            paymentRemarks: discrepancyReason.trim() || latest.paymentRemarks || '',
+            coveredPeriods: shouldConsolidate && entry.isMultiMonth ? entry.coveredPeriodsStr : undefined,
+            partialPaymentsJson: JSON.stringify(allTranches),
+            summary:
+              nextStatus === 'Partially Paid Online'
+                ? `Partial Payment #${allTranches.length} (${formatPesoDisplay(trancheAmt)} · Paid ${formatPesoDisplay(cumPrincipal)} / ${formatPesoDisplay(entry.consolidatedTotal)})`
+                : `Final Tranche #${allTranches.length} (${formatPesoDisplay(trancheAmt)}) — Completed Paid Online (${formatPesoDisplay(cumPrincipal)})`,
+          });
+
+          // Only mark stacked older months Consolidated once the final tranche settles the bill
+          if (nextStatus === 'Paid Online' && shouldConsolidate && entry.isMultiMonth) {
+            for (const oldRow of entry.olderRows) {
+              payload.push({
+                rowIndex: oldRow.rowIndex,
+                soaId: oldRow.soaId,
+                accountNo: oldRow.accountNo,
+                status: `Paid Online (Consolidated into ${latestLabel})`,
+                paymentDate: payDate,
+                actualAmountPaid: '',
+                transactionFee: '',
+                transferFee: '',
+                sourceFund: resolvedSourceFund,
+                channelSourceFund: combinedChannelSource,
+                paymentRef: joinedRefs,
+                paymentRemarks: discrepancyReason.trim(),
+                coveredPeriods: '',
+                summary: `Marked Paid Online (Consolidated into ${latestLabel} · ${latest.soaId || latest.accountNo})`,
+              });
+            }
+          }
+          continue;
+        }
+
         if (shouldConsolidate && entry.isMultiMonth) {
           const latest = entry.latestRow;
           const latestLabel = `${latest.month} ${latest.year}`.trim();
@@ -1559,6 +1697,9 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
               ...(row.cells || {}),
               Status: nextStatus,
               ...(p.coveredPeriods ? { CoveredPeriods: p.coveredPeriods } : {}),
+              ...(p.partialPaymentsJson !== undefined
+                ? { 'Partial Payments JSON': p.partialPaymentsJson }
+                : {}),
             };
             return {
               ...row,
@@ -1572,6 +1713,8 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
               paymentRef: p.paymentRef ?? row.paymentRef,
               paidBy: res.picName || row.paidBy,
               paymentRemarks: p.paymentRemarks ?? row.paymentRemarks,
+              partialPaymentsJson:
+                p.partialPaymentsJson !== undefined ? p.partialPaymentsJson : row.partialPaymentsJson,
               cells: nextCells,
             };
           }),
@@ -1674,14 +1817,45 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
     }
 
     const entriesSnapshot = [...markPaidEntries];
+    const partialModeSnapshot = isSinglePartialCapable && markPaidMode === 'partial';
+    const partialRemainingPreview =
+      partialModeSnapshot && singlePartialTarget && singlePartialSummary
+        ? Math.max(
+            0,
+            Math.round(
+              (singlePartialTarget.consolidatedTotal -
+                (singlePartialSummary.paidSoFar + principalTotal)) *
+                100
+            ) / 100
+          )
+        : 0;
+    if (partialModeSnapshot && singlePartialTarget && singlePartialSummary) {
+      details.push(
+        `Partial Progress: Paid ${formatPesoDisplay(singlePartialSummary.paidSoFar + principalTotal)} of ${formatPesoDisplay(singlePartialTarget.consolidatedTotal)} · Remaining Balance: ${formatPesoDisplay(partialRemainingPreview)}`
+      );
+    }
     setConfirmDialog({
-      title: 'Confirm Mark Paid Online',
+      title:
+        partialModeSnapshot && partialRemainingPreview > 0.009
+          ? 'Confirm Partial Payment Online'
+          : 'Confirm Mark Paid Online',
       description:
-        'Please double-check the payment details below before updating Online_Payment in Google Sheets.',
-      confirmLabel: 'Yes, Mark Paid Online',
+        partialModeSnapshot && partialRemainingPreview > 0.009
+          ? 'This tranche will be recorded and the bill will stay in To Pay with its updated Remaining Balance.'
+          : 'Please double-check the payment details below before updating Online_Payment in Google Sheets.',
+      confirmLabel:
+        partialModeSnapshot && partialRemainingPreview > 0.009
+          ? 'Yes, Save Partial Payment'
+          : 'Yes, Mark Paid Online',
       tone: 'primary',
       details,
-      onConfirm: () => executeMarkPaidOnline(entriesSnapshot, shouldConsolidate, resolvedSourceFund),
+      onConfirm: () =>
+        executeMarkPaidOnline(
+          entriesSnapshot,
+          shouldConsolidate,
+          resolvedSourceFund,
+          partialModeSnapshot
+        ),
     });
   };
 
@@ -2261,8 +2435,25 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
             )}
           </div>
         </td>
-        <td className="px-3 py-2.5 text-right font-mono font-bold text-slate-900 dark:text-white">
-          {formatPesoDisplay(displayAmount)}
+        <td className="px-3 py-2.5 text-right font-mono">
+          <div className="font-bold text-slate-900 dark:text-white">
+            {formatPesoDisplay(displayAmount)}
+          </div>
+          {(() => {
+            const p = getPartialPaymentSummary(r, displayAmount);
+            if (p.paidSoFar <= 0) return null;
+            return (
+              <div className="mt-0.5 space-y-0.5 text-[10.5px]">
+                <div className="font-semibold text-emerald-700 dark:text-emerald-400">
+                  Paid {formatPesoDisplay(p.paidSoFar)}
+                  {p.tranches.length > 0 ? ` (${p.tranches.length} tx)` : ''}
+                </div>
+                <div className="font-bold text-amber-700 dark:text-amber-300">
+                  Bal {formatPesoDisplay(p.remainingBalance)}
+                </div>
+              </div>
+            );
+          })()}
         </td>
         <td className="px-3 py-2.5 text-center">
           <button
@@ -2419,9 +2610,15 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
         setExecView('approvals');
         return;
       }
-      if (dl.startsWith('gcash') && isExecutiveHub) {
-        setExecView('gcash');
-        return;
+      if (dl.startsWith('gcash')) {
+        if (isExecutiveHub) {
+          setExecView('gcash');
+          return;
+        }
+        if (canTabGcash) {
+          setActiveTab('gcash');
+          return;
+        }
       }
       if (isExecutiveHub) {
         setExecView('desk');
@@ -2726,6 +2923,23 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                 </span>
               </button>
             )}
+            {canTabGcash && (
+              <button
+                type="button"
+                onClick={() => handleSelectDeskTab('gcash')}
+                className={`inline-flex items-center gap-2 border-b-2 px-3 py-2.5 text-xs font-semibold whitespace-nowrap transition-colors ${
+                  activeTab === 'gcash'
+                    ? 'border-sky-600 text-sky-800 dark:border-sky-400 dark:text-sky-300'
+                    : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400'
+                }`}
+              >
+                <Wallet className="h-3.5 w-3.5" />
+                5. GCash
+                <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-semibold text-sky-800 dark:bg-sky-900/50 dark:text-sky-200">
+                  View
+                </span>
+              </button>
+            )}
           </div>
         )}
       </header>
@@ -2763,6 +2977,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
             canTagLiquidation={canTagLiquidation}
             canTab4={canTab4}
             canTagBorrowed={canTagBorrowed}
+            canTabGcash={canTabGcash}
             data={data}
             todayIso={todayIso}
             onRefresh={() => void loadWorkspace()}
@@ -4047,6 +4262,16 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
             onNotice={(text, tone) => setToast({ text, tone: tone || 'success' })}
           />
         )}
+
+        {/* ==================== TAB 5: GCASH (VIEW ONLY · ALL SCOPE) ==================== */}
+        {activeTab === 'gcash' && canTabGcash && (
+          <GcashLedgerView
+            appsScriptUrl={appsScriptUrl}
+            mode="desk"
+            deskToken={token}
+            canManage={false}
+          />
+        )}
       </main>
       )}
 
@@ -4623,10 +4848,130 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                 </label>
               )}
 
+              {/* Single-Bill Full vs Partial Payment Toggle + Prior Tranches */}
+              {isSinglePartialCapable && singlePartialTarget && singlePartialSummary && (
+                <div className="mt-3 space-y-2 rounded-xl border border-sky-200 bg-sky-50/60 p-3 text-xs dark:border-sky-800/70 dark:bg-sky-950/30">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[10.5px] font-bold uppercase tracking-wide text-sky-900 dark:text-sky-200">
+                      Payment Mode
+                    </span>
+                    <div className="inline-flex rounded-lg border border-sky-200 bg-white p-0.5 dark:border-sky-800 dark:bg-slate-900">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMarkPaidMode('full');
+                          const rem =
+                            singlePartialSummary.paidSoFar > 0
+                              ? singlePartialSummary.remainingBalance
+                              : singlePartialTarget.consolidatedTotal;
+                          setActualAmountsByRow((prev) => ({
+                            ...prev,
+                            [singlePartialTarget.latestRow.rowIndex]:
+                              rem > 0 ? rem.toFixed(2) : '',
+                          }));
+                        }}
+                        className={`rounded-md px-2.5 py-1 text-[11px] font-semibold ${
+                          markPaidMode === 'full'
+                            ? 'bg-emerald-600 text-white'
+                            : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
+                        }`}
+                      >
+                        {singlePartialSummary.paidSoFar > 0 ? 'Final Balance' : 'Full Payment'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMarkPaidMode('partial');
+                          setActualAmountsByRow((prev) => ({
+                            ...prev,
+                            [singlePartialTarget.latestRow.rowIndex]: '',
+                          }));
+                        }}
+                        className={`rounded-md px-2.5 py-1 text-[11px] font-semibold ${
+                          markPaidMode === 'partial'
+                            ? 'bg-amber-600 text-white'
+                            : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
+                        }`}
+                      >
+                        Partial Payment
+                      </button>
+                    </div>
+                  </div>
+
+                  {(() => {
+                    const thisAmt =
+                      parseMoneyNumber(
+                        actualAmountsByRow[singlePartialTarget.latestRow.rowIndex] || ''
+                      ) ?? 0;
+                    const afterPaid =
+                      Math.round((singlePartialSummary.paidSoFar + thisAmt) * 100) / 100;
+                    const remAfter = Math.max(
+                      0,
+                      Math.round((singlePartialTarget.consolidatedTotal - afterPaid) * 100) / 100
+                    );
+                    return (
+                      <div className="grid grid-cols-3 gap-2 rounded-lg border border-sky-200/70 bg-white/90 px-2.5 py-2 font-mono text-[11px] dark:border-sky-800/50 dark:bg-slate-900/70">
+                        <div>
+                          <div className="font-sans text-[9.5px] font-semibold uppercase text-slate-400">
+                            Payable
+                          </div>
+                          <div className="font-bold text-slate-900 dark:text-white">
+                            {formatPesoDisplay(singlePartialTarget.consolidatedTotal)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="font-sans text-[9.5px] font-semibold uppercase text-emerald-600">
+                            Paid So Far
+                          </div>
+                          <div className="font-bold text-emerald-700 dark:text-emerald-400">
+                            {formatPesoDisplay(singlePartialSummary.paidSoFar)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="font-sans text-[9.5px] font-semibold uppercase text-amber-600">
+                            Rem. After
+                          </div>
+                          <div className="font-bold text-amber-700 dark:text-amber-300">
+                            {formatPesoDisplay(remAfter)}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {singlePartialSummary.tranches.length > 0 && (
+                    <div className="space-y-1 border-t border-sky-200/70 pt-2 dark:border-sky-800/50">
+                      <div className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                        Previous Tranches ({singlePartialSummary.tranches.length})
+                      </div>
+                      {singlePartialSummary.tranches.map((tr, idx) => (
+                        <div
+                          key={tr.id || idx}
+                          className="flex items-center justify-between gap-2 rounded bg-white/80 px-2 py-1 font-mono text-[10.5px] dark:bg-slate-900/60"
+                        >
+                          <span className="truncate text-slate-600 dark:text-slate-300">
+                            #{idx + 1} · {formatDisplayDate(tr.paymentDate)} · {tr.sourceFund || 'Online'}
+                            {tr.paymentRef ? ` · ${tr.paymentRef}` : ''}
+                          </span>
+                          <span className="shrink-0 font-semibold text-emerald-700 dark:text-emerald-400">
+                            {formatPesoDisplay(tr.amount)}
+                            {tr.transactionFee + tr.transferFee > 0
+                              ? ` (+${formatPesoDisplay(tr.transactionFee + tr.transferFee)} fee)`
+                              : ''}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Actual Amount Paid Section */}
               <div className="mt-3 space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-700 dark:bg-slate-800/60">
                 <div className="text-[10.5px] font-bold uppercase tracking-wide text-slate-500">
-                  Actual Principal Paid (Excl. Add-On Fees)
+                  {isSinglePartialCapable && markPaidMode === 'partial'
+                    ? 'Partial Tranche Principal Amount (Excl. Add-On Fees)'
+                    : 'Actual Principal Paid (Excl. Add-On Fees)'}
                 </div>
                 {consolidateMultiMonth
                   ? markPaidEntries.map((entry) => {

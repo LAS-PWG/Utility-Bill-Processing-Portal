@@ -138,6 +138,26 @@ export const PORTAL_MODULES: PortalModuleDefinition[] = [
 
   // 2b. Online Desk (Built-In)
   {
+    key: ModuleKey.GcashView,
+    label: 'GCash · View Ledger',
+    tabGroup: '2b. Online Desk (Built-In)',
+    stepBadge: 'GCash',
+    isViewPermission: true,
+    category: 'Finance',
+    description: 'View GCash running balance ledger (Credits, automatic post-cutoff Online Desk Debits, and Daily Summary).',
+    availableNow: true,
+  },
+  {
+    key: ModuleKey.GcashManage,
+    label: 'GCash · Add Credits & Adjustments',
+    tabGroup: '2b. Online Desk (Built-In)',
+    stepBadge: 'GCash',
+    category: 'Finance',
+    description: 'Add inward GCash Credits, manual non-SOA Debits, delete manual entries, and configure GCash Cutoff Date & tracked Source Funds.',
+    availableNow: true,
+  },
+
+  {
     key: ModuleKey.OnlineDeskAccess,
     label: 'Online Desk · Tab Visibility',
     tabGroup: '2b. Online Desk (Built-In)',
@@ -641,6 +661,7 @@ export const INITIAL_ACCESS_LEVEL_DEFAULTS: AccessLevelDefaultsMap = {
     ModuleKey.OnlineDeskLiqTag,
     ModuleKey.OnlineDeskBorrowedView,
     ModuleKey.OnlineDeskBorrowedTag,
+    ModuleKey.GcashView,
     ModuleKey.InvoiceApproval,
     ModuleKey.RfpCreate,
     ModuleKey.RfpEditData,

@@ -63,6 +63,11 @@ const OnlinePaymentDeskApp = lazy(() =>
     default: m.OnlinePaymentDeskApp,
   }))
 );
+const GcashLedgerView = lazy(() =>
+  import('../components/GcashLedgerView').then((m) => ({
+    default: m.GcashLedgerView,
+  }))
+);
 const RfpDisbursementWorkbench = lazy(() =>
   import('../components/RfpDisbursementWorkbench').then((m) => ({
     default: m.RfpDisbursementWorkbench,
@@ -178,6 +183,7 @@ export function ExperimentalPortalShell({
           'soa_directory',
           'online_pay',
           'online_desk',
+          'gcash_ledger',
           'cv_releases',
           'reports',
           'approvals',
@@ -281,6 +287,14 @@ export function ExperimentalPortalShell({
           label: 'Online Payment Desk',
           icon: Wallet,
           visible: permissions.canAccessOnlineDesk,
+          badge: undefined,
+          group: 'online',
+        },
+        {
+          route: 'gcash_ledger' as ExpRoute,
+          label: 'GCash Ledger',
+          icon: Wallet,
+          visible: permissions.canAccessGcash,
           badge: undefined,
           group: 'online',
         },
@@ -852,7 +866,8 @@ export function ExperimentalPortalShell({
             {dbConfig.appsScriptUrl &&
               (permissions.canApproveRequests ||
                 permissions.canAccessApprovals ||
-                permissions.canAccessOnlineDesk) && (
+                permissions.canAccessOnlineDesk ||
+                permissions.canAccessGcash) && (
               <NotificationBellDropdown
                 appsScriptUrl={dbConfig.appsScriptUrl}
                 identity={{
@@ -864,10 +879,13 @@ export function ExperimentalPortalShell({
                     (permissions.canViewDeskToPay || permissions.canViewDeskForRfp),
                   canLiquidation:
                     permissions.canAccessOnlineDesk && permissions.canViewDeskLiquidation,
+                  canGcash: permissions.canAccessGcash,
                 }}
                 onOpenDeepLink={(deepLink) => {
                   const dl = (deepLink || '').trim().toLowerCase();
-                  if (dl.startsWith('approvals') && permissions.canAccessApprovals) {
+                  if (dl.startsWith('gcash') && permissions.canAccessGcash) {
+                    handleNavigate({ route: 'gcash_ledger' });
+                  } else if (dl.startsWith('approvals') && permissions.canAccessApprovals) {
                     handleNavigate({ route: 'approvals' });
                   } else if (dl.includes('for_rfp') && permissions.canAccessOnlineDesk) {
                     handleNavigate({ route: 'online_desk', deskTab: 'for_rfp' });
@@ -1016,6 +1034,19 @@ export function ExperimentalPortalShell({
                       canTagBorrowed: permissions.canTagDeskBorrowed,
                     },
                   }}
+                />
+              </div>
+            )}
+
+            {/* 5b. GCash Running Balance Ledger */}
+            {resolvedRoute === 'gcash_ledger' && permissions.canAccessGcash && (
+              <div className="exp-workbench-host min-w-0">
+                <GcashLedgerView
+                  appsScriptUrl={dbConfig.appsScriptUrl}
+                  mode="portal"
+                  actorUsername={currentUser.username}
+                  canManage={permissions.canManageGcash}
+                  experimentalMode
                 />
               </div>
             )}

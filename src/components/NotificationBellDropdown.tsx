@@ -30,6 +30,7 @@ interface NotificationBellDropdownProps {
         canApprove: boolean;
         canToPay: boolean;
         canLiquidation: boolean;
+        canGcash?: boolean;
       };
   onOpenDeepLink: (deepLink: string, item: PortalNotificationItem) => void;
   /** Optional poll interval in ms (defaults to 45s). */

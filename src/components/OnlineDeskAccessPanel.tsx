@@ -63,14 +63,14 @@ const SCOPE_LABELS: Record<OnlineDeskRoleScope, { label: string; badge: string; 
     desc: 'Liquidation tab only. View GL milestones & history; no GL tagging, no Paid/Replenished tagging.',
   },
   all: {
-    label: 'All 3 Tabs (Full PIC)',
+    label: 'All 3 Tabs + GCash View (Full PIC)',
     badge: 'bg-emerald-50 text-emerald-800 border-emerald-200',
-    desc: 'Full Online Payment Desk access across Tabs 1, 2, and 3.',
+    desc: 'Full Online Payment Desk access across Tabs 1–3, Borrowed, plus GCash Ledger (View Only).',
   },
   desk_approvals_gcash: {
     label: 'Executive Desk (Online + Approvals + GCash View)',
     badge: 'bg-indigo-50 text-indigo-800 border-indigo-200',
-    desc: 'Mobile Hub launcher with Full Online Desk, Approvals Queue (Approve/Reject), GCash (View Only · Pending), and Real-Time + Daily Notifications.',
+    desc: 'Mobile Hub launcher with Full Online Desk, Approvals Queue (Approve/Reject), GCash Ledger (View Only), and Real-Time + Daily Notifications.',
   },
 };
 
@@ -529,7 +529,7 @@ export function OnlineDeskAccessPanel({
                 <option value="online_payer">Online Payer (Tabs 1–2: To Pay &amp; Awaiting RFP)</option>
                 <option value="liquidation_gl">Liquidation &amp; GL (Tab 3 + Awaiting RFP View)</option>
                 <option value="accounting_view">Accounting View (Liquidation Only · View GL)</option>
-                <option value="all">All 3 Tabs (Full PIC Access)</option>
+                <option value="all">All 3 Tabs + GCash View (Full PIC)</option>
                 <option value="desk_approvals_gcash">Executive Desk (Online + Approvals + GCash View)</option>
               </select>
             </div>
@@ -606,7 +606,7 @@ export function OnlineDeskAccessPanel({
                             <option value="online_payer">Online Payer (Tabs 1–2)</option>
                             <option value="liquidation_gl">Liquidation &amp; GL (Tab 3)</option>
                             <option value="accounting_view">Accounting View (View Only)</option>
-                            <option value="all">All 3 Tabs (Full PIC)</option>
+                            <option value="all">All 3 Tabs + GCash View (Full PIC)</option>
                             <option value="desk_approvals_gcash">
                               Executive Desk (Online + Approvals + GCash)
                             </option>

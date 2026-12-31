@@ -62,6 +62,7 @@ export async function fetchPortalNotifications(
         canApprove: boolean;
         canToPay: boolean;
         canLiquidation: boolean;
+        canGcash?: boolean;
       }
 ): Promise<NotificationFeedResponse> {
   if (params.mode === 'desk') {
@@ -76,6 +77,7 @@ export async function fetchPortalNotifications(
     canApprove: params.canApprove,
     canToPay: params.canToPay,
     canLiquidation: params.canLiquidation,
+    canGcash: Boolean(params.canGcash),
   });
 }
 
@@ -123,6 +125,22 @@ export async function runDailyDeskNotificationsNow(
     action: 'notifRunDailyDigest',
     actorUsername,
     force,
+  });
+}
+
+export async function pushGcashSnapshotNotification(
+  appsScriptUrl: string,
+  payload: {
+    actorUsername: string;
+    title: string;
+    body: string;
+  }
+): Promise<{ notifId: string; title: string; body: string }> {
+  return postNotifBridge(appsScriptUrl, {
+    action: 'notifPushGcashSnapshot',
+    actorUsername: payload.actorUsername,
+    title: payload.title,
+    body: payload.body,
   });
 }
 

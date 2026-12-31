@@ -4,6 +4,7 @@ export type PortalRoute =
   | 'soa_directory'
   | 'online_payment'
   | 'online_desk'
+  | 'gcash_ledger'
   | 'rfp_disbursement'
   | 'legacy_cutover'
   | 'reports'

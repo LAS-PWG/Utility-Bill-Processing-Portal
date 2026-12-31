@@ -20,6 +20,7 @@ import {
   RefreshCw,
   Search,
   Undo2,
+  Wallet,
   X,
 } from 'lucide-react';
 import {
@@ -36,11 +37,13 @@ import {
 } from '../services/onlineDeskService';
 import {
   formatPesoDisplay,
+  getPartialPaymentSummary,
   parseMoneyNumber,
 } from '../services/billingService';
 import { formatDisplayDate, isUrgentDueDate } from '../utils/billingUi';
 import { ConsolidatedOnlineEntry } from '../utils/onlineMultiMonth';
 import { OnlineBorrowedPanel } from './OnlineBorrowedPanel';
+import { GcashLedgerView } from '../components/GcashLedgerView';
 
 export interface MobileDeskFlexibleGroup<T> {
   key: string;
@@ -72,6 +75,7 @@ export interface OnlineDeskMobileViewProps {
   canTagLiquidation?: boolean;
   canTab4?: boolean;
   canTagBorrowed?: boolean;
+  canTabGcash?: boolean;
   data: OnlineDeskWorkspaceData | null;
   todayIso: string;
   onRefresh: () => void;
@@ -195,6 +199,7 @@ export function OnlineDeskMobileView({
   canTagLiquidation,
   canTab4 = true,
   canTagBorrowed,
+  canTabGcash = false,
   data,
   todayIso,
   onRefresh,
@@ -269,6 +274,21 @@ export function OnlineDeskMobileView({
   const allowTagLiquidation = canTagLiquidation !== undefined ? canTagLiquidation : !isReadOnly;
   const allowTagBorrowed = canTagBorrowed !== undefined ? canTagBorrowed : !isReadOnly;
   const [copiedAcctKey, setCopiedAcctKey] = useState<string | null>(null);
+  const [previewScale, setPreviewScale] = useState(1);
+
+  useEffect(() => {
+    if (!isPreviewFrame) {
+      setPreviewScale(1);
+      return;
+    }
+    const recompute = () => {
+      const availH = Math.max(480, window.innerHeight - 130);
+      setPreviewScale(Math.min(1, Number((availH / 856).toFixed(3))));
+    };
+    recompute();
+    window.addEventListener('resize', recompute);
+    return () => window.removeEventListener('resize', recompute);
+  }, [isPreviewFrame]);
 
   // Opt-in expanded sets: ALL 3 mobile tabs ALWAYS start collapsed by default!
   const [expandedToPayKeys, setExpandedToPayKeys] = useState<Set<string>>(() => new Set());
@@ -372,6 +392,7 @@ export function OnlineDeskMobileView({
     const gracePeriod = (soaInfo?.gracePeriod || '').trim();
     const entry = consolidatedEntryByRowIndex.get(r.rowIndex);
     const displayAmount = entry ? entry.consolidatedTotal : parseMoneyNumber(r.totalDue) ?? 0;
+    const partial = getPartialPaymentSummary(r, displayAmount);
     const copyId = `tp-${r.rowIndex}`;
     const isCopied = copiedAcctKey === copyId;
 
@@ -410,6 +431,17 @@ export function OnlineDeskMobileView({
                 <div className="font-mono text-[13.5px] font-bold tabular-nums text-slate-900 dark:text-white">
                   {formatPesoDisplay(displayAmount)}
                 </div>
+                {partial.paidSoFar > 0 && (
+                  <div className="mt-0.5 space-y-0.5 font-mono text-[10.5px] tabular-nums">
+                    <div className="font-semibold text-emerald-700 dark:text-emerald-400">
+                      Paid {formatPesoDisplay(partial.paidSoFar)}
+                      {partial.tranches.length > 0 ? ` (${partial.tranches.length} tx)` : ''}
+                    </div>
+                    <div className="font-bold text-amber-700 dark:text-amber-300">
+                      Bal {formatPesoDisplay(partial.remainingBalance)}
+                    </div>
+                  </div>
+                )}
                 <div
                   className={`mt-0.5 inline-flex items-center gap-1 font-mono text-[11px] font-semibold tabular-nums ${
                     urgent
@@ -913,15 +945,21 @@ export function OnlineDeskMobileView({
     (b) => (b.status || '').toLowerCase() !== 'returned'
   ).length;
   const tabCount =
-    (canTab1 ? 1 : 0) + (canTab2 ? 1 : 0) + (canTab3 ? 1 : 0) + (canTab4 ? 1 : 0);
+    (canTab1 ? 1 : 0) +
+    (canTab2 ? 1 : 0) +
+    (canTab3 ? 1 : 0) +
+    (canTab4 ? 1 : 0) +
+    (canTabGcash ? 1 : 0);
   const tabGridCols =
-    tabCount === 4
-      ? 'grid-cols-4'
-      : tabCount === 3
-        ? 'grid-cols-3'
-        : tabCount === 2
-          ? 'grid-cols-2'
-          : 'grid-cols-1';
+    tabCount >= 5
+      ? 'grid-cols-5'
+      : tabCount === 4
+        ? 'grid-cols-4'
+        : tabCount === 3
+          ? 'grid-cols-3'
+          : tabCount === 2
+            ? 'grid-cols-2'
+            : 'grid-cols-1';
 
   const hasFloatingCta =
     (activeTab === 'to_pay' && allowTagToPay && selectedRowIndices.size > 0) ||
@@ -934,7 +972,7 @@ export function OnlineDeskMobileView({
     <div
       className={
         isPreviewFrame
-          ? 'relative flex h-[760px] w-full max-w-[420px] flex-col overflow-hidden rounded-[28px] border border-slate-300 bg-slate-50 shadow-xl dark:border-slate-700 dark:bg-slate-950'
+          ? 'relative flex h-[844px] w-[390px] flex-col overflow-hidden bg-slate-50 dark:bg-slate-950'
           : 'relative flex min-h-[calc(100vh-56px)] flex-col bg-slate-50 dark:bg-slate-950'
       }
     >
@@ -976,8 +1014,8 @@ export function OnlineDeskMobileView({
 
       {/* Scrollable Body */}
       <div
-        className={`flex-1 space-y-2.5 overflow-y-auto px-3 pt-3 ${
-          isPreviewFrame ? 'pb-4' : hasFloatingCta ? 'pb-36' : 'pb-20'
+        className={`min-h-0 flex-1 space-y-2.5 overflow-y-auto overflow-x-hidden px-3 pt-3 [scrollbar-width:thin] ${
+          isPreviewFrame ? 'pb-4' : hasFloatingCta ? 'pb-36' : 'pb-24'
         }`}
       >
         {/* KPI Summary Strip */}
@@ -1067,6 +1105,7 @@ export function OnlineDeskMobileView({
         )}
 
         {/* Search & Zero-Horizontal-Scroll Mobile Filters */}
+        {activeTab !== 'gcash' && (
         <div className="space-y-2">
           <div className="relative">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -1406,6 +1445,7 @@ export function OnlineDeskMobileView({
             </div>
           )}
         </div>
+        )}
 
         {/* ==================== TAB 1 CARDS ==================== */}
         {activeTab === 'to_pay' && canTab1 && (
@@ -1641,6 +1681,17 @@ export function OnlineDeskMobileView({
             onNotice={onShowNotice}
           />
         )}
+
+        {/* ==================== TAB 5: GCASH (VIEW ONLY) ==================== */}
+        {activeTab === 'gcash' && canTabGcash && (
+          <GcashLedgerView
+            appsScriptUrl={appsScriptUrl}
+            mode="desk"
+            deskToken={deskToken}
+            canManage={false}
+            forceMobileLayout
+          />
+        )}
       </div>
 
       {/* Floating Multi-Select CTA Bar with Deselect All */}
@@ -1721,13 +1772,13 @@ export function OnlineDeskMobileView({
           <button
             type="button"
             onClick={() => onSelectTab('to_pay')}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
+            className={`flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-semibold transition-colors ${
               activeTab === 'to_pay'
                 ? 'text-indigo-700 dark:text-indigo-300'
                 : 'text-slate-500 dark:text-slate-400'
             }`}
           >
-            <CreditCard className="h-5 w-5" />
+            <CreditCard className={tabCount >= 5 ? 'h-4 w-4' : 'h-5 w-5'} />
             <span className="whitespace-nowrap">To Pay ({toPayRows.length})</span>
           </button>
         )}
@@ -1735,29 +1786,33 @@ export function OnlineDeskMobileView({
           <button
             type="button"
             onClick={() => onSelectTab('for_rfp')}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
+            className={`flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-semibold transition-colors ${
               activeTab === 'for_rfp'
                 ? 'text-amber-700 dark:text-amber-300'
                 : 'text-slate-500 dark:text-slate-400'
             }`}
           >
-            <Clock className="h-5 w-5" />
-            <span className="whitespace-nowrap">For RFP ({forRfpRows.length})</span>
+            <Clock className={tabCount >= 5 ? 'h-4 w-4' : 'h-5 w-5'} />
+            <span className="whitespace-nowrap">
+              {tabCount >= 5 ? `RFP (${forRfpRows.length})` : `For RFP (${forRfpRows.length})`}
+            </span>
           </button>
         )}
         {canTab3 && (
           <button
             type="button"
             onClick={() => onSelectTab('liquidation_gl')}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
+            className={`flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-semibold transition-colors ${
               activeTab === 'liquidation_gl'
                 ? 'text-teal-700 dark:text-teal-300'
                 : 'text-slate-500 dark:text-slate-400'
             }`}
           >
-            <Landmark className="h-5 w-5" />
+            <Landmark className={tabCount >= 5 ? 'h-4 w-4' : 'h-5 w-5'} />
             <span className="whitespace-nowrap">
-              Liquidation ({tab3Metrics.rfpAwaitingCount})
+              {tabCount >= 5
+                ? `Liq (${tab3Metrics.rfpAwaitingCount})`
+                : `Liquidation (${tab3Metrics.rfpAwaitingCount})`}
             </span>
           </button>
         )}
@@ -1765,14 +1820,30 @@ export function OnlineDeskMobileView({
           <button
             type="button"
             onClick={() => onSelectTab('borrowed')}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
+            className={`flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-semibold transition-colors ${
               activeTab === 'borrowed'
                 ? 'text-purple-700 dark:text-purple-300'
                 : 'text-slate-500 dark:text-slate-400'
             }`}
           >
-            <HandCoins className="h-5 w-5" />
-            <span className="whitespace-nowrap">Borrowed ({activeBorrowedCount})</span>
+            <HandCoins className="h-4 w-4 sm:h-5 sm:w-5" />
+            <span className="whitespace-nowrap">
+              {tabCount >= 5 ? `Brw (${activeBorrowedCount})` : `Borrowed (${activeBorrowedCount})`}
+            </span>
+          </button>
+        )}
+        {canTabGcash && (
+          <button
+            type="button"
+            onClick={() => onSelectTab('gcash')}
+            className={`flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-semibold transition-colors ${
+              activeTab === 'gcash'
+                ? 'text-sky-700 dark:text-sky-300'
+                : 'text-slate-500 dark:text-slate-400'
+            }`}
+          >
+            <Wallet className="h-4 w-4 sm:h-5 sm:w-5" />
+            <span className="whitespace-nowrap">GCash</span>
           </button>
         )}
       </nav>
@@ -1780,9 +1851,25 @@ export function OnlineDeskMobileView({
   );
 
   if (isPreviewFrame) {
+    const scaledWidth = Math.round(402 * previewScale);
+    const scaledHeight = Math.round(856 * previewScale);
     return (
-      <div className="flex flex-col items-center py-4 px-3">
-        {contentInner}
+      <div className="flex flex-col items-center px-3 py-2">
+        <div className="mb-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+          Mobile Preview · 390×844 (9:19.5)
+        </div>
+        <div style={{ width: `${scaledWidth}px`, height: `${scaledHeight}px` }}>
+          <div
+            className="origin-top-left overflow-hidden rounded-[36px] border-[6px] border-slate-800 bg-slate-50 shadow-2xl dark:border-slate-700 dark:bg-slate-950"
+            style={{
+              width: '402px',
+              height: '856px',
+              transform: `scale(${previewScale})`,
+            }}
+          >
+            {contentInner}
+          </div>
+        </div>
       </div>
     );
   }

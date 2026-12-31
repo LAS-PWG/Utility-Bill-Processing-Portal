@@ -27,7 +27,7 @@ import {
   parseSheetDateToIso,
 } from './billingService';
 
-export type OnlineDeskTab = 'to_pay' | 'for_rfp' | 'liquidation_gl' | 'borrowed';
+export type OnlineDeskTab = 'to_pay' | 'for_rfp' | 'liquidation_gl' | 'borrowed' | 'gcash';
 
 export interface GlStatusFlagInfo {
   isCritical: boolean;
@@ -109,7 +109,11 @@ async function postBridgeJson<T>(
 /* ==================== ADMIN ONLINE DESK ACCESS MANAGEMENT ==================== */
 
 export function buildOnlineDeskUrl(token: string): string {
-  const basePath = (import.meta.env.BASE_URL || '/').replace(/\/+$/, '');
+  const rawBase = (import.meta.env.BASE_URL || '/').trim();
+  const basePath =
+    rawBase === '.' || rawBase === './' || rawBase === '/'
+      ? ''
+      : rawBase.replace(/\/+$/, '');
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   return `${origin}${basePath}/online-desk.html?k=${encodeURIComponent(token)}`;
 }
@@ -412,6 +416,7 @@ function buildOnlineDeskWorkspaceFromTables(params: {
         paymentRef: getVal(r, h, ['Payment Ref / OR', 'Payment Ref', 'OR No']),
         paidBy: getVal(r, h, ['Paid By']),
         paymentRemarks: getVal(r, h, ['Payment Remarks', 'Remarks']),
+        partialPaymentsJson: getVal(r, h, ['Partial Payments JSON', 'PartialPaymentsJSON']),
         cells,
       });
     }
@@ -778,6 +783,7 @@ export async function submitDeskMarkPaidOnline(
     paymentRef: string;
     paymentRemarks?: string;
     coveredPeriods?: string;
+    partialPaymentsJson?: string;
     summary?: string;
   }>,
   addOnFees?: Array<{
@@ -940,6 +946,9 @@ export async function submitPortalMarkPaidOnline(
     };
     if (it.coveredPeriods) {
       record.CoveredPeriods = it.coveredPeriods;
+    }
+    if (it.partialPaymentsJson !== undefined) {
+      record['Partial Payments JSON'] = it.partialPaymentsJson;
     }
     return {
       rowIndex: it.rowIndex,

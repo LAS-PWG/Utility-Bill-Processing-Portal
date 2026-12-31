@@ -7,6 +7,7 @@ export type ExpRoute =
   | 'soa_directory'
   | 'online_pay'
   | 'online_desk'
+  | 'gcash_ledger'
   | 'cv_releases'
   | 'reports'
   | 'approvals'
@@ -49,6 +50,8 @@ export interface ExpPermissions {
   canTagDeskLiquidation: boolean;
   canViewDeskBorrowed: boolean;
   canTagDeskBorrowed: boolean;
+  canAccessGcash: boolean;
+  canManageGcash: boolean;
   deskRoleScope: 'online_payer' | 'liquidation_gl' | 'all';
   deskReadOnly: boolean;
   canAccessCreateRfp: boolean;
