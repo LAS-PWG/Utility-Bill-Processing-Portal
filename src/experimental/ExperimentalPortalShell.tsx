@@ -17,6 +17,7 @@ import {
   History,
   Landmark,
   LayoutDashboard,
+  ListPlus,
   LogOut,
   Maximize2,
   Menu,
@@ -277,7 +278,7 @@ export function ExperimentalPortalShell({
         {
           route: 'online_pay' as ExpRoute,
           label: 'Online Pay',
-          icon: CreditCard,
+          icon: ListPlus,
           visible: permissions.canAccessOnlinePayment,
           badge: queueBadges?.onlinePay,
           group: 'online',
@@ -285,7 +286,7 @@ export function ExperimentalPortalShell({
         {
           route: 'online_desk' as ExpRoute,
           label: 'Online Payment Desk',
-          icon: Wallet,
+          icon: CreditCard,
           visible: permissions.canAccessOnlineDesk,
           badge: undefined,
           group: 'online',
@@ -341,13 +342,6 @@ export function ExperimentalPortalShell({
           label: 'Accounts & Billers',
           icon: Building2,
           visible: permissions.canAccessAccounts,
-          badge: undefined,
-        },
-        {
-          route: 'legacy_cutover' as ExpRoute,
-          label: '2026 Cutover',
-          icon: ArrowRightLeft,
-          visible: permissions.canAccessLegacyCutover,
           badge: undefined,
         },
         {
@@ -1002,6 +996,8 @@ export function ExperimentalPortalShell({
                   canSyncPrf={permissions.canSyncOnlinePrf}
                   canContest={permissions.canContestSoa}
                   canDeferOverride={permissions.canDeferOverride}
+                  canViewLosses={permissions.canViewLosses}
+                  canManageLosses={permissions.canManageLosses}
                   initialSearch={
                     routeIntent?.route === 'online_pay' ? routeIntent.search : undefined
                   }

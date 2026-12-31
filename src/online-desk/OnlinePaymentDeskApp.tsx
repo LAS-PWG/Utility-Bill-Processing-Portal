@@ -68,6 +68,7 @@ import {
   normalizeMonthName,
   normalizeYearValue,
   parseMoneyNumber,
+  parsePartialPaymentTranches,
   parseSheetDateToIso,
 } from '../services/billingService';
 import { DEFAULT_OPERATIONAL_SPREADSHEET_ID } from '../services/sheetsDatabase';
@@ -487,12 +488,13 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
     ? !isReadOnly && portalPerms.canTagBorrowed
     : !effectiveReadOnly && canTab4;
   const canTabGcash = !isEmbedded && effectiveScope === 'all';
+  // In Main Portal (embedded), Losses lives in one single authoritative home (Online Pay -> Losses).
+  // Standalone PIC links (Executive Desk & Full PIC) get View-Only Losses in Online Desk.
   const canTabLosses =
+    !isEmbedded &&
     !isAccountingView &&
-    (isEmbedded || effectiveScope === 'all' || effectiveScope === 'desk_approvals_gcash');
-  // Standalone PIC links are strictly View-Only on Losses (segregation of duties);
-  // tagging, adding, and reversing Losses happens in the Main Portal.
-  const canManageLosses = isEmbedded && !effectiveReadOnly && canTabLosses;
+    (effectiveScope === 'all' || effectiveScope === 'desk_approvals_gcash');
+  const canManageLosses = false;
 
   // Resolve canonical account grouping key using LUT_Accnts alt/equivalent account map
   // so accounts renamed across billing cycles still stack together into the same entry.
@@ -2504,11 +2506,33 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
     const fees = fb.totalFees;
     const age = daysBetweenIso(r.paymentDate || '', todayIso);
     const sf = resolveRowSourceFund(r);
+    const tranches = parsePartialPaymentTranches(
+      r.partialPaymentsJson || r.cells?.['Partial Payments JSON']
+    );
 
     return (
       <tr key={r.rowIndex} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
         <td className="px-3 py-2.5">
-          <div className="font-mono font-semibold">{r.accountNo}</div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-mono font-semibold">{r.accountNo}</span>
+            {tranches.length > 1 && (
+              <span
+                title={tranches
+                  .map(
+                    (t, idx) =>
+                      `#${idx + 1} (${t.paymentDate}): ${formatPesoDisplay(t.amount)}${
+                        t.transactionFee + t.transferFee > 0
+                          ? ` + ${formatPesoDisplay(t.transactionFee + t.transferFee)} fee`
+                          : ''
+                      }`
+                  )
+                  .join('\n')}
+                className="rounded border border-sky-200 bg-sky-50 px-1.5 py-0.2 font-sans text-[9.5px] font-semibold text-sky-800 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-300"
+              >
+                {tranches.length} tranches
+              </span>
+            )}
+          </div>
           <div className="text-[11px] text-slate-500">
             {r.month} {r.year}
             {r.cells?.CoveredPeriods ? ` · ${r.cells.CoveredPeriods}` : ''}
@@ -5054,6 +5078,33 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                       </button>
                     </div>
                   </div>
+
+                  {markPaidMode === 'partial' && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[10px] font-semibold text-slate-500">Quick fill:</span>
+                      {[
+                        { label: '₱10,000', val: Math.min(10000, singlePartialSummary.remainingBalance) },
+                        { label: '₱25,000', val: Math.min(25000, singlePartialSummary.remainingBalance) },
+                        { label: '50%', val: Math.round((singlePartialSummary.remainingBalance / 2) * 100) / 100 },
+                      ]
+                        .filter((p) => p.val > 0 && p.val < singlePartialSummary.remainingBalance - 0.01)
+                        .map((preset) => (
+                          <button
+                            key={preset.label}
+                            type="button"
+                            onClick={() =>
+                              setActualAmountsByRow((prev) => ({
+                                ...prev,
+                                [singlePartialTarget.latestRow.rowIndex]: preset.val.toFixed(2),
+                              }))
+                            }
+                            className="rounded-md border border-amber-300 bg-white px-2 py-0.5 font-mono text-[10.5px] font-semibold text-amber-900 hover:bg-amber-50 dark:border-amber-800 dark:bg-slate-900 dark:text-amber-300"
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                    </div>
+                  )}
 
                   {(() => {
                     const thisAmt =

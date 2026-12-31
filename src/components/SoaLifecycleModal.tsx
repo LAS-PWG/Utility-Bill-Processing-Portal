@@ -82,6 +82,31 @@ function describeWhereItIsNow(params: {
       tone: 'rose',
     };
   }
+  if (soa.isLoss) {
+    return {
+      headline: 'Tagged as Loss',
+      location: `Online Pay → Losses (${soa.lossSourceFund || 'Online Fund'})`,
+      nextStep: soa.lossReason
+        ? `Excluded from RFP reimbursement. Reason: ${soa.lossReason} (${
+            soa.lossDate ? formatDisplayDate(soa.lossDate) : 'Logged'
+          }${soa.lossBy ? ` · by ${soa.lossBy}` : ''}). Reversible in Online Pay → Losses.`
+        : 'Excluded from RFP reimbursement. Reversible in Online Pay → Losses.',
+      tone: 'rose',
+    };
+  }
+  if (
+    activeOnline &&
+    (activeOnline.status || '').toLowerCase().includes('partially paid')
+  ) {
+    return {
+      headline: 'Partially Paid Online',
+      location: 'Online Payment Desk → 1. To Pay Online (Partial Tranche)',
+      nextStep: `Paid so far: ${formatPesoDisplay(activeOnline.actualAmountPaid || '0')} of ${formatPesoDisplay(
+        activeOnline.totalDue || soa.totalDue
+      )}. Remaining balance stays in To Pay until the final tranche settles the bill.`,
+      tone: 'amber',
+    };
+  }
   if (soa.isContested) {
     return {
       headline: 'Contested (On Hold)',

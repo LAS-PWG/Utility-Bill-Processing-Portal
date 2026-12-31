@@ -1334,6 +1334,20 @@ export function SoaDirectoryView({
         </span>
       );
     }
+    if (record.isLoss) {
+      return (
+        <span
+          title={
+            record.lossReason
+              ? `Tagged as Loss (${record.lossDate || ''}): ${record.lossReason}`
+              : 'Tagged as Loss (reversible in Online Pay → Losses)'
+          }
+          className="inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-100/80 px-2 py-0.5 text-[11px] font-semibold text-rose-900 whitespace-nowrap"
+        >
+          Loss{record.lossSourceFund ? ` · ${record.lossSourceFund}` : ''}
+        </span>
+      );
+    }
     if (record.isContested || status === 'Contested') {
       return (
         <span
@@ -1372,6 +1386,16 @@ export function SoaDirectoryView({
       );
     }
     if (record.isInOnlinePayment || status === 'Queued Online') {
+      if ((record.onlinePaymentStatus || '').toLowerCase().includes('partially paid')) {
+        return (
+          <span
+            title="Partially Paid Online — remaining balance still queued in Online Desk To Pay"
+            className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 whitespace-nowrap"
+          >
+            Partially Paid Online
+          </span>
+        );
+      }
       if (isConsolidatedOnlinePaymentStatus(record.onlinePaymentStatus)) {
         return (
           <span

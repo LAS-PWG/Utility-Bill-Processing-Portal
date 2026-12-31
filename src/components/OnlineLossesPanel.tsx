@@ -80,6 +80,7 @@ interface OnlineLossesPanelProps {
   losses: LossSoaDisplayItem[];
   eligibleNonBillSoas: EligibleNonBillSoaItem[];
   syncing?: boolean;
+  initialEligibleSearch?: string;
   onChanged: () => void | Promise<void>;
   onNotice?: (text: string, tone?: 'success' | 'error') => void;
 }
@@ -100,6 +101,7 @@ export function OnlineLossesPanel({
   losses,
   eligibleNonBillSoas,
   syncing = false,
+  initialEligibleSearch = '',
   onChanged,
   onNotice,
 }: OnlineLossesPanelProps) {
@@ -109,7 +111,7 @@ export function OnlineLossesPanel({
   const [busyId, setBusyId] = useState<string | null>(null);
 
   // Inline Eligible Non-Bill SOAs selection & tagging state (Main Portal canManage only)
-  const [eligSearch, setEligSearch] = useState('');
+  const [eligSearch, setEligSearch] = useState(initialEligibleSearch);
   const [eligTypeFilter, setEligTypeFilter] = useState('ALL');
   const [selectedEligIds, setSelectedEligIds] = useState<Set<string>>(() => new Set());
   const [tagDate, setTagDate] = useState(() => getTodayIsoDate());

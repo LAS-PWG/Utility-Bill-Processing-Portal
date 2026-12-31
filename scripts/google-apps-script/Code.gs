@@ -1,5 +1,5 @@
 /**
- * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.18.2)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.18.3)
  *
  * Single Web App deployment serving FIVE writable + TWO strictly read-only Google Spreadsheets:
  *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
@@ -487,9 +487,7 @@ var DESK_ACTIONS = {
   deskLogGlStatus: true,
   deskTagReplenished: true,
   deskSaveBorrowed: true,
-  deskDeleteBorrowed: true,
-  deskTagSoaLoss: true,
-  deskAddManualLoss: true
+  deskDeleteBorrowed: true
 };
 
 var NOTIF_ACTIONS = {
@@ -663,7 +661,7 @@ function doGet(e) {
       ok: true,
       data: {
         service: 'Utility Bills Processing Portal Unified Sheets Bridge',
-        version: '2.18.2',
+        version: '2.18.3',
         supportsConcurrencyGuards: true,
         supportsSoftLocks: true,
         supportsDataVersionPoll: true,

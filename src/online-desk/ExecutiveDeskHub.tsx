@@ -104,7 +104,8 @@ export function ExecutiveDeskHub({
   }, [loadApprovals, canApprovals]);
 
   useEffect(() => {
-    if (!appsScriptUrl || !token) return;
+    if (!appsScriptUrl || !token || view !== 'hub') return;
+    if (gcashSnap !== null) return;
     let active = true;
     fetchDeskGcashLedger(appsScriptUrl, token)
       .then((ws) => {
@@ -121,7 +122,7 @@ export function ExecutiveDeskHub({
     return () => {
       active = false;
     };
-  }, [appsScriptUrl, token, view]);
+  }, [appsScriptUrl, token, view, gcashSnap]);
 
   const pendingApprovals = useMemo(
     () => approvals.filter((a) => a.status === 'Pending'),
@@ -421,113 +422,150 @@ export function ExecutiveDeskHub({
               </div>
             )}
 
-            <div>
-              <h1 className="text-base font-bold">Select Workspace</h1>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                {canApprovals
-                  ? 'Switch between Online Payment Desk, Approvals, and GCash anytime.'
-                  : 'Switch between Online Payment Desk and GCash Ledger anytime.'}
-              </p>
-            </div>
-
-            <div
-              className={`grid ${
-                showMobileView
-                  ? 'grid-cols-1 gap-2.5'
-                  : canApprovals
-                  ? 'grid-cols-1 gap-3 sm:grid-cols-3'
-                  : 'grid-cols-1 gap-3 sm:grid-cols-2'
-              }`}
-            >
-              {/* Card 1: Online Payment Desk */}
-              <button
-                type="button"
-                onClick={() => onSelectView('desk')}
-                className={`flex flex-col justify-between rounded-2xl border border-slate-200 bg-white text-left shadow-xs transition-all hover:border-blue-400 hover:shadow-md active:scale-[0.99] dark:border-slate-700 dark:bg-[#222932] ${
-                  showMobileView ? 'gap-2.5 p-3.5' : 'gap-4 p-4'
-                }`}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
-                    <CreditCard className="h-5 w-5" />
-                  </span>
-                  {deskBadges.toPayCount > 0 && (
-                    <span className="rounded-full bg-rose-100 px-2.5 py-0.5 font-mono text-xs font-bold text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
-                      {deskBadges.toPayCount} To Pay
-                    </span>
-                  )}
-                </div>
+            {/* Workspace Launchers (Desktop: full launcher cards; Mobile: 5 KPI cards above ARE the direct launchers, plus Approvals card for Executive Desk) */}
+            {!showMobileView ? (
+              <>
                 <div>
-                  <div className="text-sm font-bold text-slate-900 dark:text-white">
-                    Online Payment Desk
-                  </div>
-                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                    To Pay, For RFP ({deskBadges.forRfpCount}), Liquidation ({deskBadges.liqPendingCount}), &amp; Borrowed.
+                  <h1 className="text-base font-bold">Select Workspace</h1>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {canApprovals
+                      ? 'Switch between Online Payment Desk, Approvals, and GCash anytime.'
+                      : 'Switch between Online Payment Desk and GCash Ledger anytime.'}
                   </p>
                 </div>
-              </button>
 
-              {/* Card 2: Approvals (Executive Desk only) */}
-              {canApprovals && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onSelectView('approvals');
-                    void loadApprovals();
-                  }}
-                  className={`flex flex-col justify-between rounded-2xl border border-slate-200 bg-white text-left shadow-xs transition-all hover:border-indigo-400 hover:shadow-md active:scale-[0.99] dark:border-slate-700 dark:bg-[#222932] ${
-                    showMobileView ? 'gap-2.5 p-3.5' : 'gap-4 p-4'
+                <div
+                  className={`grid ${
+                    canApprovals
+                      ? 'grid-cols-1 gap-3 sm:grid-cols-3'
+                      : 'grid-cols-1 gap-3 sm:grid-cols-2'
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
-                      <ShieldCheck className="h-5 w-5" />
-                    </span>
+                  {/* Card 1: Online Payment Desk */}
+                  <button
+                    type="button"
+                    onClick={() => onSelectView('desk')}
+                    className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-xs transition-all hover:border-blue-400 hover:shadow-md active:scale-[0.99] dark:border-slate-700 dark:bg-[#222932]"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
+                        <CreditCard className="h-5 w-5" />
+                      </span>
+                      {deskBadges.toPayCount > 0 && (
+                        <span className="rounded-full bg-rose-100 px-2.5 py-0.5 font-mono text-xs font-bold text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
+                          {deskBadges.toPayCount} To Pay
+                        </span>
+                      )}
+                    </div>
+                    <div>
+                      <div className="text-sm font-bold text-slate-900 dark:text-white">
+                        Online Payment Desk
+                      </div>
+                      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                        To Pay, For RFP ({deskBadges.forRfpCount}), Liquidation ({deskBadges.liqPendingCount}), &amp; Borrowed.
+                      </p>
+                    </div>
+                  </button>
+
+                  {/* Card 2: Approvals (Executive Desk only) */}
+                  {canApprovals && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectView('approvals');
+                        void loadApprovals();
+                      }}
+                      className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-xs transition-all hover:border-indigo-400 hover:shadow-md active:scale-[0.99] dark:border-slate-700 dark:bg-[#222932]"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+                          <ShieldCheck className="h-5 w-5" />
+                        </span>
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 font-mono text-xs font-bold ${
+                            pendingApprovals.length > 0
+                              ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                              : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                          }`}
+                        >
+                          {pendingApprovals.length} Pending
+                        </span>
+                      </div>
+                      <div>
+                        <div className="text-sm font-bold text-slate-900 dark:text-white">Approvals</div>
+                        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                          Review SOA edits, RFP changes, transfers, and cancellations in real time.
+                        </p>
+                      </div>
+                    </button>
+                  )}
+
+                  {/* Card 3: GCash (View Only) */}
+                  <button
+                    type="button"
+                    onClick={() => onSelectView('gcash')}
+                    className="flex flex-col justify-between gap-4 rounded-2xl border border-sky-200 bg-white p-4 text-left shadow-xs transition-all hover:border-sky-400 hover:shadow-md active:scale-[0.99] dark:border-sky-800/70 dark:bg-[#222932]"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-sky-100 text-sky-700 dark:bg-sky-950/70 dark:text-sky-300">
+                        <Wallet className="h-5 w-5" />
+                      </span>
+                      <span className="rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-sky-700 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-300">
+                        View Only
+                      </span>
+                    </div>
+                    <div>
+                      <div className="text-sm font-bold text-slate-900 dark:text-white">
+                        GCash Ledger
+                      </div>
+                      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                        Live running balance, inward credits, and auto-extracted Online Desk debits.
+                      </p>
+                    </div>
+                  </button>
+                </div>
+              </>
+            ) : (
+              /* Mobile Hub: 5 KPI Cards above jump directly to To Pay / For RFP / Liquidation / Losses / GCash; show Approvals card cleanly below (zero scroll) */
+              <div className="space-y-2.5">
+                {canApprovals && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSelectView('approvals');
+                      void loadApprovals();
+                    }}
+                    className="flex w-full items-center justify-between gap-3 rounded-2xl border border-indigo-200 bg-white p-3.5 text-left shadow-xs transition-all hover:border-indigo-400 active:scale-[0.99] dark:border-indigo-800/70 dark:bg-[#222932]"
+                  >
+                    <div className="flex items-center gap-3">
+                      <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+                        <ShieldCheck className="h-5 w-5" />
+                      </span>
+                      <div>
+                        <div className="text-sm font-bold text-slate-900 dark:text-white">
+                          Approvals Queue
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Review SOA edits, RFP changes &amp; cancellations
+                        </p>
+                      </div>
+                    </div>
                     <span
-                      className={`rounded-full px-2.5 py-0.5 font-mono text-xs font-bold ${
+                      className={`shrink-0 rounded-full px-2.5 py-0.5 font-mono text-xs font-bold ${
                         pendingApprovals.length > 0
                           ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
                           : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
                       }`}
                     >
-                      {pendingApprovals.length} Pending
+                      {pendingApprovals.length}
                     </span>
-                  </div>
-                  <div>
-                    <div className="text-sm font-bold text-slate-900 dark:text-white">Approvals</div>
-                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                      Review SOA edits, RFP changes, transfers, and cancellations in real time.
-                    </p>
-                  </div>
-                </button>
-              )}
-
-              {/* Card 3: GCash (View Only) */}
-              <button
-                type="button"
-                onClick={() => onSelectView('gcash')}
-                className={`flex flex-col justify-between rounded-2xl border border-sky-200 bg-white text-left shadow-xs transition-all hover:border-sky-400 hover:shadow-md active:scale-[0.99] dark:border-sky-800/70 dark:bg-[#222932] ${
-                  showMobileView ? 'gap-2.5 p-3.5' : 'gap-4 p-4'
-                }`}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-sky-100 text-sky-700 dark:bg-sky-950/70 dark:text-sky-300">
-                    <Wallet className="h-5 w-5" />
-                  </span>
-                  <span className="rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-sky-700 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-300">
-                    View Only
-                  </span>
-                </div>
-                <div>
-                  <div className="text-sm font-bold text-slate-900 dark:text-white">
-                    GCash Ledger
-                  </div>
-                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                    Live running balance, inward credits, and auto-extracted Online Desk debits.
-                  </p>
-                </div>
-              </button>
-            </div>
+                  </button>
+                )}
+                <p className="px-1 text-center text-[11px] text-slate-400 dark:text-slate-500">
+                  Tap any card above to open that workspace directly.
+                </p>
+              </div>
+            )}
           </div>
         )}
 

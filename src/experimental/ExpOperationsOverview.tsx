@@ -29,6 +29,7 @@ import { DatabaseConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID } from '../services/
 import { BillingWorkspaceSnapshot } from '../types/billing';
 import { PortalUser } from '../types/portal';
 import { formatDisplayDate } from '../utils/billingUi';
+import { fetchPortalGcashLedger } from '../services/gcashLedgerService';
 import { buildRfpAgingDashboardSummary } from '../utils/rfpAging';
 import { subscribeBillingSnapshotUpdates } from '../utils/snapshotBus';
 import { ExpPermissions, ExpRouteIntent } from './types';
@@ -91,6 +92,27 @@ export function ExpOperationsOverview({
     () => !getCachedBillingSnapshot(dbConfig, DEFAULT_OPERATIONAL_SPREADSHEET_ID)
   );
   const [error, setError] = useState<string | null>(null);
+  const [gcashBalance, setGcashBalance] = useState<{ balance: number; dateIso: string } | null>(null);
+
+  useEffect(() => {
+    if (!permissions.canAccessGcash || !dbConfig.appsScriptUrl) return;
+    let active = true;
+    fetchPortalGcashLedger(dbConfig.appsScriptUrl)
+      .then((ws) => {
+        if (active) {
+          setGcashBalance({
+            balance: ws.currentBalance,
+            dateIso: ws.dailySummary.length > 0 ? ws.dailySummary[0].dateIso : '',
+          });
+        }
+      })
+      .catch(() => {
+        // Non-blocking
+      });
+    return () => {
+      active = false;
+    };
+  }, [permissions.canAccessGcash, dbConfig.appsScriptUrl, snapshot?.loadedAt]);
 
   const loadSnapshot = useCallback(
     async (forceRefresh = false) => {
@@ -146,7 +168,9 @@ export function ExpOperationsOverview({
       (op) =>
         !isOnlinePaymentRecordPaid(op) &&
         !(op.status || '').toLowerCase().includes('rfp created') &&
-        !(op.status || '').toLowerCase().includes('contested')
+        !(op.status || '').toLowerCase().includes('contested') &&
+        !(op.status || '').toLowerCase().includes('tagged as loss') &&
+        !(op.status || '').toLowerCase().includes('deferred')
     );
     const activeRfpSoaIds = new Set(
       (snapshot.rfpAll || [])
@@ -296,6 +320,10 @@ export function ExpOperationsOverview({
       pendingOrOldest,
       pendingReplenishmentCount: pendingReplenishment.length,
       replOldestIso,
+      totalLossesCount: (snapshot.soaAll || []).filter((s) => !s.isCancelled && Boolean(s.isLoss)).length,
+      totalLossesAmount: (snapshot.soaAll || [])
+        .filter((s) => !s.isCancelled && Boolean(s.isLoss))
+        .reduce((sum, s) => sum + (parseMoneyNumber(s.totalDue) ?? parseMoneyNumber(s.currentDue) ?? 0), 0),
       activeRfpCount: rfpList.length,
       completedRfpCount: completedRfps.length,
       rfpAging,
@@ -568,6 +596,36 @@ export function ExpOperationsOverview({
                 ? { route: 'online_desk', deskTab: 'liquidation_gl' }
                 : { route: 'cv_releases', rfpTab: 'replenishment' }) as ExpRouteIntent,
             },
+            ...(permissions.canAccessGcash
+              ? [
+                  {
+                    label: 'GCash Balance',
+                    value: gcashBalance ? formatPesoDisplay(gcashBalance.balance) : '—',
+                    hint: gcashBalance?.dateIso
+                      ? `As of ${formatDisplayDate(gcashBalance.dateIso)}`
+                      : 'Running balance ledger',
+                    icon: Wallet,
+                    iconWrap: 'bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-400',
+                    enabled: true,
+                    intent: { route: 'gcash_ledger' } as ExpRouteIntent,
+                  },
+                ]
+              : []),
+            ...(permissions.canViewLosses
+              ? [
+                  {
+                    label: 'Online Losses',
+                    value: metrics ? formatPesoDisplay(metrics.totalLossesAmount) : '—',
+                    hint: metrics
+                      ? `${metrics.totalLossesCount} tagged / manual SOA${metrics.totalLossesCount === 1 ? '' : 's'}`
+                      : 'Reversible loss log',
+                    icon: AlertTriangle,
+                    iconWrap: 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-400',
+                    enabled: permissions.canAccessOnlinePayment,
+                    intent: { route: 'online_pay' } as ExpRouteIntent,
+                  },
+                ]
+              : []),
           ].map((card) => {
             const Icon = card.icon;
             return (

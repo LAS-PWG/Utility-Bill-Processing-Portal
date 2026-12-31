@@ -44,6 +44,8 @@ interface OnlineDeskAccessPanelProps {
   dbConfig: DatabaseConfig;
   isFullAdmin: boolean;
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
+  /** Optional focused view for clean Admin Console tab separation ('all' renders everything). */
+  section?: 'all' | 'links' | 'notifications' | 'prf_import';
 }
 
 const SCOPE_LABELS: Record<OnlineDeskRoleScope, { label: string; badge: string; desc: string }> = {
@@ -79,7 +81,11 @@ export function OnlineDeskAccessPanel({
   dbConfig,
   isFullAdmin,
   onRequestConfirm,
+  section = 'all',
 }: OnlineDeskAccessPanelProps) {
+  const showLinks = section === 'all' || section === 'links';
+  const showNotif = section === 'all' || section === 'notifications';
+  const showPrfImport = section === 'all' || section === 'prf_import';
   const [records, setRecords] = useState<OnlineDeskAccessRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -382,6 +388,79 @@ export function OnlineDeskAccessPanel({
   return (
     <div className="space-y-6">
       {/* Header / Explainer Card */}
+      {showNotif && isFullAdmin && (
+        <div className="rounded-xl border border-blue-200 bg-white p-5 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2">
+              <Bell className="h-4 w-4 text-blue-700" />
+              <div>
+                <div className="text-sm font-semibold text-slate-900">
+                  Daily Desk Notification Schedule (Excludes Accounting View)
+                </div>
+                <div className="text-xs text-slate-600">
+                  Sends separate alerts for Past Due, Due Today, Next Due, For RFP, Liquidation, and Critical GL · Real-time Approvals &amp; Manual GCash Snapshots always active.
+                </div>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={notifConfig.digestEnabled}
+                  onChange={(e) =>
+                    setNotifConfig((prev) => ({ ...prev, digestEnabled: e.target.checked }))
+                  }
+                  className="h-3.5 w-3.5 rounded accent-blue-700"
+                />
+                Enabled
+              </label>
+              <label className="inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700">
+                <Clock className="h-3.5 w-3.5 text-slate-400" />
+                <span>PHT Time</span>
+                <input
+                  type="time"
+                  value={notifConfig.digestTimePht}
+                  onChange={(e) =>
+                    setNotifConfig((prev) => ({ ...prev, digestTimePht: e.target.value }))
+                  }
+                  className="font-mono text-xs text-slate-900 focus:outline-none"
+                />
+              </label>
+              <button
+                type="button"
+                disabled={notifBusy}
+                onClick={() => void handleSaveNotifSchedule()}
+                className="rounded-md bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
+              >
+                Save Time
+              </button>
+              <button
+                type="button"
+                disabled={notifBusy}
+                onClick={() => void handleRunDailyAlertsNow()}
+                title="Generate today's 6 separate Desk alerts immediately"
+                className="inline-flex items-center gap-1 rounded-md border border-blue-300 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-50"
+              >
+                <Play className="h-3.5 w-3.5" />
+                Run Alerts Now
+              </button>
+            </div>
+          </div>
+          {notifNotice && (
+            <div
+              className={`mt-3 rounded px-3 py-2 text-xs font-medium ${
+                notifNotice.tone === 'success'
+                  ? 'border border-emerald-200 bg-emerald-50 text-emerald-800'
+                  : 'border border-rose-200 bg-rose-50 text-rose-800'
+              }`}
+            >
+              {notifNotice.text}
+            </div>
+          )}
+        </div>
+      )}
+
+      {showLinks && (
       <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -427,78 +506,6 @@ export function OnlineDeskAccessPanel({
         )}
 
         {/* Create New PIC Form */}
-        {isFullAdmin && (
-          <div className="mt-4 rounded-lg border border-blue-200 bg-blue-50/40 p-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2.5">
-              <div className="flex items-center gap-2">
-                <Bell className="h-4 w-4 text-blue-700" />
-                <div>
-                  <div className="text-xs font-bold text-slate-900">
-                    Daily Desk Notification Schedule (Excludes Accounting View)
-                  </div>
-                  <div className="text-[11px] text-slate-600">
-                    Sends separate alerts for Past Due, Due Today, Next Due, For RFP, Liquidation, and Critical GL · Real-time Approvals always active.
-                  </div>
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={notifConfig.digestEnabled}
-                    onChange={(e) =>
-                      setNotifConfig((prev) => ({ ...prev, digestEnabled: e.target.checked }))
-                    }
-                    className="h-3.5 w-3.5 rounded accent-blue-700"
-                  />
-                  Enabled
-                </label>
-                <label className="inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700">
-                  <Clock className="h-3.5 w-3.5 text-slate-400" />
-                  <span>PHT Time</span>
-                  <input
-                    type="time"
-                    value={notifConfig.digestTimePht}
-                    onChange={(e) =>
-                      setNotifConfig((prev) => ({ ...prev, digestTimePht: e.target.value }))
-                    }
-                    className="font-mono text-xs text-slate-900 focus:outline-none"
-                  />
-                </label>
-                <button
-                  type="button"
-                  disabled={notifBusy}
-                  onClick={() => void handleSaveNotifSchedule()}
-                  className="rounded-md bg-blue-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
-                >
-                  Save Time
-                </button>
-                <button
-                  type="button"
-                  disabled={notifBusy}
-                  onClick={() => void handleRunDailyAlertsNow()}
-                  title="Generate today's 6 separate Desk alerts immediately"
-                  className="inline-flex items-center gap-1 rounded-md border border-blue-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-blue-800 hover:bg-blue-50 disabled:opacity-50"
-                >
-                  <Play className="h-3 w-3" />
-                  Run Alerts Now
-                </button>
-              </div>
-            </div>
-            {notifNotice && (
-              <div
-                className={`mt-2 rounded px-2.5 py-1.5 text-[11px] font-medium ${
-                  notifNotice.tone === 'success'
-                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                    : 'bg-rose-50 text-rose-800 border border-rose-200'
-                }`}
-              >
-                {notifNotice.text}
-              </div>
-            )}
-          </div>
-        )}
-
         {isFullAdmin && (
           <form
             onSubmit={handleCreate}
@@ -697,8 +704,10 @@ export function OnlineDeskAccessPanel({
           </table>
         </div>
       </div>
+      )}
 
       {/* Non-Destructive One-Time Import from PRF Schedule */}
+      {showPrfImport && (
       <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -793,6 +802,7 @@ export function OnlineDeskAccessPanel({
           </div>
         )}
       </div>
+      )}
     </div>
   );
 }

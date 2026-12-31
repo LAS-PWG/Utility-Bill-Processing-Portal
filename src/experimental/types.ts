@@ -52,6 +52,8 @@ export interface ExpPermissions {
   canTagDeskBorrowed: boolean;
   canAccessGcash: boolean;
   canManageGcash: boolean;
+  canViewLosses: boolean;
+  canManageLosses: boolean;
   deskRoleScope: 'online_payer' | 'liquidation_gl' | 'all';
   deskReadOnly: boolean;
   canAccessCreateRfp: boolean;

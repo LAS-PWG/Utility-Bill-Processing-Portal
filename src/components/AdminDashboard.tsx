@@ -2,6 +2,7 @@ import { Fragment, useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   ArrowRightLeft,
+  Bell,
   Check,
   Code2,
   Copy,
@@ -63,6 +64,7 @@ export type AdminTab =
   | 'users'
   | 'defaults'
   | 'special_rules'
+  | 'notifications'
   | 'online_desk'
   | 'phase2_schema'
   | 'migration'
@@ -125,7 +127,7 @@ const ADMIN_NAV_GROUPS: AdminNavSection[] = [
       {
         key: 'online_desk',
         label: 'Online Desk Access',
-        subtitle: 'Per-PIC no-login links & PRF import',
+        subtitle: 'Per-PIC no-login links & scopes',
         icon: KeyRound,
       },
     ],
@@ -138,6 +140,12 @@ const ADMIN_NAV_GROUPS: AdminNavSection[] = [
         label: 'Special Rules',
         subtitle: 'Biller exceptions & all system rules',
         icon: SlidersHorizontal,
+      },
+      {
+        key: 'notifications',
+        label: 'Notifications & Alerts',
+        subtitle: 'Daily PHT schedule & manual run',
+        icon: Bell,
       },
     ],
   },
@@ -512,9 +520,14 @@ export function AdminDashboard({
         : 'Read-only registry of active biller-specific exceptions and built-in portal processing rules.',
     },
     online_desk: {
-      title: 'Online Payment Desk Access & Import',
+      title: 'Online Payment Desk Access',
       subtitle:
-        'Generate/revoke per-PIC no-login bookmark links for the Online Payment Desk and run non-destructive PRF Schedule imports.',
+        'Generate, rotate, or revoke per-PIC no-login bookmark links and configure Desk scopes.',
+    },
+    notifications: {
+      title: 'Notifications & Daily Alerts',
+      subtitle:
+        'Configure the daily PHT desk notification schedule (excluding Accounting View) and trigger alerts on demand.',
     },
     phase2_schema: {
       title: 'Lean Schema & Outbound Bridge',
@@ -1151,7 +1164,7 @@ export function AdminDashboard({
             </section>
           )}
 
-          {/* SECTION 2B: Online Payment Desk Access */}
+          {/* SECTION 2B: Online Payment Desk Access (PIC Links & Scopes only) */}
           {resolvedTab === 'online_desk' && (
             <section>
               <OnlineDeskAccessPanel
@@ -1159,6 +1172,20 @@ export function AdminDashboard({
                 dbConfig={dbConfig}
                 isFullAdmin={isFullAdmin}
                 onRequestConfirm={onRequestConfirm}
+                section="links"
+              />
+            </section>
+          )}
+
+          {/* SECTION 2B-2: Notifications & Daily Alerts */}
+          {resolvedTab === 'notifications' && (
+            <section>
+              <OnlineDeskAccessPanel
+                currentUser={currentUser}
+                dbConfig={dbConfig}
+                isFullAdmin={isFullAdmin}
+                onRequestConfirm={onRequestConfirm}
+                section="notifications"
               />
             </section>
           )}
@@ -1186,6 +1213,33 @@ export function AdminDashboard({
           {/* SECTION 3: Migration & Cleanup */}
           {resolvedTab === 'migration' && (
             <section className="space-y-6">
+              {onNavigate && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-200 bg-indigo-50/50 p-4">
+                  <div>
+                    <div className="text-sm font-semibold text-slate-900">
+                      2026 Cutover Transitory Workbench
+                    </div>
+                    <p className="mt-0.5 text-xs text-slate-600">
+                      Promote or roll back historical 2026 bills from Migrated_Bills_2026 into active V2027 queues.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('legacy_cutover')}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+                  >
+                    <ArrowRightLeft className="h-3.5 w-3.5" />
+                    Open 2026 Cutover
+                  </button>
+                </div>
+              )}
+              <OnlineDeskAccessPanel
+                currentUser={currentUser}
+                dbConfig={dbConfig}
+                isFullAdmin={isFullAdmin}
+                onRequestConfirm={onRequestConfirm}
+                section="prf_import"
+              />
               <HistoricalArchiveMigrationPanel
                 currentUser={currentUser}
                 dbConfig={dbConfig}

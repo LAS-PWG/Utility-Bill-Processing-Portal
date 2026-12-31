@@ -889,6 +889,10 @@ export default function App() {
     !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.GcashManage);
   const canAccessGcash =
     userHasModule(activeUser, defaultsMap, ModuleKey.GcashView) || canManageGcash;
+  const canManageLosses =
+    !isViewer && userHasModule(activeUser, defaultsMap, ModuleKey.OnlineLossesManage);
+  const canViewLosses =
+    userHasModule(activeUser, defaultsMap, ModuleKey.OnlineLossesView) || canManageLosses;
 
   // Guard module routes strictly by effective module access
   const resolvedRoute: PortalRoute =
@@ -935,6 +939,8 @@ export default function App() {
               canTagDeskBorrowed,
               canAccessGcash,
               canManageGcash,
+              canViewLosses,
+              canManageLosses,
               deskRoleScope,
               deskReadOnly,
               canAccessCreateRfp: canViewCreateRfp || canCreateRfp,
@@ -1198,6 +1204,8 @@ export default function App() {
           canSyncPrf={canSyncOnlinePrf}
           canContest={canContestSoa}
           canDeferOverride={canDeferOverride}
+          canViewLosses={canViewLosses}
+          canManageLosses={canManageLosses}
           initialSearch={routeIntent?.route === 'online_payment' ? routeIntent.search : undefined}
           onRequestConfirm={setConfirmDialog}
         />

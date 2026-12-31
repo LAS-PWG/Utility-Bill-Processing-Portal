@@ -88,8 +88,6 @@ import {
   LossSoaDisplayItem,
   OnlineLossesPanel,
 } from './OnlineLossesPanel';
-import { INITIAL_ACCESS_LEVEL_DEFAULTS, userHasModule } from '../config/modules';
-import { ModuleKey } from '../types/portal';
 import {
   AccountLedgerPopupModal,
   AccountLedgerPopupTarget,
@@ -105,6 +103,8 @@ interface OnlinePaymentWorkbenchProps {
   canSyncPrf?: boolean;
   canContest?: boolean;
   canDeferOverride?: boolean;
+  canViewLosses?: boolean;
+  canManageLosses?: boolean;
   initialSearch?: string;
   onRequestConfirm: (dialog: ConfirmDialogState) => void;
   experimentalMode?: boolean;
@@ -210,6 +210,8 @@ export function OnlinePaymentWorkbench({
   canSyncPrf = true,
   canContest = false,
   canDeferOverride = false,
+  canViewLosses = false,
+  canManageLosses = false,
   initialSearch,
   onRequestConfirm,
   experimentalMode = false,
@@ -594,16 +596,7 @@ export function OnlinePaymentWorkbench({
   );
 
   const [activeViewTab, setActiveViewTab] = useState<'queue' | 'deferred' | 'contested' | 'losses'>('queue');
-  const canViewLosses = userHasModule(
-    currentUser,
-    INITIAL_ACCESS_LEVEL_DEFAULTS,
-    ModuleKey.OnlineLossesView
-  );
-  const canManageLosses = userHasModule(
-    currentUser,
-    INITIAL_ACCESS_LEVEL_DEFAULTS,
-    ModuleKey.OnlineLossesManage
-  );
+  const [lossesInitialSearch, setLossesInitialSearch] = useState('');
 
   const lossDisplayItems = useMemo<LossSoaDisplayItem[]>(() => {
     if (!snapshot) return [];
@@ -830,7 +823,7 @@ export function OnlinePaymentWorkbench({
   // Matured deferred SOAs (Today >= Defer Until Date) automatically return here!
   const unRfpActiveSoas = useMemo(() => {
     const active = (snapshot?.soaWithoutRfp || []).filter(
-      (r) => !r.isCancelled && !r.isContested && !r.isDeferredActive && r.requiresDisbursement
+      (r) => !r.isCancelled && !r.isContested && !r.isDeferredActive && !r.isLoss && r.requiresDisbursement
     );
     return [...active].sort((a, b) => {
       const rankDiff =
@@ -1117,7 +1110,8 @@ export function OnlinePaymentWorkbench({
           !cand.requiresDisbursement ||
           cand.isInOnlinePayment ||
           cand.isContested ||
-          cand.isDeferredActive
+          cand.isDeferredActive ||
+          cand.isLoss
         ) {
           continue;
         }
@@ -1906,6 +1900,7 @@ export function OnlinePaymentWorkbench({
       ) : activeViewTab === 'losses' && canViewLosses ? (
         <div className="mt-4 flex-1 overflow-y-auto">
           <OnlineLossesPanel
+            key={lossesInitialSearch ? `losses-${lossesInitialSearch}` : 'losses-default'}
             mode="portal"
             appsScriptUrl={dbConfig.appsScriptUrl || ''}
             dbConfig={dbConfig}
@@ -1915,6 +1910,7 @@ export function OnlinePaymentWorkbench({
             canManage={canManageLosses}
             losses={lossDisplayItems}
             eligibleNonBillSoas={eligibleLossNonBillSoas}
+            initialEligibleSearch={lossesInitialSearch}
             syncing={isLoading}
             onChanged={async () => {
               await loadWorkspace(true);
@@ -2911,13 +2907,20 @@ export function OnlinePaymentWorkbench({
                                 {matchedDeskFees.length > 0 && (
                                   <div className="flex flex-wrap gap-1">
                                     {matchedDeskFees.map((f) => (
-                                      <span
+                                      <button
                                         key={f.soaId}
-                                        title={`Paid Online Add-On Charge (${f.soaId}) — taggable as Loss in Losses tab`}
-                                        className="rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 font-sans text-[9.5px] font-semibold text-sky-800"
+                                        type="button"
+                                        onClick={() => {
+                                          if (canViewLosses) {
+                                            setLossesInitialSearch(row.accountNo || f.soaId);
+                                            setActiveViewTab('losses');
+                                          }
+                                        }}
+                                        title={`Paid Online Add-On Charge (${f.soaId})${canViewLosses ? ' — click to open in Losses tab' : ''}`}
+                                        className="rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 font-sans text-[9.5px] font-semibold text-sky-800 hover:bg-sky-100"
                                       >
                                         +{f.type}: {formatPesoDisplay(f.amount)}
-                                      </span>
+                                      </button>
                                     ))}
                                   </div>
                                 )}

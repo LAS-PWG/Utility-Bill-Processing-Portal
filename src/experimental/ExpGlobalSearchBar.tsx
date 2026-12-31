@@ -174,6 +174,21 @@ export function ExpGlobalSearchBar({
 
     const items: SearchResultItem[] = [];
 
+    // 0. Quick-Jump: GCash Running Balance Ledger when query mentions "gcash"
+    const qLow = query.trim().toLowerCase();
+    if (permissions.canAccessGcash && (qLow === 'gcash' || qLow.includes('gcash'))) {
+      items.push({
+        id: 'quick-gcash-ledger',
+        category: 'online',
+        tag: 'GCASH',
+        tagClass: 'bg-sky-50 text-sky-800 border-sky-200',
+        title: 'GCash Running Balance Ledger',
+        subtitle: 'Open live GCash credits, auto-extracted Online Desk debits & Daily Summary',
+        status: 'Ledger',
+        intent: { route: 'gcash_ledger' },
+      });
+    }
+
     // 1. Accounts (LUT_Accnts)
     const canSeeAccounts =
       permissions.canAccessAccounts ||
@@ -350,8 +365,10 @@ export function ExpGlobalSearchBar({
         items.push({
           id: `soa-${soa.rowIndex}-${soa.soaId}`,
           category: 'soa',
-          tag: 'SOA',
-          tagClass: 'bg-blue-50 text-blue-800 border-blue-200',
+          tag: soa.isLoss ? 'LOSS' : 'SOA',
+          tagClass: soa.isLoss
+            ? 'bg-rose-50 text-rose-800 border-rose-200'
+            : 'bg-blue-50 text-blue-800 border-blue-200',
           title: `${soa.accountNo} · ${soa.month} ${soa.year}`,
           subtitle: `${soa.soaId || `Row #${soa.rowIndex}`} · ${soa.payee || '—'} · ${soa.developer || '—'}${soa.matchedRfpRef ? ` · RFP ${soa.matchedRfpRef}` : ''}`,
           status: soa.lifecycleStatus,

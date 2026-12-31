@@ -307,8 +307,12 @@ export function OnlineReportPanel({
         repl && (repl.replenishmentStatus || '').trim().toLowerCase() === 'replenished'
       );
 
+      const partialSummary = getPartialPaymentSummary(op, parseMoneyNumber(op.totalDue) ?? 0);
       let bucket: Exclude<ReportStatusBucket, 'ALL'> = 'PENDING';
-      let bucketLabel = 'Pending / To Pay';
+      let bucketLabel =
+        partialSummary.paidSoFar > 0
+          ? `Partially Paid (${partialSummary.tranches.length || 1} tx)`
+          : 'Pending / To Pay';
       if (isMovedCheque) {
         bucket = 'MOVED_TO_CHEQUE';
         bucketLabel = 'Moved to Cheque';
@@ -346,13 +350,24 @@ export function OnlineReportPanel({
 
       // Stage 2: Actual Paid (+ Transaction Fee, Transfer Fee, and Online Desk Other Fees / Penalties)
       const actualPaidRaw = parseMoneyNumber(op.actualAmountPaid);
+      const isPartiallyPaidRow = !isPaid && partialSummary.paidSoFar > 0;
       const actualPaid = isPaid
         ? actualPaidRaw !== null && actualPaidRaw > 0
           ? actualPaidRaw
           : encodedDue
-        : 0;
-      let txFee = isPaid ? parseMoneyNumber(op.transactionFee) ?? 0 : 0;
-      let trFee = isPaid ? parseMoneyNumber(op.transferFee) ?? 0 : 0;
+        : isPartiallyPaidRow
+          ? partialSummary.paidSoFar
+          : 0;
+      let txFee = isPaid
+        ? parseMoneyNumber(op.transactionFee) ?? 0
+        : isPartiallyPaidRow
+          ? partialSummary.txFeesSoFar
+          : 0;
+      let trFee = isPaid
+        ? parseMoneyNumber(op.transferFee) ?? 0
+        : isPartiallyPaidRow
+          ? partialSummary.trFeesSoFar
+          : 0;
       let otherFees = 0;
       const otherFeeDetails: string[] = [];
 
