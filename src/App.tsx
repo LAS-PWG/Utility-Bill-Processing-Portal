@@ -958,6 +958,7 @@ export default function App() {
               canForceUnlock,
               canOverrideSoaTotal,
               canAccessApprovals,
+              canApproveRequests,
               canAccessAccounts,
               canAccessLegacyCutover,
               canAccessChangeLog,
@@ -1122,6 +1123,7 @@ export default function App() {
         onSelectReport={handleSelectReportGuarded}
         canAccessAccounts={canAccessAccounts}
         canAccessApprovals={canAccessApprovals}
+        canApproveRequests={canApproveRequests}
         canAccessChangeLog={canAccessChangeLog}
         canAccessAdmin={canAccessAdmin}
         queueBadges={queueBadges}

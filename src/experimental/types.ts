@@ -74,6 +74,7 @@ export interface ExpPermissions {
   canForceUnlock: boolean;
   canOverrideSoaTotal: boolean;
   canAccessApprovals: boolean;
+  canApproveRequests: boolean;
   canAccessAccounts: boolean;
   canAccessLegacyCutover: boolean;
   canAccessChangeLog: boolean;

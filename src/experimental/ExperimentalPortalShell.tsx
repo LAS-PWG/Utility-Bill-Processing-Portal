@@ -849,15 +849,21 @@ export function ExperimentalPortalShell({
               Original View
             </button>
 
-            {dbConfig.appsScriptUrl && (
+            {dbConfig.appsScriptUrl &&
+              (permissions.canApproveRequests ||
+                permissions.canAccessApprovals ||
+                permissions.canAccessOnlineDesk) && (
               <NotificationBellDropdown
                 appsScriptUrl={dbConfig.appsScriptUrl}
                 identity={{
                   mode: 'portal',
                   username: currentUser.username,
-                  canApprove: permissions.canAccessApprovals,
-                  canToPay: permissions.canViewDeskToPay || permissions.canAccessOnlinePayment,
-                  canLiquidation: permissions.canViewDeskLiquidation || permissions.canViewReplenishment,
+                  canApprove: permissions.canApproveRequests,
+                  canToPay:
+                    permissions.canAccessOnlineDesk &&
+                    (permissions.canViewDeskToPay || permissions.canViewDeskForRfp),
+                  canLiquidation:
+                    permissions.canAccessOnlineDesk && permissions.canViewDeskLiquidation,
                 }}
                 onOpenDeepLink={(deepLink) => {
                   const dl = (deepLink || '').trim().toLowerCase();

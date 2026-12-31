@@ -291,7 +291,13 @@ export function NotificationBellDropdown({
       </button>
 
       {open && (
-        <div className="absolute right-0 top-full z-50 mt-2 w-80 max-w-[92vw] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900 sm:w-96">
+        <div
+          className={
+            compact
+              ? 'fixed inset-x-3 top-14 z-50 mx-auto max-w-[400px] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900'
+              : 'fixed inset-x-3 top-14 z-50 mx-auto max-w-[400px] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900 sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mx-0 sm:mt-2 sm:w-96 sm:max-w-[92vw]'
+          }
+        >
           <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-3 py-2.5 dark:border-slate-700 dark:bg-slate-800/80">
             <div>
               <div className="text-xs font-bold text-slate-900 dark:text-slate-100">

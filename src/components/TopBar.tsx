@@ -63,6 +63,7 @@ interface TopBarProps {
   ) => void;
   canAccessAccounts: boolean;
   canAccessApprovals?: boolean;
+  canApproveRequests?: boolean;
   canAccessChangeLog: boolean;
   canAccessAdmin: boolean;
   queueBadges?: {
@@ -122,6 +123,7 @@ export function TopBar({
   onSelectReport,
   canAccessAccounts,
   canAccessApprovals = false,
+  canApproveRequests = false,
   canAccessChangeLog,
   canAccessAdmin,
   queueBadges,
@@ -625,15 +627,18 @@ export function TopBar({
 
         {/* Zone 3: Install App + Notifications + Dedicated Appearance Selector + Compact Account Menu + Mobile Hamburger */}
         <div className="flex items-center gap-2 shrink-0">
-          {appsScriptUrl && (
+          {appsScriptUrl &&
+            (canApproveRequests || canAccessApprovals || canAccessOnlineDesk) && (
             <NotificationBellDropdown
               appsScriptUrl={appsScriptUrl}
               identity={{
                 mode: 'portal',
                 username: currentUser.username,
-                canApprove: Boolean(canAccessApprovals),
-                canToPay: Boolean(canViewDeskToPay || canAccessOnlinePayment),
-                canLiquidation: Boolean(canViewDeskLiquidation),
+                canApprove: Boolean(canApproveRequests),
+                canToPay: Boolean(
+                  canAccessOnlineDesk && (canViewDeskToPay || canViewDeskForRfp)
+                ),
+                canLiquidation: Boolean(canAccessOnlineDesk && canViewDeskLiquidation),
               }}
               onOpenDeepLink={(deepLink) => {
                 const dl = (deepLink || '').trim().toLowerCase();
