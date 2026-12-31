@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertOctagon,
   ArrowLeft,
   CheckCircle2,
   Clock,
   CreditCard,
   Home,
+  Landmark,
   Monitor,
   RefreshCw,
   ShieldCheck,
@@ -23,6 +25,9 @@ import {
   fetchDeskApprovalRequests,
   PortalNotificationItem,
 } from '../services/notificationService';
+import { fetchDeskGcashLedger } from '../services/gcashLedgerService';
+import { formatPesoDisplay } from '../services/billingService';
+import { formatDisplayDate } from '../utils/billingUi';
 import { NotificationBellDropdown } from '../components/NotificationBellDropdown';
 import { GcashLedgerView } from '../components/GcashLedgerView';
 
@@ -32,8 +37,10 @@ interface ExecutiveDeskHubProps {
   appsScriptUrl: string;
   token: string;
   picName: string;
+  canApprovals?: boolean;
   view: Exclude<ExecutiveHubView, 'desk'>;
   onSelectView: (view: ExecutiveHubView) => void;
+  onJumpToDeskTab?: (tab: 'to_pay' | 'for_rfp' | 'liquidation_gl' | 'losses') => void;
   onOpenDeepLink: (deepLink: string, item: PortalNotificationItem) => void;
   showMobileView: boolean;
   onSetLayoutMode: (mode: 'desktop' | 'mobile') => void;
@@ -42,28 +49,42 @@ interface ExecutiveDeskHubProps {
     forRfpCount: number;
     liqPendingCount: number;
   };
+  kpiSummary?: {
+    toPayTotal: number;
+    toPayCount: number;
+    forRfpTotal: number;
+    forRfpCount: number;
+    forLiqTotal: number;
+    forLiqCount: number;
+    lossesTotal: number;
+    lossesCount: number;
+  };
 }
 
 export function ExecutiveDeskHub({
   appsScriptUrl,
   token,
   picName,
+  canApprovals = true,
   view,
   onSelectView,
+  onJumpToDeskTab,
   onOpenDeepLink,
   showMobileView,
   onSetLayoutMode,
   deskBadges,
+  kpiSummary,
 }: ExecutiveDeskHubProps) {
   const [approvals, setApprovals] = useState<ApprovalRequestRecord[]>([]);
   const [loadingApprovals, setLoadingApprovals] = useState(false);
+  const [gcashSnap, setGcashSnap] = useState<{ balance: number; dateIso: string } | null>(null);
   const [apprTab, setApprTab] = useState<'pending' | 'history'>('pending');
   const [remarksById, setRemarksById] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
 
   const loadApprovals = useCallback(async () => {
-    if (!appsScriptUrl || !token) return;
+    if (!appsScriptUrl || !token || !canApprovals) return;
     setLoadingApprovals(true);
     try {
       const list = await fetchDeskApprovalRequests(appsScriptUrl, token);
@@ -76,11 +97,31 @@ export function ExecutiveDeskHub({
     } finally {
       setLoadingApprovals(false);
     }
-  }, [appsScriptUrl, token]);
+  }, [appsScriptUrl, token, canApprovals]);
 
   useEffect(() => {
-    void loadApprovals();
-  }, [loadApprovals]);
+    if (canApprovals) void loadApprovals();
+  }, [loadApprovals, canApprovals]);
+
+  useEffect(() => {
+    if (!appsScriptUrl || !token) return;
+    let active = true;
+    fetchDeskGcashLedger(appsScriptUrl, token)
+      .then((ws) => {
+        if (active) {
+          setGcashSnap({
+            balance: ws.currentBalance,
+            dateIso: ws.dailySummary.length > 0 ? ws.dailySummary[0].dateIso : '',
+          });
+        }
+      })
+      .catch(() => {
+        // Non-blocking
+      });
+    return () => {
+      active = false;
+    };
+  }, [appsScriptUrl, token, view]);
 
   const pendingApprovals = useMemo(
     () => approvals.filter((a) => a.status === 'Pending'),
@@ -204,13 +245,15 @@ export function ExecutiveDeskHub({
             <div className="min-w-0">
               <div className="truncate text-sm font-bold">
                 {view === 'hub'
-                  ? 'Executive Hub'
+                  ? canApprovals
+                    ? 'Executive Hub'
+                    : 'PIC Overview Hub'
                   : view === 'approvals'
                   ? 'Approvals Queue'
                   : 'GCash (View Only)'}
               </div>
               <div className="truncate text-[10.5px] text-slate-500 dark:text-slate-400">
-                {picName} · Executive Desk
+                {picName} · {canApprovals ? 'Executive Desk' : 'Full PIC'}
               </div>
             </div>
           </div>
@@ -284,14 +327,118 @@ export function ExecutiveDeskHub({
       >
         {view === 'hub' && (
           <div className={showMobileView ? 'space-y-3' : 'space-y-4'}>
+            {/* 5 Live Financial Snapshot Cards */}
+            {kpiSummary && (
+              <div
+                className={`grid gap-2 ${
+                  showMobileView ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-5'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() =>
+                    onJumpToDeskTab ? onJumpToDeskTab('to_pay') : onSelectView('desk')
+                  }
+                  className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-2.5 text-left transition-all hover:border-indigo-400 active:scale-[0.99] dark:border-indigo-800/70 dark:bg-indigo-950/30"
+                >
+                  <div className="text-[9.5px] font-bold uppercase tracking-wide text-indigo-800 dark:text-indigo-300">
+                    To Pay ({kpiSummary.toPayCount})
+                  </div>
+                  <div className="mt-0.5 truncate font-mono text-sm font-bold tabular-nums text-indigo-950 dark:text-white">
+                    {formatPesoDisplay(kpiSummary.toPayTotal)}
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    onJumpToDeskTab ? onJumpToDeskTab('for_rfp') : onSelectView('desk')
+                  }
+                  className="rounded-xl border border-blue-200 bg-blue-50/70 p-2.5 text-left transition-all hover:border-blue-400 active:scale-[0.99] dark:border-blue-800/70 dark:bg-blue-950/30"
+                >
+                  <div className="text-[9.5px] font-bold uppercase tracking-wide text-blue-800 dark:text-blue-300">
+                    For RFP ({kpiSummary.forRfpCount})
+                  </div>
+                  <div className="mt-0.5 truncate font-mono text-sm font-bold tabular-nums text-blue-950 dark:text-white">
+                    {formatPesoDisplay(kpiSummary.forRfpTotal)}
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    onJumpToDeskTab ? onJumpToDeskTab('liquidation_gl') : onSelectView('desk')
+                  }
+                  className="rounded-xl border border-amber-200 bg-amber-50/70 p-2.5 text-left transition-all hover:border-amber-400 active:scale-[0.99] dark:border-amber-800/70 dark:bg-amber-950/30"
+                >
+                  <div className="inline-flex items-center gap-1 text-[9.5px] font-bold uppercase tracking-wide text-amber-800 dark:text-amber-300">
+                    <Landmark className="h-3 w-3" />
+                    Liquidation ({kpiSummary.forLiqCount})
+                  </div>
+                  <div className="mt-0.5 truncate font-mono text-sm font-bold tabular-nums text-amber-950 dark:text-white">
+                    {formatPesoDisplay(kpiSummary.forLiqTotal)}
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    onJumpToDeskTab ? onJumpToDeskTab('losses') : onSelectView('desk')
+                  }
+                  className="rounded-xl border border-rose-200 bg-rose-50/70 p-2.5 text-left transition-all hover:border-rose-400 active:scale-[0.99] dark:border-rose-800/70 dark:bg-rose-950/30"
+                >
+                  <div className="inline-flex items-center gap-1 text-[9.5px] font-bold uppercase tracking-wide text-rose-800 dark:text-rose-300">
+                    <AlertOctagon className="h-3 w-3" />
+                    Losses ({kpiSummary.lossesCount})
+                  </div>
+                  <div className="mt-0.5 truncate font-mono text-sm font-bold tabular-nums text-rose-950 dark:text-white">
+                    {formatPesoDisplay(kpiSummary.lossesTotal)}
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onSelectView('gcash')}
+                  className={`rounded-xl border border-sky-200 bg-sky-50/80 p-2.5 text-left transition-all hover:border-sky-400 active:scale-[0.99] dark:border-sky-800/70 dark:bg-sky-950/30 ${
+                    showMobileView ? 'col-span-2 flex items-center justify-between' : ''
+                  }`}
+                >
+                  <div>
+                    <div className="inline-flex items-center gap-1 text-[9.5px] font-bold uppercase tracking-wide text-sky-800 dark:text-sky-300">
+                      <Wallet className="h-3 w-3" />
+                      GCash Balance
+                    </div>
+                    <div className="mt-0.5 truncate font-mono text-sm font-bold tabular-nums text-sky-950 dark:text-white">
+                      {gcashSnap ? formatPesoDisplay(gcashSnap.balance) : '—'}
+                    </div>
+                  </div>
+                  {showMobileView && gcashSnap?.dateIso && (
+                    <span className="rounded bg-white/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-sky-800 dark:bg-slate-800 dark:text-sky-300">
+                      {formatDisplayDate(gcashSnap.dateIso)}
+                    </span>
+                  )}
+                </button>
+              </div>
+            )}
+
             <div>
               <h1 className="text-base font-bold">Select Workspace</h1>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Switch between Online Payment Desk, Approvals, and GCash anytime.
+                {canApprovals
+                  ? 'Switch between Online Payment Desk, Approvals, and GCash anytime.'
+                  : 'Switch between Online Payment Desk and GCash Ledger anytime.'}
               </p>
             </div>
 
-            <div className={`grid ${showMobileView ? 'grid-cols-1 gap-2.5' : 'grid-cols-1 gap-3 sm:grid-cols-3'}`}>
+            <div
+              className={`grid ${
+                showMobileView
+                  ? 'grid-cols-1 gap-2.5'
+                  : canApprovals
+                  ? 'grid-cols-1 gap-3 sm:grid-cols-3'
+                  : 'grid-cols-1 gap-3 sm:grid-cols-2'
+              }`}
+            >
               {/* Card 1: Online Payment Desk */}
               <button
                 type="button"
@@ -320,38 +467,40 @@ export function ExecutiveDeskHub({
                 </div>
               </button>
 
-              {/* Card 2: Approvals */}
-              <button
-                type="button"
-                onClick={() => {
-                  onSelectView('approvals');
-                  void loadApprovals();
-                }}
-                className={`flex flex-col justify-between rounded-2xl border border-slate-200 bg-white text-left shadow-xs transition-all hover:border-indigo-400 hover:shadow-md active:scale-[0.99] dark:border-slate-700 dark:bg-[#222932] ${
-                  showMobileView ? 'gap-2.5 p-3.5' : 'gap-4 p-4'
-                }`}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
-                    <ShieldCheck className="h-5 w-5" />
-                  </span>
-                  <span
-                    className={`rounded-full px-2.5 py-0.5 font-mono text-xs font-bold ${
-                      pendingApprovals.length > 0
-                        ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
-                        : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
-                    }`}
-                  >
-                    {pendingApprovals.length} Pending
-                  </span>
-                </div>
-                <div>
-                  <div className="text-sm font-bold text-slate-900 dark:text-white">Approvals</div>
-                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                    Review SOA edits, RFP changes, transfers, and cancellations in real time.
-                  </p>
-                </div>
-              </button>
+              {/* Card 2: Approvals (Executive Desk only) */}
+              {canApprovals && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectView('approvals');
+                    void loadApprovals();
+                  }}
+                  className={`flex flex-col justify-between rounded-2xl border border-slate-200 bg-white text-left shadow-xs transition-all hover:border-indigo-400 hover:shadow-md active:scale-[0.99] dark:border-slate-700 dark:bg-[#222932] ${
+                    showMobileView ? 'gap-2.5 p-3.5' : 'gap-4 p-4'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+                      <ShieldCheck className="h-5 w-5" />
+                    </span>
+                    <span
+                      className={`rounded-full px-2.5 py-0.5 font-mono text-xs font-bold ${
+                        pendingApprovals.length > 0
+                          ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                          : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                      }`}
+                    >
+                      {pendingApprovals.length} Pending
+                    </span>
+                  </div>
+                  <div>
+                    <div className="text-sm font-bold text-slate-900 dark:text-white">Approvals</div>
+                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                      Review SOA edits, RFP changes, transfers, and cancellations in real time.
+                    </p>
+                  </div>
+                </button>
+              )}
 
               {/* Card 3: GCash (View Only) */}
               <button
@@ -561,12 +710,18 @@ export function ExecutiveDeskHub({
               : 'fixed inset-x-0 bottom-0 pb-[env(safe-area-inset-bottom)]'
           } z-30 border-t border-slate-200 bg-white/95 backdrop-blur dark:border-slate-800 dark:bg-[#1C222A]/95`}
         >
-          <div className="mx-auto grid max-w-md grid-cols-4 gap-1 px-2 py-1.5">
+          <div
+            className={`mx-auto grid max-w-md ${
+              canApprovals ? 'grid-cols-4' : 'grid-cols-3'
+            } gap-1 px-2 py-1.5`}
+          >
             {(
               [
                 { key: 'hub', label: 'Hub', icon: Home, badge: 0 },
                 { key: 'desk', label: 'Online Desk', icon: CreditCard, badge: deskBadges.toPayCount },
-                { key: 'approvals', label: 'Approvals', icon: ShieldCheck, badge: pendingApprovals.length },
+                ...(canApprovals
+                  ? [{ key: 'approvals' as const, label: 'Approvals', icon: ShieldCheck, badge: pendingApprovals.length }]
+                  : []),
                 { key: 'gcash', label: 'GCash', icon: Wallet, badge: 0 },
               ] as const
             ).map((tab) => {

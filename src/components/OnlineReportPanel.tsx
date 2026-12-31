@@ -1,5 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Download, HandCoins, Printer, RefreshCw, Search, X } from 'lucide-react';
+import {
+  AlertOctagon,
+  AlertTriangle,
+  Download,
+  HandCoins,
+  Printer,
+  RefreshCw,
+  Search,
+  Wallet,
+  X,
+} from 'lucide-react';
 import {
   BillingWorkspaceSnapshot,
   OnlineBorrowedRecord,
@@ -9,6 +19,7 @@ import {
 } from '../types/billing';
 import {
   buildRfpCompositeKey,
+  getPartialPaymentSummary,
   isMovedToChequeStatus,
   isOnlinePaymentRecordPaid,
   matchesAccountAwareQuery,
@@ -17,6 +28,7 @@ import {
   parseSheetDateToIso,
 } from '../services/billingService';
 import { fetchOnlineBorrowedRecords } from '../services/onlineDeskService';
+import { fetchPortalGcashLedger } from '../services/gcashLedgerService';
 import { DatabaseConfig } from '../services/sheetsDatabase';
 import { exportRowsToCsv, formatDisplayDate } from '../utils/billingUi';
 import { NumericDateInput } from './NumericDateInput';
@@ -145,6 +157,7 @@ export function OnlineReportPanel({
   onRefresh,
 }: OnlineReportPanelProps) {
   const [borrowedRows, setBorrowedRows] = useState<OnlineBorrowedRecord[]>([]);
+  const [gcashBalance, setGcashBalance] = useState<{ balance: number; dateIso: string } | null>(null);
   const [dateBasis, setDateBasis] = useState<DateBasis>('paymentDate');
 
   useEffect(() => {
@@ -156,6 +169,18 @@ export function OnlineReportPanel({
       })
       .catch(() => {
         // non-blocking if Online_Borrowed is not yet initialized
+      });
+    fetchPortalGcashLedger(dbConfig.appsScriptUrl)
+      .then((ws) => {
+        if (active) {
+          setGcashBalance({
+            balance: ws.currentBalance,
+            dateIso: ws.dailySummary.length > 0 ? ws.dailySummary[0].dateIso : '',
+          });
+        }
+      })
+      .catch(() => {
+        // non-blocking
       });
     return () => {
       active = false;
@@ -601,6 +626,33 @@ export function OnlineReportPanel({
     let beforeDueMatchCount = 0;
     let replenishedTotal = 0;
     let unreplenishedTotal = 0;
+    let toPayTotal = 0;
+    let toPayCount = 0;
+    let forRfpTotal = 0;
+    let forRfpCount = 0;
+    let forLiqTotal = 0;
+    let forLiqCount = 0;
+    for (const r of enrichedRows) {
+      if (r.bucket === 'PENDING') {
+        const rem = getPartialPaymentSummary(r.row, r.encodedDue).remainingBalance;
+        toPayTotal += rem;
+        toPayCount += 1;
+      } else if (r.bucket === 'FOR_RFP') {
+        forRfpTotal += r.totalPaid;
+        forRfpCount += 1;
+      } else if (r.bucket === 'RFP_CREATED' && !r.isReplenished) {
+        forLiqTotal += r.totalPaid;
+        forLiqCount += 1;
+      }
+    }
+    const lossSoas = (snapshot?.soaAll || []).filter(
+      (s) => !s.isCancelled && Boolean(s.isLoss)
+    );
+    const totalLossesAmount = lossSoas.reduce(
+      (sum, s) => sum + (parseMoneyNumber(s.totalDue) ?? parseMoneyNumber(s.currentDue) ?? 0),
+      0
+    );
+
     const byFund = new Map<
       string,
       { paid: number; replenished: number; pending: number; count: number }
@@ -651,9 +703,17 @@ export function OnlineReportPanel({
       beforeDueMatchCount,
       replenishedTotal,
       unreplenishedTotal,
+      toPayTotal,
+      toPayCount,
+      forRfpTotal,
+      forRfpCount,
+      forLiqTotal,
+      forLiqCount,
+      totalLossesAmount,
+      totalLossesCount: lossSoas.length,
       byFund: Array.from(byFund.entries()).sort((a, b) => b[1].paid - a[1].paid),
     };
-  }, [filteredRows]);
+  }, [filteredRows, enrichedRows, snapshot?.soaAll]);
 
   const handleExportCsv = () => {
     const headers = [
@@ -958,87 +1018,84 @@ export function OnlineReportPanel({
         </div>
       </div>
 
-      {/* KPI Strip: Original SOA → Actual Paid (+ Fees) → In RFP → Replenishment */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-6">
-        <div className="rounded-xl border border-slate-200 bg-white p-3.5">
-          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-            Original SOA (PHP)
-          </div>
-          <div className="mt-1 font-mono text-lg font-bold text-slate-900">
-            {formatNum(summary.originalSoaTotal)}
-          </div>
-          <div className="text-[11px] text-slate-500">
-            {filteredRows.length} rows
-            {summary.beforeDueMatchCount > 0 ? ` · ${summary.beforeDueMatchCount} before-due` : ''}
-          </div>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-3.5">
-          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-            Actual Paid (PHP)
-          </div>
-          <div className="mt-1 font-mono text-lg font-bold text-slate-900">
-            {formatNum(summary.paidPrincipal)}
-          </div>
-          <div className="text-[11px] text-slate-500">
-            Fees: <span className="font-mono">{formatNum(summary.totalFees)}</span>
-          </div>
-        </div>
-        <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-3.5">
-          <div className="text-[11px] font-semibold uppercase tracking-wide text-blue-800">
-            Total Paid (PHP)
-          </div>
-          <div className="mt-1 font-mono text-lg font-bold text-blue-950">
-            {formatNum(summary.grandTotalPaid)}
-          </div>
-          <div className="text-[11px] text-blue-700">Principal + Fees</div>
-        </div>
+      {/* Live Revolving-Fund Running Balance KPI Strip */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
         <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-3.5">
           <div className="text-[11px] font-semibold uppercase tracking-wide text-indigo-800">
-            In RFP Total (PHP)
+            To Pay (Queued)
           </div>
           <div className="mt-1 font-mono text-lg font-bold text-indigo-950">
-            {formatNum(summary.rfpTotal)}
+            {formatNum(summary.toPayTotal)}
           </div>
           <div className="text-[11px] text-indigo-700">
-            {summary.rfpRowCount} in RFP
-            {Math.abs(summary.rfpVsPaidNetDiff) >= EPSILON && (
-              <span className="ml-1 font-mono font-semibold text-amber-800">
-                (Δ {formatSignedDiff(summary.rfpVsPaidNetDiff)})
-              </span>
-            )}
+            {summary.toPayCount} bill{summary.toPayCount === 1 ? '' : 's'} remaining
           </div>
         </div>
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3.5">
-          <div className="text-[11px] font-semibold uppercase tracking-wide text-emerald-800">
-            Replenished (PHP)
+
+        <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-3.5">
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-blue-800">
+            For RFP (Paid)
           </div>
-          <div className="mt-1 font-mono text-lg font-bold text-emerald-950">
-            {formatNum(summary.replenishedTotal)}
+          <div className="mt-1 font-mono text-lg font-bold text-blue-950">
+            {formatNum(summary.forRfpTotal)}
           </div>
-          <div className="text-[11px] text-emerald-700">Credited back to fund</div>
+          <div className="text-[11px] text-blue-700">
+            {summary.forRfpCount} awaiting RFP
+          </div>
         </div>
+
         <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3.5">
           <div className="text-[11px] font-semibold uppercase tracking-wide text-amber-800">
-            Unreplenished (PHP)
+            For Liquidation
           </div>
           <div className="mt-1 font-mono text-lg font-bold text-amber-950">
-            {formatNum(summary.unreplenishedTotal)}
+            {formatNum(summary.forLiqTotal)}
           </div>
           <div className="text-[11px] text-amber-700">
-            {summary.varianceCount > 0 ? (
-              <button
-                type="button"
-                onClick={() =>
-                  setVarianceFilter((prev) => (prev === 'ANY_VARIANCE' ? 'ALL' : 'ANY_VARIANCE'))
-                }
-                className="inline-flex items-center gap-1 font-semibold text-amber-900 underline decoration-amber-400 underline-offset-2 hover:text-amber-950"
-              >
-                <AlertTriangle className="h-3 w-3" />
-                {summary.varianceCount} variance{summary.varianceCount === 1 ? '' : 's'}
-              </button>
-            ) : (
-              'Paid, awaiting replenish'
+            {summary.forLiqCount} unreplenished
+            {summary.varianceCount > 0 && (
+              <>
+                {' · '}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setVarianceFilter((prev) => (prev === 'ANY_VARIANCE' ? 'ALL' : 'ANY_VARIANCE'))
+                  }
+                  className="inline-flex items-center gap-0.5 font-semibold text-amber-900 underline decoration-amber-400 underline-offset-2 hover:text-amber-950"
+                >
+                  <AlertTriangle className="h-3 w-3" />
+                  {summary.varianceCount} var
+                </button>
+              </>
             )}
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-rose-200 bg-rose-50/60 p-3.5">
+          <div className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-rose-800">
+            <AlertOctagon className="h-3 w-3" />
+            Total Losses
+          </div>
+          <div className="mt-1 font-mono text-lg font-bold text-rose-950">
+            {formatNum(summary.totalLossesAmount)}
+          </div>
+          <div className="text-[11px] text-rose-700">
+            {summary.totalLossesCount} tagged / manual SOA{summary.totalLossesCount === 1 ? '' : 's'}
+          </div>
+        </div>
+
+        <div className="col-span-2 rounded-xl border border-sky-200 bg-sky-50/70 p-3.5 lg:col-span-1">
+          <div className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-sky-800">
+            <Wallet className="h-3 w-3" />
+            GCash Balance
+          </div>
+          <div className="mt-1 font-mono text-lg font-bold text-sky-950">
+            {gcashBalance ? formatNum(gcashBalance.balance) : '—'}
+          </div>
+          <div className="text-[11px] text-sky-700">
+            {gcashBalance?.dateIso
+              ? `As of ${formatDisplayDate(gcashBalance.dateIso)}`
+              : 'Live running balance'}
           </div>
         </div>
       </div>

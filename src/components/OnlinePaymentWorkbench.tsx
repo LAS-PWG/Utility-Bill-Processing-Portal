@@ -82,6 +82,13 @@ import { NumericDateInput } from './NumericDateInput';
 import { ContestedSoaDialog, ContestedSoasTabPanel } from './ContestedSoaPanel';
 import { DeferredSoaDialog, DeferredSoaPanel } from './DeferredSoaPanel';
 import {
+  EligibleNonBillSoaItem,
+  LossSoaDisplayItem,
+  OnlineLossesPanel,
+} from './OnlineLossesPanel';
+import { INITIAL_ACCESS_LEVEL_DEFAULTS, userHasModule } from '../config/modules';
+import { ModuleKey } from '../types/portal';
+import {
   AccountLedgerPopupModal,
   AccountLedgerPopupTarget,
 } from './AccountLedgerPopupModal';
@@ -584,7 +591,87 @@ export function OnlinePaymentWorkbench({
     [editingOnlineRow, findOriginalSoaForOnlineRow]
   );
 
-  const [activeViewTab, setActiveViewTab] = useState<'queue' | 'deferred' | 'contested'>('queue');
+  const [activeViewTab, setActiveViewTab] = useState<'queue' | 'deferred' | 'contested' | 'losses'>('queue');
+  const canViewLosses = userHasModule(
+    currentUser,
+    INITIAL_ACCESS_LEVEL_DEFAULTS,
+    ModuleKey.OnlineLossesView
+  );
+  const canManageLosses = userHasModule(
+    currentUser,
+    INITIAL_ACCESS_LEVEL_DEFAULTS,
+    ModuleKey.OnlineLossesManage
+  );
+
+  const lossDisplayItems = useMemo<LossSoaDisplayItem[]>(() => {
+    if (!snapshot) return [];
+    const opBySoaId = new Map(
+      (snapshot.onlinePaymentRows || [])
+        .filter((op) => op.soaId)
+        .map((op) => [op.soaId.trim().toLowerCase(), op])
+    );
+    return (snapshot.soaAll || [])
+      .filter((s) => !s.isCancelled && Boolean(s.isLoss))
+      .map((s) => {
+        const op = s.soaId ? opBySoaId.get(s.soaId.trim().toLowerCase()) : undefined;
+        const amt = parseMoneyNumber(s.totalDue) ?? parseMoneyNumber(s.currentDue) ?? 0;
+        return {
+          soaId: s.soaId,
+          rowIndex: s.rowIndex,
+          type: s.type || 'Non-Bill',
+          accountNo: s.accountNo,
+          payee: s.payee,
+          developer: s.developer,
+          year: s.year,
+          month: s.month,
+          amount: amt,
+          lossDate: s.lossDate || s.dueDate || '',
+          lossReason: s.lossReason || '',
+          lossSourceFund: s.lossSourceFund || op?.sourceFund || '',
+          lossBy: s.lossBy || '',
+          isManual: /^soa-loss-/i.test(s.soaId || ''),
+          onlinePaymentRowIndex: op?.rowIndex,
+          restoreOnlineStatus:
+            op && ((op.paymentDate || '').trim() || (op.actualAmountPaid || '').trim())
+              ? 'Paid Online'
+              : 'Queued',
+        };
+      })
+      .sort((a, b) => (b.lossDate || '').localeCompare(a.lossDate || ''));
+  }, [snapshot]);
+
+  const eligibleLossNonBillSoas = useMemo<EligibleNonBillSoaItem[]>(() => {
+    if (!snapshot) return [];
+    const opBySoaId = new Map(
+      (snapshot.onlinePaymentRows || [])
+        .filter((op) => op.soaId)
+        .map((op) => [op.soaId.trim().toLowerCase(), op])
+    );
+    return (snapshot.soaWithoutRfp || [])
+      .filter(
+        (s) =>
+          !s.isCancelled &&
+          !s.isLoss &&
+          (s.type || '').trim().toLowerCase() !== 'bills'
+      )
+      .map((s) => {
+        const op = s.soaId ? opBySoaId.get(s.soaId.trim().toLowerCase()) : undefined;
+        return {
+          soaId: s.soaId,
+          rowIndex: s.rowIndex,
+          type: s.type || 'Non-Bill',
+          accountNo: s.accountNo,
+          payee: s.payee,
+          developer: s.developer,
+          year: s.year,
+          month: s.month,
+          amount: parseMoneyNumber(s.totalDue) ?? parseMoneyNumber(s.currentDue) ?? 0,
+          dueDate: s.dueDate || '',
+          onlinePaymentRowIndex: op?.rowIndex,
+          sourceFund: op?.sourceFund || '',
+        };
+      });
+  }, [snapshot]);
   const [contestTargetSoa, setContestTargetSoa] = useState<SoaRecord | null>(null);
   const [contestBusyKey, setContestBusyKey] = useState<string | null>(null);
   const [deferTargetSoa, setDeferTargetSoa] = useState<SoaRecord | null>(null);
@@ -1611,6 +1698,19 @@ export function OnlinePaymentWorkbench({
               <ShieldAlert className="h-3 w-3" />
               Contested ({contestedSoas.length})
             </button>
+            {canViewLosses && (
+              <button
+                type="button"
+                onClick={() => setActiveViewTab('losses')}
+                className={`inline-flex items-center gap-1 rounded px-2.5 py-1 font-semibold transition-colors whitespace-nowrap ${
+                  activeViewTab === 'losses'
+                    ? 'bg-rose-900 text-white'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Losses ({lossDisplayItems.length})
+              </button>
+            )}
           </div>
           {experimentalMode && canSyncPrf && (
             <>
@@ -1783,6 +1883,28 @@ export function OnlinePaymentWorkbench({
             busySoaKey={deferBusyKey}
             onEditDefer={(soa) => setDeferTargetSoa(soa)}
             onReleaseDefer={handleReleaseDeferSoa}
+          />
+        </div>
+      ) : activeViewTab === 'losses' && canViewLosses ? (
+        <div className="mt-4 flex-1 overflow-y-auto">
+          <OnlineLossesPanel
+            mode="portal"
+            appsScriptUrl={dbConfig.appsScriptUrl || ''}
+            dbConfig={dbConfig}
+            snapshot={snapshot}
+            actorUsername={currentUser.username}
+            actorRole={currentUser.accessLevel}
+            canManage={canManageLosses}
+            losses={lossDisplayItems}
+            eligibleNonBillSoas={eligibleLossNonBillSoas}
+            syncing={isLoading}
+            onChanged={async () => {
+              await loadWorkspace(true);
+            }}
+            onNotice={(text, tone) => {
+              if (tone === 'error') setLoadError(text);
+              else setStatusNotice(text);
+            }}
           />
         </div>
       ) : activeViewTab === 'contested' ? (

@@ -44,6 +44,7 @@ import {
   SOA_CANCELLED_TYPE,
   SOA_CONTEST_EXTRA_HEADERS,
   SOA_DEFER_EXTRA_HEADERS,
+  SOA_LOSS_EXTRA_HEADERS,
   SOA_MONTH_OPTIONS,
   SOA_ONE_OFF_HEADER,
   SOA_SHEET_HEADERS,
@@ -627,7 +628,7 @@ export function isOnlinePaymentRecordPaid(
   if (isMovedToChequeStatus(row.status)) return false;
   const stLow = (row.status || '').trim().toLowerCase();
   // Consolidated older stack rows stay false here so For RFP / Create RFP / KPI peso sums never double-count.
-  if (stLow.includes('consolidated into') || stLow.includes('cancel')) return false;
+  if (stLow.includes('consolidated into') || stLow.includes('cancel') || stLow.includes('tagged as loss')) return false;
   // Partially Paid Online rows stay in To Pay until the final tranche settles the bill.
   if (stLow.includes('partially paid')) return false;
 
@@ -3539,6 +3540,14 @@ function buildBillingSnapshotFromTabs(
       );
       const isDeferredActive = Boolean(isDeferred && !isDeferredMatured);
 
+      const lossStatusRaw = getCellByAliases(row, hIdx, ['Loss Status', 'Is Loss']);
+      const lossDateRaw = getCellByAliases(row, hIdx, ['Loss Date']);
+      const lossReason = getCellByAliases(row, hIdx, ['Loss Reason']);
+      const lossSourceFund = getCellByAliases(row, hIdx, ['Loss Source Fund', 'Source Fund']);
+      const lossBy = getCellByAliases(row, hIdx, ['Loss By']);
+      const isLoss = /^loss|tagged\s*as\s*loss/i.test(lossStatusRaw.trim()) && !isCancelled;
+      const lossDateIso = parseSheetDateToIso(lossDateRaw) || lossDateRaw.trim();
+
       const isOneOffRaw = getCellByAliases(row, hIdx, [SOA_ONE_OFF_HEADER, 'One-Off', 'One Off', 'IsOneOff']);
       const isOneOff = /^(yes|true|1|y|one-?off)$/i.test(isOneOffRaw.trim());
       const treatmentInfo = classifySoaBillingTreatment({
@@ -3809,6 +3818,11 @@ function buildBillingSnapshotFromTabs(
         deferReason: deferReason || undefined,
         deferredDate: parseSheetDateToIso(deferredDateRaw) || deferredDateRaw || undefined,
         deferredBy: deferredBy || undefined,
+        isLoss: isLoss || undefined,
+        lossDate: lossDateIso || undefined,
+        lossReason: lossReason || undefined,
+        lossSourceFund: lossSourceFund || undefined,
+        lossBy: lossBy || undefined,
         isOneOff: isOneOff || undefined,
       };
 
@@ -12390,6 +12404,244 @@ export async function setSoaDeferredStatus(
   }
 
   invalidateBillingSnapshotCache();
+}
+
+/**
+ * Tag or undo/reverse a Non-Bill SOA (or Manual Loss SOA) as a Loss in the SOA sheet.
+ * Reversible in 1 click and audited to Audit_Change_Log.
+ */
+export async function setSoaLossStatus(
+  dbConfig: DatabaseConfig,
+  snapshot: BillingWorkspaceSnapshot | null,
+  soa: { rowIndex: number; soaId: string; accountNo?: string; type?: string },
+  markAsLoss: boolean,
+  options: { lossDate?: string; reason?: string; sourceFund?: string },
+  actor?: { username?: string; role?: string; moduleSource?: string }
+): Promise<void> {
+  if (!dbConfig.appsScriptUrl) {
+    throw new Error('Tagging a Loss requires the deployed Apps Script URL.');
+  }
+  const actorName = (actor?.username || 'user').trim();
+  const moduleSource = actor?.moduleSource || 'Online Pay · Losses';
+  const cleanReason = (options.reason || '').trim();
+  const cleanFund = (options.sourceFund || '').trim();
+  const cleanDate =
+    parseSheetDateToIso(options.lossDate || '') ||
+    (options.lossDate || '').trim() ||
+    todaySheetDate();
+
+  const existingHeaders = (snapshot?.soaHeaders || []).map((h) => h.trim().toLowerCase());
+  const missingLossHeader = SOA_LOSS_EXTRA_HEADERS.some(
+    (h) => !existingHeaders.includes(h.toLowerCase())
+  );
+  if (missingLossHeader && snapshot) {
+    const mergedHeaders = [
+      ...(snapshot.soaHeaders && snapshot.soaHeaders.length > 0
+        ? snapshot.soaHeaders
+        : [...SOA_SHEET_HEADERS, ...SOA_CONTEST_EXTRA_HEADERS, ...SOA_DEFER_EXTRA_HEADERS]),
+      ...SOA_LOSS_EXTRA_HEADERS.filter((h) => !existingHeaders.includes(h.toLowerCase())),
+    ];
+    await appsScriptPost(
+      dbConfig.appsScriptUrl,
+      {
+        action: 'opsSyncHeaders',
+        spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+        sheetName: OPERATIONAL_BILLING_TABS.SOA,
+        headers: mergedHeaders,
+      },
+      30000
+    );
+  }
+
+  const isManualLoss = /^soa-loss-/i.test((soa.soaId || '').trim());
+  const record: Record<string, string> = markAsLoss
+    ? {
+        'Loss Status': 'Loss',
+        'Loss Date': cleanDate,
+        'Loss Reason': cleanReason || 'Tagged as Loss',
+        'Loss Source Fund': cleanFund,
+        'Loss By': actorName,
+      }
+    : isManualLoss
+    ? {
+        'Loss Status': 'Reversed',
+        Type: SOA_CANCELLED_TYPE,
+        'Loss Reason': cleanReason || `Reversed by ${actorName}`,
+      }
+    : {
+        'Loss Status': '',
+        'Loss Date': '',
+        'Loss Reason': '',
+        'Loss Source Fund': '',
+        'Loss By': '',
+      };
+
+  await appsScriptPost(
+    dbConfig.appsScriptUrl,
+    {
+      action: 'opsUpdateRow',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+      sheetName: OPERATIONAL_BILLING_TABS.SOA,
+      rowIndex: soa.rowIndex,
+      record,
+      expectedKeyColumn: soa.soaId ? 'SOA ID' : '',
+      expectedKeyValue: soa.soaId || '',
+      auditMeta: buildAuditMeta({
+        actorUsername: actorName,
+        actorRole: actor?.role || '',
+        moduleSource,
+        actionType: 'UPDATE',
+        recordKey: soa.soaId || `Row #${soa.rowIndex}`,
+        summary: markAsLoss
+          ? `Tagged ${soa.soaId || soa.accountNo} (${soa.type || 'Non-Bill'}) as Loss${cleanReason ? ` (${cleanReason})` : ''}`
+          : `Reversed/Restored Loss on ${soa.soaId || soa.accountNo}`,
+      }),
+    },
+    30000
+  );
+
+  // Sync matching Online_Payment row if present
+  if (snapshot && soa.soaId) {
+    const matchingOnline = (snapshot.onlinePaymentRows || []).find(
+      (op) =>
+        op.soaId &&
+        op.soaId.trim().toLowerCase() === soa.soaId.trim().toLowerCase() &&
+        !isMovedToChequeStatus(op.status) &&
+        !(op.status || '').toLowerCase().includes('consolidated into')
+    );
+    if (matchingOnline) {
+      const hasPaidEvidence = Boolean(
+        (matchingOnline.paymentDate || '').trim() ||
+          (matchingOnline.actualAmountPaid || '').trim()
+      );
+      await appsScriptPost(
+        dbConfig.appsScriptUrl,
+        {
+          action: 'opsUpdateRow',
+          spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+          sheetName: OPERATIONAL_BILLING_TABS.ONLINE_PAYMENT,
+          rowIndex: matchingOnline.rowIndex,
+          record: {
+            Status: markAsLoss ? 'Tagged as Loss' : hasPaidEvidence ? 'Paid Online' : 'Queued',
+          },
+          expectedKeyColumn: 'SOA ID',
+          expectedKeyValue: matchingOnline.soaId,
+          auditMeta: buildAuditMeta({
+            actorUsername: actorName,
+            actorRole: actor?.role || '',
+            moduleSource,
+            actionType: 'UPDATE',
+            recordKey: matchingOnline.soaId,
+            summary: markAsLoss
+              ? `Synced Online_Payment row to Tagged as Loss for ${matchingOnline.soaId}`
+              : `Restored Online_Payment row from Loss for ${matchingOnline.soaId}`,
+          }),
+        },
+        30000
+      );
+    }
+  }
+
+  invalidateBillingSnapshotCache();
+}
+
+/**
+ * Creates a Manual Loss entry directly in the SOA sheet (SOA-LOSS-...) with Loss Status = 'Loss'.
+ */
+export async function createManualLossSoa(
+  dbConfig: DatabaseConfig,
+  snapshot: BillingWorkspaceSnapshot | null,
+  input: {
+    type: string;
+    lossDate: string;
+    amount: number;
+    developer?: string;
+    payee?: string;
+    accountNo?: string;
+    sourceFund?: string;
+    reason?: string;
+  },
+  actor?: { username?: string; role?: string; moduleSource?: string }
+): Promise<{ soaId: string }> {
+  if (!dbConfig.appsScriptUrl) {
+    throw new Error('Adding a Manual Loss requires the deployed Apps Script URL.');
+  }
+  if (!(input.amount > 0)) {
+    throw new Error('Loss amount must be greater than 0.');
+  }
+  const actorName = (actor?.username || 'user').trim();
+  const moduleSource = actor?.moduleSource || 'Online Pay · Losses';
+  const cleanDate = parseSheetDateToIso(input.lossDate) || input.lossDate || todaySheetDate();
+  const yr = cleanDate.slice(0, 4);
+  const moIdx = parseInt(cleanDate.slice(5, 7), 10) - 1;
+  const mo = moIdx >= 0 && moIdx < 12 ? SOA_MONTH_OPTIONS[moIdx] : '';
+  const ts = new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14);
+  const soaId = `SOA-LOSS-${ts}-${Math.floor(10 + Math.random() * 89)}`;
+
+  const existingHeaders = (snapshot?.soaHeaders || []).map((h) => h.trim().toLowerCase());
+  const missingLossHeader = SOA_LOSS_EXTRA_HEADERS.some(
+    (h) => !existingHeaders.includes(h.toLowerCase())
+  );
+  if (missingLossHeader && snapshot) {
+    const mergedHeaders = [
+      ...(snapshot.soaHeaders && snapshot.soaHeaders.length > 0
+        ? snapshot.soaHeaders
+        : [...SOA_SHEET_HEADERS, ...SOA_CONTEST_EXTRA_HEADERS, ...SOA_DEFER_EXTRA_HEADERS]),
+      ...SOA_LOSS_EXTRA_HEADERS.filter((h) => !existingHeaders.includes(h.toLowerCase())),
+    ];
+    await appsScriptPost(
+      dbConfig.appsScriptUrl,
+      {
+        action: 'opsSyncHeaders',
+        spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+        sheetName: OPERATIONAL_BILLING_TABS.SOA,
+        headers: mergedHeaders,
+      },
+      30000
+    );
+  }
+
+  await appsScriptPost(
+    dbConfig.appsScriptUrl,
+    {
+      action: 'opsBatchAppendRows',
+      spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+      sheetName: OPERATIONAL_BILLING_TABS.SOA,
+      headerRowIndex: 1,
+      records: [
+        {
+          'SOA ID': soaId,
+          Type: input.type || 'Penalties',
+          Year: yr,
+          Month: mo,
+          'Account No': (input.accountNo || '').trim() || 'MANUAL-LOSS',
+          Payee: (input.payee || '').trim(),
+          Developer: (input.developer || '').trim(),
+          'Due Date': cleanDate,
+          'Current Due': input.amount.toFixed(2),
+          'Total Due': input.amount.toFixed(2),
+          'Is One-Off': 'Yes',
+          'Loss Status': 'Loss',
+          'Loss Date': cleanDate,
+          'Loss Reason': (input.reason || '').trim() || 'Manual Loss',
+          'Loss Source Fund': (input.sourceFund || '').trim(),
+          'Loss By': actorName,
+        },
+      ],
+      auditMeta: buildAuditMeta({
+        actorUsername: actorName,
+        actorRole: actor?.role || '',
+        moduleSource,
+        actionType: 'CREATE',
+        recordKey: soaId,
+        summary: `Added Manual Loss ${soaId} (${input.type} ₱${input.amount.toFixed(2)})`,
+      }),
+    },
+    30000
+  );
+
+  invalidateBillingSnapshotCache();
+  return { soaId };
 }
 
 /**

@@ -139,6 +139,14 @@ export const SOA_DEFER_EXTRA_HEADERS = [
   'Deferred By',
 ] as const;
 
+export const SOA_LOSS_EXTRA_HEADERS = [
+  'Loss Status',
+  'Loss Date',
+  'Loss Reason',
+  'Loss Source Fund',
+  'Loss By',
+] as const;
+
 export const SOA_ONE_OFF_HEADER = 'Is One-Off' as const;
 
 export const EXTERNAL_OUTBOUND_SPREADSHEET_ID =
@@ -316,6 +324,11 @@ export interface SoaBillingTreatmentInfo {
   deferReason?: string;
   deferredDate?: string;
   deferredBy?: string;
+  isLoss?: boolean;
+  lossDate?: string;
+  lossReason?: string;
+  lossSourceFund?: string;
+  lossBy?: string;
 }
 
 export type SoaLifecycleStatus =
@@ -395,6 +408,11 @@ export interface SoaRecord {
   deferReason?: string;
   deferredDate?: string;
   deferredBy?: string;
+  isLoss?: boolean;
+  lossDate?: string;
+  lossReason?: string;
+  lossSourceFund?: string;
+  lossBy?: string;
   isOneOff?: boolean;
 }
 
@@ -1464,6 +1482,12 @@ export interface OnlineDeskWorkspaceData {
     isDeferredMatured?: boolean;
     deferUntilDate?: string;
     deferReason?: string;
+    isLoss?: boolean;
+    lossDate?: string;
+    lossReason?: string;
+    lossSourceFund?: string;
+    lossBy?: string;
+    rowIndex?: number;
   }>;
   activeRfpSoaIds: Set<string>;
   /** Normalized AccountNo -> lowercase space-separated aliases (AccntID, AccountNo, AccountNoAlt, compact digits) */

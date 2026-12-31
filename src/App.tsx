@@ -297,7 +297,7 @@ export default function App() {
     'account_ledger' | 'cv_report' | 'hart_report' | 'online_report' | 'historical_archive'
   >('account_ledger');
   const [activeDeskTab, setActiveDeskTab] = useState<
-    'to_pay' | 'for_rfp' | 'liquidation_gl' | 'borrowed' | 'gcash'
+    'to_pay' | 'for_rfp' | 'liquidation_gl' | 'borrowed' | 'losses' | 'gcash'
   >('to_pay');
 
   useEffect(() => {
@@ -492,7 +492,7 @@ export default function App() {
   );
 
   const handleSelectDeskTabGuarded = useCallback(
-    (tab: 'to_pay' | 'for_rfp' | 'liquidation_gl' | 'borrowed' | 'gcash') => {
+    (tab: 'to_pay' | 'for_rfp' | 'liquidation_gl' | 'borrowed' | 'losses' | 'gcash') => {
       if (pendingRfpLock) {
         setLockoutModalState({
           reason: 'navigation',

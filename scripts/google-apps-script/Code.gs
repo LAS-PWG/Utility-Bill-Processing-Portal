@@ -487,7 +487,9 @@ var DESK_ACTIONS = {
   deskLogGlStatus: true,
   deskTagReplenished: true,
   deskSaveBorrowed: true,
-  deskDeleteBorrowed: true
+  deskDeleteBorrowed: true,
+  deskTagSoaLoss: true,
+  deskAddManualLoss: true
 };
 
 var NOTIF_ACTIONS = {
@@ -9947,6 +9949,164 @@ function handleOnlineDeskAction_(userSs, billingSs, action, body) {
       var gcashData = readGcashLedgerWorkspace_(billingSs);
       gcashData.pic = { accessId: gcashPic.accessId, picName: gcashPic.picName, roleScope: gcashPic.roleScope };
       return jsonResponse_({ ok: true, data: gcashData });
+    }
+
+    case 'deskTagSoaLoss': {
+      var lossPic = validateOnlineDeskToken_(userSs, token, ['desk_approvals_gcash', 'all']);
+      var lossSoaRowIndex = Number(body.soaRowIndex || 0);
+      var lossSoaId = String(body.soaId || '').trim();
+      var markAsLoss = Boolean(body.isLoss);
+      var lossReason = String(body.lossReason || '').trim();
+      var lossSourceFund = String(body.lossSourceFund || '').trim();
+      var lossDate = String(body.lossDate || '').trim();
+      if (lossSoaRowIndex < 2 && !lossSoaId) {
+        throw new Error('SOA rowIndex or soaId is required to tag/untag Loss.');
+      }
+      var soaSheetLoss = findSheetCaseInsensitive_(billingSs, 'SOA');
+      if (!soaSheetLoss) throw new Error('SOA sheet not found.');
+      syncMissingHeaders_(soaSheetLoss, 1, ['Loss Status', 'Loss Date', 'Loss Reason', 'Loss Source Fund', 'Loss By']);
+      if (lossSoaRowIndex < 2 && lossSoaId) {
+        var soaAll = readOperationalSheet_(billingSs, 'SOA', 1, 0, 0, false);
+        var sidIdx = -1;
+        for (var si = 0; si < soaAll.headers.length; si++) {
+          var hn = normalizePhase2Header_(soaAll.headers[si]);
+          if (hn === 'soaid' || hn === 'requestid') { sidIdx = si; break; }
+        }
+        for (var sr = 0; sr < soaAll.rows.length; sr++) {
+          if (sidIdx >= 0 && String(soaAll.rows[sr].values[sidIdx] || '').trim().toLowerCase() === lossSoaId.toLowerCase()) {
+            lossSoaRowIndex = soaAll.rows[sr].rowIndex;
+            break;
+          }
+        }
+      }
+      if (lossSoaRowIndex < 2) throw new Error('Matching SOA row not found for ' + lossSoaId);
+
+      var todayLossIso = lossDate || Utilities.formatDate(new Date(), 'Asia/Manila', 'yyyy-MM-dd');
+      var isManualLossSoa = /^soa-loss-/i.test(lossSoaId);
+      var soaLossRec = markAsLoss
+        ? {
+            'Loss Status': 'Loss',
+            'Loss Date': todayLossIso,
+            'Loss Reason': lossReason || 'Tagged as Loss',
+            'Loss Source Fund': lossSourceFund,
+            'Loss By': 'PIC:' + lossPic.picName
+          }
+        : isManualLossSoa
+        ? {
+            'Loss Status': 'Reversed',
+            'Type': 'Cancelled',
+            'Loss Reason': lossReason || ('Reversed by PIC:' + lossPic.picName)
+          }
+        : {
+            'Loss Status': '',
+            'Loss Date': '',
+            'Loss Reason': '',
+            'Loss Source Fund': '',
+            'Loss By': ''
+          };
+      var soaLossRes = updateOperationalRow_(
+        billingSs,
+        'SOA',
+        lossSoaRowIndex,
+        soaLossRec,
+        1,
+        lossSoaId ? 'SOA ID' : '',
+        lossSoaId
+      );
+      invalidateCachedTabPayload_(billingSs.getId(), 'SOA');
+
+      // Also sync Online_Payment row if provided
+      var opLossRowIndex = Number(body.onlinePaymentRowIndex || 0);
+      var restoreOpStatus = String(body.restoreOnlineStatus || '').trim();
+      if (opLossRowIndex >= 2) {
+        updateOperationalRow_(
+          billingSs,
+          'Online_Payment',
+          opLossRowIndex,
+          { 'Status': markAsLoss ? 'Tagged as Loss' : (restoreOpStatus || 'Queued') },
+          1,
+          '',
+          ''
+        );
+        invalidateCachedTabPayload_(billingSs.getId(), 'Online_Payment');
+      }
+
+      appendAuditLogsSafe_(userSs, [
+        buildAuditEntry_({
+          auditMeta: {
+            actorUsername: 'PIC:' + lossPic.picName,
+            moduleSource: 'Online Payment Desk · Losses',
+            actionType: 'UPDATE',
+            summary: (markAsLoss ? 'Tagged as Loss: ' : 'Reversed/Restored Loss: ') + (lossSoaId || ('Row #' + lossSoaRowIndex))
+          },
+          dbScope: 'billing_db',
+          sheetName: 'SOA',
+          actionType: 'UPDATE',
+          recordKey: lossSoaId || ('Row #' + lossSoaRowIndex),
+          targetRowIndex: lossSoaRowIndex,
+          batchId: 'DESK-LOSS-' + Date.now(),
+          summary: (markAsLoss ? 'Tagged as Loss' : 'Reversed/Restored Loss') + (lossReason ? ' (' + lossReason + ')' : ''),
+          beforeObj: soaLossRes && soaLossRes.beforeObj,
+          afterObj: soaLossRes && soaLossRes.afterObj
+        })
+      ]);
+      return jsonResponse_({ ok: true, data: { soaRowIndex: lossSoaRowIndex, isLoss: markAsLoss } });
+    }
+
+    case 'deskAddManualLoss': {
+      var addLossPic = validateOnlineDeskToken_(userSs, token, ['desk_approvals_gcash', 'all']);
+      var mAmt = Number(body.amount || 0);
+      if (!(mAmt > 0)) throw new Error('Manual loss amount must be greater than 0.');
+      var mType = String(body.type || 'Penalties').trim() || 'Penalties';
+      var mDate = String(body.lossDate || '').trim() || Utilities.formatDate(new Date(), 'Asia/Manila', 'yyyy-MM-dd');
+      var mYear = mDate.slice(0, 4);
+      var monthNames = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+      var mMonthIdx = parseInt(mDate.slice(5, 7), 10) - 1;
+      var mMonth = (mMonthIdx >= 0 && mMonthIdx < 12) ? monthNames[mMonthIdx] : '';
+      var mSoaSheet = findSheetCaseInsensitive_(billingSs, 'SOA');
+      if (!mSoaSheet) throw new Error('SOA sheet not found.');
+      syncMissingHeaders_(mSoaSheet, 1, ['Loss Status', 'Loss Date', 'Loss Reason', 'Loss Source Fund', 'Loss By']);
+      var mSoaId = 'SOA-LOSS-' + Utilities.formatDate(new Date(), 'Asia/Manila', 'yyyyMMddHHmmss') + '-' + Math.floor(10 + Math.random() * 89);
+      var mRec = {
+        'SOA ID': mSoaId,
+        'Type': mType,
+        'Year': mYear,
+        'Month': mMonth,
+        'Account No': String(body.accountNo || 'MANUAL-LOSS').trim() || 'MANUAL-LOSS',
+        'Payee': String(body.payee || '').trim(),
+        'Developer': String(body.developer || '').trim(),
+        'Due Date': mDate,
+        'Current Due': mAmt.toFixed(2),
+        'Total Due': mAmt.toFixed(2),
+        'Is One-Off': 'Yes',
+        'Loss Status': 'Loss',
+        'Loss Date': mDate,
+        'Loss Reason': String(body.lossReason || '').trim() || 'Manual Loss',
+        'Loss Source Fund': String(body.lossSourceFund || '').trim(),
+        'Loss By': 'PIC:' + addLossPic.picName
+      };
+      var mRes = batchAppendOperationalRows_(billingSs, 'SOA', null, [mRec], 1);
+      invalidateCachedTabPayload_(billingSs.getId(), 'SOA');
+      appendAuditLogsSafe_(userSs, [
+        buildAuditEntry_({
+          auditMeta: {
+            actorUsername: 'PIC:' + addLossPic.picName,
+            moduleSource: 'Online Payment Desk · Losses',
+            actionType: 'CREATE',
+            summary: 'Added Manual Loss ' + mSoaId + ' (' + mType + ' ₱' + mAmt.toFixed(2) + ')'
+          },
+          dbScope: 'billing_db',
+          sheetName: 'SOA',
+          actionType: 'CREATE',
+          recordKey: mSoaId,
+          targetRowIndex: (mRes && mRes.startRow) || 2,
+          batchId: 'DESK-LOSS-' + Date.now(),
+          summary: 'Manual Loss: ' + mType + ' ₱' + mAmt.toFixed(2),
+          beforeObj: null,
+          afterObj: mRec
+        })
+      ]);
+      return jsonResponse_({ ok: true, data: { soaId: mSoaId, rowIndex: (mRes && mRes.startRow) || 2 } });
     }
 
     case 'deskMarkPaidOnline': {

@@ -44,6 +44,12 @@ import { formatDisplayDate, isUrgentDueDate } from '../utils/billingUi';
 import { ConsolidatedOnlineEntry } from '../utils/onlineMultiMonth';
 import { OnlineBorrowedPanel } from './OnlineBorrowedPanel';
 import { GcashLedgerView } from '../components/GcashLedgerView';
+import {
+  EligibleNonBillSoaItem,
+  LossSoaDisplayItem,
+  OnlineLossesPanel,
+} from '../components/OnlineLossesPanel';
+import { DEFAULT_OPERATIONAL_SPREADSHEET_ID } from '../services/sheetsDatabase';
 
 export interface MobileDeskFlexibleGroup<T> {
   key: string;
@@ -75,6 +81,10 @@ export interface OnlineDeskMobileViewProps {
   canTagLiquidation?: boolean;
   canTab4?: boolean;
   canTagBorrowed?: boolean;
+  canTabLosses?: boolean;
+  canManageLosses?: boolean;
+  lossItems?: LossSoaDisplayItem[];
+  eligibleNonBillSoas?: EligibleNonBillSoaItem[];
   canTabGcash?: boolean;
   data: OnlineDeskWorkspaceData | null;
   todayIso: string;
@@ -199,6 +209,10 @@ export function OnlineDeskMobileView({
   canTagLiquidation,
   canTab4 = true,
   canTagBorrowed,
+  canTabLosses = false,
+  canManageLosses = false,
+  lossItems = [],
+  eligibleNonBillSoas = [],
   canTabGcash = false,
   data,
   todayIso,
@@ -1105,7 +1119,7 @@ export function OnlineDeskMobileView({
         )}
 
         {/* Search & Zero-Horizontal-Scroll Mobile Filters */}
-        {activeTab !== 'gcash' && (
+        {activeTab !== 'gcash' && activeTab !== 'losses' && activeTab !== 'borrowed' && (
         <div className="space-y-2">
           <div className="relative">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -1667,19 +1681,74 @@ export function OnlineDeskMobileView({
           </div>
         )}
 
-        {/* ==================== TAB 4: BORROWED ==================== */}
-        {activeTab === 'borrowed' && canTab4 && (
-          <OnlineBorrowedPanel
-            rows={data?.borrowedRows || []}
-            appsScriptUrl={appsScriptUrl}
-            token={deskToken}
-            actorName={actorName}
-            compactMobile
-            syncing={loading}
-            canEdit={allowTagBorrowed}
-            onChanged={onRefresh}
-            onNotice={onShowNotice}
-          />
+        {/* ==================== TAB 4: BORROWED / LOSSES ==================== */}
+        {(activeTab === 'borrowed' || activeTab === 'losses') && (canTab4 || canTabLosses) && (
+          <div className="space-y-2.5">
+            {canTab4 && canTabLosses && (
+              <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-200/70 p-1 dark:bg-slate-800">
+                <button
+                  type="button"
+                  onClick={() => onSelectTab('borrowed')}
+                  className={`rounded-lg py-1.5 text-xs font-semibold transition-colors ${
+                    activeTab === 'borrowed'
+                      ? 'bg-white text-purple-800 shadow-xs dark:bg-slate-700 dark:text-purple-200'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  Borrowed ({activeBorrowedCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSelectTab('losses')}
+                  className={`rounded-lg py-1.5 text-xs font-semibold transition-colors ${
+                    activeTab === 'losses'
+                      ? 'bg-white text-rose-800 shadow-xs dark:bg-slate-700 dark:text-rose-200'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  Losses ({lossItems.length})
+                </button>
+              </div>
+            )}
+            {activeTab === 'borrowed' && canTab4 && (
+              <OnlineBorrowedPanel
+                rows={data?.borrowedRows || []}
+                appsScriptUrl={appsScriptUrl}
+                token={deskToken}
+                actorName={actorName}
+                compactMobile
+                syncing={loading}
+                canEdit={allowTagBorrowed}
+                onChanged={onRefresh}
+                onNotice={onShowNotice}
+              />
+            )}
+            {activeTab === 'losses' && canTabLosses && (
+              <OnlineLossesPanel
+                mode={isEmbedded ? 'portal' : 'desk'}
+                appsScriptUrl={appsScriptUrl}
+                dbConfig={
+                  isEmbedded
+                    ? {
+                        mode: 'apps_script',
+                        appsScriptUrl,
+                        spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+                        usersSheetName: 'Users',
+                      }
+                    : undefined
+                }
+                deskToken={isEmbedded ? undefined : deskToken}
+                actorUsername={actorName}
+                canManage={canManageLosses}
+                compactMobile
+                losses={lossItems}
+                eligibleNonBillSoas={eligibleNonBillSoas}
+                syncing={loading}
+                onChanged={onRefresh}
+                onNotice={onShowNotice}
+              />
+            )}
+          </div>
         )}
 
         {/* ==================== TAB 5: GCASH (VIEW ONLY) ==================== */}
@@ -1821,14 +1890,18 @@ export function OnlineDeskMobileView({
             type="button"
             onClick={() => onSelectTab('borrowed')}
             className={`flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-semibold transition-colors ${
-              activeTab === 'borrowed'
+              activeTab === 'borrowed' || activeTab === 'losses'
                 ? 'text-purple-700 dark:text-purple-300'
                 : 'text-slate-500 dark:text-slate-400'
             }`}
           >
             <HandCoins className="h-4 w-4 sm:h-5 sm:w-5" />
             <span className="whitespace-nowrap">
-              {tabCount >= 5 ? `Brw (${activeBorrowedCount})` : `Borrowed (${activeBorrowedCount})`}
+              {tabCount >= 5
+                ? `Brw/L (${activeBorrowedCount + lossItems.length})`
+                : canTabLosses
+                ? `Brw/Loss (${activeBorrowedCount + lossItems.length})`
+                : `Borrowed (${activeBorrowedCount})`}
             </span>
           </button>
         )}

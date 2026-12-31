@@ -27,7 +27,7 @@ import {
   parseSheetDateToIso,
 } from './billingService';
 
-export type OnlineDeskTab = 'to_pay' | 'for_rfp' | 'liquidation_gl' | 'borrowed' | 'gcash';
+export type OnlineDeskTab = 'to_pay' | 'for_rfp' | 'liquidation_gl' | 'borrowed' | 'losses' | 'gcash';
 
 export interface GlStatusFlagInfo {
   isCritical: boolean;
@@ -364,6 +364,15 @@ function buildOnlineDeskWorkspaceFromTables(params: {
             isDeferredActive: Boolean(isDeferred && !isDeferredMatured),
             deferUntilDate: deferUntil,
             deferReason: getVal(r, h, ['Defer Reason', 'Hold Reason']),
+            isLoss:
+              /^loss|tagged\s*as\s*loss/i.test(getVal(r, h, ['Loss Status', 'Is Loss'])) &&
+              (getVal(r, h, ['Type', 'Transaction Type']) || '').toLowerCase() !== 'cancelled',
+            lossDate:
+              parseSheetDateToIso(getVal(r, h, ['Loss Date'])) || getVal(r, h, ['Loss Date']),
+            lossReason: getVal(r, h, ['Loss Reason']),
+            lossSourceFund: getVal(r, h, ['Loss Source Fund', 'Source Fund']),
+            lossBy: getVal(r, h, ['Loss By']),
+            rowIndex: r.rowIndex,
           };
         })(),
       };
@@ -1425,4 +1434,46 @@ export async function commitPrfScheduleImport(
     glRowsAppended,
     glRowsSkipped,
   };
+}
+
+export async function submitDeskTagSoaLoss(
+  appsScriptUrl: string,
+  token: string,
+  payload: {
+    soaRowIndex?: number;
+    soaId: string;
+    isLoss: boolean;
+    lossDate?: string;
+    lossReason?: string;
+    lossSourceFund?: string;
+    onlinePaymentRowIndex?: number;
+    restoreOnlineStatus?: string;
+  }
+): Promise<{ soaRowIndex: number; isLoss: boolean }> {
+  return postBridgeJson(appsScriptUrl, {
+    action: 'deskTagSoaLoss',
+    token,
+    ...payload,
+  });
+}
+
+export async function submitDeskAddManualLoss(
+  appsScriptUrl: string,
+  token: string,
+  payload: {
+    type: string;
+    lossDate: string;
+    amount: number;
+    developer?: string;
+    payee?: string;
+    accountNo?: string;
+    lossSourceFund?: string;
+    lossReason?: string;
+  }
+): Promise<{ soaId: string; rowIndex: number }> {
+  return postBridgeJson(appsScriptUrl, {
+    action: 'deskAddManualLoss',
+    token,
+    ...payload,
+  });
 }

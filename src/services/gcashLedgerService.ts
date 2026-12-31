@@ -254,6 +254,45 @@ function buildGcashWorkspaceFromRaw(raw: RawGcashWorkspaceResponse): GcashLedger
   const consumedFeeIds = new Set<string>();
   let autoDebitCount = 0;
 
+  // 2b. Extract post-cutoff Manual Loss SOAs (SOA-LOSS-...) paid from a tracked GCash fund
+  for (const r of raw.soa?.rows || []) {
+    const v = r.values || [];
+    const sid = readCell(v, sh, ['SOA ID', 'Request ID']);
+    if (!/^soa-loss-/i.test(sid)) continue;
+    if (opSoaIds.has(sid.toLowerCase())) continue;
+    const type = readCell(v, sh, ['Type', 'Transaction Type']);
+    if (type.toLowerCase() === 'cancelled') continue;
+    const lossStatus = readCell(v, sh, ['Loss Status', 'Is Loss']);
+    if (!/^loss|tagged\s*as\s*loss/i.test(lossStatus)) continue;
+    const lossDateIso =
+      parseSheetDateToIso(readCell(v, sh, ['Loss Date', 'Due Date'])) || '';
+    if (!lossDateIso) continue;
+    if (config.cutoffDateIso && lossDateIso <= config.cutoffDateIso) continue;
+    const sf = readCell(v, sh, ['Loss Source Fund', 'Source Fund']);
+    if (sf) detectedFundSet.add(sf);
+    if (!matchesTrackedFund(sf, config.trackedSourceFunds)) continue;
+    const amt = parseMoneyNumber(readCell(v, sh, ['Total Due', 'Current Due', 'Amount'])) ?? 0;
+    if (!(amt > 0)) continue;
+
+    autoDebitCount += 1;
+    merged.push({
+      id: `loss-${r.rowIndex}-${sid}`,
+      origin: 'online_desk',
+      entryId: sid,
+      dateIso: lossDateIso,
+      type: 'DEBIT',
+      amount: amt,
+      creditAmount: 0,
+      debitAmount: amt,
+      payeeOrSource: readCell(v, sh, ['Payee', 'Biller']) || `Loss · ${type}`,
+      accountOrRef: [readCell(v, sh, ['Account No']), type].filter(Boolean).join(' · '),
+      remarks: readCell(v, sh, ['Loss Reason']) || `Loss (${type})`,
+      sourceFund: sf,
+      screenshotLink: '',
+      encodedBy: readCell(v, sh, ['Loss By']) || 'Loss',
+    });
+  }
+
   for (const r of raw.onlinePayment?.rows || []) {
     const v = r.values || [];
     const status = readCell(v, oh, ['Status', 'Payment Status']);

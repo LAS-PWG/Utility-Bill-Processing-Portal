@@ -98,6 +98,11 @@ import { OnlineDeskMobileView } from './OnlineDeskMobileView';
 import { OnlineBorrowedPanel } from './OnlineBorrowedPanel';
 import { ExecutiveDeskHub, ExecutiveHubView } from './ExecutiveDeskHub';
 import { GcashLedgerView } from '../components/GcashLedgerView';
+import {
+  EligibleNonBillSoaItem,
+  LossSoaDisplayItem,
+  OnlineLossesPanel,
+} from '../components/OnlineLossesPanel';
 
 const ONLINE_DESK_TOKEN_STORAGE_KEY = 'ubpp_online_desk_token_v1';
 const ONLINE_DESK_LAYOUT_STORAGE_KEY = 'ubpp_online_desk_layout_v2';
@@ -449,7 +454,9 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
 
   const effectiveScope = data?.pic.roleScope || portalMode?.roleScope;
   const isAccountingView = effectiveScope === 'accounting_view';
-  const isExecutiveHub = !isEmbedded && effectiveScope === 'desk_approvals_gcash';
+  const isExecutiveHub =
+    !isEmbedded && (effectiveScope === 'desk_approvals_gcash' || effectiveScope === 'all');
+  const canApprovalsHub = !isEmbedded && effectiveScope === 'desk_approvals_gcash';
   const [execView, setExecView] = useState<ExecutiveHubView>('hub');
   const effectiveReadOnly = isReadOnly || isAccountingView;
   const portalPerms = portalMode?.permissions;
@@ -480,6 +487,10 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
     ? !isReadOnly && portalPerms.canTagBorrowed
     : !effectiveReadOnly && canTab4;
   const canTabGcash = !isEmbedded && effectiveScope === 'all';
+  const canTabLosses =
+    !isAccountingView &&
+    (isEmbedded || effectiveScope === 'all' || effectiveScope === 'desk_approvals_gcash');
+  const canManageLosses = !effectiveReadOnly && canTabLosses;
 
   // Resolve canonical account grouping key using LUT_Accnts alt/equivalent account map
   // so accounts renamed across billing cycles still stack together into the same entry.
@@ -508,6 +519,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
       if ((r.status || '').trim().toLowerCase() === 'contested') return false;
       if (r.soaId && data.soaById[r.soaId.toLowerCase()]?.isContested) return false;
       const linkedSoa = r.soaId ? data.soaById[r.soaId.toLowerCase()] : undefined;
+      if (linkedSoa?.isLoss) return false;
       if (linkedSoa?.isDeferredActive) return false;
       if (
         !linkedSoa?.isDeferredMatured &&
@@ -688,6 +700,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
     return data.onlinePaymentRows
       .filter((r) => {
         if (!isRowPaidOnline(r)) return false;
+        if (r.soaId && data.soaById[r.soaId.toLowerCase()]?.isLoss) return false;
         if (/rfp created/i.test(r.status || '')) return false;
         if (r.soaId && data.activeRfpSoaIds.has(r.soaId.toLowerCase())) return false;
         if (devFilter !== 'ALL' && (r.developer || '').toUpperCase() !== devFilter) return false;
@@ -2637,14 +2650,95 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
     [isExecutiveHub, canTab1, canTab2, canTab3]
   );
 
+  const deskLossItems = useMemo<LossSoaDisplayItem[]>(() => {
+    if (!data) return [];
+    const opBySoaId = new Map(
+      data.onlinePaymentRows
+        .filter((op) => op.soaId)
+        .map((op) => [op.soaId.trim().toLowerCase(), op])
+    );
+    return Object.values(data.soaById)
+      .filter((s) => Boolean(s.isLoss) && (s.type || '').toLowerCase() !== 'cancelled')
+      .map((s) => {
+        const op = s.soaId ? opBySoaId.get(s.soaId.trim().toLowerCase()) : undefined;
+        const amt = parseMoneyNumber(s.totalDue) ?? parseMoneyNumber(s.currentDue) ?? 0;
+        return {
+          soaId: s.soaId,
+          rowIndex: s.rowIndex || 0,
+          type: s.type || 'Non-Bill',
+          accountNo: s.accountNo,
+          payee: s.payee,
+          developer: s.developer,
+          year: s.year,
+          month: s.month,
+          amount: amt,
+          lossDate: s.lossDate || s.dueDate || '',
+          lossReason: s.lossReason || '',
+          lossSourceFund: s.lossSourceFund || op?.sourceFund || '',
+          lossBy: s.lossBy || '',
+          isManual: /^soa-loss-/i.test(s.soaId || ''),
+          onlinePaymentRowIndex: op?.rowIndex,
+          restoreOnlineStatus:
+            op && ((op.paymentDate || '').trim() || (op.actualAmountPaid || '').trim())
+              ? 'Paid Online'
+              : 'Queued',
+        };
+      })
+      .sort((a, b) => (b.lossDate || '').localeCompare(a.lossDate || ''));
+  }, [data]);
+
+  const deskEligibleNonBillSoas = useMemo<EligibleNonBillSoaItem[]>(() => {
+    if (!data) return [];
+    const opBySoaId = new Map(
+      data.onlinePaymentRows
+        .filter((op) => op.soaId)
+        .map((op) => [op.soaId.trim().toLowerCase(), op])
+    );
+    return Object.values(data.soaById)
+      .filter(
+        (s) =>
+          !s.isLoss &&
+          (s.type || '').trim().toLowerCase() !== 'bills' &&
+          (s.type || '').trim().toLowerCase() !== 'cancelled' &&
+          !data.activeRfpSoaIds.has((s.soaId || '').toLowerCase())
+      )
+      .map((s) => {
+        const op = s.soaId ? opBySoaId.get(s.soaId.trim().toLowerCase()) : undefined;
+        return {
+          soaId: s.soaId,
+          rowIndex: s.rowIndex || 0,
+          type: s.type || 'Non-Bill',
+          accountNo: s.accountNo,
+          payee: s.payee,
+          developer: s.developer,
+          year: s.year,
+          month: s.month,
+          amount: parseMoneyNumber(s.totalDue) ?? parseMoneyNumber(s.currentDue) ?? 0,
+          dueDate: s.dueDate || '',
+          onlinePaymentRowIndex: op?.rowIndex,
+          sourceFund: op?.sourceFund || '',
+        };
+      });
+  }, [data]);
+
+  const deskTotalLossesAmount = useMemo(
+    () => Math.round(deskLossItems.reduce((sum, l) => sum + l.amount, 0) * 100) / 100,
+    [deskLossItems]
+  );
+
   if (isExecutiveHub && data && execView !== 'desk') {
     return (
       <ExecutiveDeskHub
         appsScriptUrl={appsScriptUrl}
         token={token}
         picName={data.pic.picName}
+        canApprovals={canApprovalsHub}
         view={execView}
         onSelectView={setExecView}
+        onJumpToDeskTab={(targetTab) => {
+          setActiveTab(targetTab);
+          setExecView('desk');
+        }}
         onOpenDeepLink={(dl) => handleNotifDeepLink(dl)}
         showMobileView={showMobileView}
         onSetLayoutMode={handleSetLayoutMode}
@@ -2652,6 +2746,16 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
           toPayCount: toPayRows.length,
           forRfpCount: forRfpRows.length,
           liqPendingCount: tab3Metrics.rfpAwaitingCount,
+        }}
+        kpiSummary={{
+          toPayTotal: toPayTotals.visibleTotal,
+          toPayCount: toPayRows.length,
+          forRfpTotal: forRfpTotals.grandTotal,
+          forRfpCount: forRfpRows.length,
+          forLiqTotal: tab3Metrics.totalExposure,
+          forLiqCount: tab3Metrics.rfpAwaitingCount,
+          lossesTotal: deskTotalLossesAmount,
+          lossesCount: deskLossItems.length,
         }}
       />
     );
@@ -2923,6 +3027,23 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                 </span>
               </button>
             )}
+            {canTabLosses && (
+              <button
+                type="button"
+                onClick={() => handleSelectDeskTab('losses')}
+                className={`inline-flex items-center gap-2 border-b-2 px-3 py-2.5 text-xs font-semibold whitespace-nowrap transition-colors ${
+                  activeTab === 'losses'
+                    ? 'border-rose-600 text-rose-800 dark:border-rose-400 dark:text-rose-300'
+                    : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400'
+                }`}
+              >
+                <AlertTriangle className="h-3.5 w-3.5" />
+                Losses
+                <span className="rounded-full bg-rose-100 px-2 py-0.5 font-mono text-[10.5px] font-bold text-rose-900 dark:bg-rose-900/50 dark:text-rose-200">
+                  {deskLossItems.length}
+                </span>
+              </button>
+            )}
             {canTabGcash && (
               <button
                 type="button"
@@ -2977,6 +3098,10 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
             canTagLiquidation={canTagLiquidation}
             canTab4={canTab4}
             canTagBorrowed={canTagBorrowed}
+            canTabLosses={canTabLosses}
+            canManageLosses={canManageLosses}
+            lossItems={deskLossItems}
+            eligibleNonBillSoas={deskEligibleNonBillSoas}
             canTabGcash={canTabGcash}
             data={data}
             todayIso={todayIso}
@@ -4258,6 +4383,36 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
             actorName={data?.pic.picName || portalMode?.currentUserName || 'PIC'}
             syncing={loading}
             canEdit={canTagBorrowed}
+            onChanged={loadWorkspace}
+            onNotice={(text, tone) => setToast({ text, tone: tone || 'success' })}
+          />
+        )}
+
+        {/* ==================== TAB 4b: LOSSES ==================== */}
+        {activeTab === 'losses' && canTabLosses && (
+          <OnlineLossesPanel
+            mode={isEmbedded ? 'portal' : 'desk'}
+            appsScriptUrl={appsScriptUrl}
+            dbConfig={
+              isEmbedded
+                ? {
+                    mode: 'apps_script',
+                    appsScriptUrl,
+                    spreadsheetId: DEFAULT_OPERATIONAL_SPREADSHEET_ID,
+                    usersSheetName: 'Users',
+                  }
+                : undefined
+            }
+            deskToken={isEmbedded ? undefined : token}
+            actorUsername={
+              isEmbedded
+                ? portalMode?.actorUsername || portalMode?.currentUserName || 'User'
+                : data?.pic.picName || 'PIC'
+            }
+            canManage={canManageLosses}
+            losses={deskLossItems}
+            eligibleNonBillSoas={deskEligibleNonBillSoas}
+            syncing={loading}
             onChanged={loadWorkspace}
             onNotice={(text, tone) => setToast({ text, tone: tone || 'success' })}
           />
