@@ -11,8 +11,10 @@ import {
   normalizeAccountKey,
   parseMoneyNumber,
 } from '../services/billingService';
-import { formatDisplayDate } from '../utils/billingUi';
+import { formatDisplayDate, formatShortMonthDay } from '../utils/billingUi';
 import { subscribeBillingSnapshotUpdates } from '../utils/snapshotBus';
+import { InlineBillQrCode } from './LedgerAttachmentQrStrip';
+import { shortenAttachmentUrlForQr } from '../utils/qrCodeSvg';
 
 const DEVELOPER_DISPLAY_MAP: Record<string, string> = {
   TNADC: 'The New Apec Development Corporation',
@@ -89,6 +91,7 @@ export function AccountLedgerPopupModal({
   const defaultYear = target?.year || String(new Date().getFullYear());
   const [selectedYear, setSelectedYear] = useState<string>(defaultYear);
   const [includeNonBill, setIncludeNonBill] = useState<boolean>(false);
+  const [includeAttachmentQr, setIncludeAttachmentQr] = useState<boolean>(true);
   const [liveSnapshot, setLiveSnapshot] = useState<BillingWorkspaceSnapshot | null>(snapshot);
 
   useEffect(() => {
@@ -236,6 +239,43 @@ export function AccountLedgerPopupModal({
 
   if (!target || !ledgerData) return null;
 
+  const hasExplicitTargetRow = ledgerData.twelveMonths.some(
+    (row) =>
+      Boolean(row.entry?.isCurrentTarget) ||
+      Boolean(
+        target.highlightMonth &&
+          row.monthName.toLowerCase() === target.highlightMonth.toLowerCase()
+      )
+  );
+  // If opened from an RFP/SOA, only show QR on the target row(s) being processed;
+  // otherwise fallback to the latest row with an attachment link so Half-Letter fit stays compact.
+  let latestLinkedRowKey = '';
+  if (!hasExplicitTargetRow) {
+    for (const row of ledgerData.twelveMonths) {
+      if (shortenAttachmentUrlForQr(row.entry?.link)) {
+        latestLinkedRowKey = row.rowKey;
+      }
+    }
+  }
+  const showPopupBillQrCol =
+    includeAttachmentQr &&
+    ledgerData.twelveMonths.some((row) => {
+      const isTarget =
+        Boolean(row.entry?.isCurrentTarget) ||
+        Boolean(
+          target.highlightMonth &&
+            row.monthName.toLowerCase() === target.highlightMonth.toLowerCase()
+        );
+      const qualifies = hasExplicitTargetRow ? isTarget : row.rowKey === latestLinkedRowKey;
+      return qualifies && Boolean(shortenAttachmentUrlForQr(row.entry?.link));
+    });
+  const showPopupNonBillQrCol =
+    includeAttachmentQr &&
+    includeNonBill &&
+    ledgerData.nonBillEntries.some(
+      (nb) => Boolean(nb.isCurrentTarget) && Boolean(shortenAttachmentUrlForQr(nb.link))
+    );
+
   return (
     <div
       role="dialog"
@@ -285,6 +325,16 @@ export function AccountLedgerPopupModal({
               </label>
             )}
 
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700">
+              <input
+                type="checkbox"
+                checked={includeAttachmentQr}
+                onChange={(e) => setIncludeAttachmentQr(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-slate-300 text-blue-700"
+              />
+              Bill QR
+            </label>
+
             <button
               type="button"
               onClick={() => window.print()}
@@ -305,28 +355,38 @@ export function AccountLedgerPopupModal({
           </div>
         </div>
 
-        {/* Printable Ledger Body (Exact Printable Ledger Style) */}
-        <div className="account-ledger-popup-sheet flex-1 overflow-y-auto bg-white p-4 text-[11px] leading-tight text-neutral-950 dark:bg-slate-900 dark:text-slate-100">
+        {/* Printable Ledger Body (Staple-Safe Half-Letter Layout 2) */}
+        <div className="account-ledger-popup-sheet flex-1 overflow-y-auto bg-white p-4 text-[10.5px] leading-tight text-neutral-950 dark:bg-slate-900 dark:text-slate-100">
           <div className="space-y-2">
-            <div className="flex items-baseline justify-between px-0.5 text-xs">
-              <div className="font-mono text-sm font-bold text-neutral-900 dark:text-slate-100">
-                {target.accountNo}
-              </div>
+            <div className="flex items-center justify-end gap-3 px-0.5 text-xs">
+              <span className="rounded bg-neutral-900 px-2 py-0.5 font-mono text-[10px] font-bold tracking-wide text-white dark:bg-slate-700">
+                {ledgerData.activeYear} ACCOUNT LEDGER
+              </span>
               <div className="font-semibold text-neutral-800 dark:text-slate-200">
-                Last Submission{' '}
-                <span className="ml-2 font-mono font-bold">
+                Last Submission:{' '}
+                <span className="ml-1 font-mono font-bold">
                   {ledgerData.lastSubmission ? formatDisplayDate(ledgerData.lastSubmission) : '—'}
                 </span>
               </div>
             </div>
 
-            <table className="w-full border-collapse border border-neutral-800 text-center text-[11px] dark:border-slate-600">
+            <table className="w-full table-fixed border-collapse border border-neutral-800 text-center text-[10.5px] dark:border-slate-600">
+              <colgroup>
+                <col style={{ width: '14%' }} />
+                <col style={{ width: '24%' }} />
+                <col style={{ width: '24%' }} />
+                <col style={{ width: '15%' }} />
+                <col style={{ width: '23%' }} />
+              </colgroup>
               <tbody>
                 <tr className="bg-neutral-800 font-semibold text-white dark:bg-slate-800">
-                  <td colSpan={2} className="w-[50%] border border-neutral-700 px-2 py-1 dark:border-slate-600">
+                  <td colSpan={2} className="border border-neutral-700 px-2 py-1 dark:border-slate-600">
                     Account Name
                   </td>
-                  <td colSpan={2} className="w-[50%] border border-neutral-700 px-2 py-1 dark:border-slate-600">
+                  <td className="border border-neutral-700 px-2 py-1 dark:border-slate-600">
+                    Account No.
+                  </td>
+                  <td colSpan={2} className="border border-neutral-700 px-2 py-1 dark:border-slate-600">
                     Provider
                   </td>
                 </tr>
@@ -334,15 +394,18 @@ export function AccountLedgerPopupModal({
                   <td colSpan={2} className="border border-neutral-800 px-2 py-1 dark:border-slate-600">
                     {resolveDeveloperDisplay(ledgerData.developer)}
                   </td>
+                  <td className="border border-neutral-800 bg-neutral-50 px-2 py-1 font-mono text-xs font-extrabold tracking-wide text-neutral-950 dark:border-slate-600 dark:bg-slate-800/70 dark:text-white">
+                    {target.accountNo}
+                  </td>
                   <td colSpan={2} className="border border-neutral-800 px-2 py-1 dark:border-slate-600">
                     {ledgerData.biller || '—'}
                   </td>
                 </tr>
                 <tr className="bg-neutral-800 font-semibold text-white dark:bg-slate-800">
-                  <td className="w-[15%] border border-neutral-700 px-2 py-1 dark:border-slate-600">Category</td>
-                  <td className="w-[25%] border border-neutral-700 px-2 py-1 dark:border-slate-600">SME Type</td>
-                  <td className="w-[15%] border border-neutral-700 px-2 py-1 dark:border-slate-600">Service Rate</td>
-                  <td className="w-[45%] border border-neutral-700 px-2 py-1 dark:border-slate-600">Used for</td>
+                  <td className="border border-neutral-700 px-2 py-1 dark:border-slate-600">Category</td>
+                  <td className="border border-neutral-700 px-2 py-1 dark:border-slate-600">SME Type</td>
+                  <td className="border border-neutral-700 px-2 py-1 dark:border-slate-600">Service Rate</td>
+                  <td colSpan={2} className="border border-neutral-700 px-2 py-1 dark:border-slate-600">Used for</td>
                 </tr>
                 <tr className="bg-white font-medium text-neutral-900 dark:bg-slate-900 dark:text-slate-100">
                   <td className="border border-neutral-800 px-2 py-1 uppercase dark:border-slate-600">
@@ -350,25 +413,29 @@ export function AccountLedgerPopupModal({
                   </td>
                   <td className="border border-neutral-800 px-2 py-1 dark:border-slate-600">{ledgerData.smeType}</td>
                   <td className="border border-neutral-800 px-2 py-1 dark:border-slate-600">{ledgerData.serviceRate}</td>
-                  <td className="border border-neutral-800 px-2 py-1 dark:border-slate-600">{ledgerData.usedFor}</td>
+                  <td colSpan={2} className="border border-neutral-800 px-2 py-1 dark:border-slate-600">{ledgerData.usedFor}</td>
                 </tr>
               </tbody>
             </table>
 
             <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-[11px]">
+              <table className="w-full border-collapse text-[10px]">
                 <thead>
                   <tr className="bg-neutral-800 font-semibold text-white dark:bg-slate-800">
-                    <th className="px-2 py-1 text-left">Month</th>
-                    <th className="px-1.5 py-1 text-center">Year</th>
-                    <th className="px-1.5 py-1 text-center">From</th>
-                    <th className="px-1.5 py-1 text-center">To</th>
-                    <th className="px-1.5 py-1 text-center">Due Date</th>
-                    <th className="px-1.5 py-1 text-center">Site Sub Date</th>
-                    <th className="px-1.5 py-1 text-center">Consumption</th>
-                    <th className="px-2 py-1 text-right">Amount</th>
-                    <th className="px-1.5 py-1 text-center">Payment</th>
-                    <th className="px-2 py-1 text-center">Status</th>
+                    <th className="px-1.5 py-1 text-left">Mo</th>
+                    <th className="px-1 py-1 text-center">From</th>
+                    <th className="px-1 py-1 text-center">To</th>
+                    <th className="px-1 py-1 text-center">Due Date</th>
+                    <th className="px-1 py-1 text-center">Sub Date</th>
+                    <th className="px-1 py-1 text-center">Cons.</th>
+                    <th className="pl-1 pr-2.5 py-1 text-right">Amount</th>
+                    <th className="pl-1.5 pr-1 py-1 text-left">RFP No.</th>
+                    <th className="px-1 py-1 text-left">CV No.</th>
+                    <th className="px-1 py-1 text-center">Paid</th>
+                    <th className="px-1.5 py-1 text-center">Status</th>
+                    {showPopupBillQrCol && (
+                      <th className="px-1.5 py-1 text-center">QR</th>
+                    )}
                   </tr>
                 </thead>
                 <tbody className="text-neutral-950 dark:text-slate-100">
@@ -387,41 +454,56 @@ export function AccountLedgerPopupModal({
                           isTarget ? 'bg-blue-50/70 font-semibold dark:bg-blue-950/40' : ''
                         }`}
                       >
-                        <td className="whitespace-nowrap px-2 py-1 text-left font-medium text-neutral-900 dark:text-slate-100">
-                          {row.monthName}
+                        <td className="whitespace-nowrap px-1.5 py-1 text-left font-bold text-neutral-900 dark:text-slate-100">
+                          {row.monthName.slice(0, 3)}
                           {e?.billingTreatment === 'advance_deposit' && (
-                            <span className="ml-1 text-[9.5px] font-semibold text-neutral-600 dark:text-slate-400">
+                            <span className="ml-0.5 text-[9px] font-semibold text-neutral-600 dark:text-slate-400">
                               (Adv)
                             </span>
                           )}
                         </td>
-                        <td className="px-1.5 py-1 text-center tabular-nums text-neutral-800 dark:text-slate-300">
-                          {row.year}
+                        <td className="whitespace-nowrap px-1 py-1 text-center font-mono tabular-nums">
+                          {e?.cycleFrom ? formatShortMonthDay(e.cycleFrom) : ''}
                         </td>
-                        <td className="whitespace-nowrap px-1.5 py-1 text-center tabular-nums">
-                          {e?.cycleFrom ? formatDisplayDate(e.cycleFrom) : ''}
+                        <td className="whitespace-nowrap px-1 py-1 text-center font-mono tabular-nums">
+                          {e?.cycleTo ? formatShortMonthDay(e.cycleTo) : ''}
                         </td>
-                        <td className="whitespace-nowrap px-1.5 py-1 text-center tabular-nums">
-                          {e?.cycleTo ? formatDisplayDate(e.cycleTo) : ''}
-                        </td>
-                        <td className="whitespace-nowrap px-1.5 py-1 text-center tabular-nums">
+                        <td className="whitespace-nowrap px-1 py-1 text-center tabular-nums">
                           {e?.dueDate ? formatDisplayDate(e.dueDate) : ''}
                         </td>
-                        <td className="whitespace-nowrap px-1.5 py-1 text-center tabular-nums">
+                        <td className="whitespace-nowrap px-1 py-1 text-center tabular-nums">
                           {e?.siteSubDate ? formatDisplayDate(e.siteSubDate) : ''}
                         </td>
-                        <td className="px-1.5 py-1 text-center tabular-nums">
+                        <td className="px-1 py-1 text-center font-mono tabular-nums">
                           {e && e.consumption && e.consumption !== '—' ? e.consumption : ''}
                         </td>
-                        <td className="whitespace-nowrap px-2 py-1 text-right font-mono tabular-nums">
+                        <td className="whitespace-nowrap pl-1 pr-2.5 py-1 text-right font-mono tabular-nums">
                           {e && e.amount ? formatNum(e.amount) : ''}
                         </td>
-                        <td className="whitespace-nowrap px-1.5 py-1 text-center tabular-nums">
-                          {e?.paymentDate ? formatDisplayDate(e.paymentDate) : ''}
+                        <td className="whitespace-nowrap pl-1.5 pr-1 py-1 text-left font-mono text-[9px] tracking-tight tabular-nums">
+                          {e?.rfpNo && e.rfpNo !== '—' ? e.rfpNo : ''}
                         </td>
-                        <td className="whitespace-nowrap px-2 py-1 text-center font-medium uppercase">
+                        <td className="whitespace-nowrap px-1 py-1 text-left font-mono text-[9px] tracking-tight tabular-nums">
+                          {e?.cvNo && e.cvNo !== '—' ? e.cvNo : ''}
+                        </td>
+                        <td className="whitespace-nowrap px-1 py-1 text-center font-mono tabular-nums">
+                          {e?.paymentDate ? formatShortMonthDay(e.paymentDate) : ''}
+                        </td>
+                        <td className="whitespace-nowrap px-1.5 py-1 text-center font-medium uppercase">
                           {e ? normalizeLedgerStatus(e.status, isTarget) : ''}
                         </td>
+                        {showPopupBillQrCol && (
+                          <td className="px-1.5 py-0.5 text-center align-middle">
+                            {(hasExplicitTargetRow ? isTarget : row.rowKey === latestLinkedRowKey) &&
+                            e?.link ? (
+                              <InlineBillQrCode
+                                rawUrl={e.link}
+                                size={42}
+                                label={`${row.monthName} ${row.year}`}
+                              />
+                            ) : null}
+                          </td>
+                        )}
                       </tr>
                     );
                   })}
@@ -449,6 +531,9 @@ export function AccountLedgerPopupModal({
                       <th className="px-2 py-1 text-right">Amount</th>
                       <th className="px-1.5 py-1 text-center">Payment</th>
                       <th className="px-2 py-1 text-center">Status</th>
+                      {showPopupNonBillQrCol && (
+                        <th className="px-1.5 py-1 text-center">Bill QR</th>
+                      )}
                     </tr>
                   </thead>
                   <tbody className="text-neutral-950 dark:text-slate-100">
@@ -478,6 +563,17 @@ export function AccountLedgerPopupModal({
                         <td className="whitespace-nowrap px-2 py-1 text-center font-medium uppercase">
                           {normalizeLedgerStatus(nb.status, Boolean(nb.isCurrentTarget))}
                         </td>
+                        {showPopupNonBillQrCol && (
+                          <td className="px-1.5 py-0.5 text-center align-middle">
+                            {Boolean(nb.isCurrentTarget) && nb.link ? (
+                              <InlineBillQrCode
+                                rawUrl={nb.link}
+                                size={44}
+                                label={`${nb.month || 'Fee'} ${nb.year || ledgerData.activeYear}`}
+                              />
+                            ) : null}
+                          </td>
+                        )}
                       </tr>
                     ))}
                     <tr className="bg-neutral-100 font-bold text-neutral-900 dark:bg-slate-800/80 dark:text-slate-100">
@@ -487,7 +583,7 @@ export function AccountLedgerPopupModal({
                       <td className="whitespace-nowrap px-2 py-1 text-right font-mono tabular-nums">
                         {formatNum(ledgerData.totalNonBillAmount)}
                       </td>
-                      <td colSpan={2} />
+                      <td colSpan={showPopupNonBillQrCol ? 3 : 2} />
                     </tr>
                   </tbody>
                 </table>

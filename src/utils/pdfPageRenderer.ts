@@ -1,3 +1,5 @@
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+
 /**
  * Lazy-loaded multi-page PDF rasterizer using `pdfjs-dist`.
  * Rasterizes every page of a base64-encoded PDF into crisp PNG data URLs
@@ -29,12 +31,9 @@ export async function renderBase64PdfToPageImages(
   if (cached && cached.length > 0) return cached;
 
   const pdfjs = await import('pdfjs-dist');
-  // Configure worker via Vite-bundled module URL
+  // Configure worker via Vite-resolved static asset URL (works on dev & subpath builds)
   if (!pdfjs.GlobalWorkerOptions.workerSrc) {
-    pdfjs.GlobalWorkerOptions.workerSrc = new URL(
-      'pdfjs-dist/build/pdf.worker.min.mjs',
-      import.meta.url
-    ).toString();
+    pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
   }
 
   const data = base64ToUint8Array(base64);

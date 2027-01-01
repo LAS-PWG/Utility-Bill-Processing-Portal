@@ -44,6 +44,7 @@ import { CvReportPanel } from './CvReportPanel';
 import { HartReportPanel } from './HartReportPanel';
 import { HistoricalArchiveView } from './HistoricalArchiveView';
 import { OnlineReportPanel } from './OnlineReportPanel';
+import { LedgerAttachmentQrStrip, LedgerQrItem } from './LedgerAttachmentQrStrip';
 
 export type ReportTabKey =
   | 'account_ledger'
@@ -395,6 +396,7 @@ export function ReportsView({
   // Right report controls state
   const [selectedYear, setSelectedYear] = useState<string>('ALL');
   const [includeCancelled, setIncludeCancelled] = useState(false);
+  const [includeAttachmentQr, setIncludeAttachmentQr] = useState(true);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -1468,6 +1470,15 @@ export function ReportsView({
                     />
                     <span>Include cancelled RFPs</span>
                   </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={includeAttachmentQr}
+                      onChange={(e) => setIncludeAttachmentQr(e.target.checked)}
+                      className="h-3.5 w-3.5 rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+                    />
+                    <span>Include Attachment QR</span>
+                  </label>
                   <span className="tabular-nums text-[11px] text-slate-500">
                     {scopedLedgerRows.length} historical record
                     {scopedLedgerRows.length === 1 ? '' : 's'}
@@ -2244,6 +2255,27 @@ export function ReportsView({
                       </span>
                     </div>
                   </div>
+
+                  {/* BOTTOM ATTACHMENT QR STRIP (HALF-LETTER FRIENDLY) */}
+                  {includeAttachmentQr && (
+                    <LedgerAttachmentQrStrip
+                      items={scopedLedgerRows
+                        .filter((r) => Boolean(r.link))
+                        .map<LedgerQrItem>((r, idx) => {
+                          const mShort = (r.month || 'SOA').slice(0, 3).toUpperCase();
+                          const yrShort =
+                            selectedYear === 'ALL' && r.year ? ` '${r.year.slice(-2)}` : '';
+                          return {
+                            key: `rep-qr-${r.id || idx}-${idx}`,
+                            label: `${mShort}${yrShort}`,
+                            sublabel: isNonBillConnectedSoaType(r.transactionType)
+                              ? (r.transactionType || 'Fee').slice(0, 6)
+                              : undefined,
+                            rawUrl: r.link,
+                          };
+                        })}
+                    />
+                  )}
 
                   {/* ACTUAL DISBURSEMENT, CV & OFFICIAL RECEIPT TRAIL */}
                   {disbursementTrailRows.length > 0 && (

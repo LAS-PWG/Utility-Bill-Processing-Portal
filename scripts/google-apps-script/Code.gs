@@ -1,5 +1,5 @@
 /**
- * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.18.3)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.18.4)
  *
  * Single Web App deployment serving FIVE writable + TWO strictly read-only Google Spreadsheets:
  *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
@@ -5553,6 +5553,16 @@ function readPrfInboundBridge_(prfSs) {
  * `1M321Iz...!IR_RFPReq`) inside `Utility Bill V2027` so `PRF Schedule` updates itself
  * automatically via IMPORTRANGE without touching the external PRF web app.
  */
+/**
+ * Public 1-click helper to trigger Google Drive OAuth authorization in the Apps Script editor
+ * so `opsFetchDriveFileBase64` (`DriveApp.getFileById`) works for multi-page PDF printing.
+ */
+function authorizeDriveAccess() {
+  var root = DriveApp.getRootFolder();
+  Logger.log('DriveApp authorized successfully. Root folder: ' + root.getName());
+  return { ok: true, rootFolder: root.getName() };
+}
+
 /**
  * Read-only Google Drive file fetcher (v2.12.0) for multi-page PDF printing in RfpPrintableModal.
  * Returns base64 payload + mimeType (strictly read-only, capped at 15 MB).

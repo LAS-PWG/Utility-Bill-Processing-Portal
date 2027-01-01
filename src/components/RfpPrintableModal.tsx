@@ -39,7 +39,9 @@ import {
   resolveEbankingLookup,
 } from '../services/billingService';
 import { DatabaseConfig } from '../services/sheetsDatabase';
-import { formatDisplayDate } from '../utils/billingUi';
+import { formatDisplayDate, formatShortMonthDay } from '../utils/billingUi';
+import { InlineBillQrCode } from './LedgerAttachmentQrStrip';
+import { shortenAttachmentUrlForQr } from '../utils/qrCodeSvg';
 import { resolveRfpPrintAccountDisplay } from '../utils/specialRulesEngine';
 import {
   getCachedRenderedPdfPages,
@@ -867,49 +869,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleRequestClose, printJob]);
 
-  // Trigger window.print() cleanly once printJob state has rendered into the DOM
-  useEffect(() => {
-    if (!printJob) return;
-    let cleaned = false;
-    let fallbackTimer = 0;
-    const reset = () => {
-      if (cleaned) return;
-      cleaned = true;
-      if (fallbackTimer) window.clearTimeout(fallbackTimer);
-      setPrintJob(null);
-    };
-    window.addEventListener('afterprint', reset);
-    const mediaQuery =
-      typeof window.matchMedia === 'function' ? window.matchMedia('print') : null;
-    const onMediaChange = (e: MediaQueryListEvent) => {
-      if (!e.matches) reset();
-    };
-    mediaQuery?.addEventListener?.('change', onMediaChange);
-
-    let raf1 = 0;
-    let raf2 = 0;
-    const timer = window.setTimeout(() => {
-      raf1 = window.requestAnimationFrame(() => {
-        raf2 = window.requestAnimationFrame(() => {
-          window.print();
-          // Only trigger fallback reset if the browser is no longer in print mode (protects non-blocking print previews)
-          fallbackTimer = window.setTimeout(() => {
-            if (!mediaQuery?.matches) {
-              reset();
-            }
-          }, 1200);
-        });
-      });
-    }, 120);
-    return () => {
-      window.clearTimeout(timer);
-      if (fallbackTimer) window.clearTimeout(fallbackTimer);
-      if (raf1) window.cancelAnimationFrame(raf1);
-      if (raf2) window.cancelAnimationFrame(raf2);
-      window.removeEventListener('afterprint', reset);
-      mediaQuery?.removeEventListener?.('change', onMediaChange);
-    };
-  }, [printJob]);
+  // Note: window.print() trigger lives below multi-page PDF state so it waits for all PDF pages to finish rendering.
 
   // Quick lookup map from snapshot.accountLookups (LUT_Accnts + LUT_AccntUsage)
   const accountLookupByNorm = useMemo(() => {
@@ -1212,6 +1172,24 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
       // Ignore storage errors in restricted contexts
     }
   }, [includeNonBillLedger]);
+  const [includeAttachmentQr, setIncludeAttachmentQr] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('ubpp_print_include_attachment_qr_v1');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        'ubpp_print_include_attachment_qr_v1',
+        includeAttachmentQr ? 'true' : 'false'
+      );
+    } catch {
+      // Ignore storage errors in restricted contexts
+    }
+  }, [includeAttachmentQr]);
   const [selectedLedgerKeys, setSelectedLedgerKeys] = useState<Record<string, boolean>>(() => {
     const init: Record<string, boolean> = {};
     for (const a of uniqueAccounts) init[a.accountKey] = true;
@@ -1374,11 +1352,60 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
   >({});
   const [loadingPdfBillIds, setLoadingPdfBillIds] = useState<Record<string, boolean>>({});
   const [pdfNoticeByBillId, setPdfNoticeByBillId] = useState<Record<string, string>>({});
+  const attemptedPdfBillIdsRef = useRef<Set<string>>(new Set());
+
+  const hasPendingPrintPdfLoads = useMemo(() => {
+    if (!printJob) return false;
+    const includesBills =
+      printJob.kind === 'all' ||
+      printJob.kind === 'all_attachments' ||
+      printJob.kind === 'soa_bills' ||
+      printJob.kind === 'single_bill';
+    if (!includesBills) return false;
+    return attachedSoaBills.some((b) => {
+      if (!b.driveFileId) return false;
+      const targetMatch =
+        printJob.kind === 'single_bill'
+          ? printJob.billId === b.billId
+          : printJob.kind === 'all_attachments'
+          ? true
+          : Boolean(selectedBillIds[b.billId]);
+      if (!targetMatch) return false;
+      if (loadingPdfBillIds[b.billId]) return true;
+      if (
+        dbConfig?.mode === 'apps_script' &&
+        dbConfig?.appsScriptUrl &&
+        !multiPageImagesByBillId[b.billId] &&
+        !pdfNoticeByBillId[b.billId] &&
+        !attemptedPdfBillIdsRef.current.has(b.billId)
+      ) {
+        return true;
+      }
+      return false;
+    });
+  }, [
+    printJob,
+    attachedSoaBills,
+    selectedBillIds,
+    loadingPdfBillIds,
+    multiPageImagesByBillId,
+    pdfNoticeByBillId,
+    dbConfig,
+  ]);
 
   useEffect(() => {
     if (!dbConfig || dbConfig.mode !== 'apps_script' || !dbConfig.appsScriptUrl) return;
     let cancelled = false;
-    const driveBills = attachedSoaBills.filter((b) => b.driveFileId && selectedBillIds[b.billId]);
+    const driveBills = attachedSoaBills.filter((b) => {
+      if (!b.driveFileId) return false;
+      const neededForJob =
+        printJob?.kind === 'all_attachments' ||
+        (printJob?.kind === 'single_bill' && printJob.billId === b.billId);
+      if (!selectedBillIds[b.billId] && !neededForJob) return false;
+      if (multiPageImagesByBillId[b.billId]?.length) return false;
+      if (attemptedPdfBillIdsRef.current.has(b.billId)) return false;
+      return true;
+    });
     if (driveBills.length === 0) return;
 
     const loadAllPages = async () => {
@@ -1386,6 +1413,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
         if (cancelled || !bill.driveFileId) break;
         const cached = getCachedRenderedPdfPages(bill.driveFileId);
         if (cached && cached.length > 0) {
+          attemptedPdfBillIdsRef.current.add(bill.billId);
           setMultiPageImagesByBillId((prev) =>
             prev[bill.billId] ? prev : { ...prev, [bill.billId]: cached }
           );
@@ -1395,12 +1423,13 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
         try {
           const payload = await fetchDriveFileBase64(dbConfig, bill.driveFileId);
           if (cancelled) break;
-          const isPdf =
-            payload.mimeType.toLowerCase().includes('pdf') ||
-            payload.base64.startsWith('JVBERi');
-          if (isPdf) {
-            const pages = await renderBase64PdfToPageImages(bill.driveFileId, payload.base64);
+          const mime = String(payload?.mimeType || '').toLowerCase();
+          const b64 = String(payload?.base64 || '');
+          const isPdf = mime.includes('pdf') || b64.startsWith('JVBERi');
+          if (isPdf && b64) {
+            const pages = await renderBase64PdfToPageImages(bill.driveFileId, b64);
             if (!cancelled && pages.length > 0) {
+              attemptedPdfBillIdsRef.current.add(bill.billId);
               setMultiPageImagesByBillId((prev) => ({ ...prev, [bill.billId]: pages }));
               setPdfNoticeByBillId((prev) => {
                 const next = { ...prev };
@@ -1408,19 +1437,27 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                 return next;
               });
             }
-          } else if (payload.mimeType.toLowerCase().startsWith('image/')) {
-            const dataUrl = `data:${payload.mimeType};base64,${payload.base64}`;
+          } else if (mime.startsWith('image/') && b64) {
+            const dataUrl = `data:${mime};base64,${b64}`;
             if (!cancelled) {
+              attemptedPdfBillIdsRef.current.add(bill.billId);
               setMultiPageImagesByBillId((prev) => ({ ...prev, [bill.billId]: [dataUrl] }));
             }
+          } else if (!cancelled) {
+            attemptedPdfBillIdsRef.current.add(bill.billId);
           }
         } catch (err) {
+          console.warn('[RFP Print] Multi-page PDF load failed for', bill.driveFileId, err);
           if (!cancelled) {
+            attemptedPdfBillIdsRef.current.add(bill.billId);
             const msg = err instanceof Error ? err.message : '';
+            const shortReason = msg ? msg.slice(0, 80) : '';
             setPdfNoticeByBillId((prev) => ({
               ...prev,
               [bill.billId]: msg.includes('Unsupported action')
-                ? 'Page 1 preview (deploy Code.gs v2.12.0 to load all PDF pages)'
+                ? 'Page 1 preview (deploy Code.gs v2.12.0+ to load all PDF pages)'
+                : shortReason
+                ? `Page 1 preview (${shortReason})`
                 : 'Showing Page 1 preview',
             }));
           }
@@ -1436,7 +1473,51 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [dbConfig, attachedSoaBills, selectedBillIds]);
+  }, [dbConfig, attachedSoaBills, selectedBillIds, printJob, multiPageImagesByBillId]);
+
+  // Trigger window.print() cleanly once printJob state AND any needed multi-page PDFs have rendered into the DOM
+  useEffect(() => {
+    if (!printJob || hasPendingPrintPdfLoads) return;
+    let cleaned = false;
+    let fallbackTimer = 0;
+    const reset = () => {
+      if (cleaned) return;
+      cleaned = true;
+      if (fallbackTimer) window.clearTimeout(fallbackTimer);
+      setPrintJob(null);
+    };
+    window.addEventListener('afterprint', reset);
+    const mediaQuery =
+      typeof window.matchMedia === 'function' ? window.matchMedia('print') : null;
+    const onMediaChange = (e: MediaQueryListEvent) => {
+      if (!e.matches) reset();
+    };
+    mediaQuery?.addEventListener?.('change', onMediaChange);
+
+    let raf1 = 0;
+    let raf2 = 0;
+    const timer = window.setTimeout(() => {
+      raf1 = window.requestAnimationFrame(() => {
+        raf2 = window.requestAnimationFrame(() => {
+          window.print();
+          // Only trigger fallback reset if the browser is no longer in print mode (protects non-blocking print previews)
+          fallbackTimer = window.setTimeout(() => {
+            if (!mediaQuery?.matches) {
+              reset();
+            }
+          }, 1200);
+        });
+      });
+    }, 150);
+    return () => {
+      window.clearTimeout(timer);
+      if (fallbackTimer) window.clearTimeout(fallbackTimer);
+      if (raf1) window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+      window.removeEventListener('afterprint', reset);
+      mediaQuery?.removeEventListener?.('change', onMediaChange);
+    };
+  }, [printJob, hasPendingPrintPdfLoads]);
   const [selectedEbankingAccountName, setSelectedEbankingAccountName] = useState(() => {
     const resolved = resolveEbankingLookup(snapshot.ebankingLookups, group.expectedEbanking);
     return (
@@ -1665,6 +1746,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
     accountLedgers,
     includeSummary,
     includeNonBillLedger,
+    includeAttachmentQr,
     selectedLedgerKeys,
   ]);
 
@@ -2460,6 +2542,24 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                     </p>
                   </div>
                 </label>
+                <label className="mt-1.5 flex items-start gap-2 rounded border border-slate-200 bg-white px-2 py-1.5 cursor-pointer hover:bg-slate-50">
+                  <input
+                    type="checkbox"
+                    checked={includeAttachmentQr}
+                    onChange={(e) => setIncludeAttachmentQr(e.target.checked)}
+                    className="mt-0.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-[11px] font-semibold text-slate-800">
+                        Include Bill QR (Current Bill)
+                      </span>
+                    </div>
+                    <p className="text-[10px] text-slate-500 leading-tight mt-0.5">
+                      Inline QR column only on the bill row being processed (keeps Half-Letter fit)
+                    </p>
+                  </div>
+                </label>
               </div>
             </div>
           </div>
@@ -3124,6 +3224,21 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                   if (item.kind === 'ledger') {
                     const acct = ledgerByAccountKey.get(item.accountKey);
                     if (!acct) return null;
+                    const showBillQrCol =
+                      includeAttachmentQr &&
+                      acct.twelveMonths.some(
+                        (row) =>
+                          Boolean(row.entry?.isCurrentTarget) &&
+                          Boolean(shortenAttachmentUrlForQr(row.entry?.link))
+                      );
+                    const showNonBillQrCol =
+                      includeAttachmentQr &&
+                      includeNonBillLedger &&
+                      acct.nonBillEntries.some(
+                        (nb) =>
+                          Boolean(nb.isCurrentTarget) &&
+                          Boolean(shortenAttachmentUrlForQr(nb.link))
+                      );
                     return (
                       <div
                         key={item.id}
@@ -3133,31 +3248,36 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                         className="smart-slot-natural px-2.5 py-1.5 justify-between gap-1 text-[9px] leading-tight text-neutral-950 bg-white"
                       >
                         <div className="space-y-1">
-                          <div className="flex items-baseline justify-between text-[10px] px-0.5">
-                            <div className="font-mono font-bold text-neutral-900">
-                              {acct.printAccountNo}
-                            </div>
+                          {/* Top-left corner stays clear for stapling; Year + Last Submission right-aligned */}
+                          <div className="flex items-center justify-end gap-2.5 text-[9px] px-0.5">
+                            <span className="rounded bg-neutral-900 px-1.5 py-0.5 font-mono text-[8px] font-bold tracking-wide text-white">
+                              {acct.targetYear} ACCOUNT LEDGER
+                            </span>
                             <div className="font-semibold text-neutral-800">
-                              Last Submission{' '}
-                              <span className="ml-2 font-mono font-bold">
+                              Last Submission:{' '}
+                              <span className="ml-1 font-mono font-bold text-neutral-950">
                                 {formatLedgerDate(acct.lastSubmission) || '—'}
                               </span>
                             </div>
                           </div>
 
-                          <table className="w-full border-collapse border border-neutral-800 text-center text-[9px]">
+                          <table className="w-full table-fixed border-collapse border border-neutral-800 text-center text-[9px]">
+                            <colgroup>
+                              <col style={{ width: '14%' }} />
+                              <col style={{ width: '24%' }} />
+                              <col style={{ width: '24%' }} />
+                              <col style={{ width: '15%' }} />
+                              <col style={{ width: '23%' }} />
+                            </colgroup>
                             <tbody>
-                              <tr className="bg-neutral-800 text-white font-semibold">
-                                <td
-                                  colSpan={2}
-                                  className="border border-neutral-700 py-0.5 px-2 w-[50%]"
-                                >
+                              <tr className="bg-neutral-800 text-white font-semibold text-[8px]">
+                                <td colSpan={2} className="border border-neutral-700 py-0.5 px-2">
                                   Account Name
                                 </td>
-                                <td
-                                  colSpan={2}
-                                  className="border border-neutral-700 py-0.5 px-2 w-[50%]"
-                                >
+                                <td className="border border-neutral-700 py-0.5 px-2">
+                                  Account No.
+                                </td>
+                                <td colSpan={2} className="border border-neutral-700 py-0.5 px-2">
                                   Provider
                                 </td>
                               </tr>
@@ -3165,21 +3285,20 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                                 <td colSpan={2} className="border border-neutral-800 py-0.5 px-2">
                                   {resolveDeveloperDisplayName(acct.developer)}
                                 </td>
+                                <td className="border border-neutral-800 bg-neutral-50 py-0.5 px-2 font-mono text-[10px] font-extrabold tracking-wide text-neutral-950">
+                                  {acct.printAccountNo}
+                                </td>
                                 <td colSpan={2} className="border border-neutral-800 py-0.5 px-2">
                                   {acct.biller || '—'}
                                 </td>
                               </tr>
-                              <tr className="bg-neutral-800 text-white font-semibold">
-                                <td className="border border-neutral-700 py-0.5 px-2 w-[15%]">
-                                  Category
-                                </td>
-                                <td className="border border-neutral-700 py-0.5 px-2 w-[25%]">
-                                  SME Type
-                                </td>
-                                <td className="border border-neutral-700 py-0.5 px-2 w-[15%]">
+                              <tr className="bg-neutral-800 text-white font-semibold text-[8px]">
+                                <td className="border border-neutral-700 py-0.5 px-2">Category</td>
+                                <td className="border border-neutral-700 py-0.5 px-2">SME Type</td>
+                                <td className="border border-neutral-700 py-0.5 px-2">
                                   Service Rate
                                 </td>
-                                <td className="border border-neutral-700 py-0.5 px-2 w-[45%]">
+                                <td colSpan={2} className="border border-neutral-700 py-0.5 px-2">
                                   Used for
                                 </td>
                               </tr>
@@ -3193,26 +3312,30 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                                 <td className="border border-neutral-800 py-0.5 px-2">
                                   {acct.categoryInfo.serviceRate}
                                 </td>
-                                <td className="border border-neutral-800 py-0.5 px-2">
+                                <td colSpan={2} className="border border-neutral-800 py-0.5 px-2">
                                   {acct.categoryInfo.usedFor}
                                 </td>
                               </tr>
                             </tbody>
                           </table>
 
-                          <table className="w-full border-collapse text-[8.5px]">
+                          <table className="w-full border-collapse text-[8px]">
                             <thead>
                               <tr className="bg-neutral-800 text-white font-semibold">
-                                <th className="py-0.5 px-1.5 text-left">Month</th>
-                                <th className="py-0.5 px-1 text-center">Year</th>
+                                <th className="py-0.5 px-1 text-left">Mo</th>
                                 <th className="py-0.5 px-1 text-center">From</th>
                                 <th className="py-0.5 px-1 text-center">To</th>
                                 <th className="py-0.5 px-1 text-center">Due Date</th>
-                                <th className="py-0.5 px-1 text-center">Site Sub Date</th>
-                                <th className="py-0.5 px-1 text-center">Consumption</th>
-                                <th className="py-0.5 px-1.5 text-right">Amount</th>
-                                <th className="py-0.5 px-1 text-center">Payment</th>
-                                <th className="py-0.5 px-1.5 text-center">Status</th>
+                                <th className="py-0.5 px-1 text-center">Sub Date</th>
+                                <th className="py-0.5 px-1 text-center">Cons.</th>
+                                <th className="py-0.5 pl-1 pr-2.5 text-right">Amount</th>
+                                <th className="py-0.5 pl-1.5 pr-1 text-left">RFP No.</th>
+                                <th className="py-0.5 px-1 text-left">CV No.</th>
+                                <th className="py-0.5 px-1 text-center">Paid</th>
+                                <th className="py-0.5 px-1 text-center">Status</th>
+                                {showBillQrCol && (
+                                  <th className="py-0.5 px-1 text-center">QR</th>
+                                )}
                               </tr>
                             </thead>
                             <tbody>
@@ -3226,22 +3349,19 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                                       isTarget ? 'bg-neutral-100 font-semibold' : ''
                                     }`}
                                   >
-                                    <td className="py-0.5 px-1.5 text-left font-medium text-neutral-900 whitespace-nowrap">
-                                      {row.monthName}
+                                    <td className="py-0.5 px-1 text-left font-bold text-neutral-900 whitespace-nowrap">
+                                      {row.monthName.slice(0, 3)}
                                       {e?.billingTreatment === 'advance_deposit' && (
-                                        <span className="ml-0.5 text-[7.5px] font-semibold text-neutral-600">
+                                        <span className="ml-0.5 text-[7px] font-semibold text-neutral-600">
                                           (Adv)
                                         </span>
                                       )}
                                     </td>
-                                    <td className="py-0.5 px-1 text-center tabular-nums text-neutral-800">
-                                      {row.year}
+                                    <td className="py-0.5 px-1 text-center font-mono tabular-nums whitespace-nowrap">
+                                      {e ? formatShortMonthDay(e.cycleFrom) : ''}
                                     </td>
-                                    <td className="py-0.5 px-1 text-center tabular-nums whitespace-nowrap">
-                                      {e ? formatLedgerDate(e.cycleFrom) : ''}
-                                    </td>
-                                    <td className="py-0.5 px-1 text-center tabular-nums whitespace-nowrap">
-                                      {e ? formatLedgerDate(e.cycleTo) : ''}
+                                    <td className="py-0.5 px-1 text-center font-mono tabular-nums whitespace-nowrap">
+                                      {e ? formatShortMonthDay(e.cycleTo) : ''}
                                     </td>
                                     <td className="py-0.5 px-1 text-center tabular-nums whitespace-nowrap">
                                       {e ? formatLedgerDate(e.dueDate) : ''}
@@ -3249,20 +3369,37 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                                     <td className="py-0.5 px-1 text-center tabular-nums whitespace-nowrap">
                                       {e ? formatLedgerDate(e.siteSubDate) : ''}
                                     </td>
-                                    <td className="py-0.5 px-1 text-center tabular-nums">
+                                    <td className="py-0.5 px-1 text-center font-mono tabular-nums">
                                       {e && e.consumption && e.consumption !== '—'
                                         ? e.consumption
                                         : ''}
                                     </td>
-                                    <td className="py-0.5 px-1.5 text-right tabular-nums whitespace-nowrap">
+                                    <td className="py-0.5 pl-1 pr-2.5 text-right font-mono tabular-nums whitespace-nowrap">
                                       {e && e.amount ? formatPeso(e.amount, false) : ''}
                                     </td>
-                                    <td className="py-0.5 px-1 text-center tabular-nums whitespace-nowrap">
-                                      {e ? formatLedgerDate(e.paymentDate) : ''}
+                                    <td className="py-0.5 pl-1.5 pr-1 text-left font-mono text-[7.2px] tracking-tight tabular-nums whitespace-nowrap">
+                                      {e?.rfpNo && e.rfpNo !== '—' ? e.rfpNo : ''}
                                     </td>
-                                    <td className="py-0.5 px-1.5 text-center uppercase whitespace-nowrap font-medium">
+                                    <td className="py-0.5 px-1 text-left font-mono text-[7.2px] tracking-tight tabular-nums whitespace-nowrap">
+                                      {e?.cvNo && e.cvNo !== '—' ? e.cvNo : ''}
+                                    </td>
+                                    <td className="py-0.5 px-1 text-center font-mono tabular-nums whitespace-nowrap">
+                                      {e ? formatShortMonthDay(e.paymentDate) : ''}
+                                    </td>
+                                    <td className="py-0.5 px-1 text-center uppercase whitespace-nowrap font-medium">
                                       {e ? normalizeLedgerStatusLabel(e.status, isTarget) : ''}
                                     </td>
+                                    {showBillQrCol && (
+                                      <td className="py-0.5 px-1 text-center align-middle">
+                                        {isTarget && e?.link ? (
+                                          <InlineBillQrCode
+                                            rawUrl={e.link}
+                                            size={40}
+                                            label={`${row.monthName} ${row.year}`}
+                                          />
+                                        ) : null}
+                                      </td>
+                                    )}
                                   </tr>
                                 );
                               })}
@@ -3290,6 +3427,9 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                                     <th className="py-0.5 px-1.5 text-right">Amount</th>
                                     <th className="py-0.5 px-1 text-center">Payment</th>
                                     <th className="py-0.5 px-1.5 text-center">Status</th>
+                                    {showNonBillQrCol && (
+                                      <th className="py-0.5 px-1 text-center">Bill QR</th>
+                                    )}
                                   </tr>
                                 </thead>
                                 <tbody>
@@ -3329,6 +3469,17 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                                         <td className="py-0.5 px-1.5 text-center uppercase whitespace-nowrap font-medium">
                                           {normalizeLedgerStatusLabel(nb.status, isTarget)}
                                         </td>
+                                        {showNonBillQrCol && (
+                                          <td className="py-0.5 px-1 text-center align-middle">
+                                            {isTarget && nb.link ? (
+                                              <InlineBillQrCode
+                                                rawUrl={nb.link}
+                                                size={42}
+                                                label={`${nb.month || 'Fee'} ${nb.year || acct.targetYear}`}
+                                              />
+                                            ) : null}
+                                          </td>
+                                        )}
                                       </tr>
                                     );
                                   })}
@@ -3339,7 +3490,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
                                     <td className="py-0.5 px-1.5 text-right tabular-nums whitespace-nowrap">
                                       {formatPeso(acct.totalNonBillAmount, false)}
                                     </td>
-                                    <td colSpan={2} />
+                                    <td colSpan={showNonBillQrCol ? 3 : 2} />
                                   </tr>
                                 </tbody>
                               </table>

@@ -193,6 +193,18 @@ export function formatDateInputMmDdYyyy(raw: string | undefined): string {
 }
 
 /**
+ * Compact `MMM-DD` format (e.g., `Jan-01`, `Feb-14`) for space-constrained Half-Letter ledgers.
+ */
+export function formatShortMonthDay(raw: string | undefined): string {
+  const s = (raw || '').trim();
+  if (!s) return '';
+  const parts = parseDateParts(s);
+  if (!parts) return s;
+  const mon = MONTH_ABBR[parts.month - 1] || String(parts.month).padStart(2, '0');
+  return `${mon}-${String(parts.day).padStart(2, '0')}`;
+}
+
+/**
  * Parses `MM-DD-YYYY` (or ISO / slash / compact numeric / shorthand) into canonical `YYYY-MM-DD` for storage and sorting.
  */
 export function parseDateInputToIso(raw: string | undefined): string {
