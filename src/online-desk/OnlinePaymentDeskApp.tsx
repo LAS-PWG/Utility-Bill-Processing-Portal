@@ -83,6 +83,7 @@ import {
   ConsolidatedOnlineEntry,
   buildConsolidatedOnlineEntry,
   consolidateOnlineRowsToLatest,
+  formatShortMonthLabel,
 } from '../utils/onlineMultiMonth';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { NotificationBellDropdown } from '../components/NotificationBellDropdown';
@@ -2372,40 +2373,61 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
           <div className="mt-0.5 flex flex-wrap gap-1">
             {entry?.isMultiMonth ? (
               <>
-                {entry.priorArrearTags.map((tag) => (
-                  <span
-                    key={tag.rowIndex}
-                    title={
-                      tag.matchedInLatestArrear
-                        ? `${tag.month} ${tag.year} (${formatPesoDisplay(tag.amount)}) matched in ${r.month} encoded arrears`
-                        : `${tag.month} ${tag.year} (${formatPesoDisplay(tag.amount)}) prior unpaid bill`
-                    }
-                    className={`inline-block rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
-                      tag.matchedInLatestArrear && entry.arrearsStatus === 'matched'
-                        ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200'
-                        : 'bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200'
-                    }`}
-                  >
-                    {tag.label} {formatPesoDisplay(tag.amount)}
-                    {tag.matchedInLatestArrear && entry.arrearsStatus === 'matched' ? ' ✓' : ''}
-                  </span>
-                ))}
-                {entry.arrearsStatus === 'missing_arrears' && (
-                  <span
-                    title="Latest SOA has ₱0 arrears encoded; consolidated total adds prior unpaid month(s)"
-                    className="inline-block rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 dark:bg-amber-900/40 dark:text-amber-200"
-                  >
-                    Arrears unencoded
-                  </span>
-                )}
-                {entry.arrearsStatus === 'variance' && (
-                  <span
-                    title={`Latest SOA encoded arrears (${formatPesoDisplay(entry.latestEncodedArrear)}) differs from backtracked prior month(s) (${formatPesoDisplay(entry.backtrackedPriorTotal)})`}
-                    className="inline-block rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-900 dark:bg-amber-900/40 dark:text-amber-200"
-                  >
-                    Diff {entry.arrearsDelta > 0 ? '+' : ''}
-                    {formatPesoDisplay(entry.arrearsDelta)}
-                  </span>
+                {entry.arrearsStatus === 'missing_arrears' ? (
+                  <>
+                    <span
+                      title={`${entry.allRows.length} separate monthly SOAs stacked into one payable (${formatPesoDisplay(entry.consolidatedTotal)})`}
+                      className="inline-block rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300"
+                    >
+                      {entry.allRows.length} mos stacked
+                    </span>
+                    {entry.priorArrearTags.map((tag) => (
+                      <span
+                        key={tag.rowIndex}
+                        title={`${tag.month} ${tag.year} (${formatPesoDisplay(tag.amount)}) stacked into ${r.month} ${r.year}`}
+                        className="inline-block rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                      >
+                        {tag.label} {formatPesoDisplay(tag.amount)}
+                      </span>
+                    ))}
+                    <span
+                      title={`${r.month} ${r.year} current bill (${formatPesoDisplay(entry.latestTotalDue)})`}
+                      className="inline-block rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                    >
+                      + {formatShortMonthLabel(r.month, r.year, r.year)}{' '}
+                      {formatPesoDisplay(entry.latestTotalDue)}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    {entry.priorArrearTags.map((tag) => (
+                      <span
+                        key={tag.rowIndex}
+                        title={
+                          tag.matchedInLatestArrear
+                            ? `${tag.month} ${tag.year} (${formatPesoDisplay(tag.amount)}) matched in ${r.month} encoded arrears`
+                            : `${tag.month} ${tag.year} (${formatPesoDisplay(tag.amount)}) prior unpaid bill`
+                        }
+                        className={`inline-block rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                          tag.matchedInLatestArrear && entry.arrearsStatus === 'matched'
+                            ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200'
+                            : 'bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200'
+                        }`}
+                      >
+                        {tag.label} {formatPesoDisplay(tag.amount)}
+                        {tag.matchedInLatestArrear && entry.arrearsStatus === 'matched' ? ' ✓' : ''}
+                      </span>
+                    ))}
+                    {entry.arrearsStatus === 'variance' && (
+                      <span
+                        title={`Latest SOA encoded arrears (${formatPesoDisplay(entry.latestEncodedArrear)}) differs from backtracked prior month(s) (${formatPesoDisplay(entry.backtrackedPriorTotal)})`}
+                        className="inline-block rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-900 dark:bg-amber-900/40 dark:text-amber-200"
+                      >
+                        Diff {entry.arrearsDelta > 0 ? '+' : ''}
+                        {formatPesoDisplay(entry.arrearsDelta)}
+                      </span>
+                    )}
+                  </>
                 )}
               </>
             ) : (
@@ -5206,7 +5228,7 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                                     ? entry.arrearsStatus === 'matched'
                                       ? `Latest SOA ${formatPesoDisplay(entry.latestTotalDue)} (incl. arrears ✓)`
                                       : entry.arrearsStatus === 'missing_arrears'
-                                        ? `Latest ${formatPesoDisplay(entry.latestTotalDue)} + Unencoded prev ${formatPesoDisplay(entry.backtrackedPriorTotal)}`
+                                        ? `${entry.allRows.length} mos stacked · ${formatShortMonthLabel(r.month, r.year, r.year)} ${formatPesoDisplay(entry.latestTotalDue)} + Prior ${formatPesoDisplay(entry.backtrackedPriorTotal)}`
                                         : `Latest SOA ${formatPesoDisplay(entry.latestTotalDue)} (Arr. diff ${entry.arrearsDelta > 0 ? '+' : ''}${formatPesoDisplay(entry.arrearsDelta)})`
                                     : `Encoded: ${formatPesoDisplay(entry.latestTotalDue)}`}
                                 </div>
@@ -5220,21 +5242,41 @@ export function OnlinePaymentDeskApp({ portalMode }: OnlinePaymentDeskAppProps =
                             </div>
                             {entry.isMultiMonth && entry.priorArrearTags.length > 0 && (
                               <div className="mt-1 flex flex-wrap gap-1">
-                                {entry.priorArrearTags.map((tag) => (
-                                  <span
-                                    key={tag.rowIndex}
-                                    className={`inline-block rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
-                                      tag.matchedInLatestArrear && entry.arrearsStatus === 'matched'
-                                        ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200'
-                                        : 'bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200'
-                                    }`}
-                                  >
-                                    {tag.label} {formatPesoDisplay(tag.amount)}
-                                    {tag.matchedInLatestArrear && entry.arrearsStatus === 'matched'
-                                      ? ' ✓'
-                                      : ''}
-                                  </span>
-                                ))}
+                                {entry.arrearsStatus === 'missing_arrears' ? (
+                                  <>
+                                    <span className="inline-block rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300">
+                                      {entry.allRows.length} mos stacked
+                                    </span>
+                                    {entry.priorArrearTags.map((tag) => (
+                                      <span
+                                        key={tag.rowIndex}
+                                        className="inline-block rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                                      >
+                                        {tag.label} {formatPesoDisplay(tag.amount)}
+                                      </span>
+                                    ))}
+                                    <span className="inline-block rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                                      + {formatShortMonthLabel(r.month, r.year, r.year)}{' '}
+                                      {formatPesoDisplay(entry.latestTotalDue)}
+                                    </span>
+                                  </>
+                                ) : (
+                                  entry.priorArrearTags.map((tag) => (
+                                    <span
+                                      key={tag.rowIndex}
+                                      className={`inline-block rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                                        tag.matchedInLatestArrear && entry.arrearsStatus === 'matched'
+                                          ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200'
+                                          : 'bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200'
+                                      }`}
+                                    >
+                                      {tag.label} {formatPesoDisplay(tag.amount)}
+                                      {tag.matchedInLatestArrear && entry.arrearsStatus === 'matched'
+                                        ? ' ✓'
+                                        : ''}
+                                    </span>
+                                  ))
+                                )}
                               </div>
                             )}
                           </div>

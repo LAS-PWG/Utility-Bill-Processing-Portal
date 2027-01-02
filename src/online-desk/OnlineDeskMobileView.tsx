@@ -41,7 +41,7 @@ import {
   parseMoneyNumber,
 } from '../services/billingService';
 import { formatDisplayDate, isUrgentDueDate } from '../utils/billingUi';
-import { ConsolidatedOnlineEntry } from '../utils/onlineMultiMonth';
+import { ConsolidatedOnlineEntry, formatShortMonthLabel } from '../utils/onlineMultiMonth';
 import { OnlineBorrowedPanel } from './OnlineBorrowedPanel';
 import { GcashLedgerView } from '../components/GcashLedgerView';
 import {
@@ -492,32 +492,49 @@ export function OnlineDeskMobileView({
               )}
             </div>
 
-            {/* Compact Arrear Month + Amount Tags (for multi-month consolidated bills) */}
+            {/* Compact Multi-Month Breakdown Tags (for stacked consolidated bills) */}
             {entry?.isMultiMonth && entry.priorArrearTags.length > 0 && (
               <div className="mt-1.5 flex flex-wrap items-center gap-1">
-                {entry.priorArrearTags.map((tag) => (
-                  <span
-                    key={tag.rowIndex}
-                    className={`inline-flex items-center rounded px-1.5 py-0.5 font-mono text-[10.5px] font-semibold tabular-nums ${
-                      tag.matchedInLatestArrear && entry.arrearsStatus === 'matched'
-                        ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200'
-                        : 'bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200'
-                    }`}
-                  >
-                    {tag.label} {formatPesoDisplay(tag.amount)}
-                    {tag.matchedInLatestArrear && entry.arrearsStatus === 'matched' ? ' ✓' : ''}
-                  </span>
-                ))}
-                {entry.arrearsStatus === 'missing_arrears' && (
-                  <span className="inline-flex items-center rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 dark:bg-amber-900/40 dark:text-amber-200">
-                    Arrears unencoded
-                  </span>
-                )}
-                {entry.arrearsStatus === 'variance' && (
-                  <span className="inline-flex items-center rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-900 dark:bg-amber-900/40 dark:text-amber-200">
-                    Diff {entry.arrearsDelta > 0 ? '+' : ''}
-                    {formatPesoDisplay(entry.arrearsDelta)}
-                  </span>
+                {entry.arrearsStatus === 'missing_arrears' ? (
+                  <>
+                    <span className="inline-flex items-center rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300">
+                      {entry.allRows.length} mos stacked
+                    </span>
+                    {entry.priorArrearTags.map((tag) => (
+                      <span
+                        key={tag.rowIndex}
+                        className="inline-flex items-center rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold tabular-nums text-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                      >
+                        {tag.label} {formatPesoDisplay(tag.amount)}
+                      </span>
+                    ))}
+                    <span className="inline-flex items-center rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold tabular-nums text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                      + {formatShortMonthLabel(r.month, r.year, r.year)}{' '}
+                      {formatPesoDisplay(entry.latestTotalDue)}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    {entry.priorArrearTags.map((tag) => (
+                      <span
+                        key={tag.rowIndex}
+                        className={`inline-flex items-center rounded px-1.5 py-0.5 font-mono text-[10.5px] font-semibold tabular-nums ${
+                          tag.matchedInLatestArrear && entry.arrearsStatus === 'matched'
+                            ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200'
+                            : 'bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200'
+                        }`}
+                      >
+                        {tag.label} {formatPesoDisplay(tag.amount)}
+                        {tag.matchedInLatestArrear && entry.arrearsStatus === 'matched' ? ' ✓' : ''}
+                      </span>
+                    ))}
+                    {entry.arrearsStatus === 'variance' && (
+                      <span className="inline-flex items-center rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-900 dark:bg-amber-900/40 dark:text-amber-200">
+                        Diff {entry.arrearsDelta > 0 ? '+' : ''}
+                        {formatPesoDisplay(entry.arrearsDelta)}
+                      </span>
+                    )}
+                  </>
                 )}
               </div>
             )}
