@@ -105,6 +105,7 @@ import {
 } from '../services/billingService';
 import { DatabaseConfig } from '../services/sheetsDatabase';
 import { formatDisplayDate, matchesIsoDateRange } from '../utils/billingUi';
+import { subscribeBillingSnapshotUpdates } from '../utils/snapshotBus';
 import { normalizeSmartSearchPaste, SMART_SEARCH_TOOLTIP } from '../utils/smartSearch';
 import {
   computeRfpGroupAging,
@@ -350,6 +351,25 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   const [snapshot, setSnapshot] = useState<BillingWorkspaceSnapshot | null>(
     () => initialSnapshot || getCachedBillingSnapshot(dbConfig)
   );
+  // Keep workbench snapshot in sync when background Migrated_Bills_2026 hydration completes
+  useEffect(() => {
+    return subscribeBillingSnapshotUpdates((updated) => {
+      setSnapshot((prev) => {
+        if (!prev) return updated;
+        if (
+          (prev.migratedAll?.length || 0) > 0 &&
+          (updated.migratedAll?.length || 0) === 0
+        ) {
+          return {
+            ...updated,
+            migratedAll: prev.migratedAll,
+            migratedCancelledRfpGroups: prev.migratedCancelledRfpGroups,
+          };
+        }
+        return updated;
+      });
+    });
+  }, []);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

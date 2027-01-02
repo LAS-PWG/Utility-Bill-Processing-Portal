@@ -2815,22 +2815,36 @@ function buildBillingSnapshotFromTabs(
       const rfpNo = getCellByAliases(row, hIdx, ['RFP No', 'RFP ID', 'RFP']);
       const cvNo = getCellByAliases(row, hIdx, ['CV Number', 'CV No', 'CV']);
       const migrationStatus = getCellByAliases(row, hIdx, ['Migration Status']);
-      const rfpCancel = getCellByAliases(row, hIdx, ['RFP Cancel', 'Cancel']);
+      const rfpCancel = getCellByAliases(row, hIdx, [
+        'RFP Cancel',
+        'Cancel',
+        'RFP Cancelled',
+        'Cancelled',
+        'Cancel Reason',
+      ]);
+      const migrationNotes = getCellByAliases(row, hIdx, ['Migration Notes']);
       const status =
         getCellByAliases(row, hIdx, ['RFP Status', 'Status']) ||
         migrationStatus ||
         'Migrated';
+      const rfpCancelClean = rfpCancel.trim();
+      const hasTruthyRfpCancel =
+        Boolean(rfpCancelClean) &&
+        !/^(false|no|0|-|—|n\/a|none)$/i.test(rfpCancelClean);
+      const hasCancelNote =
+        /\bcancel(?:led|ed)?\b/i.test(migrationNotes) &&
+        !/\bnot\s+cancel(?:led|ed)?\b/i.test(migrationNotes);
       const isCancelled =
-        Boolean(rfpCancel) ||
+        hasTruthyRfpCancel ||
         /cancel/i.test(migrationStatus) ||
-        /cancel/i.test(status);
+        /cancel/i.test(status) ||
+        hasCancelNote;
       const isDuplicateSuperseded = /duplicate_superseded/i.test(migrationStatus);
       const isPromotedToLive = /migrated_to_live|promoted_to_live|closed_in_old_db/i.test(migrationStatus);
 
       const legacyRow = getCellByAliases(row, hIdx, ['Legacy Row']);
       const feeAllocationMode = getCellByAliases(row, hIdx, ['Fee Allocation Mode']);
       const cvMatchQuality = getCellByAliases(row, hIdx, ['CV Match Quality']);
-      const migrationNotes = getCellByAliases(row, hIdx, ['Migration Notes']);
       const dateSubmitted = parseSheetDateToIso(
         getCellByAliases(row, hIdx, ['Date Submitted', 'Submitted'])
       );
@@ -8842,17 +8856,35 @@ export function patchSnapshotAfterCancelRfp(
   const nextCancelledGroupKey = group.groupKey.endsWith('::cancelled')
     ? group.groupKey
     : `${group.groupKey}::cancelled`;
-  const rfpGroups = snapshot.rfpGroups.map((g) =>
-    g.groupKey === group.groupKey
-      ? {
-          ...g,
-          groupKey: nextCancelledGroupKey,
-          isCancelled: true,
-          cancelReason: cancelStamp,
-          stage: 'Cancelled' as RfpStage,
-          rows: g.rows.map(patchRfpRow),
-        }
-      : g
+  const rfpGroups = snapshot.rfpGroups.map((g) => {
+    if (g.groupKey === group.groupKey) {
+      return {
+        ...g,
+        groupKey: nextCancelledGroupKey,
+        isCancelled: true,
+        cancelReason: cancelStamp,
+        stage: 'Cancelled' as RfpStage,
+        rows: g.rows.map(patchRfpRow),
+      };
+    }
+    if (!g.isCancelled) {
+      const refs = resolveCancelledRfpRefsForGroup(
+        g,
+        rfpAll,
+        snapshot.migratedAll,
+        snapshot.accountEquivalenceMap
+      );
+      return refs.length > 0 ? { ...g, replacedCancelledRfpNos: refs } : g;
+    }
+    return g;
+  });
+  const cancelledCompKeyLow = group.rfpNo
+    ? buildRfpCompositeKey(group.developer, group.rfpNo).toLowerCase()
+    : '';
+  const migratedCancelledRfpGroups = (snapshot.migratedCancelledRfpGroups || []).filter(
+    (mg) =>
+      !cancelledCompKeyLow ||
+      buildRfpCompositeKey(mg.developer, mg.rfpNo).toLowerCase() !== cancelledCompKeyLow
   );
 
   // Restore Online_Payment rows and append any re-queued migrated Online/PRF rows
@@ -8969,6 +9001,7 @@ export function patchSnapshotAfterCancelRfp(
     soaWithoutRfp,
     rfpAll,
     rfpGroups,
+    migratedCancelledRfpGroups,
     onlinePaymentRows,
     duplicateIndex,
     loadedAt: new Date().toISOString(),
@@ -9093,7 +9126,7 @@ export function resolveCancelledRfpRefsForGroup(
         matched = true;
       }
     }
-    if (!matched && (!m.type || /^bills?$/i.test(m.type.trim()))) {
+    if (!matched && !isNonBillConnectedSoaType(m.type)) {
       const normAcc = normalizeAccountKey(m.accountNo);
       const yr = normalizeYearValue(m.year);
       const mo = normalizeMonthName(m.month).toLowerCase();

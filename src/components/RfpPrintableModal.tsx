@@ -40,6 +40,7 @@ import {
 } from '../services/billingService';
 import { DatabaseConfig } from '../services/sheetsDatabase';
 import { formatDisplayDate, formatShortMonthDay } from '../utils/billingUi';
+import { subscribeBillingSnapshotUpdates } from '../utils/snapshotBus';
 import { InlineBillQrCode } from './LedgerAttachmentQrStrip';
 import { shortenAttachmentUrlForQr } from '../utils/qrCodeSvg';
 import { resolveRfpPrintAccountDisplay } from '../utils/specialRulesEngine';
@@ -703,18 +704,61 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
   const [hasPrintedLocallyInDraft, setHasPrintedLocallyInDraft] = useState(false);
   const [rfpRequiredPrompt, setRfpRequiredPrompt] = useState<string | null>(null);
   const [showUnsavedCloseGuard, setShowUnsavedCloseGuard] = useState(false);
+  const [liveSnapshot, setLiveSnapshot] = useState<BillingWorkspaceSnapshot>(snapshot);
+  useEffect(() => {
+    setLiveSnapshot((prev) => {
+      if (
+        (prev.migratedAll?.length || 0) > 0 &&
+        (snapshot.migratedAll?.length || 0) === 0
+      ) {
+        return {
+          ...snapshot,
+          migratedAll: prev.migratedAll,
+          migratedCancelledRfpGroups: prev.migratedCancelledRfpGroups,
+        };
+      }
+      return snapshot;
+    });
+  }, [snapshot]);
+  useEffect(() => {
+    return subscribeBillingSnapshotUpdates((updated) => {
+      setLiveSnapshot((prev) => {
+        if (
+          (prev.migratedAll?.length || 0) > 0 &&
+          (updated.migratedAll?.length || 0) === 0
+        ) {
+          return {
+            ...updated,
+            migratedAll: prev.migratedAll,
+            migratedCancelledRfpGroups: prev.migratedCancelledRfpGroups,
+          };
+        }
+        return updated;
+      });
+    });
+  }, []);
+
   const detectedCancelledRfpNos = useMemo(() => {
     if (group.isCancelled) return [];
-    if (group.replacedCancelledRfpNos && group.replacedCancelledRfpNos.length > 0) {
-      return group.replacedCancelledRfpNos;
-    }
-    return resolveCancelledRfpRefsForGroup(
+    const fromGroup = group.replacedCancelledRfpNos || [];
+    const fromLive = resolveCancelledRfpRefsForGroup(
       group,
-      snapshot.rfpAll || [],
-      snapshot.migratedAll,
-      snapshot.accountEquivalenceMap
+      liveSnapshot.rfpAll || [],
+      liveSnapshot.migratedAll,
+      liveSnapshot.accountEquivalenceMap
     );
-  }, [group, snapshot.rfpAll, snapshot.migratedAll, snapshot.accountEquivalenceMap]);
+    if (fromGroup.length === 0) return fromLive;
+    if (fromLive.length === 0) return fromGroup;
+    const seen = new Set<string>();
+    const merged: string[] = [];
+    for (const n of [...fromGroup, ...fromLive]) {
+      const k = n.trim().toLowerCase();
+      if (!k || seen.has(k)) continue;
+      seen.add(k);
+      merged.push(n.trim());
+    }
+    return merged;
+  }, [group, liveSnapshot.rfpAll, liveSnapshot.migratedAll, liveSnapshot.accountEquivalenceMap]);
   const defaultCancelledRfpTopText = useMemo(
     () =>
       detectedCancelledRfpNos.length > 0
@@ -1557,7 +1601,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
       uniqueAccounts.map((acct) => {
         const allHistory = buildAccountHistoricalLedger(
           acct.accountNo,
-          snapshot,
+          liveSnapshot,
           group.rfpNo,
           cvOrByRfpMap
         );
@@ -1681,7 +1725,7 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
           totalCombinedAmount,
         };
       }),
-    [uniqueAccounts, snapshot, group.rfpNo, cvOrByRfpMap]
+    [uniqueAccounts, liveSnapshot, group.rfpNo, cvOrByRfpMap]
   );
 
   const totalNonBillEntryCount = useMemo(
