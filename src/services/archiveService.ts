@@ -452,6 +452,7 @@ export interface ArchiveCloseoutSyncItem {
   rfpDate?: string;
   rfpAmount?: string;
   rfpStatus?: string;
+  rfpCancel?: string;
   cvNumber?: string;
   cvDate?: string;
   paymentDate?: string;

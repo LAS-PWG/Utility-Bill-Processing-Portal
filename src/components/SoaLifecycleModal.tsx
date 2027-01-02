@@ -340,6 +340,25 @@ export function SoaLifecycleModal({
     const activeRfps = matchedRfps.filter((r) => !r.isCancelled);
     const cancelledRfps = matchedRfps.filter((r) => r.isCancelled);
 
+    // Also include legacy 2026 cancelled RFPs from Migrated_Bills_2026 for this account+period (deduped against live cancelled RFPs)
+    const liveCancelledRfpNos = new Set(
+      cancelledRfps.map((r) => (r.rfpNo || '').trim().toLowerCase()).filter(Boolean)
+    );
+    const cancelledMigratedRfps = (snapshot.migratedAll || []).filter((m) => {
+      if (!m.isCancelled) return false;
+      const rfpClean = (m.rfpNo || '').trim();
+      if (!rfpClean || rfpClean === '-' || rfpClean.toLowerCase() === 'n/a') return false;
+      if (liveCancelledRfpNos.has(rfpClean.toLowerCase())) return false;
+      if (matchesSoaIdentity(m.referenceId, m.accountNo, m.year, m.month)) return true;
+      if (!consolidatedParentOp) return false;
+      return (
+        equivAccs.has(normalizeAccountKey(m.accountNo)) &&
+        normalizeYearValue(m.year) === normalizeYearValue(consolidatedParentOp.year) &&
+        normalizeMonthName(m.month).toLowerCase() ===
+          normalizeMonthName(consolidatedParentOp.month).toLowerCase()
+      );
+    });
+
     const rfpNosLower = new Set(
       activeRfps.map((r) => (r.rfpNo || '').trim().toLowerCase()).filter(Boolean)
     );
@@ -365,6 +384,7 @@ export function SoaLifecycleModal({
       activeOnline,
       activeRfps,
       cancelledRfps,
+      cancelledMigratedRfps,
       matchedOrs,
       matchedReplenishment,
       whereNow,
@@ -770,6 +790,57 @@ export function SoaLifecycleModal({
                         </span>
                       </div>
                     </div>
+                    {rfp.isCancelled && rfp.rfpCancel && (
+                      <div className="mt-2 rounded border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-900">
+                        {rfp.rfpCancel}
+                      </div>
+                    )}
+                  </div>
+                </li>
+              ))}
+
+              {/* STEP 4B: LEGACY 2026 CANCELLED MIGRATED RFPS */}
+              {traceData.cancelledMigratedRfps.map((mig) => (
+                <li key={`mig-cancelled-rfp-${mig.rowIndex}`} className="relative">
+                  <span className="absolute -left-[27px] top-0.5 flex h-5 w-5 items-center justify-center rounded-full border border-rose-300 bg-rose-50 text-rose-700">
+                    <Landmark className="h-3 w-3" />
+                  </span>
+                  <div className="rounded-lg border border-rose-200 bg-rose-50/40 p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-900">
+                        RFP {mig.rfpNo}
+                        <span className="ml-2 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-rose-800">
+                          Cancelled · 2026 Migrated
+                        </span>
+                      </span>
+                      <span className="font-mono text-[11px] text-slate-500">
+                        Migrated_Bills_2026 Row #{mig.rowIndex}
+                        {mig.legacyRow ? ` (Old Row #${mig.legacyRow})` : ''}
+                      </span>
+                    </div>
+                    <div className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 text-[11px] sm:grid-cols-3">
+                      <div>
+                        <span className="text-slate-500">RFP Date:</span>{' '}
+                        <span className="font-mono text-slate-800">
+                          {mig.rfpDate ? formatDisplayDate(mig.rfpDate) : '—'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500">RFP Amount:</span>{' '}
+                        <strong className="font-mono text-slate-900">
+                          {formatPesoDisplay(mig.rfpAmount || mig.amount)}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="text-slate-500">Pay Type:</span>{' '}
+                        <span className="text-slate-800">{mig.payType || '—'}</span>
+                      </div>
+                    </div>
+                    {(mig.rfpCancel || mig.migrationNotes || mig.status) && (
+                      <div className="mt-2 rounded border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-900">
+                        {mig.rfpCancel || mig.migrationNotes || mig.status}
+                      </div>
+                    )}
                   </div>
                 </li>
               ))}

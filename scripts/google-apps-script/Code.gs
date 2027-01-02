@@ -1,5 +1,5 @@
 /**
- * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.18.4)
+ * Utility Bills Processing Portal — Unified Google Apps Script Bridge (v2.18.5)
  *
  * Single Web App deployment serving FIVE writable + TWO strictly read-only Google Spreadsheets:
  *   1. User & Permissions DB:   1WxhISIWDn2K5wvG1SQhCM2HJC84nCqLG9MvCUC17YaY
@@ -7680,6 +7680,7 @@ function syncCloseoutDeltaToArchive2026_(archiveSs, body, auditMeta) {
     if (it.rfpDate !== undefined && it.rfpDate !== '') cur[22] = sanitizeArchiveCell_(it.rfpDate);
     if (it.rfpAmount !== undefined && it.rfpAmount !== '') cur[23] = sanitizeArchiveCell_(it.rfpAmount);
     if (it.rfpStatus !== undefined && it.rfpStatus !== '') cur[24] = sanitizeArchiveCell_(it.rfpStatus);
+    if (it.rfpCancel !== undefined && it.rfpCancel !== '') cur[25] = sanitizeArchiveCell_(it.rfpCancel);
     if (it.cvNumber !== undefined && it.cvNumber !== '') cur[27] = sanitizeArchiveCell_(it.cvNumber);
     if (it.cvDate !== undefined && it.cvDate !== '') cur[28] = sanitizeArchiveCell_(it.cvDate);
     if (it.paymentDate !== undefined && it.paymentDate !== '') cur[30] = sanitizeArchiveCell_(it.paymentDate);

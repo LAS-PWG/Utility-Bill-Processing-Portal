@@ -111,7 +111,9 @@ export function TransitoryCutoverWorkbench({
   const [rfpMissingFilter, setRfpMissingFilter] = useState<RfpMissingSubFilter>('all');
   const [groupRfpMode, setGroupRfpMode] = useState(true);
   const [prfOnlineStatus, setPrfOnlineStatus] = useState<'Auto' | 'Paid' | 'Pending'>('Auto');
-  const [closeoutFilter, setCloseoutFilter] = useState<'pending' | 'changed' | 'completed' | 'closed' | 'all'>('pending');
+  const [closeoutFilter, setCloseoutFilter] = useState<
+    'pending' | 'changed' | 'cancelled' | 'completed' | 'closed' | 'all'
+  >('pending');
   const [closeoutSearch, setCloseoutSearch] = useState('');
   const [selectedCloseoutRows, setSelectedCloseoutRows] = useState<Set<number>>(() => new Set());
   const [updatingCloseoutRow, setUpdatingCloseoutRow] = useState<number | null>(null);
@@ -138,15 +140,17 @@ export function TransitoryCutoverWorkbench({
   const closeoutCounts = useMemo(() => {
     let pending = 0;
     let changed = 0;
+    let cancelled = 0;
     let completed = 0;
     let closed = 0;
     for (const item of closeoutRows) {
       if (item.isClosedInOldDb) closed++;
       else pending++;
       if (item.hasNewChanges && !item.isClosedInOldDb) changed++;
+      if (item.hasCancelledRfp && !item.isClosedInOldDb) cancelled++;
       if (item.isCompletedTransaction && !item.isClosedInOldDb) completed++;
     }
-    return { total: closeoutRows.length, pending, changed, completed, closed };
+    return { total: closeoutRows.length, pending, changed, cancelled, completed, closed };
   }, [closeoutRows]);
 
   const filteredCloseoutRows = useMemo(() => {
@@ -155,6 +159,7 @@ export function TransitoryCutoverWorkbench({
       .filter((item) => {
         if (closeoutFilter === 'pending' && item.isClosedInOldDb) return false;
         if (closeoutFilter === 'changed' && (!item.hasNewChanges || item.isClosedInOldDb)) return false;
+        if (closeoutFilter === 'cancelled' && (!item.hasCancelledRfp || item.isClosedInOldDb)) return false;
         if (closeoutFilter === 'completed' && (!item.isCompletedTransaction || item.isClosedInOldDb)) return false;
         if (closeoutFilter === 'closed' && !item.isClosedInOldDb) return false;
         if (!q) return true;
@@ -173,6 +178,8 @@ export function TransitoryCutoverWorkbench({
           item.liveRfp?.rfpNo || '',
           item.liveRfp?.cvNumber || '',
           item.liveStage,
+          ...item.cancelledRfpNos,
+          item.cancelStamp,
           ...item.changedFields,
         ].join(' ');
         return matchesAccountAwareQuery(hay, m.accountNo, q, snapshot);
@@ -200,6 +207,11 @@ export function TransitoryCutoverWorkbench({
               .map((o) => [o.receiptType, o.receiptNo, o.receiptDate].filter(Boolean).join(' '))
               .join(' | ')
           : undefined;
+      const rfpCancelVal = t.hasCancelledRfp
+        ? t.liveRfp && !t.liveRfp.isCancelled
+          ? `Old RFP Cancelled (${t.cancelledRfpNos.join(', ') || t.migrated.rfpNo || 'Prev'}) → ${t.liveRfp.rfpNo}`
+          : t.cancelStamp || 'Cancelled'
+        : undefined;
       return {
         legacyRow: String(t.migrated.legacyRow || ''),
         accountNo: t.migrated.accountNo,
@@ -211,6 +223,7 @@ export function TransitoryCutoverWorkbench({
         rfpDate: t.liveRfp?.rfpDate || undefined,
         rfpAmount: t.liveRfp?.rfpAmount || undefined,
         rfpStatus: t.liveRfp?.rfpStatus || t.liveStage || undefined,
+        rfpCancel: rfpCancelVal,
         cvNumber: t.liveRfp?.cvNumber || t.liveCvOrs[0]?.cvNo || undefined,
         cvDate: t.liveRfp?.cvDate || t.liveCvOrs[0]?.cvDate || undefined,
         paymentDate: t.liveRfp?.paymentDate || t.liveCvOrs[0]?.receiptDate || undefined,
@@ -364,6 +377,8 @@ export function TransitoryCutoverWorkbench({
       'Legacy CV No',
       '2027 Live Stage',
       'What Changed in 2027 Portal',
+      'Cancelled RFP(s)',
+      'Cancellation Details',
       'New RFP No',
       'New RFP Date',
       'New RFP Amount',
@@ -391,6 +406,8 @@ export function TransitoryCutoverWorkbench({
           m.cvNo,
           item.liveStage,
           item.changedFields.join(' ; ') || 'No new changes yet',
+          item.cancelledRfpNos.join(', '),
+          item.cancelStamp,
           item.liveRfp?.rfpNo || '',
           item.liveRfp?.rfpDate || '',
           item.liveRfp?.rfpAmount || '',
@@ -1560,6 +1577,7 @@ export function TransitoryCutoverWorkbench({
                     ['pending', `Pending Old DB Update (${closeoutCounts.pending})`],
                     ['completed', `Completed CV/OR (${closeoutCounts.completed})`],
                     ['changed', `Has New 2027 Changes (${closeoutCounts.changed})`],
+                    ['cancelled', `Cancelled RFPs (${closeoutCounts.cancelled})`],
                     ['closed', `Closed in Old DB (${closeoutCounts.closed})`],
                     ['all', `All Promoted (${closeoutCounts.total})`],
                   ] as const
@@ -1570,8 +1588,12 @@ export function TransitoryCutoverWorkbench({
                     onClick={() => setCloseoutFilter(key)}
                     className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
                       closeoutFilter === key
-                        ? 'bg-blue-700 text-white'
-                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        ? key === 'cancelled'
+                          ? 'bg-red-700 text-white'
+                          : 'bg-blue-700 text-white'
+                        : key === 'cancelled' && closeoutCounts.cancelled > 0
+                          ? 'bg-red-50 text-red-700 border border-red-200 hover:bg-red-100'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                     }`}
                   >
                     {label}
@@ -1711,6 +1733,14 @@ export function TransitoryCutoverWorkbench({
                               >
                                 {item.liveStage}
                               </span>
+                              {item.hasCancelledRfp && item.liveStage !== 'RFP Cancelled' && (
+                                <span
+                                  title="Mark the old RFP row as Cancelled in POWER WATER BILLS before recording the replacement RFP"
+                                  className="inline-flex rounded-full border border-red-300 bg-red-50 px-2 py-0.5 text-[10px] font-semibold text-red-700"
+                                >
+                                  Old RFP Cancelled
+                                </span>
+                              )}
                               {item.isCompletedTransaction && (
                                 <span
                                   title="CV / OR / Replenishment completed — clean indicator ready for Old DB Closeout"
@@ -1726,7 +1756,11 @@ export function TransitoryCutoverWorkbench({
                                 {item.changedFields.map((chg, idx) => (
                                   <span
                                     key={idx}
-                                    className="inline-flex rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 font-mono text-[10px] text-blue-900"
+                                    className={`inline-flex rounded border px-1.5 py-0.5 font-mono text-[10px] ${
+                                      /cancel/i.test(chg)
+                                        ? 'border-red-200 bg-red-50 text-red-800 font-semibold'
+                                        : 'border-blue-200 bg-blue-50 text-blue-900'
+                                    }`}
                                   >
                                     {chg}
                                   </span>
@@ -1735,6 +1769,11 @@ export function TransitoryCutoverWorkbench({
                             ) : (
                               <div className="mt-1 text-[11px] text-slate-400">
                                 Promoted only — no new RFP/CV/OR changes yet
+                              </div>
+                            )}
+                            {item.hasCancelledRfp && item.cancelStamp && (
+                              <div className="mt-1 text-[10.5px] text-red-700">
+                                {item.cancelStamp}
                               </div>
                             )}
                           </td>

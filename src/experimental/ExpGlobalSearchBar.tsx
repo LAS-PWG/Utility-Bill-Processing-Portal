@@ -455,17 +455,27 @@ export function ExpGlobalSearchBar({
       }
     }
 
-    // 5. RFPs & CVs (RFP Directory)
+    // 5. RFPs & CVs (RFP Directory + Legacy 2026 Cancelled Migrated RFPs)
     if (permissions.canAccessCvReleases && (category === 'all' || category === 'rfp')) {
       let count = 0;
-      for (const grp of snapshot.rfpGroups || []) {
+      const allSearchableRfpGroups = [
+        ...(snapshot.rfpGroups || []),
+        ...(snapshot.migratedCancelledRfpGroups || []),
+      ];
+      for (const grp of allSearchableRfpGroups) {
         if (count >= MAX_RESULTS_PER_CATEGORY) break;
         const accList = grp.rows.map((r) => {
           const al = aliasStringByNormAcc.get(normalizeAccountKey(r.accountNo)) || '';
           return `${r.accountNo} ${al} ${r.requestId}`;
         });
         const accBlob = accList.join(' ');
-        const hay = `${grp.rfpNo} ${grp.cvNumber || ''} ${grp.developer} ${grp.billerSummary} ${grp.stage} ${grp.payType || ''} ${accBlob}`;
+        const originHint =
+          grp.sourceOrigin === 'Migrated_Bills_2026'
+            ? 'migrated 2026 legacy cancelled'
+            : grp.hasMigratedSource
+            ? 'migrated 2026'
+            : '';
+        const hay = `${grp.rfpNo} ${grp.cvNumber || ''} ${grp.developer} ${grp.billerSummary} ${grp.stage} ${grp.payType || ''} ${grp.cancelReason || ''} ${originHint} ${accBlob}`;
         if (
           !matchesSmartSearch(compiled, {
             haystack: hay,
@@ -492,13 +502,18 @@ export function ExpGlobalSearchBar({
         }
         count++;
         const singleRow = grp.rows.length === 1 ? grp.rows[0] : null;
+        const isLegacyMigratedCancelled = grp.sourceOrigin === 'Migrated_Bills_2026';
         items.push({
           id: `rfp-${grp.groupKey}`,
           category: 'rfp',
-          tag: 'RFP',
-          tagClass: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+          tag: isLegacyMigratedCancelled ? '2026 CANCELLED' : grp.isCancelled ? 'CANCELLED RFP' : 'RFP',
+          tagClass: isLegacyMigratedCancelled
+            ? 'bg-amber-50 text-amber-800 border-amber-200'
+            : grp.isCancelled
+            ? 'bg-rose-50 text-rose-800 border-rose-200'
+            : 'bg-emerald-50 text-emerald-800 border-emerald-200',
           title: `${grp.rfpNo || 'Draft RFP'}${grp.cvNumber ? ` · CV ${grp.cvNumber}` : ''}`,
-          subtitle: `${grp.developer || '—'} · ${grp.billerSummary || '—'} · ${grp.rows.length} bill${grp.rows.length === 1 ? '' : 's'}`,
+          subtitle: `${grp.developer || '—'} · ${grp.billerSummary || '—'} · ${grp.rows.length} bill${grp.rows.length === 1 ? '' : 's'}${isLegacyMigratedCancelled ? ' · Migrated_Bills_2026' : ''}`,
           status: grp.stage,
           amount: formatPesoDisplay(grp.totalAmount),
           intent: {

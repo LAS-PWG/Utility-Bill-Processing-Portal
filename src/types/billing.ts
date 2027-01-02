@@ -587,6 +587,10 @@ export interface RfpBatchGroup {
   orReceipts: CvOrRecord[];
   /** Cancelled RFP number(s) that this active RFP replaced (via Transfer or SOA re-processing). */
   replacedCancelledRfpNos?: string[];
+  /** Sheet origin of this RFP batch ('RFP_Request' for live 2027, 'Migrated_Bills_2026' for legacy 2026 cancelled RFPs). */
+  sourceOrigin?: 'RFP_Request' | 'Migrated_Bills_2026';
+  /** True when this RFP contains promoted MIG-* 2026 bills or originates directly from Migrated_Bills_2026. */
+  hasMigratedSource?: boolean;
 }
 
 export interface TransferRfpTargetInput {
@@ -998,6 +1002,8 @@ export interface BillingWorkspaceSnapshot {
   onlinePaymentHeadersEmpty: boolean;
   rfpAll: RfpRecord[];
   rfpGroups: RfpBatchGroup[];
+  /** Legacy 2026 cancelled RFPs sourced from Migrated_Bills_2026 (deduped against live cancelled RFP_Request groups). */
+  migratedCancelledRfpGroups?: RfpBatchGroup[];
   rfpHeaders: string[];
   cvOrAll: CvOrRecord[];
   cvOrHeaders: string[];

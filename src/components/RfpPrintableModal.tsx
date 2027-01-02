@@ -708,8 +708,13 @@ export const RfpPrintableModal: React.FC<RfpPrintableModalProps> = ({
     if (group.replacedCancelledRfpNos && group.replacedCancelledRfpNos.length > 0) {
       return group.replacedCancelledRfpNos;
     }
-    return resolveCancelledRfpRefsForGroup(group, snapshot.rfpAll || []);
-  }, [group, snapshot.rfpAll]);
+    return resolveCancelledRfpRefsForGroup(
+      group,
+      snapshot.rfpAll || [],
+      snapshot.migratedAll,
+      snapshot.accountEquivalenceMap
+    );
+  }, [group, snapshot.rfpAll, snapshot.migratedAll, snapshot.accountEquivalenceMap]);
   const defaultCancelledRfpTopText = useMemo(
     () =>
       detectedCancelledRfpNos.length > 0

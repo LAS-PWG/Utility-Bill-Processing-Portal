@@ -860,6 +860,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
 
   // --- TAB 4: CANCELLED RFPs HISTORICAL REGISTER & POPUP MODAL STATE ---
   const [cancelledSearch, setCancelledSearch] = useState('');
+  const [cancelledSourceFilter, setCancelledSourceFilter] = useState<'all' | 'live' | 'migrated'>('all');
   const [cancelledDateFrom, setCancelledDateFrom] = useState('');
   const [cancelledDateTo, setCancelledDateTo] = useState('');
   const [cancelledDetailGroup, setCancelledDetailGroup] = useState<RfpBatchGroup | null>(null);
@@ -2429,10 +2430,29 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     };
   }, [printableGroup, printableIsDraft, rfpNo, rfpDate]);
 
-  const cancelledRfpGroups = useMemo(
-    () => (snapshot?.rfpGroups || []).filter((g) => g.isCancelled),
-    [snapshot]
-  );
+  const cancelledRfpGroups = useMemo(() => {
+    const liveCancelled = (snapshot?.rfpGroups || []).filter((g) => g.isCancelled);
+    const migCancelled = snapshot?.migratedCancelledRfpGroups || [];
+    return [...liveCancelled, ...migCancelled].sort((a, b) => {
+      const dateCmp = (b.rfpDate || '').localeCompare(a.rfpDate || '');
+      if (dateCmp !== 0) return dateCmp;
+      return (b.rfpNo || '').localeCompare(a.rfpNo || '');
+    });
+  }, [snapshot]);
+
+  const cancelledSourceCounts = useMemo(() => {
+    let live = 0;
+    let migrated = 0;
+    for (const g of cancelledRfpGroups) {
+      if (g.sourceOrigin === 'Migrated_Bills_2026') {
+        migrated++;
+      } else {
+        live++;
+        if (g.hasMigratedSource) migrated++;
+      }
+    }
+    return { all: cancelledRfpGroups.length, live, migrated };
+  }, [cancelledRfpGroups]);
 
   // Pre-computed RFP Aging map + bucket counts for Tab 2 (RFP Directory)
   const rfpAgingByKey = useMemo(() => {
@@ -2555,10 +2575,20 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
 
   const canUseForceAdvOrZero = Boolean(canForceAdvOrZero);
 
-  // Filtered Cancelled RFP Groups (Tab 4 Historical Archive)
+  // Filtered Cancelled RFP Groups (Tab 4 Historical Archive — Live 2027 + Legacy 2026 Migrated)
   const filteredCancelledRfpGroups = useMemo(() => {
     const q = cancelledSearch.trim().toLowerCase();
     return cancelledRfpGroups.filter((g) => {
+      if (cancelledSourceFilter === 'live' && g.sourceOrigin === 'Migrated_Bills_2026') {
+        return false;
+      }
+      if (
+        cancelledSourceFilter === 'migrated' &&
+        g.sourceOrigin !== 'Migrated_Bills_2026' &&
+        !g.hasMigratedSource
+      ) {
+        return false;
+      }
       if (
         (cancelledDateFrom || cancelledDateTo) &&
         !matchesIsoDateRange(g.rfpDate, cancelledDateFrom, cancelledDateTo)
@@ -2566,6 +2596,12 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         return false;
       }
       if (!q) return true;
+      const originKeywords =
+        g.sourceOrigin === 'Migrated_Bills_2026'
+          ? 'migrated 2026 legacy'
+          : g.hasMigratedSource
+          ? 'migrated 2026 promoted'
+          : 'live 2027';
       return matchesAccountAwareQuery(
         [
           g.rfpNo,
@@ -2575,6 +2611,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           g.expectedEbanking,
           g.cancelReason,
           g.rfpDate,
+          originKeywords,
           ...g.rows.map((r) => `${r.accountNo} ${r.requestId} ${r.site} ${r.biller}`),
         ].join(' '),
         g.rows.map((r) => r.accountNo),
@@ -2582,7 +2619,14 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
         snapshot
       );
     });
-  }, [cancelledRfpGroups, snapshot, cancelledSearch, cancelledDateFrom, cancelledDateTo]);
+  }, [
+    cancelledRfpGroups,
+    snapshot,
+    cancelledSearch,
+    cancelledSourceFilter,
+    cancelledDateFrom,
+    cancelledDateTo,
+  ]);
 
   // Filtered OR Register (Tab 3)
   const filteredOrRecords = useMemo(() => {
@@ -3503,17 +3547,25 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     const targetGroup = cancelModalGroup;
     const reasonText = cancelReasonInput.trim();
     const cancelImpact = previewCancelRfpImpact(targetGroup, snapshot);
-    const onlineRestoreSummary =
-      cancelImpact.groupedOnlineRestores.length > 0
-        ? cancelImpact.groupedOnlineRestores
-            .map(
-              (g) =>
-                `${g.count} online row${g.count > 1 ? 's' : ''} → ${g.restoreStatus}${
-                  g.wasUnpaidOverride ? ' (unpaid override)' : ''
-                }`
-            )
-            .join('; ')
-        : '';
+    const onlineRestoreParts: string[] = [];
+    if (cancelImpact.groupedOnlineRestores.length > 0) {
+      onlineRestoreParts.push(
+        ...cancelImpact.groupedOnlineRestores.map(
+          (g) =>
+            `${g.count} online row${g.count > 1 ? 's' : ''} → ${g.restoreStatus}${
+              g.wasUnpaidOverride ? ' (unpaid override)' : ''
+            }`
+        )
+      );
+    }
+    if (cancelImpact.onlineRequeues.length > 0) {
+      onlineRestoreParts.push(
+        `${cancelImpact.onlineRequeues.length} migrated/PRF bill${
+          cancelImpact.onlineRequeues.length > 1 ? 's' : ''
+        } re-queued to Online_Payment (Paid)`
+      );
+    }
+    const onlineRestoreSummary = onlineRestoreParts.join('; ');
 
     if (!canBypassApproval) {
       const diffs: ApprovalDiffItem[] = [
@@ -3605,7 +3657,9 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
             snapshot,
             targetGroup,
             cancelRes.cancelStamp,
-            cancelRes.onlineRestores
+            cancelRes.onlineRestores,
+            undefined,
+            cancelRes.createdOnlineRows
           );
           setSnapshot(fresh);
           onSnapshotUpdated?.(fresh);
@@ -3616,7 +3670,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
           });
           setStatusNotice(
             `Cancelled RFP ${targetGroup.rfpNo}. Archived in Cancelled RFPs, returned ${targetGroup.accountCount} SOA(s) to Without RFP${
-              onlineRestoreSummary ? `, and restored ${onlineRestoreSummary}` : ''
+              onlineRestoreSummary ? `, and updated ${onlineRestoreSummary}` : ''
             }.`
           );
         } catch (err) {
@@ -3632,6 +3686,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   const handleExportCancelledCsv = () => {
     if (filteredCancelledRfpGroups.length === 0) return;
     const headers = [
+      'Source',
       'RFP No',
       'RFP Date',
       'Developer',
@@ -3660,15 +3715,24 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     for (const g of filteredCancelledRfpGroups) {
       const resolvedEb = resolveEbankingLookup(snapshot?.ebankingLookups, g.expectedEbanking);
       const ebDisplay = resolvedEb?.accountName || g.expectedEbanking || '';
+      const sourceLabel =
+        g.sourceOrigin === 'Migrated_Bills_2026'
+          ? '2026 Migrated (Legacy)'
+          : g.hasMigratedSource
+          ? 'Live 2027 (Promoted 2026)'
+          : 'Live 2027';
       for (const r of g.rows) {
         const linkedSoa = r.requestId ? soaByIdMap.get(r.requestId.trim().toLowerCase()) : undefined;
         const soaState = linkedSoa
           ? linkedSoa.hasRfp
             ? `Re-processed (${linkedSoa.matchedRfpRef || linkedSoa.lifecycleStatus})`
             : 'Returned to Without RFP'
+          : g.sourceOrigin === 'Migrated_Bills_2026'
+          ? '2026 Legacy Archive'
           : 'Unlinked / Manual';
         lines.push(
           [
+            sourceLabel,
             g.rfpNo,
             g.rfpDate,
             r.developer || g.developer,
@@ -6226,21 +6290,46 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
             <div className="flex flex-wrap items-center gap-4 text-xs">
               <div>
                 <span className="text-slate-500">Cancelled RFPs:</span>{' '}
-                <strong className="font-mono text-red-700">{cancelledRfpGroups.length}</strong>
+                <strong className="font-mono text-red-700">{filteredCancelledRfpGroups.length}</strong>
+                {filteredCancelledRfpGroups.length !== cancelledRfpGroups.length && (
+                  <span className="text-slate-400 font-mono"> / {cancelledRfpGroups.length}</span>
+                )}
               </div>
               <div>
                 <span className="text-slate-500">Cancelled Account Lines:</span>{' '}
                 <strong className="font-mono text-slate-900">
-                  {cancelledRfpGroups.reduce((s, g) => s + g.accountCount, 0)}
+                  {filteredCancelledRfpGroups.reduce((s, g) => s + g.accountCount, 0)}
                 </strong>
               </div>
               <div>
                 <span className="text-slate-500">Cancelled Total:</span>{' '}
                 <strong className="font-mono text-slate-900 tabular-nums">
                   {formatPesoDisplay(
-                    String(cancelledRfpGroups.reduce((s, g) => s + g.totalAmount, 0))
+                    String(filteredCancelledRfpGroups.reduce((s, g) => s + g.totalAmount, 0))
                   )}
                 </strong>
+              </div>
+              <div className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 p-0.5 text-[11px]">
+                {(
+                  [
+                    ['all', `All (${cancelledSourceCounts.all})`],
+                    ['live', `Live 2027 (${cancelledSourceCounts.live})`],
+                    ['migrated', `2026 Migrated (${cancelledSourceCounts.migrated})`],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setCancelledSourceFilter(key)}
+                    className={`px-2 py-0.5 rounded font-semibold transition-colors whitespace-nowrap ${
+                      cancelledSourceFilter === key
+                        ? 'bg-slate-900 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
             </div>
 
@@ -6384,8 +6473,19 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                           className="hover:bg-slate-50/80 transition-colors cursor-pointer"
                         >
                           <td className="px-3 py-2.5 whitespace-nowrap">
-                            <div className="font-mono font-bold text-red-700 line-through">
-                              {group.rfpNo}
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-mono font-bold text-red-700 line-through">
+                                {group.rfpNo}
+                              </span>
+                              {group.sourceOrigin === 'Migrated_Bills_2026' ? (
+                                <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-wide text-amber-800">
+                                  2026 Legacy
+                                </span>
+                              ) : group.hasMigratedSource ? (
+                                <span className="rounded border border-violet-200 bg-violet-50 px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-wide text-violet-800">
+                                  2026 Migrated
+                                </span>
+                              ) : null}
                             </div>
                             <div className="text-[10px] font-mono text-slate-500">
                               {formatDisplayDate(group.rfpDate) || '—'} · {group.accountCount} acct
@@ -8284,6 +8384,25 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                         </div>
                       ))}
 
+                    {cancelImpact && cancelImpact.onlineRequeues.length > 0 && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span>
+                          <strong>{cancelImpact.onlineRequeues.length}</strong> promoted/PRF bill
+                          {cancelImpact.onlineRequeues.length > 1 ? 's' : ''} re-queued to{' '}
+                          <strong>Online_Payment (Paid)</strong> for re-liquidation
+                        </span>
+                        <span className="inline-flex items-center gap-1 font-mono text-[10px] shrink-0">
+                          <span className="rounded bg-white/80 px-1.5 py-0.5 border border-amber-200 text-slate-700">
+                            MIG PRF RFP
+                          </span>
+                          <span>→</span>
+                          <span className="rounded px-1.5 py-0.5 border font-semibold bg-emerald-50 border-emerald-200 text-emerald-800">
+                            Paid Online
+                          </span>
+                        </span>
+                      </div>
+                    )}
+
                     <div className="pt-1 text-[10.5px] text-amber-900/90 border-t border-amber-200/70">
                       A full-detail copy is permanently preserved in{' '}
                       <strong>4. Cancelled RFPs</strong>.
@@ -8364,6 +8483,15 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
                     <span className="px-2 py-0.5 rounded bg-red-100 text-red-700 text-[10px] font-bold uppercase">
                       Cancelled
                     </span>
+                    {cancelledDetailGroup.sourceOrigin === 'Migrated_Bills_2026' ? (
+                      <span className="px-2 py-0.5 rounded border border-amber-200 bg-amber-50 text-amber-800 text-[10px] font-bold uppercase">
+                        2026 Legacy (Migrated_Bills_2026)
+                      </span>
+                    ) : cancelledDetailGroup.hasMigratedSource ? (
+                      <span className="px-2 py-0.5 rounded border border-violet-200 bg-violet-50 text-violet-800 text-[10px] font-bold uppercase">
+                        Promoted 2026 Migrated
+                      </span>
+                    ) : null}
                   </div>
                   <p className="text-[11px] text-slate-500 mt-0.5">
                     {cancelledDetailGroup.developer || '—'} · {cancelledDetailGroup.billerSummary} ·{' '}
