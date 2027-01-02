@@ -1105,7 +1105,7 @@ export function ExperimentalPortalShell({
                   }
                   autoResumeLockToken={autoResumeRfpLockToken}
                   canViewCreate={false}
-                  canCreateRfp={false}
+                  canCreateRfp={permissions.canCreateRfp}
                   canEditRfpData={permissions.canEditRfpData}
                   canAddRfpSoa={permissions.canAddRfpSoa}
                   canRemoveRfpSoa={permissions.canRemoveRfpSoa}

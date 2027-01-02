@@ -679,7 +679,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
   const isDraftPrintingNow = Boolean(printableIsDraft && printableGroup);
 
   useEffect(() => {
-    if (!canCreateRfp) return;
+    if (!canCreateRfp || !canViewCreate) return;
     if (!selectedSoaLockSig) {
       releaseSoftLocks(dbConfig, {
         ownerUsername: currentUser.username,
@@ -721,6 +721,7 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
     selectedSoaLockSig,
     isDraftPrintingNow,
     canCreateRfp,
+    canViewCreate,
     dbConfig,
     currentUser.username,
     currentUser.fullName,
@@ -728,13 +729,14 @@ export const RfpDisbursementWorkbench: React.FC<RfpDisbursementWorkbenchProps> =
 
   // Release any rfp_soa soft-locks owned by this user on unmount
   useEffect(() => {
+    if (!canViewCreate) return;
     return () => {
       releaseSoftLocks(dbConfig, {
         ownerUsername: currentUser.username,
         scope: 'rfp_soa',
       }).catch(() => {});
     };
-  }, [dbConfig, currentUser.username]);
+  }, [dbConfig, currentUser.username, canViewCreate]);
 
   const handleForceUnlockSoa = async (e: React.MouseEvent, lock: SoftLockRecord) => {
     e.stopPropagation();
